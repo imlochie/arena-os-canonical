@@ -1,6 +1,6 @@
 import { normaliseMusicalKey, semitoneShift, type MusicalKey } from "./musical-key";
 import { tempoRatioForBpm, usableBeatGrid } from "./beat-grid";
-import type { VocalActivityInterval } from "./vocal-analysis";
+import { MIN_VOCAL_ACTIVITY_CONFIDENCE, type VocalActivityInterval } from "./vocal-analysis";
 
 export const MUSICAL_MEETING_POINT_ENGINE = "waveyard-musical-meeting-points";
 export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "1";
@@ -75,14 +75,24 @@ export function vocalActivityOverlapRatio(
     || !Number.isSafeInteger(timelineStartMs + durationMs)) return null;
   const endMs = timelineStartMs + durationMs;
   const clipped: Array<{ start: number; end: number }> = [];
+  let weakActivityOverlapsWindow = false;
   for (const interval of intervals) {
     if (!Number.isSafeInteger(interval.startMs) || !Number.isSafeInteger(interval.endMs)
       || interval.endMs <= interval.startMs || !Number.isFinite(interval.confidence)
       || interval.startMs < 0 || interval.confidence < 0 || interval.confidence > 1) return null;
     const start = Math.max(timelineStartMs, interval.startMs);
     const end = Math.min(endMs, interval.endMs);
-    if (end > start) clipped.push({ start, end });
+    if (end <= start) continue;
+    if (interval.confidence < MIN_VOCAL_ACTIVITY_CONFIDENCE) {
+      weakActivityOverlapsWindow = true;
+      continue;
+    }
+    clipped.push({ start, end });
   }
+  // Empty activity is measured silence. Any weak detection inside this window
+  // makes its occupancy unknown; ignoring it could rank an occupied slot as
+  // clear, even when stronger activity exists elsewhere in the analyzed song.
+  if (weakActivityOverlapsWindow) return null;
   clipped.sort((left, right) => left.start - right.start || left.end - right.end);
   let coveredMs = 0;
   let unionStart: number | null = null;

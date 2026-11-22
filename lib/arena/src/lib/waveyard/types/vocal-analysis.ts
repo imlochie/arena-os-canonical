@@ -19,6 +19,8 @@ export type VocalPhrase = { startMs: number; endMs: number; confidence: number }
 
 /** Coarse energy-based activity in an isolated vocal stem; not word timing. */
 export type VocalActivityInterval = { startMs: number; endMs: number; confidence: number };
+/** Shared minimum for using coarse vocal activity as placement evidence. */
+export const MIN_VOCAL_ACTIVITY_CONFIDENCE = 0.5;
 
 export function frequencyToMidi(frequencyHz: number) {
   if (!Number.isFinite(frequencyHz) || frequencyHz <= 0) return null;

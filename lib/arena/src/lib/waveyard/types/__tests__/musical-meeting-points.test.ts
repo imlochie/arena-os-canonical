@@ -106,6 +106,17 @@ describe("Musical Meeting Points", () => {
     ])).toBe(0.625);
     expect(vocalActivityOverlapRatio(2_000, 8_000, [])).toBe(0);
     expect(vocalActivityOverlapRatio(2_000, 8_000, null)).toBeNull();
+    expect(vocalActivityOverlapRatio(0, 8_000, [
+      { startMs: 0, endMs: 8_000, confidence: 0.49 },
+    ])).toBeNull();
+    expect(vocalActivityOverlapRatio(0, 8_000, [
+      { startMs: 0, endMs: 4_000, confidence: 0.9 },
+      { startMs: 4_000, endMs: 8_000, confidence: 0.49 },
+    ])).toBeNull();
+    expect(vocalActivityOverlapRatio(0, 8_000, [
+      { startMs: 0, endMs: 4_000, confidence: 0.9 },
+      { startMs: 8_000, endMs: 10_000, confidence: 0.49 },
+    ])).toBe(0.5);
     expect(vocalActivityOverlapRatio(2_000, 8_000, [
       { startMs: 5_000, endMs: 4_000, confidence: 0.9 },
     ])).toBeNull();

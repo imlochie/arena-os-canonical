@@ -114,13 +114,13 @@ test("private vocal markers persist, guide placement without detector sections, 
       analyzedAt: new Date(),
       completedAt: new Date(),
     }).returning({ id: vocalAnalyses.id });
-    await db.insert(vocalActivityIntervals).values({
+    const [hostActivity] = await db.insert(vocalActivityIntervals).values({
       vocalAnalysisId: hostVocalAnalysis.id,
       intervalIndex: 0,
       startMs: 0,
       endMs: 8_000,
       confidence: 0.9,
-    });
+    }).returning({ id: vocalActivityIntervals.id });
     const [remix] = await db.insert(remixSessions).values({
       projectId: project.id, ownerId: LOCAL_OWNER_ID, name: "Private marker acceptance",
       tempoBpm: 120, targetKey: "C major",
@@ -184,6 +184,18 @@ test("private vocal markers persist, guide placement without detector sections, 
     assert.deepEqual(points[0].vocalSlotEvidence, { status: "measured", overlapRatio: 0.5 });
     assert.ok(points[0].reasons.some((reason) => reason.includes("activity overlaps 50%")));
 
+    await db.update(vocalActivityIntervals).set({ confidence: 0.49 })
+      .where(eq(vocalActivityIntervals.id, hostActivity.id));
+    const weakHostRecommendations = await findMeetingPoints(request("POST", "/", {
+      stemAssetId: vocalStem.id, sourceSectionId: section.id,
+    }), { params: Promise.resolve({ id: remix.id }) });
+    const weakHostPoints = (await weakHostRecommendations.json() as { points: typeof points }).points;
+    assert.ok(weakHostPoints.length > 0);
+    assert.ok(weakHostPoints.every((point) => point.vocalSlotEvidence?.status === "unavailable"),
+      "low-confidence activity must not be presented as a measured clear vocal slot");
+
+    await db.update(vocalActivityIntervals).set({ confidence: 0.9 })
+      .where(eq(vocalActivityIntervals.id, hostActivity.id));
     await db.update(stemAssets).set({ checksumSha256: "h".repeat(64) }).where(eq(stemAssets.id, hostVocalStem.id));
     const staleHostRecommendations = await findMeetingPoints(request("POST", "/", {
       stemAssetId: vocalStem.id, sourceSectionId: section.id,

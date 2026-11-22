@@ -32,7 +32,12 @@ import {
   harmonyPitchClasses,
   type HarmonyEvent,
 } from "../types/harmony-analysis";
-import type { VocalActivityInterval, VocalPhrase, VocalPitchFrame } from "../types/vocal-analysis";
+import {
+  MIN_VOCAL_ACTIVITY_CONFIDENCE,
+  type VocalActivityInterval,
+  type VocalPhrase,
+  type VocalPitchFrame,
+} from "../types/vocal-analysis";
 import { currentEvidenceValue, type MusicalEvidencePacket } from "./musical-evidence";
 import {
   finishMashupMix,
@@ -693,7 +698,7 @@ function qualifiedVocalActivityIntervals(vocals: MashupSourceProfile): VocalActi
       && interval.endMs > interval.startMs
       && interval.endMs <= vocals.durationMs
       && Number.isFinite(interval.confidence)
-      && interval.confidence >= 0.5
+      && interval.confidence >= MIN_VOCAL_ACTIVITY_CONFIDENCE
       && interval.confidence <= 1)
     .sort((left, right) => left.startMs - right.startMs);
 }
