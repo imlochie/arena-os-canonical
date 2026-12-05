@@ -1,0 +1,18 @@
+[
+  {"key":"songformer","title":"SongFormer upstream repository","url":"https://github.com/ASLP-lab/SongFormer","publicationDate":null,"tier":3,"evidencePath":"research/sources/verified-songformer.md"},
+  {"key":"allinone","title":"All-In-One upstream repository","url":"https://github.com/mir-aidj/all-in-one","publicationDate":null,"tier":3,"evidencePath":"research/sources/verified-allinone-upstream.md"},
+  {"key":"allinone-infer","title":"All-In-One-Infer packaging and checkpoint terms","url":"https://github.com/openmirlab/all-in-one-infer","publicationDate":null,"tier":3,"evidencePath":"research/sources/form/AREA-03-all-in-one-infer.md"},
+  {"key":"cbm","title":"Barwise Music Structure Analysis with Correlation Block-Matching Segmentation","url":"https://transactions.ismir.net/articles/10.5334/tismir.167","publicationDate":null,"tier":1,"evidencePath":"research/sources/form/AREA-01-cbms-segmentation.md"},
+  {"key":"msaf","title":"Music Structure Analysis Framework","url":"https://github.com/urinieto/msaf","publicationDate":null,"tier":3,"evidencePath":"research/sources/form/AREA-02-msaf.md"},
+  {"key":"sofa","title":"SOFA singing-oriented forced aligner","url":"https://github.com/qiuqiao/SOFA","publicationDate":null,"tier":3,"evidencePath":"research/sources/asr/02-sofa.md"},
+  {"key":"turbo-lyrics","title":"turbo-lyrics local transcription and alignment","url":"https://github.com/LoggeL/turbo-lyrics","publicationDate":null,"tier":3,"evidencePath":"research/sources/asr/01-turbo-lyrics.md"},
+  {"key":"qwen","title":"Qwen3-ASR upstream repository","url":"https://github.com/QwenLM/Qwen3-ASR","publicationDate":"2026-01-29","tier":3,"evidencePath":"research/sources/local-02-qwen3-asr.md"},
+  {"key":"qwen-model","title":"Qwen3-ASR-0.6B model documentation","url":"https://huggingface.co/Qwen/Qwen3-ASR-0.6B","publicationDate":null,"tier":3,"evidencePath":"research/sources/verified-qwen-model.md"},
+  {"key":"whisper-cpp","title":"whisper.cpp upstream repository","url":"https://github.com/ggml-org/whisper.cpp","publicationDate":null,"tier":3,"evidencePath":"research/sources/local-01-whisper-cpp.md"},
+  {"key":"beat-this","title":"Beat This beat and downbeat tracker","url":"https://github.com/CPJKU/beat_this","publicationDate":null,"tier":3,"evidencePath":"research/sources/verified-beat-this.md"},
+  {"key":"cocola","title":"COCOLA coherence model repository","url":"https://github.com/gladia-research-group/cocola","publicationDate":null,"tier":3,"evidencePath":"research/sources/verified-cocola.md"},
+  {"key":"automashup","title":"AutoMashup: Automatic Music Mashups Creation","url":"https://arxiv.org/html/2508.06516","publicationDate":"2025","tier":1,"evidencePath":"research/sources/fit-02-automashup.md"},
+  {"key":"salami","title":"SALAMI structural annotation data","url":"https://ddmal.ca/research/salami/annotation","publicationDate":null,"tier":1,"evidencePath":"research/sources/eval-01-salami.md"},
+  {"key":"musdb-alignment","title":"Word-Level Lyrics Alignment Annotations for MUSDB18 Test Set","url":"https://zenodo.org/records/15547046","publicationDate":"2025-05-29","tier":1,"evidencePath":"research/sources/eval-02-word-alignment.md"},
+  {"key":"mix-evaluation","title":"The Mix Evaluation Dataset","url":"https://www.dafx.de/paper-archive/2017/papers/DAFx17_paper_49.pdf","publicationDate":"2017","tier":1,"evidencePath":"research/sources/eval-03-mix-evaluation.md"}
+]
