@@ -476,3 +476,17 @@ mtime_ms = 1795142132381
 storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/85905ad4-f6d0-419e-9da0-41fe763a37c7/0f3be08b-96d1-49ea-9f5a-3d052cebe778"
 storage_version_token = "1795142340955701"
 content_type = "audio/mpeg"
+
+[[outputs]]
+id = "YfVvCAhRtvam2LZZop2Dv"
+uri = "file://research/notes.md"
+type = "text"
+title = "Waveyard research notes"
+description = "Focused research plan and findings on vocal understanding, placement, and real-mix evidence."
+logical_id = "2d801a13-da93-44f5-bd02-63d402801986"
+content_hash = "sha256:33b87a16d085b03cc81263ef1bd448691a5faed685877fcef18450788a34f5ae"
+size = 3261
+mtime_ms = 1796508318575
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/2d801a13-da93-44f5-bd02-63d402801986/f6deb099-c017-4633-80bf-4fa52e63eb43"
+storage_version_token = "1796508319151218"
+content_type = "text/markdown"
