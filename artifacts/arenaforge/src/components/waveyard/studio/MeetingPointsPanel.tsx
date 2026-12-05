@@ -19,11 +19,12 @@ export function MeetingPointsPanel({ points, busyId, message, onAccept }: {
           : point.vocalCollisionEvidence.status === "no-donor-activity"
             ? "No confident incoming vocal activity; not treated as a clear fit"
             : "Paired activity unavailable; host-window evidence shown separately"}</dd></>}
+        {(point.target.backingClipIds?.length ?? 0) > 1 && <><dt>Backing continuity</dt><dd>{point.target.backingClipIds!.length} source-continuous clips; vocal phrase stays intact</dd></>}
         {point.vocalSlotEvidence && <><dt>Host vocal layer</dt><dd>{point.vocalSlotEvidence.status === "measured"
           ? `${Math.round(point.vocalSlotEvidence.overlapRatio * 100)}% confidence-qualified activity in this window`
-          : point.vocalSlotEvidence.status === "no-existing-vocal-clip" ? "No existing vocal clip" : "Activity uncertain or unavailable"}</dd></>}
+          : point.vocalSlotEvidence.status === "no-existing-vocal-clip" ? "No potentially audible existing vocal clip" : "Activity uncertain or unavailable"}</dd></>}
       </dl>
-      {point.vocalSlotEvidence && <small>Paired overlap compares both activity patterns after tempo adjustment, excluding incoming rests. Muted and solo-excluded tracks are ignored. Weak or stale evidence is not treated as a clear slot. These are activity cues, not lyric timing, leakage detection, or a quality verdict.</small>}
+      {point.vocalSlotEvidence && <small>Paired overlap follows tempo adjustment and saved volume automation, excluding incoming rests and explicit fader silence. Muted and solo-excluded tracks are ignored. Silent backing windows are omitted; partial dropouts remain available. These are activity cues, not lyric timing, leakage detection, or a quality verdict.</small>}
       <button className="button" disabled={busyId !== null || point.state === "experimental"} onClick={() => onAccept(point)}>{busyId === point.id ? "Adding…" : "Add here"}</button></div>
     </article>)}</div> : <p className="notice">{message}</p>}
     {message && points.length > 0 && <p className="notice" role="status">{message}</p>}

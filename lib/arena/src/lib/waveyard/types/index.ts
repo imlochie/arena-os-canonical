@@ -22,6 +22,8 @@ export * from "./midi";
 export * from "./automatic-remix";
 export * from "./musical-meeting-points";
 export * from "./vocal-collision";
+export * from "./arrangement-audibility";
+export * from "./backing-continuity";
 export * from "./manual-vocal-sections";
 export * from "./arrangement-extensions";
 export * from "./multi-source-placement";

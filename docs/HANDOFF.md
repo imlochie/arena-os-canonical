@@ -1,5 +1,46 @@
 # Arena handoff — read this first
 
+## Volume-aware vocal placement across clean backing splits — 2026-12-06
+
+Manual placement now respects saved track-volume automation, using the same
+clamped linear lane semantics as playback/export. A zero static fader can be
+overridden by automation; an automated zero can silence a nonzero static fader.
+Host activity, including uncertain detections, is clipped to positive-gain
+windows before paired collision scoring. No arbitrary quietness threshold is
+introduced: positive fades remain potentially audible. Invalid lane evidence
+stays unknown rather than becoming a measured-clear vocal slot.
+
+Wholly fader-silent backing candidates are omitted, while partial dropouts
+remain available for intentional arrangements. This models arrangement
+controls, NOT waveform-derived dropouts, insert gating, calibrated loudness,
+separation leakage or semantic musical sections.
+
+A human-selected complete vocal can now span backing clips that are clean
+splits of the same source/stem in the same lane, with matching gain, tempo/key
+intent and a continuous source clock (within 1 ms rounding tolerance). Timeline
+gaps/overlaps, reordered source material, rate/key/gain changes, join fades and
+active local timing maps do not qualify as clean joins. Backing clips are never
+merged or edited; the accepted vocal remains one ordinary editable clip with
+its exact selected source range. Cards expose the backing clip identities/count.
+The engine version is incremented because this changes the candidate set.
+
+Acceptance also avoids reusing a lane that would fader-silence any part of the
+new vocal: it creates an audible lane without rewriting earlier automation.
+The database-backed scenario verifies acceptance plus normal save/reopen,
+including preservation of the selected 250 ms source offset, the whole 16 s
+phrase, both original 8 s backing clips, and prior fader automation.
+
+Verification: all 26 focused shared/route checks passed, and the workspace
+typecheck passed. Two real-PCM controls also passed using existing All Star
+stems, without separation/model downloads: rendered vocal silence at ratios
+1 and 0.8 agreed with the saved volume lane (nonzero reference/restored audio,
+zero RMS inside its zero plateau), and a native-rate, unchanged-tempo drum split
+rendered sample-identically to its unsplit source. Reports are under ignored
+`generated-artifacts/waveyard-vocal-placement/`. FFmpeg applies volume per audio
+frame; tests do not claim sample-exact envelope boundaries. These controls
+are not browser-audio or full export-job verification, independently stretched
+seam proof, verse/chorus accuracy, or a new cross-song quality demonstration.
+
 ## Paired vocal activity and audible placement — 2026-12-06
 
 Manual vocal-window recommendations now compare the incoming performance's

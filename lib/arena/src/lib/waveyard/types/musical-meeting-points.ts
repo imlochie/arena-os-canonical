@@ -2,9 +2,10 @@ import { normaliseMusicalKey, semitoneShift, type MusicalKey } from "./musical-k
 import { tempoRatioForBpm, usableBeatGrid } from "./beat-grid";
 import { MIN_VOCAL_ACTIVITY_CONFIDENCE, type VocalActivityInterval } from "./vocal-analysis";
 import type { VocalCollisionEvidence } from "./vocal-collision";
+import type { BackingSequence } from "./backing-continuity";
 
 export const MUSICAL_MEETING_POINT_ENGINE = "waveyard-musical-meeting-points";
-export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "3";
+export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "4";
 export const MUSICAL_MEETING_POINT_STATES = ["ready", "possible", "experimental"] as const;
 export type MusicalMeetingPointState = (typeof MUSICAL_MEETING_POINT_STATES)[number];
 
@@ -166,13 +167,15 @@ export type MeetingPointTargetRegion = {
   analysis: MeetingPointAnalysis | null;
   vocalSlotEvidence?: VocalSlotEvidence | null;
   vocalCollisionEvidence?: VocalCollisionEvidence | null;
+  backingSequence?: BackingSequence;
+  backingClipIds?: string[];
 };
 
 export type MusicalMeetingPoint = {
   id: string;
   state: MusicalMeetingPointState;
   source: Pick<MeetingPointSourceRegion, "sourceAssetId" | "stemAssetId" | "sectionId" | "startBeatIndex" | "endBeatIndex" | "startMs" | "endMs">;
-  target: Pick<MeetingPointTargetRegion, "targetClipId" | "sourceAssetId" | "timelineStartMs" | "durationMs" | "barCount" | "sectionId">;
+  target: Pick<MeetingPointTargetRegion, "targetClipId" | "sourceAssetId" | "timelineStartMs" | "durationMs" | "barCount" | "sectionId" | "backingClipIds">;
   barCount: number | null;
   tempoRatio: number | null;
   tempoSyncEnabled: boolean;
@@ -285,6 +288,8 @@ export function discoverMusicalMeetingPoints(input: {
       const tempoSyncEnabled = Math.abs(ratio - 1) > 0.0001;
       const keySyncEnabled = keyShift !== null && keyShift !== 0;
       const reasons: string[] = [];
+      if ((target.backingClipIds?.length ?? 0) > 1)
+        reasons.push(`continuous backing spans ${target.backingClipIds!.length} source-contiguous clips`);
       if (equalBars) reasons.push(`${bars} bars match the current window`);
       else reasons.push("bar count differs from the current window");
       if (target.beatAligned) reasons.push("target starts on the remix beat grid");
@@ -337,6 +342,7 @@ export function discoverMusicalMeetingPoints(input: {
           durationMs: target.durationMs,
           barCount: target.barCount,
           sectionId: target.sectionId,
+          backingClipIds: target.backingClipIds,
         },
         barCount: bars,
         tempoRatio: ratio,

@@ -21,6 +21,7 @@ import { GET as readRemix, PUT as saveRemix } from "./[id]/route.ts";
 import { GET as readVocalSections, PUT as saveVocalSections } from "./[id]/manual-vocal-sections/route.ts";
 import { POST as findMeetingPoints, PUT as acceptMeetingPoint } from "./[id]/meeting-points/route.ts";
 import { createPersistedClipTempoMap } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
+import { verifyVolumeAndBackingContinuity } from "./manual-vocal-placement.scenarios";
 
 function request(method: string, url: string, body?: unknown) {
   return new Request(`http://localhost/api${url}`, {
@@ -371,6 +372,11 @@ test("private vocal markers persist, guide placement without detector sections, 
       "accepting a vocal with a soloed backing must create an audible lane, not an excluded one");
     assert.equal(donorTracks.find((track) => track.id === vocalTrack.id)?.solo, false,
       "do not silently change the earlier lane's mix controls to make the new phrase audible");
+
+    await verifyVolumeAndBackingContinuity({
+      remixId: remix.id, sectionId: section.id, vocalStemId: vocalStem.id,
+      bedTrackId: bedTrack.id, bedClipId: bedClip.id, hostTrackId: hostVocalTrack.id,
+    });
 
     await db.update(stemAssets).set({ checksumSha256: "e".repeat(64) }).where(eq(stemAssets.id, vocalStem.id));
     const stale = await readVocalSections(request("GET", "/"), { params });
