@@ -174,15 +174,45 @@ test("private vocal markers persist, guide placement without detector sections, 
       sectionAligned: boolean;
       beatSnapEnabled: boolean;
       reasons: string[];
+      target: { timelineStartMs: number; durationMs: number; targetClipId: string };
       vocalSlotEvidence: { status: string; overlapRatio: number | null } | null;
     }> }).points;
-    assert.equal(points.length, 2);
+    assert.equal(points.length, 1, "a host vocal lane is not an instrumental placement target");
     assert.equal(points[0].state, "ready");
     assert.equal(points[0].sectionAligned, false);
     assert.equal(points[0].beatSnapEnabled, false, "manual vocal source time must not be quantized to a beat");
     assert.ok(points[0].reasons.some((reason) => reason.includes("marked by the user")));
     assert.deepEqual(points[0].vocalSlotEvidence, { status: "measured", overlapRatio: 0.5 });
     assert.ok(points[0].reasons.some((reason) => reason.includes("activity overlaps 50%")));
+
+    // A full backing clip must offer interior phrase-sized slots. Comparing the
+    // short selected phrase only to its whole duration previously disabled all
+    // of these placements.
+    await db.update(remixClips).set({ durationMs: 32_000 }).where(eq(remixClips.id, bedClip.id));
+    const interiorResponse = await findMeetingPoints(request("POST", "/", {
+      stemAssetId: vocalStem.id, sourceSectionId: section.id,
+    }), { params: Promise.resolve({ id: remix.id }) });
+    assert.equal(interiorResponse.status, 200);
+    const interiorPoints = (await interiorResponse.json() as { points: typeof points }).points;
+    assert.equal(interiorPoints.length, 9);
+    assert.equal(new Set(interiorPoints.map((point) => point.id)).size, 9);
+    assert.equal(interiorPoints[0].target.timelineStartMs, 24_000,
+      "the first complete slot after the host vocal ends must rank above the overlapping opening");
+    assert.equal(interiorPoints[0].target.durationMs, section.endMs - section.startMs);
+    assert.deepEqual(interiorPoints[0].vocalSlotEvidence, { status: "measured", overlapRatio: 0 });
+    assert.ok(interiorPoints.every((point) => point.target.targetClipId === bedClip.id
+      && point.target.timelineStartMs + point.target.durationMs <= 48_000));
+    const interiorAccepted = await acceptMeetingPoint(request("PUT", "/", {
+      stemAssetId: vocalStem.id, sourceSectionId: section.id, meetingPointId: interiorPoints[0].id,
+    }), { params: Promise.resolve({ id: remix.id }) });
+    assert.equal(interiorAccepted.status, 201);
+    const [placedTrack] = await db.select().from(remixTracks).where(eq(remixTracks.stemAssetId, vocalStem.id));
+    const [placedPhrase] = await db.select().from(remixClips).where(eq(remixClips.remixTrackId, placedTrack.id));
+    assert.equal(placedPhrase.timelineStartMs, 24_000);
+    assert.equal(placedPhrase.sourceOffsetMs, 250);
+    assert.equal(placedPhrase.durationMs, 16_000, "acceptance must not stretch the phrase to the 32-second backing clip");
+    await db.delete(remixClips).where(eq(remixClips.id, placedPhrase.id));
+    await db.update(remixClips).set({ durationMs: 16_000 }).where(eq(remixClips.id, bedClip.id));
 
     await db.update(vocalActivityIntervals).set({ confidence: 0.49 })
       .where(eq(vocalActivityIntervals.id, hostActivity.id));

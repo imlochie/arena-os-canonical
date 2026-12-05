@@ -19,6 +19,7 @@ import {
 import {
   discoverMusicalMeetingPoints,
   manualVocalSectionSchema,
+  manualVocalPlacementWindows,
   projectVocalActivityToTimeline,
   tempoRatioForBpm,
   usableBeatGrid,
@@ -199,6 +200,8 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
     const targetSource = targetStem ? sourceById.get(targetStem.sourceAssetId) : null;
     const targetAnalysis = targetSource ? analysisBySource.get(targetSource.id) : null;
     if (!targetStem || !targetSource) return [];
+    // Vocal ranges need backing positions, not another copy of a vocal lane.
+    if (isManualSection && targetStem.stemType === "vocals") return [];
     const matchingSection = (sectionsBySource.get(targetSource.id) ?? []).find((section) => section.startMs === clip.sourceOffsetMs
       && section.endMs >= clip.sourceOffsetMs + (clip.tempoSyncEnabled ? Math.round(clip.durationMs * (remix.tempoBpm / Math.max(1, targetAnalysis?.bpm ?? remix.tempoBpm))) : clip.durationMs));
     const barCount = matchingSection && (matchingSection.endBeatIndex - matchingSection.startBeatIndex) % 4 === 0
@@ -233,7 +236,23 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
       vocalSlotEvidence,
     }];
   });
-  return { points: discoverMusicalMeetingPoints({ source: sourceInput, targets, remixBpm: remix.tempoBpm, targetKey: remix.targetKey }), sourceStemId: stemId, sourceSectionId: sectionId };
+  const placementTargets = isManualSection
+    ? manualVocalPlacementWindows({ source: sourceInput, targets, remixBpm: remix.tempoBpm }).map((target) => ({
+      ...target,
+      vocalSlotEvidence: vocalSlotStatus === "no-existing-vocal-clip"
+        ? { status: "no-existing-vocal-clip" as const, overlapRatio: null }
+        : vocalSlotStatus === "unavailable"
+          ? { status: "unavailable" as const, overlapRatio: null }
+          : (() => {
+            const overlapRatio = vocalActivityOverlapRatio(target.timelineStartMs, target.durationMs, placedVocalActivity);
+            return overlapRatio === null
+              ? { status: "unavailable" as const, overlapRatio: null }
+              : { status: "measured" as const, overlapRatio };
+          })(),
+    }))
+    : targets;
+  const points = discoverMusicalMeetingPoints({ source: sourceInput, targets: placementTargets, remixBpm: remix.tempoBpm, targetKey: remix.targetKey });
+  return { points: isManualSection ? points.slice(0, 64) : points, sourceStemId: stemId, sourceSectionId: sectionId };
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {

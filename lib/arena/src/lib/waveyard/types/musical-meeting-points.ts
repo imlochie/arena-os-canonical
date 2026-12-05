@@ -3,7 +3,7 @@ import { tempoRatioForBpm, usableBeatGrid } from "./beat-grid";
 import { MIN_VOCAL_ACTIVITY_CONFIDENCE, type VocalActivityInterval } from "./vocal-analysis";
 
 export const MUSICAL_MEETING_POINT_ENGINE = "waveyard-musical-meeting-points";
-export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "1";
+export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "2";
 export const MUSICAL_MEETING_POINT_STATES = ["ready", "possible", "experimental"] as const;
 export type MusicalMeetingPointState = (typeof MUSICAL_MEETING_POINT_STATES)[number];
 
@@ -172,7 +172,58 @@ function verifiedAnalysis(analysis: MeetingPointAnalysis | null, checksum: strin
 }
 
 function stablePointId(source: MeetingPointSourceRegion, target: MeetingPointTargetRegion) {
-  return `meeting:${source.stemAssetId}:${source.sectionId ?? `${source.startMs}-${source.endMs}`}:${target.targetClipId}`;
+  return `meeting:${source.stemAssetId}:${source.sectionId ?? "range"}:${source.startMs}-${source.endMs}:${target.targetClipId}:${target.timelineStartMs}-${target.durationMs}`;
+}
+
+/**
+ * Search inside backing clips instead of stretching/truncating a human-selected
+ * phrase to the complete clip. Candidates use the existing remix's 4/4 bar grid;
+ * this is a placement search, not inferred musical form. All source material is
+ * retained (apart from sub-millisecond integer rounding).
+ */
+export function manualVocalPlacementWindows(input: {
+  source: MeetingPointSourceRegion;
+  targets: readonly MeetingPointTargetRegion[];
+  remixBpm: number;
+}): MeetingPointTargetRegion[] {
+  const ratio = tempoRatioForBpm(input.remixBpm, input.source.analysis?.bpm ?? Number.NaN);
+  const spanMs = input.source.endMs - input.source.startMs;
+  if (ratio === null || !Number.isSafeInteger(spanMs) || spanMs <= 0) return [];
+  const durationMs = Math.floor(spanMs / ratio);
+  const barMs = 240_000 / input.remixBpm;
+  if (!Number.isSafeInteger(durationMs) || durationMs <= 0 || !Number.isFinite(barMs) || barMs <= 0) return [];
+  const bars = spanMs / (60_000 / (input.source.analysis?.bpm ?? Number.NaN) * 4);
+  const barCount = Math.abs(bars - Math.round(bars)) < 0.001 ? Math.round(bars) : null;
+  return input.targets.flatMap((target) => {
+    const endMs = target.timelineStartMs + target.durationMs;
+    if (!Number.isSafeInteger(target.timelineStartMs) || target.timelineStartMs < 0
+      || !Number.isSafeInteger(endMs) || target.durationMs < durationMs) return [];
+    // Include an existing beat-aligned clip start even if it is not a downbeat.
+    const starts = new Set<number>();
+    if (target.beatAligned) starts.add(target.timelineStartMs);
+    const firstBar = Math.ceil(target.timelineStartMs / barMs);
+    const lastBar = Math.floor((endMs - durationMs + 0.499) / barMs);
+    const count = lastBar - firstBar + 1;
+    // Bound work on very long arrangements, sampling the entire clip rather than
+    // silently ignoring everything after its opening minutes.
+    const samples = Math.min(256, Math.max(0, count));
+    for (let index = 0; index < samples; index += 1) {
+      const bar = firstBar + (samples === 1 ? 0 : Math.round(index * (count - 1) / (samples - 1)));
+      starts.add(Math.round(bar * barMs));
+    }
+    return [...starts].sort((a, b) => a - b)
+      .filter((start) => start >= target.timelineStartMs && start + durationMs <= endMs)
+      .map((start) => ({
+        ...target,
+        timelineStartMs: start,
+        durationMs,
+        barCount,
+        // A subwindow does not inherit the containing clip's section identity.
+        sectionId: start === target.timelineStartMs && durationMs === target.durationMs ? target.sectionId : null,
+        beatAligned: true,
+        vocalSlotEvidence: null,
+      }));
+  });
 }
 
 /**
@@ -229,9 +280,12 @@ export function discoverMusicalMeetingPoints(input: {
       }
       if (!sourceWindowFits) reasons.push("source section is shorter than this timeline window");
       if (!targetAnalysis) reasons.push("target source analysis is unavailable");
+      // A manually selected phrase need not contain a whole number of bars.
+      // Do not disable a valid placement solely because of that musical choice.
+      const manualPhraseFits = input.source.sectionEvidence === "manual" && input.source.stemType === "vocals";
       const state: MusicalMeetingPointState = equalBars && target.beatAligned && sourceWindowFits && Boolean(projectKey && sourceKey) && Boolean(targetAnalysis)
         ? "ready"
-        : equalBars && target.beatAligned && sourceWindowFits && Boolean(targetAnalysis)
+        : (equalBars || manualPhraseFits) && target.beatAligned && sourceWindowFits && Boolean(targetAnalysis)
           ? "possible"
           : "experimental";
       return {

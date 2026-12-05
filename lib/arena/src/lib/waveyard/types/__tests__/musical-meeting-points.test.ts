@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import { expect } from "../../test-shim";
 import {
   discoverMusicalMeetingPoints,
+  manualVocalPlacementWindows,
   projectVocalActivityToTimeline,
   vocalActivityOverlapRatio,
   type MeetingPointSourceRegion,
@@ -24,6 +25,51 @@ function target(overrides: Partial<MeetingPointTargetRegion> = {}): MeetingPoint
 }
 
 describe("Musical Meeting Points", () => {
+  it("finds interior placements for a complete manual phrase in a longer backing clip", () => {
+    const windows = manualVocalPlacementWindows({
+      source: { ...source, startMs: 250, endMs: 6_250, sectionEvidence: "manual", stemType: "vocals" },
+      targets: [target({ timelineStartMs: 0, durationMs: 20_000, barCount: 10 })],
+      remixBpm: 120,
+    });
+    expect(windows.map((window) => window.timelineStartMs)).toEqual([0, 2_000, 4_000, 6_000, 8_000, 10_000, 12_000, 14_000]);
+    expect(windows.every((window) => window.durationMs === 6_000 && window.sectionId === null)).toBe(true);
+    const points = discoverMusicalMeetingPoints({
+      source: { ...source, startMs: 250, endMs: 6_250, sectionEvidence: "manual", stemType: "vocals" },
+      targets: windows, remixBpm: 120, targetKey: "C major",
+    });
+    expect(new Set(points.map((point) => point.id)).size).toBe(points.length);
+    expect(points.every((point) => point.source.startMs === 250 && point.beatSnapEnabled === false)).toBe(true);
+  });
+
+  it("keeps a non-whole-bar vocal phrase usable and never clips it to fit", () => {
+    const manualSource = { ...source, sectionEvidence: "manual" as const, stemType: "vocals", startMs: 250, endMs: 7_100,
+      startBeatIndex: 0, endBeatIndex: 14 };
+    const windows = manualVocalPlacementWindows({
+      source: manualSource, targets: [target({ timelineStartMs: 0, durationMs: 20_000 })], remixBpm: 96,
+    });
+    expect(windows[0]?.durationMs).toBe(8_562);
+    expect(windows[0]?.barCount).toBeNull();
+    expect(windows.every((window) => window.durationMs * 0.8 <= 6_850
+      && window.timelineStartMs + window.durationMs <= 20_000)).toBe(true);
+    const points = discoverMusicalMeetingPoints({ source: manualSource, targets: windows, remixBpm: 96, targetKey: "C major" });
+    expect(points[0]?.state).toBe("possible");
+    expect(manualVocalPlacementWindows({
+      source: manualSource, targets: [target({ durationMs: 3_000 })], remixBpm: 96,
+    })).toEqual([]);
+  });
+
+  it("searches bounded windows across a long backing and refuses invalid timing", () => {
+    const windows = manualVocalPlacementWindows({
+      source, targets: [target({ timelineStartMs: 0, durationMs: 3_600_000 })], remixBpm: 120,
+    });
+    expect(windows.length <= 257).toBe(true);
+    expect(windows.at(-1)?.timelineStartMs).toBe(3_584_000);
+    expect(manualVocalPlacementWindows({ source, targets: [target()], remixBpm: Number.NaN })).toEqual([]);
+    expect(manualVocalPlacementWindows({
+      source: { ...source, endMs: source.startMs }, targets: [target()], remixBpm: 120,
+    })).toEqual([]);
+  });
+
   it("finds a deterministic ready eight-bar placement with explicit transforms", () => {
     const result = discoverMusicalMeetingPoints({ source, targets: [target()], remixBpm: 120, targetKey: "C major" });
     expect(result).toHaveLength(1);

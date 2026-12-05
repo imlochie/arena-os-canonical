@@ -1,5 +1,46 @@
 # Arena handoff — read this first
 
+## Complete manual vocal passages inside longer backing clips — 2026-12-06
+
+Manual vocal placement no longer compares a selected phrase exclusively with
+the entire containing backing clip. It now searches phrase-sized windows
+inside non-vocal clips on the existing remix's assumed 4/4 bar grid, retaining
+an existing beat-aligned clip start as another candidate. The output duration
+is derived from the selected source span and the existing target/source tempo
+ratio, not from the backing clip's duration. Arbitrary-length phrases remain
+usable; an integer number of bars is not required.
+
+Each window gets independently projected host-vocal occupancy evidence using
+the existing confidence and checksum checks. Results are ranked through the
+existing meeting-point code. Vocal lanes are not treated as backing targets.
+At most 256 bar positions per clip are sampled across its full length, plus
+its beat-aligned start; the route returns the highest-ranked 64 options.
+This is a bounded grid search, not detected musical-section knowledge or proof
+of donor/host lyrical compatibility. UI cards show the actual placement range
+and show seconds for phrases that do not contain whole bars.
+
+Acceptance still creates ordinary editable Studio clips with the exact
+human-marked source offset and source beat snapping disabled. Recommendation
+IDs now bind source range, target window start and duration, preventing
+different windows in one backing clip from sharing an acceptance identity.
+
+**Verification:** 12 meeting-point unit tests and the database-backed private
+manual-range integration test pass. The route fixture expands a backing clip
+to 32 seconds: its selected 16-second vocal range gets nine positions, ranks
+24 seconds (the first measured clear slot) ahead of its occupied 16-second
+opening, and persists exactly 16 seconds with the original 250 ms pickup.
+The existing normal-save/reopen and stale-checksum regressions also pass.
+
+The real-PCM test `scripts/waveyard-vocal-placement-audio.test.ts` passed with
+the existing isolated All Star vocal fixture: a source range at
+20.250–36.250 seconds rendered at explicit 120 and 96 BPM test clocks.
+Both cases consume the same complete 16-second source span, contain nonzero
+audio, have the expected timeline delay, and match their undelayed reference
+PCM exactly after that delay. It uses the local export worker's shared tempo,
+duration and timeline-padding helpers and filter order, not the complete
+database export-job handler. This does not prove inferred tempo, semantic
+sections, browser playback, stem quality or a listenable cross-song mashup.
+
 ## Current mashup fallback and listening feedback — 2026-11-20
 
 The owner has ruled out the previously used song pair as a mashup demo because
