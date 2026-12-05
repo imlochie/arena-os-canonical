@@ -6,6 +6,7 @@ import {
   remixClips,
   remixSessions,
   remixTracks,
+  remixVersions,
   manualVocalSectionSets,
   sourceAnalyses,
   sourceAssets,
@@ -18,6 +19,7 @@ import {
 } from "@workspace/db/waveyardSchema";
 import {
   discoverMusicalMeetingPoints,
+  compareVocalActivityCollision,
   manualVocalSectionSchema,
   manualVocalPlacementWindows,
   projectVocalActivityToTimeline,
@@ -30,6 +32,7 @@ import {
 } from "@workspace/arena/lib/waveyard/types";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context";
+import { clipTempoMapMatches, parsePersistedClipTempoMap } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 
 function parsedBeatGrid(value: string | null) {
   if (!value) return null;
@@ -65,6 +68,29 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
       .where(eq(vocalAnalyses.projectId, remix.projectId)),
   ]);
   const clips = tracks.length ? await db.select().from(remixClips).where(inArray(remixClips.remixTrackId, tracks.map((track) => track.id))) : [];
+  const [latestVersion] = await db.select({ snapshot: remixVersions.snapshot }).from(remixVersions)
+    .where(eq(remixVersions.remixSessionId, remix.id)).orderBy(desc(remixVersions.createdAt)).limit(1);
+  const timingBindings = new Map<string, ReturnType<typeof parsePersistedClipTempoMap>>();
+  let unreadableSnapshot = false;
+  if (latestVersion) {
+    try {
+      const snapshot = JSON.parse(latestVersion.snapshot);
+      const bindings = snapshot?.mashupPlan?.clipTimingMaps;
+      if (bindings !== undefined && !Array.isArray(bindings)) unreadableSnapshot = true;
+      if (Array.isArray(bindings)) {
+        for (const binding of bindings) {
+          if (typeof binding?.clipId === "string") timingBindings.set(binding.clipId,
+            timingBindings.has(binding.clipId) ? null : parsePersistedClipTempoMap(binding));
+          else unreadableSnapshot = true;
+        }
+      }
+    } catch { unreadableSnapshot = true; }
+  }
+  // Match the export/live mix's mute/solo semantics. Muted or solo-excluded
+  // layers must not influence placements as though the listener hears them.
+  const hasSolo = tracks.some((track) => track.solo);
+  const audibleTrackIds = new Set(tracks.filter((track) => !track.muted && (!hasSolo || track.solo)).map((track) => track.id));
+  const audibleClips = clips.filter((clip) => audibleTrackIds.has(clip.remixTrackId) && clip.gain > 0);
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const stemById = new Map(stems.map((stem) => [stem.id, stem]));
   const analysisBySource = new Map(analyses.map((analysis) => [analysis.sourceAssetId, analysis]));
@@ -153,10 +179,18 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
     },
   };
   const beatMs = 60_000 / remix.tempoBpm;
-  const placedVocalClips = clips.filter((clip) => stemById.get(clip.stemAssetId)?.stemType === "vocals");
-  let vocalSlotStatus: VocalSlotEvidence["status"] = placedVocalClips.length === 0
+  const placedVocalClips = audibleClips.filter((clip) => stemById.get(clip.stemAssetId)?.stemType === "vocals");
+  const vocalSlotStatus: VocalSlotEvidence["status"] = placedVocalClips.length === 0
     ? "no-existing-vocal-clip"
     : "measured";
+  const selectedVocalAnalysis = vocalAnalysisByStem.get(selectedStem.id);
+  const donorActivity = selectedVocalAnalysis?.status === "complete"
+    && selectedVocalAnalysis.sourceAssetId === source.id
+    && selectedVocalAnalysis.projectId === remix.projectId
+    && selectedVocalAnalysis.sourceChecksumSha256 === source.checksumSha256
+    && selectedVocalAnalysis.stemChecksumSha256 === selectedStem.checksumSha256
+    ? activityByAnalysisId.get(selectedVocalAnalysis.id) ?? []
+    : null;
   const placedVocalActivity: VocalActivityInterval[] = [];
   if (placedVocalClips.length > 0) {
     for (const clip of placedVocalClips) {
@@ -178,7 +212,18 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
       const ratio = clip.tempoSyncEnabled
         ? tempoRatioForBpm(remix.tempoBpm, targetAnalysis?.bpm ?? Number.NaN)
         : 1;
-      const projected = currentAnalysis && targetStem && ratio !== null
+      const binding = clip.tempoSyncEnabled ? timingBindings.get(clip.id) : undefined;
+      const timingCurrent = !unreadableSnapshot && (!(clip.tempoSyncEnabled && timingBindings.has(clip.id))
+        || (binding && targetSource && targetStem && targetStem.channels === 2 && targetStem.format?.toLowerCase() === "wav"
+        && clipTempoMapMatches(binding, {
+          clipId: clip.id, remixTrackId: clip.remixTrackId, stemAssetId: targetStem.id,
+          sourceAssetId: targetSource.id, sourceChecksumSha256: targetSource.checksumSha256,
+          stemChecksumSha256: targetStem.checksumSha256 ?? "",
+          sourceOffsetMs: clip.sourceOffsetMs, timelineStartMs: clip.timelineStartMs,
+          durationMs: clip.durationMs, sessionTempoBpm: remix.tempoBpm,
+          stemDurationMs: targetStem.durationSeconds * 1000,
+        })));
+      const projected = currentAnalysis && targetStem && ratio !== null && timingCurrent
         ? projectVocalActivityToTimeline({
           timelineStartMs: clip.timelineStartMs,
           durationMs: clip.durationMs,
@@ -186,16 +231,23 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
           sourceDurationMs: Math.round(targetStem.durationSeconds * 1_000),
           tempoRatio: ratio,
           intervals: activityByAnalysisId.get(currentAnalysis.id) ?? [],
+          tempoMapPoints: binding?.points,
         })
         : null;
       if (projected === null) {
-        vocalSlotStatus = "unavailable";
-        break;
+        // Unknown evidence is local to this saved clip, not every slot in the
+        // song. Confidence zero preserves the uncertainty through both scorers.
+        placedVocalActivity.push({
+          startMs: clip.timelineStartMs,
+          endMs: clip.timelineStartMs + clip.durationMs,
+          confidence: 0,
+        });
+        continue;
       }
       placedVocalActivity.push(...projected);
     }
   }
-  const targets = clips.flatMap((clip) => {
+  const targets = audibleClips.flatMap((clip) => {
     const targetStem = stemById.get(clip.stemAssetId);
     const targetSource = targetStem ? sourceById.get(targetStem.sourceAssetId) : null;
     const targetAnalysis = targetSource ? analysisBySource.get(targetSource.id) : null;
@@ -211,9 +263,7 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
       ? null
       : vocalSlotStatus === "no-existing-vocal-clip"
         ? { status: "no-existing-vocal-clip", overlapRatio: null }
-        : vocalSlotStatus === "unavailable"
-          ? { status: "unavailable", overlapRatio: null }
-          : (() => {
+        : (() => {
             const overlapRatio = vocalActivityOverlapRatio(clip.timelineStartMs, clip.durationMs, placedVocalActivity);
             return overlapRatio === null ? { status: "unavailable", overlapRatio: null } : { status: "measured", overlapRatio };
           })();
@@ -241,14 +291,25 @@ async function discover(remix: typeof remixSessions.$inferSelect, stemId: string
       ...target,
       vocalSlotEvidence: vocalSlotStatus === "no-existing-vocal-clip"
         ? { status: "no-existing-vocal-clip" as const, overlapRatio: null }
-        : vocalSlotStatus === "unavailable"
-          ? { status: "unavailable" as const, overlapRatio: null }
-          : (() => {
+        : (() => {
             const overlapRatio = vocalActivityOverlapRatio(target.timelineStartMs, target.durationMs, placedVocalActivity);
             return overlapRatio === null
               ? { status: "unavailable" as const, overlapRatio: null }
               : { status: "measured" as const, overlapRatio };
           })(),
+      vocalCollisionEvidence: compareVocalActivityCollision({
+        timelineStartMs: target.timelineStartMs,
+        durationMs: target.durationMs,
+        donor: projectVocalActivityToTimeline({
+          timelineStartMs: target.timelineStartMs,
+          durationMs: target.durationMs,
+          sourceOffsetMs: selectedSection.startMs,
+          sourceDurationMs: selectedSection.endMs,
+          tempoRatio: tempoRatioForBpm(remix.tempoBpm, sourceAnalysis.bpm ?? Number.NaN) ?? Number.NaN,
+          intervals: donorActivity,
+        }),
+        host: placedVocalActivity,
+      }),
     }))
     : targets;
   const points = discoverMusicalMeetingPoints({ source: sourceInput, targets: placementTargets, remixBpm: remix.tempoBpm, targetKey: remix.targetKey });
@@ -283,7 +344,9 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     if (!stem || stem.projectId !== remix.projectId) return Response.json({ error: "Selected stem is unavailable." }, { status: 404 });
     await db.transaction(async (tx) => {
       const existing = await tx.select().from(remixTracks).where(eq(remixTracks.remixSessionId, remix.id));
-      let track = existing.find((candidate) => candidate.stemAssetId === stem.id);
+      const hasSolo = existing.some((candidate) => candidate.solo);
+      let track = existing.find((candidate) => candidate.stemAssetId === stem.id
+        && !candidate.muted && candidate.volume > 0 && (!hasSolo || candidate.solo));
       if (!track) {
         const [source] = await tx.select().from(sourceAssets).where(eq(sourceAssets.id, stem.sourceAssetId)).limit(1);
         const [last] = await tx.select({ sortOrder: remixTracks.sortOrder }).from(remixTracks).where(eq(remixTracks.remixSessionId, remix.id)).orderBy(desc(remixTracks.sortOrder)).limit(1);
@@ -291,6 +354,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
           remixSessionId: remix.id, stemAssetId: stem.id,
           name: `${source?.originalFilename ?? "Source"} — ${stem.stemType}`.slice(0, 80),
           sortOrder: Math.min(99, (last?.sortOrder ?? -1) + 1), volume: stem.stemType === "vocals" ? 0.94 : 0.82, pan: 0,
+          solo: hasSolo,
         }).returning();
       }
       await tx.insert(remixClips).values({

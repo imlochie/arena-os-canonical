@@ -10,6 +10,7 @@ import {
   remixClips,
   remixSessions,
   remixTracks,
+  remixVersions,
   sourceAnalyses,
   sourceAssets,
   stemAssets,
@@ -19,6 +20,7 @@ import {
 import { GET as readRemix, PUT as saveRemix } from "./[id]/route.ts";
 import { GET as readVocalSections, PUT as saveVocalSections } from "./[id]/manual-vocal-sections/route.ts";
 import { POST as findMeetingPoints, PUT as acceptMeetingPoint } from "./[id]/meeting-points/route.ts";
+import { createPersistedClipTempoMap } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 
 function request(method: string, url: string, body?: unknown) {
   return new Request(`http://localhost/api${url}`, {
@@ -73,7 +75,7 @@ test("private vocal markers persist, guide placement without detector sections, 
       {
         projectId: project.id, sourceAssetId: hostVocalSource.id, separationJobId: hostVocalJob.id, stemType: "vocals",
         engine: "fixture", model: "fixture", modelVersion: "1", storageKey: `test/manual-vocal/${crypto.randomUUID()}/host-vocals.wav`,
-        checksumSha256: "g".repeat(64), durationSeconds: 60, sampleRate: 48_000, channels: 2,
+        checksumSha256: "9".repeat(64), durationSeconds: 60, sampleRate: 48_000, channels: 2,
         codec: "pcm_s16le", format: "wav", fileSizeBytes: 10,
       },
     ]).returning();
@@ -136,11 +138,11 @@ test("private vocal markers persist, guide placement without detector sections, 
       sourceOffsetMs: 0, gain: 1, fadeInMs: 0, fadeOutMs: 0,
       tempoSyncEnabled: false, keySyncEnabled: false, beatSnapEnabled: true,
     }).returning();
-    await db.insert(remixClips).values({
+    const [hostVocalClip] = await db.insert(remixClips).values({
       remixTrackId: hostVocalTrack.id, stemAssetId: hostVocalStem.id, timelineStartMs: 16_000, durationMs: 16_000,
       sourceOffsetMs: 0, gain: 1, fadeInMs: 0, fadeOutMs: 0,
       tempoSyncEnabled: false, keySyncEnabled: false, beatSnapEnabled: true,
-    });
+    }).returning();
 
     const params = Promise.resolve({ id: remix.id, sourceAssetId: vocalSource.id, stemAssetId: vocalStem.id });
     const initial = await readVocalSections(request("GET", "/"), { params });
@@ -265,6 +267,110 @@ test("private vocal markers persist, guide placement without detector sections, 
     const [clipAfterSave] = await db.select().from(remixClips).where(eq(remixClips.remixTrackId, vocalTrack.id));
     assert.equal(clipAfterSave.sourceOffsetMs, section.startMs, "a normal persisted save must not move the human-marked vocal pickup");
     assert.equal(clipAfterSave.beatSnapEnabled, false);
+
+    // Compare both performances, not just how much of the host window is busy.
+    await db.delete(remixClips).where(eq(remixClips.id, clipAfterSave.id));
+    await db.update(remixClips).set({ durationMs: 32_000 }).where(eq(remixClips.id, bedClip.id));
+    await db.update(stemAssets).set({ checksumSha256: "9".repeat(64) }).where(eq(stemAssets.id, hostVocalStem.id));
+    const [donorAnalysis] = await db.insert(vocalAnalyses).values({
+      projectId: project.id, sourceAssetId: vocalSource.id, stemAssetId: vocalStem.id,
+      status: "complete", stage: "complete", attempts: 1, idempotencyKey: crypto.randomUUID(),
+      analysisEngine: "fixture", analysisEngineVersion: "1",
+      sourceChecksumSha256: vocalSource.checksumSha256, stemChecksumSha256: vocalStem.checksumSha256,
+      startedAt: new Date(), analyzedAt: new Date(), completedAt: new Date(),
+    }).returning({ id: vocalAnalyses.id });
+    const [donorActivity] = await db.insert(vocalActivityIntervals).values({
+      vocalAnalysisId: donorAnalysis.id, intervalIndex: 0, startMs: 8_250, endMs: 16_250, confidence: 0.9,
+    }).returning({ id: vocalActivityIntervals.id });
+    const pairedPoints = async () => {
+      const response = await findMeetingPoints(request("POST", "/", {
+        stemAssetId: vocalStem.id, sourceSectionId: section.id,
+      }), { params: Promise.resolve({ id: remix.id }) });
+      assert.equal(response.status, 200);
+      return (await response.json() as { points: Array<typeof points[number] & {
+        vocalCollisionEvidence: { status: string; overlapRatio: number | null };
+      }> }).points;
+    };
+    const responsePattern = await pairedPoints();
+    assert.equal(responsePattern[0].target.timelineStartMs, 16_000,
+      "incoming vocals start after the host stops; incoming rests must not be penalized");
+    assert.equal(responsePattern[0].vocalCollisionEvidence.overlapRatio, 0);
+    assert.equal(responsePattern[0].vocalSlotEvidence?.overlapRatio, 0.5,
+      "whole-window occupancy remains visible and distinct from actual paired collision");
+
+    const timingMap = createPersistedClipTempoMap({
+      clipId: hostVocalClip.id, remixTrackId: hostVocalTrack.id, stemAssetId: hostVocalStem.id,
+      sourceAssetId: hostVocalSource.id, sourceChecksumSha256: hostVocalSource.checksumSha256,
+      stemChecksumSha256: hostVocalStem.checksumSha256!,
+      sourceOffsetMs: 0, timelineStartMs: 16_000, durationMs: 16_000, sessionTempoBpm: 120, baseStretchRatio: 1,
+      map: {
+        points: [{ sourceMs: 0, outputMs: 0 }, { sourceMs: 8_000, outputMs: 8_080 }, { sourceMs: 16_000, outputMs: 16_000 }],
+        baselineFit: { matchedBeats: 2, comparedBeats: 3, meanErrorMs: 10 },
+        correctedFit: { matchedBeats: 2, comparedBeats: 3, meanErrorMs: 1 },
+        maximumRateDeviationPercent: 1.1, entryShiftMs: 0,
+      },
+    });
+    assert.ok(timingMap);
+    await db.update(remixClips).set({ tempoSyncEnabled: true }).where(eq(remixClips.id, hostVocalClip.id));
+    const [mappedVersion] = await db.insert(remixVersions).values({
+      remixSessionId: remix.id, createdById: LOCAL_OWNER_ID, name: "Temporary local timing evidence",
+      snapshot: JSON.stringify({ mashupPlan: { clipTimingMaps: [timingMap] } }),
+    }).returning();
+    const warpedPattern = await pairedPoints();
+    assert.equal(warpedPattern[0].target.timelineStartMs, 18_000,
+      "persisted host timing moves the tail 80 ms; the formerly clear 16-second slot is no longer clear");
+    assert.equal(warpedPattern.find((point) => point.target.timelineStartMs === 16_000)?.vocalCollisionEvidence.overlapRatio, 0.01);
+    await db.update(remixVersions).set({
+      snapshot: JSON.stringify({ mashupPlan: { clipTimingMaps: [{ ...timingMap, sourceChecksumSha256: "e".repeat(64) }] } }),
+    }).where(eq(remixVersions.id, mappedVersion.id));
+    const staleMap = await pairedPoints();
+    assert.equal(staleMap.find((point) => point.target.timelineStartMs === 16_000)?.vocalCollisionEvidence.status, "unavailable",
+      "a mismatched saved timing map cannot fall back to a plausible but wrong constant clock");
+    await db.update(remixClips).set({ tempoSyncEnabled: false }).where(eq(remixClips.id, hostVocalClip.id));
+    assert.equal((await pairedPoints())[0].target.timelineStartMs, 16_000,
+      "a saved map must not affect activity while tempo synchronization is disabled");
+    await db.delete(remixVersions).where(eq(remixVersions.id, mappedVersion.id));
+
+    await db.update(vocalActivityIntervals).set({ startMs: 250, endMs: 8_250 }).where(eq(vocalActivityIntervals.id, donorActivity.id));
+    const simultaneousPattern = await pairedPoints();
+    assert.equal(simultaneousPattern[0].target.timelineStartMs, 24_000,
+      "changing the incoming performance alone must change the selected slot");
+    assert.equal(simultaneousPattern.find((point) => point.target.timelineStartMs === 16_000)?.vocalCollisionEvidence.overlapRatio, 1);
+    await db.update(vocalActivityIntervals).set({ confidence: 0.49 }).where(eq(vocalActivityIntervals.id, donorActivity.id));
+    assert.ok((await pairedPoints()).every((point) => point.vocalCollisionEvidence.status === "unavailable"),
+      "weak donor evidence must not manufacture a zero-collision score");
+    await db.update(vocalActivityIntervals).set({ confidence: 0.9 }).where(eq(vocalActivityIntervals.id, donorActivity.id));
+
+    await db.update(stemAssets).set({ checksumSha256: "h".repeat(64) }).where(eq(stemAssets.id, hostVocalStem.id));
+    const localUnknown = await pairedPoints();
+    assert.equal(localUnknown[0].target.timelineStartMs, 32_000,
+      "a stale earlier host clip must not make later non-overlapping slots unknowable");
+    assert.equal(localUnknown[0].vocalCollisionEvidence.overlapRatio, 0);
+    assert.equal(localUnknown.find((point) => point.target.timelineStartMs === 16_000)?.vocalCollisionEvidence.status, "unavailable");
+    await db.update(stemAssets).set({ checksumSha256: "9".repeat(64) }).where(eq(stemAssets.id, hostVocalStem.id));
+
+    await db.update(remixTracks).set({ muted: true }).where(eq(remixTracks.id, hostVocalTrack.id));
+    assert.ok((await pairedPoints()).every((point) => point.vocalSlotEvidence?.status === "no-existing-vocal-clip"),
+      "muted host vocals must not count as audible collisions");
+    await db.update(remixTracks).set({ muted: false }).where(eq(remixTracks.id, hostVocalTrack.id));
+    await db.update(remixClips).set({ gain: 0 }).where(eq(remixClips.remixTrackId, hostVocalTrack.id));
+    assert.ok((await pairedPoints()).every((point) => point.vocalSlotEvidence?.status === "no-existing-vocal-clip"),
+      "zero-gain host clips must not influence placement");
+    await db.update(remixClips).set({ gain: 1 }).where(eq(remixClips.remixTrackId, hostVocalTrack.id));
+
+    await db.update(remixTracks).set({ solo: true }).where(eq(remixTracks.id, bedTrack.id));
+    const soloPoints = await pairedPoints();
+    assert.ok(soloPoints.every((point) => point.vocalSlotEvidence?.status === "no-existing-vocal-clip"),
+      "solo-excluded host vocals must not influence placement");
+    const acceptedWhileSolo = await acceptMeetingPoint(request("PUT", "/", {
+      stemAssetId: vocalStem.id, sourceSectionId: section.id, meetingPointId: soloPoints[0].id,
+    }), { params: Promise.resolve({ id: remix.id }) });
+    assert.equal(acceptedWhileSolo.status, 201);
+    const donorTracks = await db.select().from(remixTracks).where(eq(remixTracks.stemAssetId, vocalStem.id));
+    assert.ok(donorTracks.some((track) => track.solo && !track.muted),
+      "accepting a vocal with a soloed backing must create an audible lane, not an excluded one");
+    assert.equal(donorTracks.find((track) => track.id === vocalTrack.id)?.solo, false,
+      "do not silently change the earlier lane's mix controls to make the new phrase audible");
 
     await db.update(stemAssets).set({ checksumSha256: "e".repeat(64) }).where(eq(stemAssets.id, vocalStem.id));
     const stale = await readVocalSections(request("GET", "/"), { params });

@@ -15,9 +15,12 @@ import { test } from "node:test";
 import {
   discoverMusicalMeetingPoints,
   manualVocalPlacementWindows,
+  projectVocalActivityToTimeline,
   type MeetingPointSourceRegion,
   type MeetingPointTargetRegion,
 } from "../lib/arena/src/lib/waveyard/types/musical-meeting-points";
+import { compareVocalActivityCollision } from "../lib/arena/src/lib/waveyard/types/vocal-collision";
+import { decodeMonoPcm, detectVocalActivityIntervals } from "../lib/arena/src/lib/waveyard/worker-local/analysis-engine";
 import {
   atempoFilterChain,
   padToTimeline,
@@ -27,6 +30,60 @@ import {
 const root = fileURLToPath(new URL("../", import.meta.url));
 const stemPath = `${root}generated-artifacts/waveyard-user-demos/allstar-stems/vocals-estimate.wav`;
 const outputDir = `${root}generated-artifacts/waveyard-vocal-placement`;
+
+test("paired collision agrees with an independent millisecond mask from existing real vocal activity at two tempos", async (t) => {
+  if (!existsSync(stemPath)) {
+    t.skip("The existing isolated vocal fixture is absent; no audio will be regenerated.");
+    return;
+  }
+  const pcm = await decodeMonoPcm(stemPath);
+  const intervals = detectVocalActivityIntervals(pcm);
+  const sourceOffsetMs = 20_250;
+  const sourceSpanMs = 16_000;
+  assert.ok(intervals.some((interval) => interval.confidence >= 0.5
+    && interval.startMs < sourceOffsetMs + sourceSpanMs && interval.endMs > sourceOffsetMs),
+  "real-source activity is required; do not replace missing evidence with generated intervals");
+  const cases: unknown[] = [];
+  for (const ratio of [1, 0.8]) {
+    const durationMs = Math.floor(sourceSpanMs / ratio);
+    const donor = projectVocalActivityToTimeline({
+      timelineStartMs: 0, durationMs, sourceOffsetMs,
+      sourceDurationMs: sourceOffsetMs + sourceSpanMs, tempoRatio: ratio, intervals,
+    });
+    for (const hostDelayMs of [0, 3_500, durationMs]) {
+      const host = projectVocalActivityToTimeline({
+        timelineStartMs: hostDelayMs, durationMs, sourceOffsetMs,
+        sourceDurationMs: sourceOffsetMs + sourceSpanMs, tempoRatio: ratio, intervals,
+      });
+      const result = compareVocalActivityCollision({ timelineStartMs: 0, durationMs, donor, host });
+      assert.equal(result.status, "measured");
+      if (result.status !== "measured") throw new Error("Real-source paired activity is unavailable");
+      // Independent reference: invert each test clock directly into the original
+      // detector intervals. This does not call projection or intersection helpers.
+      const activeAt = (timeMs: number) => timeMs >= sourceOffsetMs && timeMs < sourceOffsetMs + sourceSpanMs
+        && intervals.some((interval) => interval.confidence >= 0.5 && timeMs >= interval.startMs && timeMs < interval.endMs);
+      let activeMs = 0;
+      let collisionMs = 0;
+      for (let timelineMs = 0; timelineMs < durationMs; timelineMs += 1) {
+        if (!activeAt(sourceOffsetMs + (timelineMs + 0.5) * ratio)) continue;
+        activeMs += 1;
+        if (timelineMs >= hostDelayMs && activeAt(sourceOffsetMs + (timelineMs + 0.5 - hostDelayMs) * ratio)) collisionMs += 1;
+      }
+      const expected = collisionMs / activeMs;
+      assert.ok(Math.abs(result.overlapRatio - expected) < 0.002,
+        `paired score ${result.overlapRatio} must agree with independent sample-clock reference ${expected}`);
+      if (hostDelayMs === 0) assert.equal(result.overlapRatio, 1);
+      if (hostDelayMs === durationMs) assert.equal(result.overlapRatio, 0);
+      cases.push({ ratio, hostDelayMs, ...result, referenceOverlapRatio: expected });
+    }
+  }
+  await mkdir(outputDir, { recursive: true });
+  await writeFile(`${outputDir}/real-paired-activity-report.json`, JSON.stringify({
+    sourceSha256: createHash("sha256").update(readFileSync(stemPath)).digest("hex"),
+    detectedIntervals: intervals.length, cases,
+    evidenceScope: "Same real vocal performance shifted as a timing control; validates paired-activity arithmetic, not cross-song musical compatibility or semantic phrases.",
+  }, null, 2));
+});
 
 test("existing isolated vocal PCM renders the complete selected range at interior placements and two tempos", async (t) => {
   if (!existsSync(stemPath)) {

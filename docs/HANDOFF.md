@@ -1,5 +1,42 @@
 # Arena handoff — read this first
 
+## Paired vocal activity and audible placement — 2026-12-06
+
+Manual vocal-window recommendations now compare the incoming performance's
+activity with the host's projected activity. The collision ratio divides
+simultaneous activity by incoming active-vocal time, not by the entire
+selection. Incoming rests no longer count as collisions. Equal paired scores
+prefer the earlier slot instead of penalizing host activity during those rests.
+This is an acoustic overlap cue, not recognized lyrics, semantic phrase
+boundaries, a chorus classifier, or a musical compatibility verdict.
+
+Both performances use source offsets and tempo projection. Current, identity-
+validated saved local timing maps also govern host projection when tempo sync
+is enabled; stale/ambiguous maps produce unavailable evidence rather than a
+competing constant clock. Unknown host analysis is localized to its clip,
+and weak host activity matters only where incoming activity overlaps it.
+Weak/missing incoming evidence cannot earn a false zero-collision score.
+When paired evidence is unavailable, the existing host-occupancy fallback
+remains explicitly labeled rather than presented as a measured paired fit.
+
+Placement targets and host layers respect mute, solo exclusion and zero clip
+gain. Accepting a phrase while the backing is soloed creates an included vocal
+lane rather than a silent solo-excluded one, without changing earlier muted/
+solo-excluded lanes. Track-volume automation, insert gating, separation leakage,
+melody/key interactions and actual lyrical meaning are not modeled by this
+activity comparison.
+
+Verification: focused shared tests and the development-database route test
+passed, including changing only the incoming activity to change the chosen
+slot, a persisted host map shifting a boundary by 80 ms, stale-map abstention,
+tempo-sync-disabled behavior, mute/solo/zero-gain controls, and saved clip edits.
+Existing isolated All Star PCM was decoded without reseparation: six paired
+activity controls at two explicit test ratios agreed with an independent
+millisecond source-clock reference. The existing full-window PCM render checks
+also passed. These are timing/route controls, not a new cross-song listening
+demo, live-browser audio verification, or evidence that semantic form detection
+and overall mashup quality are solved.
+
 ## Complete manual vocal passages inside longer backing clips — 2026-12-06
 
 Manual vocal placement no longer compares a selected phrase exclusively with

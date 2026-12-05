@@ -1,9 +1,10 @@
 import { normaliseMusicalKey, semitoneShift, type MusicalKey } from "./musical-key";
 import { tempoRatioForBpm, usableBeatGrid } from "./beat-grid";
 import { MIN_VOCAL_ACTIVITY_CONFIDENCE, type VocalActivityInterval } from "./vocal-analysis";
+import type { VocalCollisionEvidence } from "./vocal-collision";
 
 export const MUSICAL_MEETING_POINT_ENGINE = "waveyard-musical-meeting-points";
-export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "2";
+export const MUSICAL_MEETING_POINT_ENGINE_VERSION = "3";
 export const MUSICAL_MEETING_POINT_STATES = ["ready", "possible", "experimental"] as const;
 export type MusicalMeetingPointState = (typeof MUSICAL_MEETING_POINT_STATES)[number];
 
@@ -33,6 +34,8 @@ export function projectVocalActivityToTimeline(input: {
   sourceDurationMs: number;
   tempoRatio: number;
   intervals: readonly VocalActivityInterval[] | null;
+  /** Already identity-validated source-relative/output-relative timing points. */
+  tempoMapPoints?: readonly { sourceMs: number; outputMs: number }[];
 }): VocalActivityInterval[] | null {
   const { timelineStartMs, durationMs, sourceOffsetMs, sourceDurationMs, tempoRatio, intervals } = input;
   if (intervals === null
@@ -42,8 +45,29 @@ export function projectVocalActivityToTimeline(input: {
     return null;
   if (!Number.isSafeInteger(timelineStartMs + durationMs)
     || !Number.isFinite(sourceOffsetMs + durationMs * tempoRatio)) return null;
-  const sourceEndMs = Math.min(sourceDurationMs, sourceOffsetMs + durationMs * tempoRatio);
+  const points = input.tempoMapPoints;
+  if (points && (points.length < 2 || points.length > 512
+    || points[0].sourceMs !== 0 || points[0].outputMs !== 0
+    || Math.abs(points.at(-1)!.outputMs - durationMs) > 1
+    || points.some((point, i) => !Number.isFinite(point.sourceMs) || !Number.isFinite(point.outputMs)
+      || point.sourceMs < 0 || point.outputMs < 0
+      || (i > 0 && (point.sourceMs <= points[i - 1].sourceMs || point.outputMs <= points[i - 1].outputMs))))) return null;
+  const sourceEndMs = Math.min(sourceDurationMs, sourceOffsetMs + (points?.at(-1)?.sourceMs ?? durationMs * tempoRatio));
   if (sourceEndMs <= sourceOffsetMs) return null;
+  const outputAt = (sourceMs: number) => {
+    if (!points) return (sourceMs - sourceOffsetMs) / tempoRatio;
+    const localMs = sourceMs - sourceOffsetMs;
+    let low = 0;
+    let high = points.length - 1;
+    while (low + 1 < high) {
+      const middle = (low + high) >>> 1;
+      if (points[middle].sourceMs <= localMs) low = middle;
+      else high = middle;
+    }
+    const left = points[low];
+    const right = points[high];
+    return left.outputMs + (localMs - left.sourceMs) * (right.outputMs - left.outputMs) / (right.sourceMs - left.sourceMs);
+  };
   const result: VocalActivityInterval[] = [];
   for (const interval of intervals) {
     if (![interval.startMs, interval.endMs, interval.confidence].every(Number.isFinite)
@@ -55,8 +79,8 @@ export function projectVocalActivityToTimeline(input: {
     const endMs = Math.min(sourceEndMs, interval.endMs);
     if (endMs <= startMs) continue;
     result.push({
-      startMs: Math.max(timelineStartMs, Math.round(timelineStartMs + (startMs - sourceOffsetMs) / tempoRatio)),
-      endMs: Math.min(timelineStartMs + durationMs, Math.round(timelineStartMs + (endMs - sourceOffsetMs) / tempoRatio)),
+      startMs: Math.max(timelineStartMs, Math.round(timelineStartMs + outputAt(startMs))),
+      endMs: Math.min(timelineStartMs + durationMs, Math.round(timelineStartMs + outputAt(endMs))),
       confidence: interval.confidence,
     });
   }
@@ -141,6 +165,7 @@ export type MeetingPointTargetRegion = {
   beatAligned: boolean;
   analysis: MeetingPointAnalysis | null;
   vocalSlotEvidence?: VocalSlotEvidence | null;
+  vocalCollisionEvidence?: VocalCollisionEvidence | null;
 };
 
 export type MusicalMeetingPoint = {
@@ -160,6 +185,7 @@ export type MusicalMeetingPoint = {
   sectionAligned: boolean;
   reasons: string[];
   vocalSlotEvidence: VocalSlotEvidence | null;
+  vocalCollisionEvidence: VocalCollisionEvidence | null;
 };
 
 function sourceBars(region: MeetingPointSourceRegion) {
@@ -222,6 +248,7 @@ export function manualVocalPlacementWindows(input: {
         sectionId: start === target.timelineStartMs && durationMs === target.durationMs ? target.sectionId : null,
         beatAligned: true,
         vocalSlotEvidence: null,
+        vocalCollisionEvidence: null,
       }));
   });
 }
@@ -270,6 +297,9 @@ export function discoverMusicalMeetingPoints(input: {
       if (sectionAligned) reasons.push("both sides use detected section boundaries");
       if (input.source.sectionEvidence === "manual") reasons.push("source range and role were marked by the user; the fit remains an analysis recommendation");
       if (input.source.stemType === "vocals") {
+        if (target.vocalCollisionEvidence?.status === "measured") {
+          reasons.push(`${Math.round(target.vocalCollisionEvidence.overlapRatio * 100)}% of incoming active vocals overlap existing active vocals`);
+        }
         if (target.vocalSlotEvidence?.status === "measured") {
           reasons.push(`existing vocal-role activity overlaps ${Math.round(target.vocalSlotEvidence.overlapRatio * 100)}% of this window`);
         } else if (target.vocalSlotEvidence?.status === "no-existing-vocal-clip") {
@@ -325,10 +355,22 @@ export function discoverMusicalMeetingPoints(input: {
         sectionAligned,
         reasons,
         vocalSlotEvidence: input.source.stemType === "vocals" ? target.vocalSlotEvidence ?? null : null,
+        vocalCollisionEvidence: input.source.stemType === "vocals" ? target.vocalCollisionEvidence ?? null : null,
       };
     })
     .sort((left, right) => {
       if (input.source.stemType === "vocals") {
+        const leftCollision = left.vocalCollisionEvidence;
+        const rightCollision = right.vocalCollisionEvidence;
+        if (leftCollision?.status === "measured" && rightCollision?.status === "measured") {
+          const order = leftCollision.overlapRatio - rightCollision.overlapRatio;
+          if (order !== 0) return order;
+          // Equal paired collisions are NOT broken by penalizing host activity
+          // that occurs only during donor rests.
+          return left.target.timelineStartMs - right.target.timelineStartMs || left.id.localeCompare(right.id);
+        }
+        if (leftCollision?.status === "measured" || rightCollision?.status === "measured")
+          return leftCollision?.status === "measured" ? -1 : 1;
         const slotRank = (evidence: VocalSlotEvidence | null) => evidence?.status === "no-existing-vocal-clip"
           ? -1
           : evidence?.status === "measured" && Number.isFinite(evidence.overlapRatio)

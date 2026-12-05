@@ -186,4 +186,23 @@ describe("Musical Meeting Points", () => {
     expect(result[1]?.reasons).toContain("existing vocal-role activity overlaps 10% of this window");
     expect(result[3]?.reasons).toContain("existing vocal-role activity is unavailable; no vocal-slot preference was applied");
   });
+
+  it("uses both performances instead of penalizing a host that sings only in incoming rests", () => {
+    const result = discoverMusicalMeetingPoints({
+      source: { ...source, stemType: "vocals" },
+      targets: [
+        target({ targetClipId: "collision", timelineStartMs: 16_000,
+          vocalSlotEvidence: { status: "measured", overlapRatio: 0.1 },
+          vocalCollisionEvidence: { status: "measured", overlapRatio: 1, donorActiveMs: 1_000, collisionMs: 1_000 } }),
+        target({ targetClipId: "response", timelineStartMs: 18_000,
+          vocalSlotEvidence: { status: "measured", overlapRatio: 0.5 },
+          vocalCollisionEvidence: { status: "measured", overlapRatio: 0, donorActiveMs: 8_000, collisionMs: 0 } }),
+        target({ targetClipId: "clear-later", timelineStartMs: 20_000,
+          vocalSlotEvidence: { status: "measured", overlapRatio: 0 },
+          vocalCollisionEvidence: { status: "measured", overlapRatio: 0, donorActiveMs: 8_000, collisionMs: 0 } }),
+      ], remixBpm: 120, targetKey: "C major",
+    });
+    expect(result.map((point) => point.target.targetClipId)).toEqual(["response", "clear-later", "collision"]);
+    expect(result[0]?.vocalCollisionEvidence?.status).toBe("measured");
+  });
 });
