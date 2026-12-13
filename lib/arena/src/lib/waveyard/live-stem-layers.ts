@@ -77,8 +77,61 @@ function measureAudioBufferRmsDbfs(buffer: {
   return rms > 0 ? 20 * Math.log10(rms) : Number.NEGATIVE_INFINITY;
 }
 export const LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES = 512 * 1024 * 1024;
+export const LIVE_STEM_MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024;
 
 const MEBIBYTE = 1024 * 1024;
+
+/**
+ * Inspects a RIFF/WAVE header without allocating decoded audio so oversized
+ * uncompressed donors can be rejected against the live pitch-lock budget before
+ * `decodeAudioData` spikes browser RAM. Returns null for non-WAV or malformed inputs.
+ */
+export function estimateDecodedWavPcmBytes(
+  bytes: ArrayBuffer,
+  targetSampleRate?: number,
+  tempoStretchRatio = 1,
+): number | null {
+  if (bytes.byteLength < 44) return null;
+  const view = new DataView(bytes);
+  // "RIFF" and "WAVE"
+  if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+    return null;
+  }
+  let channels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataBytes = 0;
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const chunkId = view.getUint32(offset, false);
+    const chunkSize = view.getUint32(offset + 4, true);
+    const body = offset + 8;
+    if (chunkId === 0x666d7420 && chunkSize >= 16 && body + 16 <= bytes.byteLength) {
+      // "fmt "
+      channels = view.getUint16(body + 2, true);
+      sampleRate = view.getUint32(body + 4, true);
+      bitsPerSample = view.getUint16(body + 14, true);
+    } else if (chunkId === 0x64617461) {
+      // "data"
+      dataBytes = chunkSize;
+    }
+    if (channels > 0 && sampleRate > 0 && bitsPerSample > 0 && dataBytes > 0) break;
+    const step = 8 + chunkSize + (chunkSize & 1);
+    if (step <= 8) break;
+    offset += step;
+  }
+  if (channels < 1 || channels > 8 || sampleRate < 8_000 || bitsPerSample < 8 || dataBytes <= 0) {
+    return null;
+  }
+  const bytesPerFrame = channels * (bitsPerSample / 8);
+  if (!(bytesPerFrame > 0)) return null;
+  const sourceFrames = dataBytes / bytesPerFrame;
+  const rateScale = targetSampleRate && targetSampleRate > 0 ? targetSampleRate / sampleRate : 1;
+  const stretchScale = Number.isFinite(tempoStretchRatio) && tempoStretchRatio > 0
+    ? Math.max(1, tempoStretchRatio)
+    : 1;
+  return Math.ceil(sourceFrames * rateScale * stretchScale) * channels * Float32Array.BYTES_PER_ELEMENT;
+}
 
 export function estimateLiveStemPitchLockMemory(pcmBytes: number[]) {
   const retainedBytes = pcmBytes.reduce((total, bytes) => total + Math.max(0, bytes), 0);
@@ -132,6 +185,7 @@ type Channel = {
   sourceAnalyser?: AnalyserNode;
 };
 type Layer = {
+  channelId: string;
   url: string;
   tempoStretchRatio: number;
   beatOffsetSeconds: number;
@@ -797,10 +851,11 @@ export class LiveStemLayers {
     if (!alreadyFaded) this.ramp(layer.input, 0);
     this.retired.add(layer);
     const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      if (!this.retired.has(layer)) return;
       this.stop(layer);
       this.disconnectLayer(layer);
       this.retired.delete(layer);
-      this.timers.delete(timer);
     }, 80);
     this.timers.add(timer);
   }
@@ -1123,7 +1178,18 @@ export class LiveStemLayers {
     // before handing the bytes to the browser decoder.
     const transferBytes = bytes.byteLength;
     if (signal.aborted) throw new DOMException("Stem preparation was cancelled.", "AbortError");
+    if (transferBytes > LIVE_STEM_MAX_DOWNLOAD_BYTES) {
+      throw new Error(
+        `This donor stem is ${(transferBytes / MEBIBYTE).toFixed(1)} MiB, above the ${LIVE_STEM_MAX_DOWNLOAD_BYTES / MEBIBYTE} MiB live-swap limit. Shorten or compress the stem before swapping live.`,
+      );
+    }
     const ctx = this.context();
+    if (this.pitchPreserving) {
+      const estimatedPcmBytes = estimateDecodedWavPcmBytes(bytes, ctx.sampleRate, tempoStretchRatio);
+      if (estimatedPcmBytes !== null) {
+        this.assertPitchLockMemoryBudget(estimatedPcmBytes);
+      }
+    }
     const decodeStartedAt = performance.now();
     let decoded: AudioBuffer;
     try {
@@ -1241,7 +1307,9 @@ export class LiveStemLayers {
     if (this.disposed) return false;
     const key = url
       ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
-      : "";
+      : options.snapRequested === true
+        ? `restore:1:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
+        : "";
     const currentPending = this.pending.get(id);
     if (key && currentPending?.key === key) return currentPending.promise;
     currentPending?.controller.abort();
@@ -1249,11 +1317,21 @@ export class LiveStemLayers {
     const previous = this.layers.get(id);
     if (!url) {
       if (!previous) return;
-      this.layers.delete(id);
-      const channel = this.channel(id);
-      if (channel) this.ramp(channel.inputGain, 1);
-      this.retire(previous);
-      return;
+      if (!options.snapRequested) {
+        this.layers.delete(id);
+        const channel = this.channel(id);
+        if (channel) this.ramp(channel.inputGain, 1);
+        this.retire(previous);
+        return;
+      }
+      const operation: PendingSwap = {
+        key,
+        controller: new AbortController(),
+        promise: Promise.resolve(false),
+      };
+      operation.promise = this.installRestore(id, previous, operation, options);
+      this.pending.set(id, operation);
+      return operation.promise;
     }
     if (previous?.url === url && Math.abs(previous.tempoStretchRatio - tempoStretchRatio) < 0.001
       && previous.beatOffsetSeconds === beatOffsetSeconds && previous.keyShiftSemitones === keyShiftSemitones) return;
@@ -1343,6 +1421,7 @@ export class LiveStemLayers {
       replacementKeyNode?.connect(activityGate ?? channel.gain);
       activityGate?.connect(channel.gain);
       const layer: Layer = {
+        channelId: id,
         url,
         tempoStretchRatio,
         beatOffsetSeconds,
@@ -1466,9 +1545,99 @@ export class LiveStemLayers {
     }
   }
 
+  private async installRestore(
+    id: string,
+    previous: Layer,
+    operation: PendingSwap,
+    options: LiveStemSwapOptions,
+  ): Promise<false | LiveStemSwapResult> {
+    let scheduledAt: number | undefined;
+    let activationChannel: Channel | null = null;
+    try {
+      const ctx = this.context();
+      const channel = this.channel(id);
+      if (!channel) {
+        this.layers.delete(id);
+        this.retire(previous);
+        return { installed: true, snap: "unavailable" };
+      }
+      activationChannel = channel;
+      let snapResult: LiveStemSwapResult["snap"] = "unavailable";
+      while (true) {
+        snapResult = "unavailable";
+        const media = channel.source.mediaElement;
+        if (media.paused || media.ended) {
+          scheduledAt = undefined;
+          operation.activationTime = undefined;
+          snapResult = "paused";
+          break;
+        }
+        const resolved = options.resolveActivationTime
+          ? options.resolveActivationTime()
+          : options.activationTime;
+        const requestedActivation = typeof resolved === "number" && Number.isFinite(resolved)
+          ? resolved
+          : undefined;
+        scheduledAt = requestedActivation !== undefined && requestedActivation > ctx.currentTime + 0.01
+          ? requestedActivation
+          : undefined;
+        if (requestedActivation !== undefined && scheduledAt === undefined) {
+          snapResult = "missed";
+          operation.activationTime = undefined;
+          break;
+        }
+        if (scheduledAt === undefined) {
+          operation.activationTime = undefined;
+          break;
+        }
+        snapResult = "scheduled";
+        operation.activationTime = scheduledAt;
+        this.rampAt(channel.inputGain, 1, scheduledAt);
+        this.rampAt(previous.input, 0, scheduledAt);
+        const outcome = await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal, (trigger) => {
+          operation.reschedule = trigger;
+        });
+        operation.reschedule = undefined;
+        if (outcome === "reached") break;
+        const now = ctx.currentTime;
+        this.cancelFutureRamp(channel.inputGain, now);
+        this.cancelFutureRamp(previous.input, now);
+        scheduledAt = undefined;
+      }
+      if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
+        if (scheduledAt !== undefined) {
+          const now = ctx.currentTime;
+          this.cancelFutureRamp(channel.inputGain, now);
+          this.cancelFutureRamp(previous.input, now);
+        }
+        return false;
+      }
+      this.layers.delete(id);
+      if (scheduledAt === undefined) this.ramp(channel.inputGain, 1);
+      this.retire(previous, scheduledAt !== undefined);
+      return { installed: true, snap: snapResult };
+    } catch (error) {
+      if (scheduledAt !== undefined && activationChannel) {
+        const now = this.context().currentTime;
+        this.cancelFutureRamp(activationChannel.inputGain, now);
+        this.cancelFutureRamp(previous.input, now);
+      }
+      if (!operation.controller.signal.aborted) throw error;
+      return false;
+    } finally {
+      if (this.pending.get(id) === operation) this.pending.delete(id);
+    }
+  }
+
   sync(ids: string[]) {
     if (this.disposed) return;
     this.reschedulePending(ids);
+    for (const layer of [...this.retired]) {
+      if (!ids.includes(layer.channelId)) continue;
+      this.stop(layer);
+      this.disconnectLayer(layer);
+      this.retired.delete(layer);
+    }
     for (const id of ids) {
       const layer = this.layers.get(id);
       const channel = layer && this.channel(id);

@@ -1073,6 +1073,7 @@ export function useStemTransport(
         pause();
         return;
       }
+      const resyncedIds: string[] = [];
       for (const id of playbackIds) {
         const element = media.current[id];
         // This is a browser-level drift correction, not a sample-perfect DAW claim.
@@ -1080,9 +1081,12 @@ export function useStemTransport(
           element &&
           element !== anchor &&
           Math.abs(element.currentTime - current) > 0.075
-        )
+        ) {
           element.currentTime = current;
+          resyncedIds.push(id);
+        }
       }
+      if (resyncedIds.length > 0) liveLayers.current?.sync(resyncedIds);
       liveLayers.current?.updateRecipientDrumRests();
       if (now - lastUiUpdate.current > 100) {
         lastUiUpdate.current = now;

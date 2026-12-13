@@ -1092,6 +1092,10 @@ function SessionDeck({
     setSelectedLoopBars(null);
     transport.setLoop({ enabled: false, start: 0, end: 0 });
   }, [item?.id, transport.setLoop]);
+  const activeBeatGridMs = rhythmClockBeatGridMs ?? item?.analysis?.beatGridMs ?? null;
+  const activeBeatConfidence = rhythmClockBeatConfidence ?? item?.analysis?.beatConfidence ?? null;
+  const activeDownbeatGridMs = rhythmClockDownbeatGridMs ?? item?.analysis?.downbeatGridMs ?? null;
+  const activeDownbeatConfidence = rhythmClockDownbeatConfidence ?? item?.analysis?.downbeatConfidence ?? null;
   const selectBeatLoop = (beats: number) => {
     if (transport.loop.enabled && selectedLoopBeats === beats) {
       transport.setLoop({ ...transport.loop, enabled: false });
@@ -1100,10 +1104,10 @@ function SessionDeck({
       return;
     }
     const range = nextSessionBeatLoop(
-      item?.analysis?.beatGridMs,
-      transport.position,
+      activeBeatGridMs,
+      transport.currentPosition(),
       beats,
-      item?.analysis?.beatConfidence,
+      activeBeatConfidence,
     );
     if (!range) return;
     transport.setLoop({ enabled: true, ...range });
@@ -1117,10 +1121,10 @@ function SessionDeck({
       return;
     }
     const range = nextSessionBarLoop(
-      item?.analysis?.downbeatGridMs,
-      transport.position,
+      activeDownbeatGridMs,
+      transport.currentPosition(),
       bars,
-      item?.analysis?.downbeatConfidence,
+      activeDownbeatConfidence,
     );
     if (!range) return;
     transport.setLoop({ enabled: true, ...range });
@@ -1213,10 +1217,6 @@ function SessionDeck({
     let stale = false;
     const layers = JSON.parse(swapKey) as Array<[string, string | null, number, number | null, number, number]>;
     const snapRequested = active && transport.playing && performanceSettings.snap !== "off";
-    const activeBeatGridMs = rhythmClockBeatGridMs ?? item?.analysis?.beatGridMs ?? null;
-    const activeBeatConfidence = rhythmClockBeatConfidence ?? item?.analysis?.beatConfidence ?? null;
-    const activeDownbeatGridMs = rhythmClockDownbeatGridMs ?? item?.analysis?.downbeatGridMs ?? null;
-    const activeDownbeatConfidence = rhythmClockDownbeatConfidence ?? item?.analysis?.downbeatConfidence ?? null;
     const resolveActivationTime = snapRequested
       ? () => planLiveStemSwapBoundary({
         snap: performanceSettings.snap,
@@ -1244,8 +1244,8 @@ function SessionDeck({
         beatOffset,
         keyCorrection,
         {
-          snapRequested: donor !== null && snapRequested,
-          resolveActivationTime: donor !== null ? resolveActivationTime : undefined,
+          snapRequested,
+          resolveActivationTime,
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
         },
       ).then((installed) => {
@@ -1664,10 +1664,10 @@ function SessionDeck({
                 <span>Loop</span>
                 {SESSION_DJ_LOOP_LENGTHS.map((beats) => {
                   const range = nextSessionBeatLoop(
-                    item.analysis?.beatGridMs,
+                    activeBeatGridMs,
                     transport.position,
                     beats,
-                    item.analysis?.beatConfidence,
+                    activeBeatConfidence,
                   );
                   return (
                     <button
@@ -1700,10 +1700,10 @@ function SessionDeck({
                 <span>Bars</span>
                 {SESSION_DJ_BAR_LENGTHS.map((bars) => {
                   const range = nextSessionBarLoop(
-                    item.analysis?.downbeatGridMs,
+                    activeDownbeatGridMs,
                     transport.position,
                     bars,
-                    item.analysis?.downbeatConfidence,
+                    activeDownbeatConfidence,
                   );
                   return (
                     <button
@@ -1722,7 +1722,7 @@ function SessionDeck({
               </div>
               <button
                 type="button"
-                onClick={() => setCuePosition(transport.position)}
+                onClick={() => setCuePosition(transport.currentPosition())}
                 aria-label={`Set cue at ${formatClock(transport.position)}`}
                 data-testid="session-set-cue"
               >
@@ -1737,9 +1737,9 @@ function SessionDeck({
                 Cue {formatClock(cuePosition)}
               </button>
               <small>
-                {hasReliableSessionBeatEvidence(item.analysis?.beatConfidence)
+                {hasReliableSessionBeatEvidence(activeBeatConfidence)
                   ? "Beat loops use the measured pulse; bar actions need stable repeated four-beat accents."
-                  : item.analysis?.beatGridMs?.length
+                  : activeBeatGridMs?.length
                     ? "Beat evidence is low confidence; beat loops are disabled."
                     : "No measured beat grid is stored; beat loops are disabled."}
               </small>
@@ -1747,13 +1747,13 @@ function SessionDeck({
                 Bar timing is based on rhythmic accents, not a detected time signature. A disabled loop length may also lack a full span before the track ends.
               </small>
               {!hasReliableSessionDownbeatEvidence(
-                item.analysis?.downbeatConfidence,
-                item.analysis?.downbeatGridMs,
+                activeDownbeatConfidence,
+                activeDownbeatGridMs,
               ) && (
                 <small data-testid="session-bar-loop-unavailable">
-                  {typeof item.analysis?.downbeatConfidence === "number"
+                  {typeof activeDownbeatConfidence === "number"
                     ? "The accent pattern does not support a stable four-beat phase; bar snap and loops are disabled."
-                    : item.analysis?.beatGridMs?.length
+                    : activeBeatGridMs?.length
                       ? "This stored analysis has no supported downbeat grid. A beat grid or BPM alone cannot establish bars."
                       : "No measured beat grid is stored. BPM alone cannot establish a bar."}
                 </small>
@@ -1873,19 +1873,19 @@ function SessionDeck({
                       onChange={(event) => onSnapChange(event.target.value as PerformanceSnap)}
                     >
                       <option value="off">Off</option>
-                      <option value="quarter" disabled={!hasReliableSessionBeatEvidence(item.analysis?.beatConfidence)}>¼ beat</option>
-                      <option value="half" disabled={!hasReliableSessionBeatEvidence(item.analysis?.beatConfidence)}>½ beat</option>
-                      <option value="beat" disabled={!hasReliableSessionBeatEvidence(item.analysis?.beatConfidence)}>Beat</option>
+                      <option value="quarter" disabled={!hasReliableSessionBeatEvidence(activeBeatConfidence)}>¼ beat</option>
+                      <option value="half" disabled={!hasReliableSessionBeatEvidence(activeBeatConfidence)}>½ beat</option>
+                      <option value="beat" disabled={!hasReliableSessionBeatEvidence(activeBeatConfidence)}>Beat</option>
                       <option
                         value="bar"
                         disabled={!hasReliableSessionDownbeatEvidence(
-                          item.analysis?.downbeatConfidence,
-                          item.analysis?.downbeatGridMs,
+                          activeDownbeatConfidence,
+                          activeDownbeatGridMs,
                         )}
                       >
                         {hasReliableSessionDownbeatEvidence(
-                          item.analysis?.downbeatConfidence,
-                          item.analysis?.downbeatGridMs,
+                          activeDownbeatConfidence,
+                          activeDownbeatGridMs,
                         ) ? "Bar" : "Bar unavailable"}
                       </option>
                     </select>
@@ -1906,12 +1906,12 @@ function SessionDeck({
                       <button type="button" onClick={onCancelPendingPerformance}>Cancel</button>
                     </span>
                   )}
-                  {performanceSettings.snap !== "off" && !hasReliableSessionBeatEvidence(item.analysis?.beatConfidence) && (
+                  {performanceSettings.snap !== "off" && !hasReliableSessionBeatEvidence(activeBeatConfidence) && (
                     <span className="wy-performance-note">Snap needs a beat grid with measured confidence of at least 0.50.</span>
                   )}
                   {performanceSettings.snap === "bar" && !hasReliableSessionDownbeatEvidence(
-                    item.analysis?.downbeatConfidence,
-                    item.analysis?.downbeatGridMs,
+                    activeDownbeatConfidence,
+                    activeDownbeatGridMs,
                   ) && (
                     <span className="wy-performance-note">No stable downbeat grid is available. Stem actions apply immediately; BPM alone cannot establish a bar.</span>
                   )}

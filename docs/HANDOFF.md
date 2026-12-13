@@ -1,32 +1,44 @@
 # Arena handoff — read this first
 
-## Live stem swap snap rescheduling and active rhythm clock — 2026-12-13
+## Live stem swap snap, DJ rhythm clock, mid-fade sync, and pre-decode budget guard — 2026-12-13
 
-Live stem swaps in `SessionExperience` and `LiveStemLayers` now resolve their
-beat/bar snap boundary **after** donor preparation (download, decode, WSOLA
-tempo matching, and key-shift worklet setup) finishes, rather than computing a
-stale `AudioContext` timestamp before preparation begins. Slow donor
-preparations no longer drop in immediately off-beat with a spurious `"missed"`
-snap result.
+Live stem swaps and DJ controls in `SessionExperience`, `useStemTransport`, and
+`LiveStemLayers` now stay aligned on the live audio clock across the whole live
+mixing path:
 
-Live swap snap now uses the **active rhythm clock** (`rhythmClockBeatGridMs` /
-`rhythmClockDownbeatGridMs` and their confidences) when a donor drum stem is
-tempo master, instead of always snapping to the muted original track's grid.
+- **Post-preparation beat/bar snap (donor swaps AND return to Original)**:
+  `LiveStemLayers` resolves the next beat/bar boundary *after* download,
+  decode, WSOLA tempo matching, and key-shift worklet setup finish, and now
+  also honors Beat/Bar Snap when restoring a swapped stem back to Original
+  (`installRestore`).
+- **Active drum rhythm clock across Snap, Beat Loops, Bar Loops, and Cue**:
+  `Deck` computes `activeBeatGridMs` / `activeDownbeatGridMs` (and confidences)
+  from the active donor drum tempo master when present, and uses them—plus the
+  live `transport.currentPosition()` clock—for live swap snap, Beat Loops, Bar
+  Loops, Snap selector availability, and Set Cue.
+- **Pending swap rescheduling & mid-fade/drift sync**: Seeking (`sync()`),
+  changing playback speed (`setPlaybackRate()`), or pausing (`pause()`)
+  cancels stale future starts/ramps and reschedules pending snapped swaps and
+  restores on the live clock (including in-place `schedule` updates in the
+  pitch-preserving `AudioWorkletNode`). Seeking mid-crossfade immediately stops
+  retiring donor layers on the sought channel so old-position audio cannot
+  bleed, and `useStemTransport` drift correction (>75 ms) now resyncs live
+  donor layers on corrected channels.
+- **Pre-decode oversized donor guard**: `LiveStemLayers.prepareBuffer` rejects
+  donors over `LIVE_STEM_MAX_DOWNLOAD_BYTES` (128 MiB) and checks RIFF/WAVE
+  header-estimated decoded float32 PCM bytes (`estimateDecodedWavPcmBytes`)
+  against the 512 MiB pitch-lock budget *before* calling `decodeAudioData`.
 
-Pending snapped swaps also stay aligned if the user seeks (`sync()`), changes
-playback speed (`setPlaybackRate()`), or pauses (`pause()`) before the
-scheduled boundary arrives: stale future buffer sources and gain ramps are
-cancelled and rescheduled to the live playhead and rate, and pitch-preserving
-`AudioWorkletNode` sources reschedule in place via a `schedule` message without
-re-transferring PCM. Pausing during a snap wait resolves cleanly with
-`snap: "paused"` instead of hanging.
-
-Verification: 211/211 tests in `live-stem-layers.test.ts` and
-`session-logic.test.ts` pass (including 4 new tests for post-preparation snap,
-seek/speed rescheduling, pause-during-wait, and pitch-preserving worklet
-rescheduling), and full `pnpm run typecheck` passes. These are deterministic
-unit/scheduler checks, not a live physical-device audio listening proof or
-verse/chorus semantic accuracy proof.
+Verification: 228/228 tests in `live-stem-layers.test.ts`,
+`session-logic.test.ts`, `session-dj-controls.test.ts`,
+`session-output.test.ts`, and `output-peak-limiter.test.ts` pass (including 7
+new tests covering post-preparation snap, seek/speed/pause rescheduling,
+pitch-preserving worklet rescheduling, beat-snapped return to Original,
+mid-fade retiring-layer stop, and pre-decode WAV pitch-lock rejection), plus
+the 49 real-PCM elastic/timing/vocal-placement tests (277 total) and full
+`pnpm run typecheck`. These are deterministic unit/scheduler and real-PCM
+checks, not a live physical-device browser listening proof or verse/chorus
+semantic accuracy proof.
 
 ## Volume-aware vocal placement across clean backing splits — 2026-12-06
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import {
   assessRecipientVocalLayerEnergy,
+  estimateDecodedWavPcmBytes,
   LIVE_STEM_MIN_DONOR_RMS_DBFS,
   LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES,
   LIVE_STEM_SWITCH_TIMEOUT_MS,
@@ -1373,6 +1374,110 @@ test("pitch-preserving worklet reschedules in place on seek and speed change wit
     if (originalAudioWorkletNode === undefined) delete globals.AudioWorkletNode;
     else globals.AudioWorkletNode = originalAudioWorkletNode;
   }
+});
+
+test("restoring to Original with snapRequested waits for the beat, reschedules on seek, and restores cleanly", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    await f.layers.replace("vocals", "/donor-before-restore");
+    const donorSource = f.sources[0]!;
+    assert.equal(donorSource.stopped, false);
+
+    let nextBoundary = 5.4;
+    const restoring = f.layers.replace(
+      "vocals",
+      null,
+      1,
+      undefined,
+      0,
+      0,
+      { snapRequested: true, resolveActivationTime: () => nextBoundary },
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(donorSource.stopped, false, "donor stays audible until the scheduled return beat");
+    assert.ok(
+      f.channel.inputGain.automation.some((r) => r.type === "ramp" && r.value === 1 && Math.abs(r.time - 5.44) < 1e-6),
+      "original stem gain ramps back in at the beat",
+    );
+
+    // Seek before the beat arrives: reschedule to the new boundary.
+    f.media.currentTime = 14.0;
+    nextBoundary = 5.9;
+    f.layers.sync(["vocals"]);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(
+      f.channel.inputGain.automation.some((r) => r.type === "ramp" && r.value === 1 && Math.abs(r.time - 5.94) < 1e-6),
+      "return ramp reschedules to the new beat after seek",
+    );
+
+    // Reach the rescheduled boundary.
+    f.context.currentTime = 5.9;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await restoring, { installed: true, snap: "scheduled" });
+
+    // Wait for retire timer to stop the old donor.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(f.sources[f.sources.length - 1]!.stopped, true);
+  } finally { f.layers.dispose(); }
+});
+
+test("seeking mid-crossfade stops the retiring donor immediately so old audio cannot bleed", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    await f.layers.replace("vocals", "/donor-one");
+    const firstSource = f.sources[0]!;
+    await f.layers.replace("vocals", "/donor-two");
+    const secondSource = f.sources[1]!;
+    // Immediately after swap, donor-one is still in its 80ms retiring fade.
+    assert.equal(firstSource.stopped, false, "donor-one is still retiring during crossfade");
+    assert.equal(secondSource.stopped, false);
+
+    // User seeks mid-crossfade.
+    f.media.currentTime = 15.5;
+    f.layers.sync(["vocals"]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    assert.equal(firstSource.stopped, true, "retiring donor stops immediately on mid-fade seek");
+    assert.equal(secondSource.stopped, true, "old buffer source of active donor is replaced at the new position");
+    const resynced = f.sources[2]!;
+    assert.ok(Math.abs(resynced.offset - (15.5 % 3)) < 1e-6, "active donor resumes at the sought position");
+  } finally { f.layers.dispose(); }
+});
+
+test("oversized WAV donor is rejected against the pitch-lock budget before decodeAudioData runs", async () => {
+  // Build a tiny 44-byte RIFF/WAVE header declaring a 16-bit stereo 48 kHz WAV
+  // whose data chunk represents ~200 MiB of decoded float32 PCM (which triples
+  // with migration copy + retain to >512 MiB).
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  view.setUint32(0, 0x52494646, false); // "RIFF"
+  view.setUint32(4, 36 + 100 * 1024 * 1024, true);
+  view.setUint32(8, 0x57415645, false); // "WAVE"
+  view.setUint32(12, 0x666d7420, false); // "fmt "
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 2, true); // stereo
+  view.setUint32(24, 48_000, true); // 48 kHz
+  view.setUint32(28, 48_000 * 4, true);
+  view.setUint16(32, 4, true);
+  view.setUint16(34, 16, true); // 16-bit
+  view.setUint32(36, 0x64617461, false); // "data"
+  view.setUint32(40, 100 * 1024 * 1024, true); // 100 MiB 16-bit -> 200 MiB float32 PCM
+
+  assert.equal(estimateDecodedWavPcmBytes(header, 48_000, 1), 200 * 1024 * 1024);
+
+  const f = fixture();
+  globalThis.fetch = async () => new Response(header.slice(0), { status: 200 });
+  try {
+    await f.layers.setPitchPreserving(true);
+    await assert.rejects(
+      f.layers.replace("vocals", "/huge-wav-donor"),
+      /Pitch lock needs about .* above the 512 MiB session limit/,
+    );
+    assert.equal(f.decodeCount, 0, "decodeAudioData is never called for an over-budget WAV donor");
+  } finally { f.layers.dispose(); }
 });
 
 test("live swap timings separate download, decode, and tempo matching for native and matched donors", async () => {
