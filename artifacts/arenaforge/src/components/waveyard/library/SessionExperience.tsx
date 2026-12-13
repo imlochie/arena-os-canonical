@@ -404,6 +404,7 @@ function getPersistedSwapSetup(
   const swaps: Record<string, string> = {};
   const tempoStretchRatios: Record<string, number> = {};
   const beatOffsets: Record<string, number> = {};
+  const donorBeatGrids: Record<string, number[]> = {};
   const alignmentBases: Record<string, LiveStemSectionAlignmentBasis | "downbeat-phase"> = {};
   const grooveCorrectionsMs: Record<string, number> = {};
   const keyCorrections: Record<string, number> = {};
@@ -413,6 +414,7 @@ function getPersistedSwapSetup(
       swaps,
       tempoStretchRatios,
       beatOffsets,
+      donorBeatGrids,
       alignmentBases,
       grooveCorrectionsMs,
       keyCorrections,
@@ -630,6 +632,9 @@ function getPersistedSwapSetup(
     }) && rhythmClockBeatGridMs !== null;
     const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, pairTempoEvidence);
     if (ratio !== null) tempoStretchRatios[swap.stemType] = ratio;
+    if (ratio !== null && reliableBeatEvidence && donorTempo.beatGridMs && donorTempo.beatGridMs.length >= 4) {
+      donorBeatGrids[swap.stemType] = donorTempo.beatGridMs;
+    }
     const alignmentRecipientKey = fullBedDonorTrackId !== null
       ? bedKeyAnalysis?.musicalKey ?? null
       : hasInstrumentalSwap ? null : shiftMusicalKey(item.analysis?.musicalKey, deckSemitones);
@@ -778,6 +783,7 @@ function getPersistedSwapSetup(
     swaps,
     tempoStretchRatios,
     beatOffsets,
+    donorBeatGrids,
     alignmentBases,
     grooveCorrectionsMs,
     keyCorrections,
@@ -917,6 +923,7 @@ function SessionDeck({
   swapSelectionTimes,
   tempoStretchRatios,
   beatOffsets,
+  donorBeatGrids,
   keyCorrections,
   masterLevel,
   autoPlay,
@@ -978,6 +985,7 @@ function SessionDeck({
   swapSelectionTimes: Record<string, number>;
   tempoStretchRatios: Record<string, number>;
   beatOffsets: Record<string, number>;
+  donorBeatGrids?: Record<string, number[]>;
   keyCorrections: Record<string, number>;
   masterLevel: number;
   autoPlay: boolean;
@@ -1247,6 +1255,8 @@ function SessionDeck({
           snapRequested,
           resolveActivationTime,
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
+          donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
+          recipientBeatGridMs: donor !== null ? activeBeatGridMs : null,
         },
       ).then((installed) => {
         if (!stale && installed !== false && donor !== null && item !== null) {
@@ -5722,6 +5732,7 @@ export default function SessionExperience({
         : {},
       tempoStretchRatios: swapSetup.tempoStretchRatios,
       beatOffsets: swapSetup.beatOffsets,
+      donorBeatGrids: swapSetup.donorBeatGrids,
       keyCorrections: swapSetup.keyCorrections,
       tempoMasterRate: swapSetup.tempoMasterRate,
       tempoMasterBpm: swapSetup.tempoMasterBpm,

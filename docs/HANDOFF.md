@@ -24,6 +24,12 @@ mixing path:
   retiring donor layers on the sought channel so old-position audio cannot
   bleed, and `useStemTransport` drift correction (>75 ms) now resyncs live
   donor layers on corrected channels.
+- **Beat-mapped local WSOLA in Live Sessions**: `live-stem-tempo.worker.ts`,
+  `LiveStemLayers` (`buildLiveStemBeatTimeMap`), and `SessionExperience` now
+  pass monotonic, outlier-guarded beat-to-beat `TimeStretchMapPoint[]` maps
+  into live tempo-matched swaps whenever both tracks have reliable beat grids,
+  bringing Studio's 0 ms beat-locked groove to live swaps between human-played
+  songs (with automatic fallback to constant global ratio when grids are sparse).
 - **Pre-decode oversized donor guard**: `LiveStemLayers.prepareBuffer` rejects
   donors over `LIVE_STEM_MAX_DOWNLOAD_BYTES` (128 MiB) and checks RIFF/WAVE
   header-estimated decoded float32 PCM bytes (`estimateDecodedWavPcmBytes`)

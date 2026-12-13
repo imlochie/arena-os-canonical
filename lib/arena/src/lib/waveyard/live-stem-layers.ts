@@ -1,3 +1,4 @@
+import type { TimeStretchMapPoint } from "./elastic";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
 
 export const LIVE_STEM_SWITCH_TIMEOUT_MS = 15_000;
@@ -250,7 +251,81 @@ export type LiveStemSwapOptions = {
   resolveActivationTime?: () => number | null;
   /** Follow sustained breaks in the exact receiving drum stem when it is replaced. */
   preserveRecipientDrumRests?: boolean;
+  /** Measured donor beat grid (ms) for beat-locked local WSOLA when paired with recipientBeatGridMs. */
+  donorBeatGridMs?: readonly number[] | null;
+  /** Measured active rhythm-clock beat grid (ms) for beat-locked local WSOLA. */
+  recipientBeatGridMs?: readonly number[] | null;
 };
+
+/**
+ * Builds a monotonic, outlier-guarded local WSOLA beat map aligning donor beats
+ * directly onto recipient beats so live human drummers stay locked instead of
+ * drifting under a single constant global BPM ratio. Returns null when either
+ * grid lacks enough monotonic beats or too few valid interior anchors survive.
+ */
+export function buildLiveStemBeatTimeMap(params: {
+  donorBeatGridMs?: readonly number[] | null;
+  recipientBeatGridMs?: readonly number[] | null;
+  donorFrames: number;
+  sampleRate: number;
+  nominalRatio: number;
+  beatOffsetSeconds?: number;
+}): TimeStretchMapPoint[] | null {
+  const { donorBeatGridMs, recipientBeatGridMs, donorFrames, sampleRate, nominalRatio } = params;
+  if (!donorBeatGridMs || !recipientBeatGridMs) return null;
+  if (donorBeatGridMs.length < 4 || recipientBeatGridMs.length < 4) return null;
+  if (!(donorFrames > 0) || !(sampleRate > 0) || !(nominalRatio >= 0.5 && nominalRatio <= 2)) return null;
+
+  const outFrames = Math.round(donorFrames * nominalRatio);
+  if (outFrames <= 0) return null;
+
+  const cleanGrid = (grid: readonly number[]) => {
+    const out: number[] = [];
+    let prev = -Infinity;
+    for (const ms of grid) {
+      if (Number.isFinite(ms) && ms > prev + 100) {
+        out.push(ms);
+        prev = ms;
+      }
+    }
+    return out;
+  };
+  const donorMs = cleanGrid(donorBeatGridMs);
+  const recipientMs = cleanGrid(recipientBeatGridMs);
+  if (donorMs.length < 4 || recipientMs.length < 4) return null;
+
+  const minSegRatio = Math.max(0.5, nominalRatio * 0.75);
+  const maxSegRatio = Math.min(2.0, nominalRatio * 1.33);
+  const donorBaseMs = donorMs[0]!;
+  const recipientBaseMs = recipientMs[0]!;
+  const count = Math.min(donorMs.length, recipientMs.length);
+  const points: TimeStretchMapPoint[] = [{ outputFrame: 0, inputFrame: 0 }];
+
+  for (let i = 1; i < count; i += 1) {
+    const inFrame = Math.round((donorMs[i]! / 1000) * sampleRate);
+    // Preserve donor lead-in phase scaled by nominalRatio, then track beat-to-beat deltas.
+    const expectedOutMs = donorBaseMs * nominalRatio + (recipientMs[i]! - recipientBaseMs);
+    const outFrame = Math.round((expectedOutMs / 1000) * sampleRate);
+    const prev = points[points.length - 1]!;
+    const inDelta = inFrame - prev.inputFrame;
+    const outDelta = outFrame - prev.outputFrame;
+    if (inDelta < 64 || outDelta < 64) continue;
+    if (inFrame >= donorFrames - 64 || outFrame >= outFrames - 64) break;
+    const segRatio = outDelta / inDelta;
+    if (segRatio < minSegRatio || segRatio > maxSegRatio) continue;
+    points.push({ outputFrame: outFrame, inputFrame: inFrame });
+  }
+
+  if (points.length < 3) return null; // need at least 2 interior beat anchors
+  const last = points[points.length - 1]!;
+  const tailIn = donorFrames - last.inputFrame;
+  const tailOut = outFrames - last.outputFrame;
+  if (tailIn <= 0 || tailOut <= 0) return null;
+  const tailRatio = tailOut / tailIn;
+  if (tailRatio < 0.5 || tailRatio > 2.0) return null;
+  points.push({ outputFrame: outFrames, inputFrame: donorFrames });
+  return points;
+}
 
 type PreparedStem = {
   controller: AbortController;
@@ -293,6 +368,7 @@ type BufferStretcher = (
   buffer: AudioBuffer,
   ratio: number,
   signal: AbortSignal,
+  timeMap?: readonly TimeStretchMapPoint[],
 ) => Promise<AudioBuffer>;
 
 const PREPARED_STEM_TTL_MS = 30_000;
@@ -325,7 +401,7 @@ export function ensureLiveStemWorklet(context: AudioContext, workletUrl: string)
   return loading;
 }
 
-const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal) => {
+const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal, timeMap) => {
   if (typeof Worker === "undefined") {
     return Promise.reject(new Error("This browser cannot prepare a tempo-matched live stem."));
   }
@@ -371,7 +447,13 @@ const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal) 
         ? Float32Array.from(buffer.getChannelData(1))
         : Float32Array.from(left);
       worker.postMessage(
-        { left: left.buffer, right: right.buffer, ratio, sampleRate: buffer.sampleRate },
+        {
+          left: left.buffer,
+          right: right.buffer,
+          ratio,
+          sampleRate: buffer.sampleRate,
+          ...(timeMap ? { timeMap } : {}),
+        },
         [left.buffer, right.buffer],
       );
     } catch (error) {
@@ -1170,6 +1252,10 @@ export class LiveStemLayers {
     tempoStretchRatio: number,
     signal: AbortSignal,
     selectedAt: number,
+    beatGrids?: {
+      donorBeatGridMs?: readonly number[] | null;
+      recipientBeatGridMs?: readonly number[] | null;
+    },
   ): Promise<PreparedAudio> {
     const downloadStartedAt = performance.now();
     const bytes = await this.readAssetBytes(url, signal);
@@ -1213,7 +1299,14 @@ export class LiveStemLayers {
     let tempoMatchMs = 0;
     if (Math.abs(tempoStretchRatio - 1) >= 0.001) {
       const tempoMatchStartedAt = performance.now();
-      buffer = await this.stretchBuffer(ctx, decoded, tempoStretchRatio, signal);
+      const timeMap = buildLiveStemBeatTimeMap({
+        donorBeatGridMs: beatGrids?.donorBeatGridMs,
+        recipientBeatGridMs: beatGrids?.recipientBeatGridMs,
+        donorFrames: decoded.length,
+        sampleRate: decoded.sampleRate,
+        nominalRatio: tempoStretchRatio,
+      }) ?? undefined;
+      buffer = await this.stretchBuffer(ctx, decoded, tempoStretchRatio, signal, timeMap);
       tempoMatchMs = performance.now() - tempoMatchStartedAt;
     }
     if (signal.aborted) throw new DOMException("Stem preparation was cancelled.", "AbortError");
@@ -1269,12 +1362,23 @@ export class LiveStemLayers {
     tempoStretchRatio: number,
     signal: AbortSignal,
     selectedAt: number,
+    beatGrids?: {
+      donorBeatGridMs?: readonly number[] | null;
+      recipientBeatGridMs?: readonly number[] | null;
+    },
   ) {
-    const key = this.preparedKey(url, tempoStretchRatio);
+    const hasBeatMap = Boolean(
+      Math.abs(tempoStretchRatio - 1) >= 0.001
+      && beatGrids?.donorBeatGridMs && beatGrids.donorBeatGridMs.length >= 4
+      && beatGrids?.recipientBeatGridMs && beatGrids.recipientBeatGridMs.length >= 4,
+    );
+    const key = hasBeatMap
+      ? `${this.preparedKey(url, tempoStretchRatio)}:bm:${beatGrids!.donorBeatGridMs!.length}:${beatGrids!.recipientBeatGridMs!.length}`
+      : this.preparedKey(url, tempoStretchRatio);
     const prepared = this.prepared.get(key);
     if (!prepared) {
       const recent = this.getRecentBuffer(key, selectedAt);
-      return recent ?? this.prepareBuffer(url, tempoStretchRatio, signal, selectedAt);
+      return recent ?? this.prepareBuffer(url, tempoStretchRatio, signal, selectedAt, beatGrids);
     }
 
     // A live replacement now owns the warm operation. Cancelling that swap
@@ -1397,7 +1501,10 @@ export class LiveStemLayers {
         retainedBuffer ? Promise.resolve({
           buffer: retainedBuffer, selectedAt, downloadMs: 0, decodeMs: 0,
           tempoMatchMs: 0, transferBytes: 0, reusedPreparedBuffer: true,
-        }) : this.getPreparedBuffer(url, tempoStretchRatio, operation.controller.signal, selectedAt),
+        }) : this.getPreparedBuffer(url, tempoStretchRatio, operation.controller.signal, selectedAt, {
+          donorBeatGridMs: options.donorBeatGridMs,
+          recipientBeatGridMs: options.recipientBeatGridMs,
+        }),
         deadline,
       ]);
       if (operation.controller.signal.aborted || this.pending.get(id) !== operation) return false;

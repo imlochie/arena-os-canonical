@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, mock, test } from "node:test";
 import {
   assessRecipientVocalLayerEnergy,
+  buildLiveStemBeatTimeMap,
   estimateDecodedWavPcmBytes,
   LIVE_STEM_MIN_DONOR_RMS_DBFS,
   LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES,
@@ -2292,4 +2293,71 @@ test("Original crossfades back and releases donor playback", async () => {
     f.layers.sync(["vocals"]);
     assert.equal(f.sources.length, 1, "restoring Original must not restart a donor");
   } finally { f.layers.dispose(); }
+});
+
+test("buildLiveStemBeatTimeMap creates a monotonic outlier-guarded beat map and falls back when grids are sparse", () => {
+  const sr = 44_100;
+  const donorFrames = sr * 12;
+  const ratio = 110 / 126;
+  const donorGrid = Array.from({ length: 20 }, (_, i) => i * (60_000 / 110) + (i % 3) * 8);
+  const recipientGrid = Array.from({ length: 20 }, (_, i) => i * (60_000 / 126) - (i % 2) * 5);
+
+  const map = buildLiveStemBeatTimeMap({
+    donorBeatGridMs: donorGrid,
+    recipientBeatGridMs: recipientGrid,
+    donorFrames,
+    sampleRate: sr,
+    nominalRatio: ratio,
+  });
+  assert.ok(map && map.length >= 10, "valid grids produce multi-beat interior anchors");
+  assert.deepEqual(map![0], { outputFrame: 0, inputFrame: 0 });
+  assert.deepEqual(map![map!.length - 1], { outputFrame: Math.round(donorFrames * ratio), inputFrame: donorFrames });
+  for (let i = 1; i < map!.length; i += 1) {
+    assert.ok(map![i]!.inputFrame > map![i - 1]!.inputFrame, "inputFrame strictly increases");
+    assert.ok(map![i]!.outputFrame > map![i - 1]!.outputFrame, "outputFrame strictly increases");
+  }
+
+  assert.equal(
+    buildLiveStemBeatTimeMap({
+      donorBeatGridMs: [0, 500, 1000],
+      recipientBeatGridMs: [0, 500, 1000],
+      donorFrames,
+      sampleRate: sr,
+      nominalRatio: ratio,
+    }),
+    null,
+    "grids with fewer than 4 beats fall back to constant ratio",
+  );
+});
+
+test("LiveStemLayers.replace forwards a beat-locked timeMap to the tempo stretcher when both beat grids are reliable", async () => {
+  let receivedTimeMap: readonly { outputFrame: number; inputFrame: number }[] | undefined;
+  const stretch = async (
+    _ctx: AudioContext,
+    buffer: AudioBuffer,
+    ratio: number,
+    _signal: AbortSignal,
+    timeMap?: readonly { outputFrame: number; inputFrame: number }[],
+  ) => {
+    receivedTimeMap = timeMap;
+    return {
+      ...buffer,
+      duration: buffer.duration * ratio,
+      length: Math.round(buffer.length * ratio),
+    } as AudioBuffer;
+  };
+  const decoded = { duration: 12, length: 44_100 * 12, numberOfChannels: 2, sampleRate: 44_100 };
+  const f = fixture(stretch as unknown as ConstructorParameters<typeof LiveStemLayers>[2], undefined, decoded);
+  globalThis.fetch = async () => response();
+  try {
+    const donorGrid = Array.from({ length: 16 }, (_, i) => i * (60_000 / 110));
+    const recipientGrid = Array.from({ length: 16 }, (_, i) => i * (60_000 / 126));
+    await f.layers.replace("vocals", "/donor-beat-mapped", 110 / 126, 0, 0, 0, {
+      donorBeatGridMs: donorGrid,
+      recipientBeatGridMs: recipientGrid,
+    });
+    assert.ok(receivedTimeMap && receivedTimeMap.length >= 10, "beat-mapped timeMap is passed into stretchBuffer");
+  } finally {
+    f.layers.dispose();
+  }
 });
