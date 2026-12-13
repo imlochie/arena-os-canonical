@@ -199,6 +199,7 @@ if (existsSync(realDrumsPath)) {
     benchmarkElasticOnStem("real-drums-full-stretch-1.08", full.sampleRate, full.interleaved, 1.08),
     benchmarkElasticOnStem("real-drums-full-stretch-0.92", full.sampleRate, full.interleaved, 0.92),
     benchmarkElasticOnStem("real-drums-30s-pitch-+2st", full.sampleRate, full.interleaved.subarray(0, clip30), 1, 2),
+    benchmarkElasticOnStem("real-drums-full-pitch-+2st", full.sampleRate, full.interleaved, 1, 2),
   ];
   report.elastic = cases;
   for (const c of cases) {
