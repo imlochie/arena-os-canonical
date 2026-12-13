@@ -189,6 +189,11 @@ export type LiveStemSwapOptions = {
   snapRequested?: boolean;
   /** Absolute AudioContext time for the measured receiving-track boundary. */
   activationTime?: number | null;
+  /**
+   * Computes the next verified boundary AFTER preparation finishes and again if
+   * the user seeks or changes speed while waiting for activation.
+   */
+  resolveActivationTime?: () => number | null;
   /** Follow sustained breaks in the exact receiving drum stem when it is replaced. */
   preserveRecipientDrumRests?: boolean;
 };
@@ -225,6 +230,7 @@ type PendingSwap = {
   controller: AbortController;
   key: string;
   activationTime?: number;
+  reschedule?: () => void;
   promise: Promise<void | false | LiveStemSwapResult>;
 };
 
@@ -359,14 +365,27 @@ export class LiveStemLayers {
     if (this.disposed) return;
     this.playbackRate = normalizeSessionPlaybackRate(value);
     const layers = [...this.layers.values(), ...this.retired];
-    if (!layers.some((layer) => layer.source !== null)) return;
-    const now = this.context().currentTime;
-    for (const layer of layers) {
-      if (layer.sourceMode === "buffer" && layer.source) {
-        (layer.source as AudioBufferSourceNode).playbackRate.setValueAtTime(this.playbackRate, now);
-      } else if (layer.sourceMode === "worklet" && layer.source) {
-        (layer.source as AudioWorkletNode).port.postMessage({ type: "rate", value: this.playbackRate });
+    if (layers.some((layer) => layer.source !== null)) {
+      const now = this.context().currentTime;
+      for (const layer of layers) {
+        if (layer.sourceMode === "buffer" && layer.source) {
+          (layer.source as AudioBufferSourceNode).playbackRate.setValueAtTime(this.playbackRate, now);
+        } else if (layer.sourceMode === "worklet" && layer.source) {
+          (layer.source as AudioWorkletNode).port.postMessage({ type: "rate", value: this.playbackRate });
+        }
       }
+    }
+    this.reschedulePending([...this.pending.keys()]);
+  }
+
+  private reschedulePending(ids: readonly string[]) {
+    if (this.disposed || this.pending.size === 0) return;
+    const now = this.context().currentTime;
+    for (const id of ids) {
+      const operation = this.pending.get(id);
+      if (!operation?.reschedule) continue;
+      if (operation.activationTime !== undefined && now >= operation.activationTime) continue;
+      operation.reschedule();
     }
   }
 
@@ -614,20 +633,29 @@ export class LiveStemLayers {
     if (value !== undefined) gain.gain.setValueAtTime(value, time);
   }
 
-  private waitForAudioTime(context: AudioContext, target: number, signal: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
+  private waitForAudioTime(
+    context: AudioContext,
+    target: number,
+    signal: AbortSignal,
+    onRescheduleReady?: (trigger: () => void) => void,
+  ): Promise<"reached" | "reschedule"> {
+    return new Promise<"reached" | "reschedule">((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const finish = (error?: Error) => {
+      let settled = false;
+      const finish = (outcome: "reached" | "reschedule" | Error) => {
+        if (settled) return;
+        settled = true;
         if (timer !== undefined) clearTimeout(timer);
         signal.removeEventListener("abort", abort);
-        if (error) reject(error);
-        else resolve();
+        if (outcome instanceof Error) reject(outcome);
+        else resolve(outcome);
       };
       const abort = () => finish(new DOMException("Live stem activation was cancelled.", "AbortError"));
+      onRescheduleReady?.(() => finish("reschedule"));
       const check = () => {
         if (signal.aborted) return abort();
         if (context.state === "closed") return finish(new Error("Audio stopped before the snapped stem could activate."));
-        if (context.currentTime >= target) return finish();
+        if (context.currentTime >= target) return finish("reached");
         timer = setTimeout(check, 12);
       };
       signal.addEventListener("abort", abort, { once: true });
@@ -783,9 +811,27 @@ export class LiveStemLayers {
 
   private async start(layer: Layer, channel: Channel, activationTime?: number): Promise<boolean> {
     if (this.disposed) return false;
+    const context = this.context();
+    const media = channel.source.mediaElement;
+    const effectiveRate = Number.isFinite(media.playbackRate) && media.playbackRate > 0
+      ? media.playbackRate
+      : this.playbackRate;
+    const scheduledAt = activationTime !== undefined && activationTime > context.currentTime + 0.01
+      ? activationTime
+      : undefined;
     if (layer.sourceMode === "worklet" && layer.source) {
-      const media = channel.source.mediaElement;
       const worklet = layer.source as AudioWorkletNode;
+      if (scheduledAt !== undefined && !media.paused && !media.ended) {
+        const futurePosition = media.currentTime
+          + (scheduledAt - context.currentTime) * Math.max(0.01, effectiveRate);
+        worklet.port.postMessage({
+          type: "schedule",
+          frame: layer.duration > 0 ? this.alignedOffset(layer, futurePosition) * layer.sampleRate : 0,
+          activationFrame: Math.round(scheduledAt * context.sampleRate),
+          rate: this.playbackRate,
+        });
+        return true;
+      }
       worklet.port.postMessage({ type: "rate", value: this.playbackRate });
       worklet.port.postMessage({
         type: "seek",
@@ -795,20 +841,15 @@ export class LiveStemLayers {
       return false;
     }
     this.stop(layer);
-    const media = channel.source.mediaElement;
     if (media.paused || media.ended) return false;
     if (!layer.buffer) throw new Error("The prepared live stem audio is no longer available.");
-    const context = this.context();
-    const scheduledAt = activationTime !== undefined && activationTime > context.currentTime + 0.01
-      ? activationTime
-      : undefined;
     if (this.pitchPreserving) {
       const pcmBytes = audioBufferPcmBytes(layer.buffer);
       const additionalPcmBytes = [...this.layers.values()].includes(layer) ? 0 : pcmBytes;
       this.assertPitchLockMemoryBudget(additionalPcmBytes);
       const futurePosition = scheduledAt === undefined
         ? media.currentTime
-        : media.currentTime + (scheduledAt - context.currentTime) * Math.max(0.01, media.playbackRate || 1);
+        : media.currentTime + (scheduledAt - context.currentTime) * Math.max(0.01, effectiveRate);
       const offset = layer.duration > 0
         ? this.alignedOffset(layer, futurePosition) * layer.sampleRate
         : 0;
@@ -842,7 +883,7 @@ export class LiveStemLayers {
     source.connect(layer.input);
     const futurePosition = scheduledAt === undefined
       ? media.currentTime
-      : media.currentTime + (scheduledAt - context.currentTime) * Math.max(0.01, media.playbackRate || 1);
+      : media.currentTime + (scheduledAt - context.currentTime) * Math.max(0.01, effectiveRate);
     source.start(scheduledAt ?? 0, this.alignedOffset(layer, futurePosition));
     layer.source = source;
     layer.sourceMode = "buffer";
@@ -1199,7 +1240,7 @@ export class LiveStemLayers {
     }
     if (this.disposed) return false;
     const key = url
-      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${options.snapRequested === true ? 1 : 0}:${options.activationTime ?? ""}`
+      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
       : "";
     const currentPending = this.pending.get(id);
     if (key && currentPending?.key === key) return currentPending.promise;
@@ -1325,44 +1366,59 @@ export class LiveStemLayers {
         timing: prepared,
       };
       replacementLayer = layer;
-      if (options.snapRequested) snapResult = "unavailable";
-      const requestedActivation = options.snapRequested
-        && typeof options.activationTime === "number"
-        && Number.isFinite(options.activationTime)
-        ? options.activationTime
-        : undefined;
-      scheduledAt = requestedActivation !== undefined && requestedActivation > ctx.currentTime + 0.01
-        ? requestedActivation
-        : undefined;
-      if (options.snapRequested && requestedActivation !== undefined && scheduledAt === undefined) {
-        snapResult = "missed";
-      } else if (scheduledAt !== undefined) {
-        snapResult = "scheduled";
-        operation.activationTime = scheduledAt;
-      }
-      const scheduled = await this.start(layer, channel, scheduledAt);
-      if (scheduledAt !== undefined && !scheduled) {
-        const media = channel.source.mediaElement;
-        const paused = media.paused || media.ended;
-        scheduledAt = undefined;
-        operation.activationTime = undefined;
-        snapResult = paused ? "paused" : "missed";
-      }
-      if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
-        this.stop(layer);
-        this.disconnectLayer(layer);
-        replacementLayer = null;
-        replacementKeyNode = null;
-        replacementInput = null;
-        return false;
-      }
-      const activation = scheduledAt ?? ctx.currentTime;
-      this.rampAt(input, 1, activation);
-      this.rampAt(channel.inputGain, 0, activation);
       scheduledPrevious = previous;
-      if (scheduledAt !== undefined && previous) this.rampAt(previous.input, 0, activation);
-      if (scheduledAt !== undefined) {
-        await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal);
+      while (true) {
+        if (options.snapRequested) snapResult = "unavailable";
+        const resolved = options.snapRequested
+          ? (options.resolveActivationTime ? options.resolveActivationTime() : options.activationTime)
+          : undefined;
+        const requestedActivation = typeof resolved === "number" && Number.isFinite(resolved)
+          ? resolved
+          : undefined;
+        scheduledAt = requestedActivation !== undefined && requestedActivation > ctx.currentTime + 0.01
+          ? requestedActivation
+          : undefined;
+        if (options.snapRequested && requestedActivation !== undefined && scheduledAt === undefined) {
+          snapResult = "missed";
+        } else if (scheduledAt !== undefined) {
+          snapResult = "scheduled";
+          operation.activationTime = scheduledAt;
+        } else {
+          operation.activationTime = undefined;
+        }
+        const scheduled = await this.start(layer, channel, scheduledAt);
+        if (scheduledAt !== undefined && !scheduled) {
+          const media = channel.source.mediaElement;
+          const paused = media.paused || media.ended;
+          scheduledAt = undefined;
+          operation.activationTime = undefined;
+          snapResult = paused ? "paused" : "missed";
+        }
+        if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
+          this.stop(layer);
+          this.disconnectLayer(layer);
+          replacementLayer = null;
+          replacementKeyNode = null;
+          replacementInput = null;
+          return false;
+        }
+        const activation = scheduledAt ?? ctx.currentTime;
+        this.rampAt(input, 1, activation);
+        this.rampAt(channel.inputGain, 0, activation);
+        if (scheduledAt !== undefined && previous) this.rampAt(previous.input, 0, activation);
+        if (scheduledAt === undefined) break;
+        const outcome = await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal, (trigger) => {
+          operation.reschedule = trigger;
+        });
+        operation.reschedule = undefined;
+        if (outcome === "reached") break;
+        // The user sought or changed playback speed before the boundary arrived.
+        // Cancel the stale future start and ramps, then re-plan on the live clock.
+        const now = ctx.currentTime;
+        this.cancelFutureRamp(input, now, 0);
+        this.cancelFutureRamp(channel.inputGain, now);
+        if (previous) this.cancelFutureRamp(previous.input, now);
+        if (layer.sourceMode === "buffer") this.stop(layer);
       }
       if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
         this.cancelFutureRamp(input, ctx.currentTime, 0);
@@ -1412,6 +1468,7 @@ export class LiveStemLayers {
 
   sync(ids: string[]) {
     if (this.disposed) return;
+    this.reschedulePending(ids);
     for (const id of ids) {
       const layer = this.layers.get(id);
       const channel = layer && this.channel(id);
@@ -1424,6 +1481,7 @@ export class LiveStemLayers {
   }
 
   pause() {
+    this.reschedulePending([...this.pending.keys()]);
     for (const layer of [...this.layers.values(), ...this.retired]) {
       this.pauseLayer(layer);
       layer.quietSince = null;

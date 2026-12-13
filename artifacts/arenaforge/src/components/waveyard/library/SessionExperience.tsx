@@ -928,6 +928,10 @@ function SessionDeck({
   tempoMasterRate,
   tempoMasterBpm,
   tempoMasterConfidence,
+  rhythmClockBeatGridMs,
+  rhythmClockBeatConfidence,
+  rhythmClockDownbeatGridMs,
+  rhythmClockDownbeatConfidence,
   tempoMasterStatus,
   keyMasterStatus,
   onPlaybackRateChange,
@@ -985,6 +989,10 @@ function SessionDeck({
   tempoMasterRate: number;
   tempoMasterBpm: number | null;
   tempoMasterConfidence: number | null;
+  rhythmClockBeatGridMs: number[] | null;
+  rhythmClockBeatConfidence: number | null;
+  rhythmClockDownbeatGridMs: number[] | null;
+  rhythmClockDownbeatConfidence: number | null;
   tempoMasterStatus: string;
   keyMasterStatus: string;
   onPlaybackRateChange: (value: number) => void;
@@ -1204,20 +1212,27 @@ function SessionDeck({
   useEffect(() => {
     let stale = false;
     const layers = JSON.parse(swapKey) as Array<[string, string | null, number, number | null, number, number]>;
-    const plan = planLiveStemSwapBoundary({
-      snap: performanceSettings.snap,
-      playing: active && transport.playing,
-      beatEvidenceReliable: hasReliableSessionBeatEvidence(item?.analysis?.beatConfidence),
-      downbeatEvidenceReliable: hasReliableSessionDownbeatEvidence(
-        item?.analysis?.downbeatConfidence,
-        item?.analysis?.downbeatGridMs,
-      ),
-      positionSeconds: transport.currentPosition(),
-      beatGridMs: item?.analysis?.beatGridMs ?? null,
-      downbeatGridMs: item?.analysis?.downbeatGridMs ?? null,
-      contextTimeAtPosition: transport.contextTimeAtPosition,
-      minimumLeadSeconds: PERFORMANCE_MINIMUM_LEAD_SECONDS,
-    });
+    const snapRequested = active && transport.playing && performanceSettings.snap !== "off";
+    const activeBeatGridMs = rhythmClockBeatGridMs ?? item?.analysis?.beatGridMs ?? null;
+    const activeBeatConfidence = rhythmClockBeatConfidence ?? item?.analysis?.beatConfidence ?? null;
+    const activeDownbeatGridMs = rhythmClockDownbeatGridMs ?? item?.analysis?.downbeatGridMs ?? null;
+    const activeDownbeatConfidence = rhythmClockDownbeatConfidence ?? item?.analysis?.downbeatConfidence ?? null;
+    const resolveActivationTime = snapRequested
+      ? () => planLiveStemSwapBoundary({
+        snap: performanceSettings.snap,
+        playing: active && transport.playing,
+        beatEvidenceReliable: hasReliableSessionBeatEvidence(activeBeatConfidence),
+        downbeatEvidenceReliable: hasReliableSessionDownbeatEvidence(
+          activeDownbeatConfidence,
+          activeDownbeatGridMs,
+        ),
+        positionSeconds: transport.currentPosition(),
+        beatGridMs: activeBeatGridMs,
+        downbeatGridMs: activeDownbeatGridMs,
+        contextTimeAtPosition: transport.contextTimeAtPosition,
+        minimumLeadSeconds: PERFORMANCE_MINIMUM_LEAD_SECONDS,
+      }).activationTime
+      : undefined;
     setLoadingLayers(layers.some(([, donor]) => donor !== null));
     const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection]) => {
       const stemType = stemTypeByAsset.get(id) ?? "source";
@@ -1229,8 +1244,8 @@ function SessionDeck({
         beatOffset,
         keyCorrection,
         {
-          snapRequested: donor !== null && plan.requested,
-          activationTime: plan.activationTime,
+          snapRequested: donor !== null && snapRequested,
+          resolveActivationTime: donor !== null ? resolveActivationTime : undefined,
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
         },
       ).then((installed) => {
@@ -1278,6 +1293,10 @@ function SessionDeck({
     item?.analysis?.beatGridMs,
     item?.analysis?.downbeatConfidence,
     item?.analysis?.downbeatGridMs,
+    rhythmClockBeatGridMs,
+    rhythmClockBeatConfidence,
+    rhythmClockDownbeatGridMs,
+    rhythmClockDownbeatConfidence,
     active,
     performanceSettings.snap,
     swapRetry,
@@ -5707,6 +5726,10 @@ export default function SessionExperience({
       tempoMasterRate: swapSetup.tempoMasterRate,
       tempoMasterBpm: swapSetup.tempoMasterBpm,
       tempoMasterConfidence: swapSetup.tempoMasterConfidence,
+      rhythmClockBeatGridMs: swapSetup.rhythmClockBeatGridMs,
+      rhythmClockBeatConfidence: swapSetup.rhythmClockBeatConfidence,
+      rhythmClockDownbeatGridMs: swapSetup.rhythmClockDownbeatGridMs,
+      rhythmClockDownbeatConfidence: swapSetup.rhythmClockDownbeatConfidence,
       tempoMasterStatus: swapSetup.tempoMasterStatus,
       keyMasterStatus: swapSetup.keyMasterStatus,
       masterLevel,

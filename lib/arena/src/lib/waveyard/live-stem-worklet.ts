@@ -15,6 +15,7 @@ type WorkletMessage =
   | { type: "pitch"; enabled: boolean }
   | { type: "key-shift"; semitones: number }
   | { type: "seek"; frame: number }
+  | { type: "schedule"; frame: number; activationFrame: number | null; rate?: number }
   | { type: "play" | "pause" | "dispose" };
 
 type WorkletPort = {
@@ -66,9 +67,22 @@ class WaveyardLiveStemProcessor extends workletGlobal.AudioWorkletProcessor {
         this.processor?.setPitchPreserving(message.enabled);
       } else if (message.type === "seek") {
         this.processor?.seek(message.frame);
+      } else if (message.type === "schedule") {
+        this.processor?.seek(message.frame);
+        if (typeof message.rate === "number" && Number.isFinite(message.rate)) {
+          this.processor?.setRate(message.rate);
+        }
+        if (Number.isSafeInteger(message.activationFrame)) {
+          this.processor?.setPlaying(false);
+          this.activationFrame = message.activationFrame!;
+        } else {
+          this.activationFrame = null;
+        }
       } else if (message.type === "play") {
+        this.activationFrame = null;
         this.processor?.setPlaying(true);
       } else if (message.type === "pause") {
+        this.activationFrame = null;
         this.processor?.setPlaying(false);
       } else if (message.type === "dispose") {
         this.processor = null;

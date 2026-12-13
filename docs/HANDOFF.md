@@ -1,5 +1,33 @@
 # Arena handoff — read this first
 
+## Live stem swap snap rescheduling and active rhythm clock — 2026-12-13
+
+Live stem swaps in `SessionExperience` and `LiveStemLayers` now resolve their
+beat/bar snap boundary **after** donor preparation (download, decode, WSOLA
+tempo matching, and key-shift worklet setup) finishes, rather than computing a
+stale `AudioContext` timestamp before preparation begins. Slow donor
+preparations no longer drop in immediately off-beat with a spurious `"missed"`
+snap result.
+
+Live swap snap now uses the **active rhythm clock** (`rhythmClockBeatGridMs` /
+`rhythmClockDownbeatGridMs` and their confidences) when a donor drum stem is
+tempo master, instead of always snapping to the muted original track's grid.
+
+Pending snapped swaps also stay aligned if the user seeks (`sync()`), changes
+playback speed (`setPlaybackRate()`), or pauses (`pause()`) before the
+scheduled boundary arrives: stale future buffer sources and gain ramps are
+cancelled and rescheduled to the live playhead and rate, and pitch-preserving
+`AudioWorkletNode` sources reschedule in place via a `schedule` message without
+re-transferring PCM. Pausing during a snap wait resolves cleanly with
+`snap: "paused"` instead of hanging.
+
+Verification: 211/211 tests in `live-stem-layers.test.ts` and
+`session-logic.test.ts` pass (including 4 new tests for post-preparation snap,
+seek/speed rescheduling, pause-during-wait, and pitch-preserving worklet
+rescheduling), and full `pnpm run typecheck` passes. These are deterministic
+unit/scheduler checks, not a live physical-device audio listening proof or
+verse/chorus semantic accuracy proof.
+
 ## Volume-aware vocal placement across clean backing splits — 2026-12-06
 
 Manual placement now respects saved track-volume automation, using the same

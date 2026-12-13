@@ -1198,6 +1198,183 @@ test("cancelling before the beat keeps the old donor audible and a later retry c
   } finally { f.layers.dispose(); }
 });
 
+test("dynamic resolveActivationTime plans the beat AFTER slow preparation instead of missing it", async () => {
+  let f!: ReturnType<typeof fixture>;
+  let resolveCalls = 0;
+  f = fixture(async (_context, buffer) => {
+    // Simulate 3 seconds of WSOLA tempo-matching while the track keeps playing.
+    f.context.currentTime = 8.0;
+    f.media.currentTime = 10.0;
+    return buffer;
+  });
+  globalThis.fetch = async () => response();
+  try {
+    const pending = f.layers.replace(
+      "vocals",
+      "/slow-beat-donor",
+      0.8,
+      undefined,
+      0,
+      0,
+      {
+        snapRequested: true,
+        resolveActivationTime: () => {
+          resolveCalls += 1;
+          return f.context.currentTime + 0.5;
+        },
+      },
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(resolveCalls, 1, "boundary is resolved once preparation finishes, not before");
+    const scheduled = f.sources.at(-1)!;
+    assert.equal(scheduled.when, 8.5, "schedules on the next beat after preparation");
+    assert.equal(scheduled.offset, (10.0 + 0.5) % 3, "offset matches the future playhead at the post-prep beat");
+
+    f.context.currentTime = 8.5;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await pending, { installed: true, snap: "scheduled" });
+  } finally { f.layers.dispose(); }
+});
+
+test("seeking or changing speed while a snapped swap is pending reschedules it to the live clock", async () => {
+  const f = fixture();
+  let nextBoundary = 5.5;
+  globalThis.fetch = async () => response();
+  try {
+    const pending = f.layers.replace(
+      "vocals",
+      "/rescheduled-donor",
+      1,
+      undefined,
+      0,
+      0,
+      { snapRequested: true, resolveActivationTime: () => nextBoundary },
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const first = f.sources[0]!;
+    assert.equal(first.when, 5.5);
+    assert.equal(first.offset, (7 + 0.5) % 3);
+
+    // User seeks before the beat arrives.
+    f.media.currentTime = 12.2;
+    nextBoundary = 5.8;
+    f.layers.sync(["vocals"]);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(first.stopped, true, "stale future source is stopped after seek");
+    const afterSeek = f.sources[1]!;
+    assert.equal(afterSeek.when, 5.8);
+    assert.ok(Math.abs(afterSeek.offset - ((12.2 + 0.8) % 3)) < 1e-6);
+
+    // User changes playback speed before the rescheduled beat arrives.
+    (f.media as unknown as { playbackRate: number }).playbackRate = 1.15;
+    nextBoundary = 5.6;
+    f.layers.setPlaybackRate(1.15);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(afterSeek.stopped, true, "stale future source is stopped after speed change");
+    const afterSpeed = f.sources[2]!;
+    assert.equal(afterSpeed.when, 5.6);
+    assert.equal(afterSpeed.playbackRate.value, 1.15);
+    assert.ok(Math.abs(afterSpeed.offset - ((12.2 + 0.6 * 1.15) % 3)) < 1e-6);
+
+    f.context.currentTime = 5.6;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await pending, { installed: true, snap: "scheduled" });
+  } finally { f.layers.dispose(); }
+});
+
+test("pausing while a snapped swap is waiting installs it paused instead of hanging", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    const pending = f.layers.replace(
+      "vocals",
+      "/paused-during-wait-donor",
+      1,
+      undefined,
+      0,
+      0,
+      { snapRequested: true, resolveActivationTime: () => f.context.currentTime + 0.5 },
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const scheduled = f.sources[0]!;
+    assert.equal(scheduled.when, 5.5);
+
+    f.media.paused = true;
+    f.layers.pause();
+    const result = await pending;
+    assert.deepEqual(result, { installed: true, snap: "paused" });
+    assert.equal(scheduled.stopped, true);
+  } finally { f.layers.dispose(); }
+});
+
+test("pitch-preserving worklet reschedules in place on seek and speed change without reloading PCM", async () => {
+  const pcm = new Float32Array(144_000).fill(0.1);
+  const f = fixture(undefined, undefined, {
+    duration: 3,
+    length: pcm.length,
+    numberOfChannels: 2,
+    sampleRate: 48_000,
+    getChannelData: () => pcm,
+  });
+  const globals = globalThis as unknown as { AudioWorkletNode?: unknown };
+  const originalAudioWorkletNode = globals.AudioWorkletNode;
+  const messages: Array<{ type?: string; frame?: number; activationFrame?: number | null; rate?: number }> = [];
+  (f.context as unknown as { audioWorklet: { addModule(url: string): Promise<void> } }).audioWorklet = {
+    addModule: async () => undefined,
+  };
+  globals.AudioWorkletNode = class {
+    readonly port = {
+      onmessage: null as ((event: MessageEvent<{ type?: string }>) => void) | null,
+      postMessage: (message: { type?: string; frame?: number; activationFrame?: number | null; rate?: number }) => {
+        messages.push(message);
+        if (message.type === "load") {
+          queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } } as MessageEvent<{ type?: string }>));
+        }
+      },
+      close() {},
+    };
+    connect(_destination: unknown) {}
+    disconnect() {}
+  };
+  globalThis.fetch = async () => response();
+  let nextBoundary = 5.5;
+  try {
+    await f.layers.setPitchPreserving(true);
+    const pending = f.layers.replace(
+      "vocals",
+      "/pitch-locked-reschedule-donor",
+      1,
+      undefined,
+      0,
+      0,
+      { snapRequested: true, resolveActivationTime: () => nextBoundary },
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(messages.filter((m) => m.type === "load").length, 1);
+
+    f.media.currentTime = 10.0;
+    (f.media as unknown as { playbackRate: number }).playbackRate = 1.2;
+    nextBoundary = 5.75;
+    f.layers.setPlaybackRate(1.2);
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(messages.filter((m) => m.type === "load").length, 1, "worklet PCM is not reloaded on reschedule");
+    const schedule = messages.find((m) => m.type === "schedule");
+    assert.ok(schedule, "worklet receives an in-place schedule update");
+    assert.equal(schedule.activationFrame, Math.round(5.75 * 48_000));
+    assert.equal(schedule.rate, 1.2);
+    assert.ok(Math.abs((schedule.frame ?? 0) - (((10.0 + 0.75 * 1.2) % 3) * 48_000)) < 1);
+
+    f.context.currentTime = 5.75;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await pending, { installed: true, snap: "scheduled" });
+  } finally {
+    f.layers.dispose();
+    if (originalAudioWorkletNode === undefined) delete globals.AudioWorkletNode;
+    else globals.AudioWorkletNode = originalAudioWorkletNode;
+  }
+});
+
 test("live swap timings separate download, decode, and tempo matching for native and matched donors", async () => {
   const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
   const nativeTimings: Array<{ selectionToAudibleMs: number; downloadMs: number; decodeMs: number; tempoMatchMs: number; tempoStretchRatio: number; transferBytes: number }> = [];
