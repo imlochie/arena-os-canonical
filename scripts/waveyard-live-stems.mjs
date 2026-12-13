@@ -143,6 +143,7 @@ const sessionId = "00000000-0000-4000-8000-000000000007";
 const loudFadesOnly = process.argv.includes("--loud-fades-only");
 const automaticFadesOnly = loudFadesOnly || process.argv.includes("--automatic-fades-only");
 const donorReplacementOnly = process.argv.includes("--donor-replacement-only");
+const beatSnapOnly = process.argv.includes("--beat-snap-only");
 const parallelStemSwapsOnly = process.argv.includes("--parallel-stem-swaps-only");
 const sharedDonorRetryOnly = process.argv.includes("--shared-donor-retry-only");
 const sameStemSwapsOnly = process.argv.includes("--same-stem-swaps-only");
@@ -1011,6 +1012,8 @@ try {
         const node = super.createBufferSource(), start = node.start.bind(node), stop = node.stop.bind(node), connect = node.connect.bind(node);
         node.connect = (target, ...args) => { node.inputNode = target; return connect(target, ...args); };
         node.start = (when, offset, ...args) => {
+          node.scheduledWhen = when;
+          node.contextTimeAtCall = this.currentTime;
           node.startedOffset = offset;
           node.startedContextTime = typeof when === "number" && when > this.currentTime
             ? when
@@ -1255,7 +1258,7 @@ try {
       { ...libraryRows[0], id: "d", title: "Test D", stemAvailability: { status: "separated", stemCount: 4, stemTypes: types }, studioProjectId: "fixture-project-d" },
     ] } });
   });
-  await context.route("**/api/library/tracks/d", route => route.fulfill({ json: { track: {
+  await context.route(/\/api\/library\/tracks\/d(?:\?.*)?$/, route => route.fulfill({ json: { track: {
     id: "d",
     stems: externalStemKeys,
     analysis: null,
@@ -1273,7 +1276,7 @@ try {
       } });
     });
   }
-  await context.route("**/api/library/tracks/c", route => {
+  await context.route(/\/api\/library\/tracks\/c(?:\?.*)?$/, route => {
     const donor = tracks.find(item => item.id === "c");
     return route.fulfill({ json: { track: {
       id: "c",
@@ -4950,6 +4953,131 @@ try {
     assert.equal(session.swaps[0].toTrackId, "c", "a stale cancellation cannot delete the latest persisted choice");
     await verifyReopen();
     console.log("PASS: same-stem donor A→B keeps B across all save/download response orders, older failure, stale cancellation, picker state, active audio, and session reopen");
+  } else if (beatSnapOnly) {
+    // Real-browser Chromium Web Audio proof of beat-snapped live stem swap,
+    // post-preparation beat scheduling, active drum beat loop, and snapped
+    // return to Original.
+    tracks[0].track.durationSeconds = 90;
+    tracks[0].analysis = {
+      ...tracks[0].analysis,
+      bpm: 60,
+      bpmConfidence: 0.92,
+      beatConfidence: 0.92,
+      beatGridMs: Array.from({ length: 90 }, (_, beat) => beat * 1_000),
+      downbeatConfidence: 0.9,
+      downbeatGridMs: Array.from({ length: 22 }, (_, bar) => bar * 4_000),
+    };
+    for (const [index, type] of types.entries()) assets.set(`a-${type}`, wav(90, 130 + index * 40));
+    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    const deck = page.locator('[data-role="current"]');
+    await page.waitForFunction(() => {
+      const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audio.length === 4 && audio.every(element => element.readyState === 4);
+    });
+    await page.getByTestId("session-play").click();
+    await page.waitForFunction(() => {
+      const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audio.length === 4 && audio.every(element => !element.paused && element.currentTime > 0.1);
+    });
+    // Enable Beat Snap in the live performance controls.
+    const snapSelect = deck.getByLabel("Snap stem changes");
+    await snapSelect.selectOption("beat");
+    assert.equal(await snapSelect.inputValue(), "beat", "Beat snap is enabled in the live deck");
+
+    // Swap drums donor while playing with Beat Snap enabled.
+    await deck.getByTestId("open-live-swap-drums").click();
+    const savedSwap = page.waitForResponse(response =>
+      response.url().endsWith("/swaps") && response.request().method() === "POST",
+    );
+    await deck.getByTestId("live-swap-candidate-drums-d").click();
+    await savedSwap;
+    await page.waitForFunction(() => window.audioProbe.buffers.length >= 1, null, { timeout: 15_000 });
+    const swapSchedule = await page.evaluate(() => {
+      const node = window.audioProbe.buffers[0];
+      return {
+        scheduledWhen: node.scheduledWhen,
+        contextTimeAtCall: node.contextTimeAtCall,
+        leadSeconds: typeof node.scheduledWhen === "number" ? node.scheduledWhen - node.contextTimeAtCall : 0,
+        startedOffset: node.startedOffset,
+      };
+    });
+    assert.ok(
+      typeof swapSchedule.scheduledWhen === "number" && swapSchedule.leadSeconds > 0.01,
+      `donor AudioBufferSourceNode must be scheduled on a future beat boundary in Chromium Web Audio (got ${JSON.stringify(swapSchedule)})`,
+    );
+    // Wait for the scheduled beat to pass and confirm the donor is audible and reported as snapped.
+    await page.waitForFunction(() => {
+      const node = window.audioProbe.buffers[0];
+      return node && node.inputNode && node.inputNode.gain.value > 0.9;
+    }, null, { timeout: 15_000 });
+    await page.getByText(/Drums donor activated on the next verified beat boundary/i).waitFor({ timeout: 10_000 });
+
+    // Engage a 2-beat DJ loop while playing and verify it toggles on cleanly.
+    const loop2 = deck.getByTestId("session-loop-2");
+    await loop2.click();
+    assert.equal(await loop2.getAttribute("aria-pressed"), "true", "2-beat DJ loop engages on the active rhythm clock");
+    await deck.getByTestId("session-loop-off").click();
+
+    // Restore drums back to Original with Beat Snap still enabled and confirm it waits and stops cleanly.
+    await deck.getByTestId("open-live-swap-drums").click();
+    const deletedSwap = page.waitForResponse(response =>
+      response.url().includes("/swaps") && response.request().method() === "DELETE",
+    );
+    await deck.getByRole("button", { name: /Original/i }).first().click();
+    await deletedSwap;
+    await page.waitForFunction(() => (window.audioProbe.buffers[0]?.stopCount ?? 0) >= 1, null, { timeout: 15_000 });
+    const afterRestore = await page.evaluate(() => ({
+      playing: [...document.querySelectorAll('[data-role="current"] audio')].every(audio => !audio.paused),
+      donorStopped: (window.audioProbe.buffers[0]?.stopCount ?? 0) >= 1,
+    }));
+    assert.equal(afterRestore.playing, true, "recipient playback stays continuous across snapped return to Original");
+    assert.equal(afterRestore.donorStopped, true, "donor buffer source stops after the beat-snapped return completes");
+
+    // Now switch to Bar Snap (4-second bars), trigger a drums swap, and seek
+    // BEFORE the bar arrives to prove the real Chromium AudioContext cancels
+    // the stale future buffer source and reschedules at the sought position.
+    await snapSelect.selectOption("bar");
+    assert.equal(await snapSelect.inputValue(), "bar", "Bar snap is enabled in the live deck");
+    const countBeforeBarSwap = await page.evaluate(() => window.audioProbe.buffers.length);
+    const barCandidate = deck.getByTestId("live-swap-candidate-drums-d");
+    if (!(await barCandidate.isVisible())) {
+      await deck.getByTestId("open-live-swap-drums").click();
+      await barCandidate.waitFor({ state: "visible", timeout: 10_000 });
+    }
+    const savedBarSwap = page.waitForResponse(response =>
+      response.url().endsWith("/swaps") && response.request().method() === "POST",
+    );
+    await barCandidate.click();
+    await savedBarSwap;
+    await page.waitForFunction(before => window.audioProbe.buffers.length > before, countBeforeBarSwap, { timeout: 15_000 });
+    const firstBarNodeIndex = countBeforeBarSwap;
+    // Seek to 21.0s (so next 4s bar is at 24.0s, 3 seconds away) while pending.
+    const scrubber = deck.locator('input[type="range"][aria-label*="Position"], input[type="range"]').first();
+    await scrubber.evaluate((input, value) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, String(value));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, 21);
+    await page.waitForFunction(index => {
+      const first = window.audioProbe.buffers[index];
+      const next = window.audioProbe.buffers[index + 1];
+      return Boolean(first && (first.stopCount ?? 0) >= 1 && next && typeof next.scheduledWhen === "number" && next.scheduledWhen > next.contextTimeAtCall + 0.01);
+    }, firstBarNodeIndex, { timeout: 15_000 });
+    const rescheduleProof = await page.evaluate(index => {
+      const first = window.audioProbe.buffers[index];
+      const next = window.audioProbe.buffers[index + 1];
+      return {
+        staleStopped: (first.stopCount ?? 0) >= 1,
+        nextScheduledWhen: next.scheduledWhen,
+        nextContextTimeAtCall: next.contextTimeAtCall,
+        nextLeadSeconds: next.scheduledWhen - next.contextTimeAtCall,
+        nextStartedOffset: next.startedOffset,
+      };
+    }, firstBarNodeIndex);
+    assert.equal(rescheduleProof.staleStopped, true, "stale future bar-snapped source stops immediately on seek");
+    assert.ok(rescheduleProof.nextLeadSeconds > 0.01, "rescheduled bar-snapped source targets the future bar boundary");
+    console.log("PASS: real Chromium Web Audio graph scheduled beat-snapped donor swap on a future beat, engaged beat loop, snapped return to Original, and rescheduled pending bar swap on seek", JSON.stringify({ swapSchedule, rescheduleProof }));
   } else if (donorReplacementOnly) {
     // Longer fixtures keep this focused acceptance flow on one recipient.
     tracks[0].track.durationSeconds = 90;

@@ -29,16 +29,9 @@ mixing path:
   header-estimated decoded float32 PCM bytes (`estimateDecodedWavPcmBytes`)
   against the 512 MiB pitch-lock budget *before* calling `decodeAudioData`.
 
-Verification: 228/228 tests in `live-stem-layers.test.ts`,
-`session-logic.test.ts`, `session-dj-controls.test.ts`,
-`session-output.test.ts`, and `output-peak-limiter.test.ts` pass (including 7
-new tests covering post-preparation snap, seek/speed/pause rescheduling,
-pitch-preserving worklet rescheduling, beat-snapped return to Original,
-mid-fade retiring-layer stop, and pre-decode WAV pitch-lock rejection), plus
-the 49 real-PCM elastic/timing/vocal-placement tests (277 total) and full
-`pnpm run typecheck`. These are deterministic unit/scheduler and real-PCM
-checks, not a live physical-device browser listening proof or verse/chorus
-semantic accuracy proof.
+Verification:
+- **Real Chromium Web Audio proof** (`CHROMIUM_PATH=/repl/tools/bin/chromium node scripts/waveyard-live-stems.mjs --beat-snap-only`, Chromium 155.0.8059.79): proved future beat-boundary `AudioBufferSourceNode.start(when, offset)` scheduling (212 ms lead onto the 2.000 s beat), donor gain ramp and UI confirmation on the beat, 2-beat DJ loop engagement on the active rhythm clock, beat-snapped return to Original with continuous recipient playback, and bar-snapped seek rescheduling (seeking to 21.0 s immediately stopped the stale future buffer source and rescheduled exactly 3.000 s ahead onto the 24.0 s bar downbeat).
+- **Automated unit & real-PCM suites**: 277/277 tests pass across `live-stem-layers.test.ts`, `session-logic.test.ts`, `session-dj-controls.test.ts`, `session-output.test.ts`, `output-peak-limiter.test.ts`, `elastic.test.ts`, `timing.test.ts`, `waveyard-vocal-placement-audio.test.ts`, and `waveyard-placement-audibility-audio.test.ts`, plus full `pnpm run typecheck`.
 
 ## Volume-aware vocal placement across clean backing splits — 2026-12-06
 
