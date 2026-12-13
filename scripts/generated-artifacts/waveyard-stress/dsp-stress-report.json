@@ -1,0 +1,43 @@
+{
+  "timestamp": "2026-12-13T16:21:12.286Z",
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v24.24.0",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz",
+    "logicalCpus": 4
+  },
+  "limiter": [
+    {
+      "sampleRate": 44100,
+      "blockSize": 128,
+      "totalBlocks": 3446,
+      "quantumBudgetMs": 2.902,
+      "wallTotalMs": 334.47,
+      "cpuTotalMs": 336.68,
+      "realtimeCpuPercent": 3.37,
+      "p50BlockMs": 0.0912,
+      "p95BlockMs": 0.115,
+      "p99BlockMs": 0.1713,
+      "maxBlockMs": 0.6419,
+      "blocksOverBudget": 0,
+      "heapDeltaMiB": 0
+    },
+    {
+      "sampleRate": 48000,
+      "blockSize": 128,
+      "totalBlocks": 3750,
+      "quantumBudgetMs": 2.667,
+      "wallTotalMs": 384.19,
+      "cpuTotalMs": 387.22,
+      "realtimeCpuPercent": 3.87,
+      "p50BlockMs": 0.0957,
+      "p95BlockMs": 0.1291,
+      "p99BlockMs": 0.1731,
+      "maxBlockMs": 0.4432,
+      "blocksOverBudget": 0,
+      "heapDeltaMiB": 0.03
+    }
+  ],
+  "elastic": []
+}

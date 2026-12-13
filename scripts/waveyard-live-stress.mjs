@@ -1,0 +1,574 @@
+/**
+ * Waveyard real-Chromium Web Audio stress suite.
+ * Exercises the live running app at http://localhost:80 under:
+ *   1. Rapid Swap Storm (15 swaps/restores with Beat Snap ON + slow network)
+ *   2. Multi-Stem + Pitch-Lock + Speed Sweeps + Rapid Seeks
+ *   3. Real Full-Length (3.5-min / 37–38 MB) Separated Song Stem Swap
+ *
+ * Run:
+ *   CHROMIUM_PATH=/repl/tools/bin/chromium node scripts/waveyard-live-stress.mjs
+ */
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(new URL("../artifacts/api-server/package.json", import.meta.url));
+const { chromium } = require("playwright-core");
+
+const types = ["vocals", "drums", "bass", "other"];
+const sessionId = "00000000-0000-4000-8000-000000000077";
+
+function wav(seconds, frequency, amplitude = 2000 / 32767) {
+  const sr = 22050;
+  const n = sr * seconds;
+  const data = Buffer.alloc(44 + n * 2);
+  data.write("RIFF");
+  data.writeUInt32LE(data.length - 8, 4);
+  data.write("WAVEfmt ", 8);
+  data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20);
+  data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(sr, 24);
+  data.writeUInt32LE(sr * 2, 28);
+  data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34);
+  data.write("data", 36);
+  data.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += 1) {
+    data.writeInt16LE(Math.round(32767 * amplitude * Math.sin((i * frequency * Math.PI * 2) / sr)), 44 + i * 2);
+  }
+  return data;
+}
+
+function percentile(values, p) {
+  if (!values.length) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
+}
+
+async function createStressSession({ assets, assetFilePaths, tracks, assetDelayMs = 0 }) {
+  let fileServer = null;
+  let fileServerPort = null;
+  if (assetFilePaths && assetFilePaths.size > 0) {
+    fileServer = createServer((req, res) => {
+      const id = decodeURIComponent((req.url ?? "/").replace(/^\//, "").split("?")[0]);
+      const filePath = assetFilePaths.get(id);
+      if (!filePath || !existsSync(filePath)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const stat = statSync(filePath);
+      const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+      const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+      res.writeHead(range ? 206 : 200, {
+        "Content-Type": "audio/wav",
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(end - start + 1),
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+        ...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
+      });
+      createReadStream(filePath, { start, end }).pipe(res);
+    });
+    await new Promise((resolve) => fileServer.listen(0, "127.0.0.1", resolve));
+    fileServerPort = fileServer.address().port;
+  }
+  const chromiumExecutable = process.env.CHROMIUM_PATH
+    ?? (existsSync("/repl/tools/bin/chromium") ? "/repl/tools/bin/chromium" : undefined);
+  const browser = await chromium.launch({
+    ...(chromiumExecutable ? { executablePath: chromiumExecutable } : {}),
+    args: [
+      "--no-sandbox",
+      "--autoplay-policy=no-user-gesture-required",
+      "--enable-precise-memory-info",
+    ],
+  });
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(String(error?.message ?? error)));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+
+  await context.addInitScript(() => {
+    window.__stressProbe = {
+      buffers: [],
+      worklets: [],
+      workletLoads: 0,
+      workletSeeks: 0,
+      workletRates: 0,
+      workletSchedules: 0,
+      decodedCount: 0,
+      contexts: [],
+    };
+    const NativeAudioContext = window.AudioContext;
+    window.AudioContext = class extends NativeAudioContext {
+      constructor(...args) {
+        super(...args);
+        window.__stressProbe.contexts.push(this);
+      }
+      async decodeAudioData(...args) {
+        const result = await super.decodeAudioData(...args);
+        window.__stressProbe.decodedCount += 1;
+        return result;
+      }
+      createBufferSource() {
+        const node = super.createBufferSource();
+        const origStart = node.start.bind(node);
+        const origStop = node.stop.bind(node);
+        const origConnect = node.connect.bind(node);
+        node.connect = (target, ...args) => {
+          node.__inputNode = target;
+          return origConnect(target, ...args);
+        };
+        node.start = (when, offset, ...args) => {
+          node.__started = true;
+          node.__scheduledWhen = when;
+          node.__contextTimeAtCall = this.currentTime;
+          node.__offset = offset;
+          return origStart(when, offset, ...args);
+        };
+        node.stop = (...args) => {
+          node.__stopped = true;
+          return origStop(...args);
+        };
+        window.__stressProbe.buffers.push(node);
+        return node;
+      }
+    };
+    if (window.AudioWorkletNode) {
+      const NativeWorklet = window.AudioWorkletNode;
+      window.AudioWorkletNode = class extends NativeWorklet {
+        constructor(...args) {
+          super(...args);
+          this.__name = args[1];
+          const origPost = this.port.postMessage.bind(this.port);
+          this.port.postMessage = (message, ...rest) => {
+            if (message?.type === "load") window.__stressProbe.workletLoads += 1;
+            if (message?.type === "seek") window.__stressProbe.workletSeeks += 1;
+            if (message?.type === "rate") window.__stressProbe.workletRates += 1;
+            if (message?.type === "schedule") window.__stressProbe.workletSchedules += 1;
+            if (message?.type === "dispose") this.__disposed = true;
+            return origPost(message, ...rest);
+          };
+          if (args[1] !== "waveyard-output-peak") {
+            window.__stressProbe.worklets.push(this);
+          }
+        }
+      };
+    }
+  });
+
+  const session = {
+    id: sessionId,
+    name: "Stress Test Session",
+    currentSessionTrackId: tracks[0].id,
+    positionSeconds: 0,
+    keyMatchMode: "off",
+    keyShifts: {},
+    tracks,
+    swaps: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  let swapSeq = 0;
+
+  const libraryRows = tracks.map((item, idx) => ({
+    id: item.track.id,
+    title: item.track.title,
+    artist: item.track.artist,
+    album: "",
+    durationSeconds: item.track.durationSeconds,
+    playCount: 0,
+    rating: 0,
+    labels: [],
+    lastPlayedAt: null,
+    addedAt: new Date().toISOString(),
+    stemAvailability: { status: "separated", stemCount: 4, stemTypes: types },
+    studioProjectId: `stress-proj-${idx}`,
+  }));
+
+  await context.route("**/api/assets/*", async (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (assetDelayMs > 0 && !id.startsWith("a-")) {
+      await new Promise((r) => setTimeout(r, assetDelayMs));
+    }
+    if (fileServerPort && assetFilePaths?.has(id)) {
+      return route.continue({ url: `http://127.0.0.1:${fileServerPort}/${encodeURIComponent(id)}` });
+    }
+    const body = assets?.get(id);
+    if (!body) return route.fulfill({ status: 404 });
+    const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start = range ? Number(range[1]) : 0;
+    const end = range?.[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+    return route.fulfill({
+      status: range ? 206 : 200,
+      contentType: "audio/wav",
+      body: body.subarray(start, end + 1),
+      headers: {
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(end - start + 1),
+        "Cache-Control": "no-store",
+        ...(range ? { "Content-Range": `bytes ${start}-${end}/${body.length}` } : {}),
+      },
+    });
+  });
+
+  await context.route("**/api/library/tracks", (route) =>
+    route.fulfill({ json: { tracks: libraryRows } }),
+  );
+  await context.route(/\/api\/library\/tracks\/([^/?]+)(?:\?.*)?$/, (route) => {
+    const match = route.request().url().match(/\/api\/library\/tracks\/([^/?]+)/);
+    const id = match?.[1];
+    const donor = tracks.find((t) => t.id === id);
+    return route.fulfill({
+      json: {
+        track: {
+          id,
+          stems: donor?.stems ?? [],
+          analysis: donor?.analysis ?? null,
+        },
+      },
+    });
+  });
+  await context.route("**/api/library/playlists", (route) => route.fulfill({ json: { playlists: [] } }));
+  await context.route("**/api/library/queue", (route) => route.fulfill({ json: { queue: [] } }));
+  await context.route(`**/api/library/sessions/${sessionId}**`, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const body = req.postDataJSON();
+    if (url.pathname.endsWith("/swaps") && req.method() === "POST") {
+      session.swaps = session.swaps.filter(
+        (s) => !(s.sessionTrackId === body.sessionTrackId && s.stemType === body.stemType),
+      );
+      session.swaps.push({
+        ...body,
+        id: `swap-${++swapSeq}`,
+        toStemAssetId: body.toStemAssetId ?? `${body.toTrackId}-${body.stemType}`,
+        fromTrackId: tracks[0].id,
+        createdAt: new Date().toISOString(),
+      });
+      return route.fulfill({ json: { session } });
+    }
+    if (url.pathname.includes("/swaps") && req.method() === "DELETE") {
+      const swapId = url.searchParams.get("swapId");
+      session.swaps = session.swaps.filter((s) => s.id !== swapId);
+      return route.fulfill({ json: { session } });
+    }
+    return route.fulfill({ json: { session } });
+  });
+
+  const snapshot = () =>
+    page.evaluate(() => {
+      const mem = performance.memory;
+      const activeBuffers = window.__stressProbe.buffers.filter((b) => b.__started && !b.__stopped).length;
+      const totalBuffers = window.__stressProbe.buffers.length;
+      const activeWorklets = window.__stressProbe.worklets.filter((w) => !w.__disposed).length;
+      const audios = [...document.querySelectorAll('[data-role="current"] audio')];
+      return {
+        usedHeapMiB: mem ? +(mem.usedJSHeapSize / 1048576).toFixed(2) : null,
+        totalHeapMiB: mem ? +(mem.totalJSHeapSize / 1048576).toFixed(2) : null,
+        activeBuffers,
+        totalBuffers,
+        activeWorklets,
+        workletLoads: window.__stressProbe.workletLoads,
+        workletSeeks: window.__stressProbe.workletSeeks,
+        workletRates: window.__stressProbe.workletRates,
+        workletSchedules: window.__stressProbe.workletSchedules,
+        decodedCount: window.__stressProbe.decodedCount,
+        playing: audios.length === 4 && audios.every((a) => !a.paused),
+        clock: audios[0]?.currentTime ?? 0,
+      };
+    });
+
+  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  const deck = page.locator('[data-role="current"]');
+  await page.waitForFunction(() => {
+    const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+    return audio.length === 4 && audio.every((a) => a.readyState === 4);
+  }, null, { timeout: 30_000 });
+
+  await page.getByTestId("session-play").click();
+  await page.waitForFunction(() => {
+    const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+    return audio.length === 4 && audio.every((a) => !a.paused && a.currentTime > 0.05);
+  }, null, { timeout: 15_000 });
+
+  const chooseDonor = async (stemType, donorId) => {
+    const t0 = Date.now();
+    const candidate = deck.getByTestId(`live-swap-candidate-${stemType}-${donorId}`);
+    if (!(await candidate.isVisible())) {
+      await deck.getByTestId(`open-live-swap-${stemType}`).click();
+      await candidate.waitFor({ state: "visible", timeout: 10_000 });
+    }
+    const saved = page.waitForResponse(
+      (r) => r.url().endsWith("/swaps") && r.request().method() === "POST",
+      { timeout: 20_000 },
+    );
+    await candidate.click();
+    await saved;
+    return Date.now() - t0;
+  };
+
+  const restoreOriginal = async (stemType) => {
+    const t0 = Date.now();
+    const orig = deck.getByTestId(`restore-live-swap-${stemType}`);
+    await orig.waitFor({ state: "visible", timeout: 10_000 });
+    const del = page.waitForResponse(
+      (r) => r.url().includes("/swaps") && r.request().method() === "DELETE",
+      { timeout: 20_000 },
+    );
+    await orig.click();
+    await del;
+    return Date.now() - t0;
+  };
+
+  const seekTo = async (seconds) => {
+    const scrubber = deck.locator('input[type="range"]').first();
+    await scrubber.evaluate((input, val) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, String(val));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, seconds);
+  };
+
+  const close = async () => {
+    await browser.close();
+    if (fileServer) await new Promise((resolve) => fileServer.close(resolve));
+  };
+
+  return { browser, close, page, deck, snapshot, chooseDonor, restoreOriginal, seekTo, pageErrors, consoleErrors };
+}
+
+function buildSyntheticFixtures() {
+  const assets = new Map();
+  const tracks = ["a", "b", "c", "d"].map((id, idx) => {
+    const duration = id === "a" ? 90 : 12;
+    const stems = types.map((stemType, sIdx) => {
+      const key = `${id}-${stemType}`;
+      assets.set(key, wav(duration, 120 + idx * 80 + sIdx * 35));
+      return { id: key, stemType, engine: "stress-fixture" };
+    });
+    return {
+      id,
+      position: idx,
+      sourceAssetId: null,
+      track: { id, title: `Stress ${id.toUpperCase()}`, artist: "Fixture", durationSeconds: duration },
+      stems,
+      playback: { kind: "stems", assetIds: stems.map((s) => s.id) },
+      stemMix: { vocals: 1, drums: 1, bass: 1, other: 1 },
+      transition: { mode: "manual", crossfadeSeconds: 2, keepStems: [] },
+      analysis: {
+        bpm: 120,
+        bpmConfidence: 0.92,
+        beatConfidence: 0.92,
+        beatGridMs: Array.from({ length: duration * 2 }, (_, b) => b * 500),
+        downbeatConfidence: 0.9,
+        downbeatGridMs: Array.from({ length: Math.floor(duration / 2) }, (_, bar) => bar * 2000),
+        musicalKey: "A minor",
+        keyConfidence: 0.85,
+      },
+    };
+  });
+  return { assets, tracks };
+}
+
+const results = { timestamp: new Date().toISOString(), scenarios: {} };
+
+// === SCENARIO 1: Rapid Swap Storm (Beat Snap ON + 180ms slow network) ===
+console.log("=== Scenario 1: Rapid Swap Storm (15 swaps/restores, Beat Snap ON, 180ms network) ===");
+{
+  const { assets, tracks } = buildSyntheticFixtures();
+  const s = await createStressSession({ assets, tracks, assetDelayMs: 180 });
+  try {
+    const before = await s.snapshot();
+    await s.deck.getByLabel("Snap stem changes").selectOption("beat");
+    const latencies = [];
+    const sequence = [
+      ["drums", "b"], ["drums", "c"], ["bass", "b"], ["other", "d"],
+      ["drums", "d"], ["bass", "c"], ["drums", "b"], ["other", "b"],
+      ["bass", "d"], ["drums", "c"], ["other", "c"], ["bass", "b"],
+    ];
+    for (const [stem, donor] of sequence) {
+      latencies.push(await s.chooseDonor(stem, donor));
+      await s.page.waitForTimeout(180);
+    }
+    // Wait for beats to land
+    await s.page.waitForTimeout(900);
+    const peak = await s.snapshot();
+    // Restore all 3 stems back to Original with Beat Snap ON
+    for (const stem of ["drums", "bass", "other"]) {
+      latencies.push(await s.restoreOriginal(stem));
+      await s.page.waitForTimeout(120);
+    }
+    await s.page.waitForTimeout(900);
+    const after = await s.snapshot();
+
+    assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
+    assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
+    assert.equal(after.playing, true, "Playback must stay running after 15 rapid swaps/restores");
+    assert.equal(after.activeBuffers, 0, `Expected 0 leaked active buffer sources after restoring all stems, got ${after.activeBuffers}`);
+    assert.ok(peak.activeBuffers <= 3, `Expected <=3 active donors at peak, got ${peak.activeBuffers}`);
+
+    results.scenarios.rapidSwapStorm = {
+      operations: latencies.length,
+      p50Ms: +percentile(latencies, 0.5).toFixed(1),
+      p95Ms: +percentile(latencies, 0.95).toFixed(1),
+      maxMs: Math.max(...latencies),
+      before,
+      peak,
+      after,
+    };
+    console.log("PASS Scenario 1:", JSON.stringify(results.scenarios.rapidSwapStorm));
+  } finally {
+    await s.browser.close();
+  }
+}
+
+// === SCENARIO 2: Multi-Stem + Pitch-Lock + Speed Sweeps + Rapid Seeks ===
+console.log("\n=== Scenario 2: Multi-Stem + Pitch-Lock + Speed Sweeps + Rapid Seeks ===");
+{
+  const { assets, tracks } = buildSyntheticFixtures();
+  const s = await createStressSession({ assets, tracks, assetDelayMs: 40 });
+  try {
+    const before = await s.snapshot();
+    await s.deck.getByLabel("Snap stem changes").selectOption("beat");
+    await s.chooseDonor("drums", "b");
+    await s.chooseDonor("bass", "c");
+    await s.chooseDonor("other", "d");
+    await s.page.waitForTimeout(900);
+
+    // Enable Pitch Lock while 3 donors are playing!
+    const pitchBtn = s.page.getByTestId("session-pitch-lock");
+    await pitchBtn.click();
+    await s.page.waitForFunction(() => window.__stressProbe.workletLoads >= 3, null, { timeout: 15_000 });
+
+    // Sweep playback speed & fire rapid seeks
+    const speedSlider = s.page.getByTestId("session-playback-speed");
+    for (const rate of [0.9, 1.15, 0.85, 1.0]) {
+      await speedSlider.evaluate((el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+        setter?.call(el, String(val));
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }, rate);
+      await s.page.waitForTimeout(120);
+    }
+    for (const pos of [15, 42, 8, 63, 25, 50]) {
+      await s.seekTo(pos);
+      await s.page.waitForTimeout(110);
+    }
+    const mid = await s.snapshot();
+
+    for (const stem of ["drums", "bass", "other"]) {
+      await s.restoreOriginal(stem);
+    }
+    await s.page.waitForTimeout(900);
+    const after = await s.snapshot();
+
+    assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
+    assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
+    assert.equal(after.playing, true, "Playback must survive pitch-lock + speed sweeps + 6 rapid seeks");
+    assert.equal(after.activeWorklets, 0, `Expected 0 leaked worklets after restoring all stems, got ${after.activeWorklets}`);
+    assert.equal(after.activeBuffers, 0, `Expected 0 leaked buffers after restoring all stems, got ${after.activeBuffers}`);
+
+    results.scenarios.pitchLockSpeedSeekThrash = { before, mid, after };
+    console.log("PASS Scenario 2:", JSON.stringify(results.scenarios.pitchLockSpeedSeekThrash));
+  } finally {
+    await s.browser.close();
+  }
+}
+
+// === SCENARIO 3: Real 3.5-Minute (37–38 MB) Separated Song Stems in Chromium ===
+console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swap in Chromium ===");
+{
+  const ewfDir = path.join(workspaceRoot, "generated-artifacts/waveyard-real-world-acceptance/earth-wind-fire-stems");
+  const queenDir = path.join(workspaceRoot, "generated-artifacts/waveyard-real-world-acceptance/another-one-stems");
+  if (existsSync(path.join(ewfDir, "drums-estimate.wav")) && existsSync(path.join(queenDir, "drums-estimate.wav"))) {
+    const assetFilePaths = new Map();
+    for (const stem of types) {
+      assetFilePaths.set(`a-${stem}`, path.join(ewfDir, `${stem}-estimate.wav`));
+      assetFilePaths.set(`b-${stem}`, path.join(queenDir, `${stem}-estimate.wav`));
+    }
+    const mkTrack = (id, title, bpm, duration) => ({
+      id,
+      position: id === "a" ? 0 : 1,
+      sourceAssetId: null,
+      track: { id, title, artist: "Real Separated Stems", durationSeconds: duration },
+      stems: types.map((stemType) => ({ id: `${id}-${stemType}`, stemType, engine: "waveyard-four-stem-local" })),
+      playback: { kind: "stems", assetIds: types.map((stemType) => `${id}-${stemType}`) },
+      stemMix: { vocals: 1, drums: 1, bass: 1, other: 1 },
+      transition: { mode: "manual", crossfadeSeconds: 2, keepStems: [] },
+      analysis: {
+        bpm,
+        bpmConfidence: 0.92,
+        beatConfidence: 0.92,
+        beatGridMs: Array.from({ length: Math.floor(duration * 2) }, (_, b) => b * 500),
+        downbeatConfidence: 0.9,
+        downbeatGridMs: Array.from({ length: Math.floor(duration / 2) }, (_, bar) => bar * 2000),
+        musicalKey: "A major",
+        keyConfidence: 0.85,
+      },
+    });
+    const tracks = [
+      mkTrack("a", "Real Song A (215s)", 126, 215),
+      mkTrack("b", "Real Song B (216s)", 110, 216),
+    ];
+    const s = await createStressSession({ assets: new Map(), assetFilePaths, tracks, assetDelayMs: 0 });
+    try {
+      const before = await s.snapshot();
+      await s.deck.getByLabel("Snap stem changes").selectOption("beat");
+      const tSwapStart = Date.now();
+      await s.chooseDonor("drums", "b");
+      await s.page.waitForFunction(
+        () => window.__stressProbe.buffers.some((b) => b.__started && b.__inputNode && b.__inputNode.gain.value > 0.9),
+        null,
+        { timeout: 30_000 },
+      );
+      const realFullSongSwapToAudibleMs = Date.now() - tSwapStart;
+      const during = await s.snapshot();
+
+      // Seek 2 minutes into the 3.5-minute song
+      await s.seekTo(120);
+      await s.page.waitForTimeout(300);
+      const afterSeek = await s.snapshot();
+
+      await s.restoreOriginal("drums");
+      await s.page.waitForTimeout(900);
+      const afterRestore = await s.snapshot();
+
+      assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
+      assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
+      assert.equal(afterRestore.playing, true, "Real 3.5-minute song must stay playing through swap, 120s seek, and restore");
+      assert.equal(afterRestore.activeBuffers, 0, `Expected 0 leaked buffers after restoring real 3.5-min donor, got ${afterRestore.activeBuffers}`);
+
+      results.scenarios.realFullLengthSongSwap = {
+        realFullSongSwapToAudibleMs,
+        before,
+        during,
+        afterSeek,
+        afterRestore,
+      };
+      console.log("PASS Scenario 3:", JSON.stringify(results.scenarios.realFullLengthSongSwap));
+    } finally {
+      await s.close();
+    }
+  } else {
+    console.log("SKIP Scenario 3: real stems not present");
+  }
+}
+
+const outDir = path.join(workspaceRoot, "generated-artifacts/waveyard-stress");
+mkdirSync(outDir, { recursive: true });
+const outPath = path.join(outDir, "browser-stress-report.json");
+writeFileSync(outPath, JSON.stringify(results, null, 2));
+console.log("\nALL BROWSER STRESS SCENARIOS PASSED! Wrote", outPath);

@@ -168,21 +168,18 @@ export function timeStretch(
   const hop = frame / 2;
   const tol = Math.min(2048, Math.max(8, Math.floor(sr * 0.01)));
 
-  const window = new Float64Array(frame);
+  const window = new Float32Array(frame);
   for (let i = 0; i < frame; i += 1) {
     window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / frame);
   }
 
-  const left = Float64Array.from(buffer.filter((_, i) => i % 2 === 0));
-  const right = Float64Array.from(buffer.filter((_, i) => i % 2 === 1));
-  const guide = new Float64Array(frames);
-  for (let i = 0; i < frames; i += 1) guide[i] = (left[i] + right[i]) / 2;
-  const g = (i: number) => (i < 0 || i >= frames ? 0 : guide[i]);
+  const guide = new Float32Array(frames);
+  for (let i = 0; i < frames; i += 1) {
+    guide[i] = (buffer[i * 2]! + buffer[i * 2 + 1]!) * 0.5;
+  }
 
-  const bufLen = outFrames + frame;
-  const outL = new Float64Array(bufLen);
-  const outR = new Float64Array(bufLen);
-  const wsum = new Float64Array(bufLen);
+  const out = new Float32Array(outFrames * 2);
+  const wsum = new Float32Array(outFrames);
 
   /** Similarity of candidate start p with the natural continuation. */
   const score = (p: number, natural: number, sampleStride = 2): number => {
@@ -190,8 +187,10 @@ export function timeStretch(
     let yy = 1e-9;
     let samples = 0;
     for (let i = 0; i < hop; i += sampleStride) {
-      const a = g(natural + i);
-      const b = g(p + i);
+      const ni = natural + i;
+      const pi = p + i;
+      const a = ni >= 0 && ni < frames ? guide[ni]! : 0;
+      const b = pi >= 0 && pi < frames ? guide[pi]! : 0;
       xy += a * b;
       yy += b * b;
       samples += 1;
@@ -224,17 +223,23 @@ export function timeStretch(
   const hasTransient = (position: number): boolean => {
     let peak = 0;
     let energy = 0;
+    const start = Math.max(0, position);
     const end = Math.min(frames, position + frame);
-    for (let i = position; i < end; i++) {
-      const l = left[i];
-      const r = right[i];
-      peak = Math.max(peak, Math.abs(l), Math.abs(r));
+    for (let i = start; i < end; i += 1) {
+      const l = buffer[i * 2]!;
+      const r = buffer[i * 2 + 1]!;
+      const al = l < 0 ? -l : l;
+      const ar = r < 0 ? -r : r;
+      if (al > peak) peak = al;
+      if (ar > peak) peak = ar;
       energy += l * l + r * r;
     }
-    const samples = Math.max(1, (end - position) * 2);
+    const samples = Math.max(1, (end - start) * 2);
     return peak > 1e-5 && peak * peak > 12 * energy / samples;
   };
 
+  const coarseStep = Math.max(8, Math.round(sr / 12_000 / 2) * 2);
+  const coarseStride = Math.max(4, Math.round(sr / 12_000 / 2) * 2);
   let prevIn = 0;
   let k = 0;
   for (;;) {
@@ -245,55 +250,59 @@ export function timeStretch(
       inPos = 0;
     } else {
       const nominal = nominalInputFrameAt(outPos);
-      const natural = prevIn + hop;
       const transient = hasTransient(nominal);
-      const lo = Math.max(nominal - (transient ? 0 : tol), 0);
-      const hi = nominal + (transient ? 0 : tol);
-      let best = Math.max(nominal, 0);
-      let bestS = -Infinity;
-      // A full-resolution WSOLA search for every hop is prohibitively costly
-      // on multi-minute vocal stems. Search a coarse grid with a decimated
-      // guide first, then recover sample-level precision around its best
-      // candidate. The final local search preserves the old alignment
-      // resolution while reducing the expensive wide search by several times.
-      const coarseStep = Math.max(8, Math.round(sr / 12_000 / 2) * 2);
-      const coarseStride = Math.max(4, Math.round(sr / 12_000 / 2) * 2);
-      for (let p = lo; p <= hi; p += coarseStep) {
-        const s = score(p, natural, coarseStride);
-        if (s > bestS) {
-          bestS = s;
-          best = p;
+      if (transient) {
+        inPos = Math.max(nominal, 0);
+      } else {
+        const natural = prevIn + hop;
+        const lo = Math.max(nominal - tol, 0);
+        const hi = nominal + tol;
+        let best = Math.max(nominal, 0);
+        let bestS = -Infinity;
+        // A full-resolution WSOLA search for every hop is prohibitively costly
+        // on multi-minute vocal stems. Search a coarse grid with a decimated
+        // guide first, then recover sample-level precision around its best
+        // candidate. The final local search preserves the old alignment
+        // resolution while reducing the expensive wide search by several times.
+        for (let p = lo; p <= hi; p += coarseStep) {
+          const s = score(p, natural, coarseStride);
+          if (s > bestS) {
+            bestS = s;
+            best = p;
+          }
         }
-      }
-      const rlo = Math.max(best - coarseStep, lo);
-      const rhi = Math.min(best + coarseStep, hi);
-      for (let p = rlo; p <= rhi; p += 1) {
-        const s = score(p, natural);
-        if (s > bestS) {
-          bestS = s;
-          best = p;
+        const rlo = Math.max(best - coarseStep, lo);
+        const rhi = Math.min(best + coarseStep, hi);
+        for (let p = rlo; p <= rhi; p += 1) {
+          const s = score(p, natural);
+          if (s > bestS) {
+            bestS = s;
+            best = p;
+          }
         }
+        inPos = best;
       }
-      inPos = best;
     }
-    for (let i = 0; i < frame; i += 1) {
-      const w = window[i];
+    const maxI = Math.min(frame, outFrames - outPos);
+    for (let i = 0; i < maxI; i += 1) {
+      const w = window[i]!;
       const src = inPos + i;
-      if (outPos + i >= bufLen) break;
-      outL[outPos + i] += (src < frames ? left[src] : 0) * w;
-      outR[outPos + i] += (src < frames ? right[src] : 0) * w;
-      wsum[outPos + i] += w;
+      const dst = outPos + i;
+      if (src < frames) {
+        out[dst * 2]! += buffer[src * 2]! * w;
+        out[dst * 2 + 1]! += buffer[src * 2 + 1]! * w;
+      }
+      wsum[dst]! += w;
     }
     prevIn = inPos;
     k += 1;
   }
 
-  const out = new Float32Array(outFrames * 2);
   for (let i = 0; i < outFrames; i += 1) {
-    const w = wsum[i];
+    const w = wsum[i]!;
     const norm = w > 1e-3 ? 1 / w : 0;
-    out[i * 2] = outL[i] * norm;
-    out[i * 2 + 1] = outR[i] * norm;
+    out[i * 2]! *= norm;
+    out[i * 2 + 1]! *= norm;
   }
   return out;
 }
