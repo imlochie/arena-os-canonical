@@ -667,7 +667,7 @@ function renderCrossTrackSwap(opts: {
       inL[i] = rawMix[(f + i) * 2]!;
       inR[i] = rawMix[(f + i) * 2 + 1]!;
     }
-    limiter.processBlock(inL.subarray(0, n), inR.subarray(0, n), outL.subarray(0, n), outR.subarray(0, n));
+    limiter.process([inL.subarray(0, n), inR.subarray(0, n)], [outL.subarray(0, n), outR.subarray(0, n)]);
     for (let i = 0; i < n; i += 1) {
       limited[(f + i) * 2] = outL[i]!;
       limited[(f + i) * 2 + 1] = outR[i]!;
