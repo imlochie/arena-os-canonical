@@ -895,6 +895,15 @@ function main() {
   const waveyardLihSum = sumStems(lih._stems);
   const stemfmLihSum = sumStems(sfmLih._stems);
   const mixAudition = makeLevelMatchedAB("let-it-happen-stem-sum", waveyardLihSum, stemfmLihSum);
+  const mixCorrection = Float32Array.from(lih._orig!, (sample, index) => sample - waveyardLihSum[index]!);
+  const correctedMix = Float32Array.from(waveyardLihSum, (sample, index) => sample + mixCorrection[index]!);
+  const mixCorrectionMetrics = basicMetrics(mixCorrection);
+  const mixCorrectionPeak = Math.pow(10, mixCorrectionMetrics.peakDbfs / 20);
+  const commonSafeGain = Math.min(1, 0.89 / Math.max(1e-12, mixCorrectionPeak));
+  let maxCorrectedMixSampleError = 0;
+  for (let index = 0; index < correctedMix.length; index += 1) {
+    maxCorrectedMixSampleError = Math.max(maxCorrectedMixSampleError, Math.abs(correctedMix[index]! - lih._orig![index]!));
+  }
   const lihSourceCorrelation = pearsonCorr(lih._orig!, stemfmLihSum);
   const lihSourceAlignment = findBestOnsetLagMs(
     onsetEnvelope(lih._orig!, 5),
@@ -924,6 +933,14 @@ function main() {
       waveyardPeakDbfs: basicMetrics(waveyardLihSum).peakDbfs,
       stemfmPeakDbfs: basicMetrics(stemfmLihSum).peakDbfs,
       note: "The raw Waveyard stem sum exceeds 0 dBFS before master gain/limiting; the level-matched listening export attenuates both mixes and does not clip at file creation.",
+    },
+    sourceResidualMixCorrectionExperiment: {
+      correctionMetrics: mixCorrectionMetrics,
+      pcm16ClipSamplesIfStoredAlone: mixCorrection.reduce((count, sample) => count + (Math.abs(sample) >= 1 ? 1 : 0), 0),
+      correctedMixToUploadedSource: siSdrDb(lih._orig!, correctedMix),
+      maxCorrectedMixSampleError: +maxCorrectedMixSampleError.toFixed(7),
+      commonGainToKeepCorrectionBelowMinus1dBFS: +(20 * Math.log10(commonSafeGain)).toFixed(2),
+      interpretation: "Adding source-minus-stem-sum as a hidden mix-correction layer reconstructs this exact uploaded passage by construction. It could preserve the clean original bed during role swaps, but it is not an independent melody stem; this prototype does not change the product pipeline.",
     },
     lowFrequencyBassKickEnvelopeCorrelation: {
       waveyard: lih.isolationDiagnostics.bassVsKickLowFreqCorr,
@@ -1005,6 +1022,8 @@ function main() {
     "These measurements do not score lyric leakage, reverb quality, guitar/synth naturalness, drum groove, or subjective mashup quality. Human listening decides those questions.",
     "",
     "The Waveyard `other` stem is the first frequency-spill lead in this excerpt: its 1–3.5 kHz band is 3.56 dB higher and its >3.5 kHz band is 3.81 dB higher than Stem.fm's `Melody` export. This may be unwanted spill or legitimate guitar/synth detail; the source-identity caveat still applies.",
+    "",
+    "A source-residual experiment (`original - sum of all four stems`) reconstructs this passage with zero sample error when added back to the stems. The correction signal itself peaks at +1.26 dBFS and would need about 2.27 dB of common attenuation to store safely. It is not a clean standalone melody stem, so a product fix would need to keep it hidden as a mix-correction layer rather than replace the user's `other` stem.",
     "",
   ].join("\n"));
   console.log(`\nWrote full challenge report to ${reportPath}`);
