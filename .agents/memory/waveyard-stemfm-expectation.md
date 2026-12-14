@@ -130,3 +130,9 @@ Waveyard should function as a Stem.fm replacement with extra features. Live stem
 **Why:** The user explicitly clarified that adaptation is half the product: tempo, key, phrase placement, rhythm and arrangement should be considered together to make a pairing work. They asked to retain this reasoning until Waveyard can confidently produce listenable content, rather than treating a successful analyzer or planner test as completion.
 
 **How to apply:** For each candidate, evaluate the effects of the transforms the renderer will truly apply, keep unsupported or extreme changes visible and bounded, and preserve evidence for why each adjustment was chosen. Verify full-length rendered audio, saved/reopened/exported equivalence, and real listening across more than one convenient pairing. If the result is poor, improve the adaptation path; do not declare success by relaxing a gate, relabelling a mismatch, or stopping at technical correctness.
+
+**Hidden full-mix correction:** The user chose an internal source-residual layer to remove extra-frequency artifacts from the normal recombined mix. It is not a fifth isolated stem and does not improve the separated stems themselves.
+
+**Why:** The residual contains whatever the four model stems omitted; it can restore the original mix at unity but would also leak a muted or soloed role back into playback.
+
+**How to apply:** Keep it hidden, apply only to the root four-stem mix at unity faders, disable it for stem isolation or any changed stem fader, and scale it with the deck's fade envelope. Apply one shared headroom gain to the original stems and residual. Validate the summed mix on real songs separately from isolated-stem quality and browser playback.

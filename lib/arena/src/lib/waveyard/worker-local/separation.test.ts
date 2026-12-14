@@ -2986,6 +2986,9 @@ test("4-stem recipe: four stems stored, each attributed to its own model", async
     assert.equal(metadata.model, "stems_4");
     assert.deepEqual(metadata.stems, ["vocals", "drums", "bass", "other"]);
     assert.equal(metadata.outputCount, 4);
+    assert.equal(metadata.mixCorrection.available, true);
+    assert.equal(metadata.mixCorrection.hidden, true);
+    assert.ok(Number.isFinite(metadata.mixCorrection.gain) && metadata.mixCorrection.gain > 0);
     assert.deepEqual(metadata.models, ["kim_vocal_2", "kuielab_b_drums", "kuielab_b_bass", "kuielab_b_other"]);
     assert.equal(metadata.sourceChecksumSha256, f.source.checksumSha256, "completed stems are bound to the exact source bytes");
     assert.equal(sectionDispatches.length, 1, "new stems re-run section analysis");
@@ -2995,8 +2998,28 @@ test("4-stem recipe: four stems stored, each attributed to its own model", async
     assert.equal(refreshedSections.status, "queued");
 
     const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-    assert.equal(stems.length, 4, "the stem.fm set: vocals, drums, bass, melody");
+    assert.equal(stems.length, 5, "four visible stems plus one hidden mix-correction asset");
     const byType = new Map(stems.map((stem) => [stem.stemType, stem]));
+    assert.ok(byType.has("mix-correction"));
+    const sourceWav = decodeWav16(new Uint8Array(await readFile(f.sourcePath)));
+    assert.ok(sourceWav);
+    const decodedAssets = await Promise.all(stems.map(async (stem) => {
+      const stored = getStorage().getLocalPath(stem.storageKey);
+      assert.ok(stored, `the ${stem.stemType} WAV has a storage path`);
+      const decoded = decodeWav16(new Uint8Array(await readFile(stored!)));
+      assert.ok(decoded, `the ${stem.stemType} WAV decodes`);
+      assert.equal(decoded.frames, sourceWav.frames);
+      return decoded.samples;
+    }));
+    const correctionGain = metadata.mixCorrection.gain as number;
+    for (let sample = 0; sample < sourceWav.samples.length; sample += 1) {
+      const reconstructed = decodedAssets.reduce((sum, samples) => sum + samples[sample]!, 0);
+      const expected = sourceWav.samples[sample]! * correctionGain;
+      assert.ok(
+        Math.abs(reconstructed - expected) < 8 / 32_768,
+        `persisted stems plus correction reconstruct source sample ${sample}`,
+      );
+    }
     const vocalStem = byType.get("vocals")!;
     assert.equal(vocalDispatches.length, 1, "the published vocal stem starts local pitch-continuity analysis");
     const [vocalAnalysis] = await f.database.select().from(vocalAnalyses)

@@ -78,7 +78,7 @@ import {
 import {
   mixCorrectionHeadroomGain,
   writeMixCorrectionWav,
-} from "@workspace/arena/lib/waveyard/separation/mix-correction";
+} from "../separation/mix-correction";
 
 /** Everything the handler needs from the outside world, injectable so the
  *  e2e test runs the FULL pipeline (decode → demix → encode → persist)
@@ -800,7 +800,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       stage: "validating",
       resolvedDevice,
     });
-    const shouldBuildMixCorrection = parentStem === null && (deepPass || recipe?.id === "stems_4");
+    const shouldBuildMixCorrection = parentStem === null && recipe?.id === "stems_4";
     const mixCorrectionGain = shouldBuildMixCorrection
       ? mixCorrectionHeadroomGain(decoded.pcm, stemOutputs)
       : null;

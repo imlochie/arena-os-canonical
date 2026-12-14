@@ -11,10 +11,6 @@ const WAV_CHANNELS = 2;
 const WAV_BLOCK_ALIGN = WAV_CHANNELS * 2;
 const FRAMES_PER_WRITE = 32_768;
 
-function maxAbs(value: number): number {
-  return Math.abs(Number.isFinite(value) ? value : 0);
-}
-
 /**
  * Choose one common gain for the model stems and their source residual. The
  * same gain preserves their relative balance and keeps every saved WAV from
@@ -45,17 +41,23 @@ export function mixCorrectionHeadroomGain(
   for (let frame = 0; frame < frames; frame += 1) {
     const sourceLeft = sourcePcm[frame * 2]!;
     const sourceRight = sourcePcm[frame * 2 + 1]!;
+    if (!Number.isFinite(sourceLeft) || !Number.isFinite(sourceRight)) {
+      throw new Error("The source contains non-finite audio samples; mix correction was not published.");
+    }
     let sumLeft = 0;
     let sumRight = 0;
-    peak = Math.max(peak, maxAbs(sourceLeft), maxAbs(sourceRight));
+    peak = Math.max(peak, Math.abs(sourceLeft), Math.abs(sourceRight));
     for (const stem of stems) {
       const left = stem.channels[0]![frame]!;
       const right = stem.channels[1]![frame]!;
-      peak = Math.max(peak, maxAbs(left), maxAbs(right));
+      if (!Number.isFinite(left) || !Number.isFinite(right)) {
+        throw new Error("A separated stem contains non-finite audio samples; mix correction was not published.");
+      }
+      peak = Math.max(peak, Math.abs(left), Math.abs(right));
       sumLeft += left;
       sumRight += right;
     }
-    peak = Math.max(peak, maxAbs(sourceLeft - sumLeft), maxAbs(sourceRight - sumRight));
+    peak = Math.max(peak, Math.abs(sourceLeft - sumLeft), Math.abs(sourceRight - sumRight));
   }
   return peak > ceiling ? ceiling / peak : 1;
 }

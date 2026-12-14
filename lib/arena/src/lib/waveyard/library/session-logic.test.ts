@@ -32,6 +32,8 @@ import {
   resolveLiveDrumTempoMaster,
   selectLiveTempoAnalysis,
   hasUsableLiveDrumTempoDonor,
+  shouldEnableSessionMixCorrection,
+  sessionMixCorrectionEnvelope,
 } from "./session-logic";
 import {
   PASSAGE_FINGERPRINT_ENGINE,
@@ -49,6 +51,39 @@ const testEvidence = <T>(value: T) => ({
   confidence: 0.95,
 });
 const testUnavailable = (reason: string) => ({ status: "unavailable" as const, reason });
+
+test("hidden mix correction stays out of solo and fully muted playback", () => {
+  const base = {
+    hasCorrectionAsset: true,
+    isolatedStem: null,
+    temporaryIsolationActive: false,
+    levels: { vocals: 1, drums: 1, bass: 1, other: 1 },
+  };
+  assert.equal(shouldEnableSessionMixCorrection(base), true);
+  assert.equal(shouldEnableSessionMixCorrection({ ...base, isolatedStem: "vocals" }), false);
+  assert.equal(shouldEnableSessionMixCorrection({ ...base, temporaryIsolationActive: true }), false);
+  assert.equal(shouldEnableSessionMixCorrection({
+    ...base,
+    levels: { vocals: 0, drums: 0, bass: 0, other: 0 },
+  }), false);
+  assert.equal(shouldEnableSessionMixCorrection({
+    ...base,
+    levels: { vocals: 0, drums: 1, bass: 1, other: 1 },
+  }), false, "the residual must never restore a stem the user muted");
+  assert.equal(shouldEnableSessionMixCorrection({
+    ...base,
+    levels: { vocals: 0.8, drums: 1, bass: 1, other: 1 },
+  }), false, "the residual is valid only for the original unity mix");
+  assert.equal(shouldEnableSessionMixCorrection({ ...base, hasCorrectionAsset: false }), false);
+  assert.equal(sessionMixCorrectionEnvelope(
+    { vocals: 0.4, drums: 0.4, bass: 0.4, other: 0.4 },
+    ["vocals", "drums", "bass", "other"],
+  ), 0.4, "the correction follows the deck's fade envelope");
+  assert.equal(sessionMixCorrectionEnvelope(
+    { vocals: 1, drums: 0.4, bass: 0.4, other: 0.4 },
+    ["vocals", "drums", "bass", "other"],
+  ), 0.4, "the residual cannot outlast the most faded original layer");
+});
 
 test("live groove correction uses measured same-role onsets and preserves unlike-role timing", () => {
   const beatGridMs = Array.from({ length: 17 }, (_, index) => index * 500);

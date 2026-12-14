@@ -1307,6 +1307,27 @@ test("real stems change availability and what the player loads", async () => {
     }).returning();
     stemIds.push(stem.id);
   }
+  const [separationJob] = await db.db.select().from(schema.processingJobs)
+    .where(eq(schema.processingJobs.sourceAssetId, sourceId)).limit(1);
+  const correctionStorageKey = "test/mix-correction.wav";
+  await getStorage().putFile(correctionStorageKey, path.join(root!, "aphex.wav"), "audio/wav");
+  const [correction] = await db.db.insert(schema.stemAssets).values({
+    projectId: trackA.studioProjectId,
+    sourceAssetId: sourceId,
+    separationJobId: separationJob.id,
+    stemType: "mix-correction",
+    engine: "waveyard-source-residual",
+    model: "source-minus-separated-stems",
+    modelVersion: "1",
+    storageKey: correctionStorageKey,
+    checksumSha256: "checksum-mix-correction",
+    durationSeconds: 2,
+    sampleRate: 44100,
+    channels: 1,
+    codec: "wav",
+    format: "wav",
+    fileSizeBytes: 100,
+  }).returning();
   const detail = await service.getTrack(OWNER, trackA.id);
   assert.equal(detail!.stemAvailability.status, "separated");
   assert.equal((detail!.stemAvailability as { stemCount: number }).stemCount, 4);
@@ -1318,6 +1339,23 @@ test("real stems change availability and what the player loads", async () => {
     "track detail exposes the duration stored for the exact separated vocal asset");
   assert.equal(detail!.playback.kind, "stems");
   assert.deepEqual(detail!.playback.assetIds, stemIds);
+  assert.equal(detail!.mixCorrectionAssetId, correction.id);
+  assert.equal(detail!.stems.length, 4, "the internal correction is not exposed as a fifth user stem");
+  const correctionSession = await sessions.createSession(OWNER, "Hidden mix correction");
+  try {
+    const sessionDetail = await sessions.addTrackToSession({
+      ownerId: OWNER,
+      sessionId: correctionSession.id,
+      trackId: trackA.id,
+    });
+    const sessionTrack = sessionDetail.tracks[0]!;
+    assert.equal(sessionTrack.mixCorrectionAssetId, correction.id);
+    assert.equal(sessionTrack.stems.length, 4);
+    assert.ok(sessionTrack.playback?.assetIds.includes(correction.id),
+      "stem playback loads the hidden correction without surfacing it in the stem bank");
+  } finally {
+    await sessions.deleteSession(OWNER, correctionSession.id);
+  }
   const listed = await service.listTracks({ ownerId: OWNER });
   const listedTrack = listed.find((track) => track.id === trackA.id);
   assert.equal(listedTrack?.stemAvailability.status, "separated");
@@ -1325,6 +1363,12 @@ test("real stems change availability and what the player loads", async () => {
     listedTrack?.stemAvailability.status === "separated" ? listedTrack.stemAvailability.stemTypes : [],
     ["bass", "drums", "other", "vocals"],
   );
+  assert.deepEqual(
+    await service.startSeparationForTrack(OWNER, trackA.id),
+    { outcome: "already-separated", stemCount: 4 },
+  );
+  await db.db.delete(schema.stemAssets).where(eq(schema.stemAssets.id, correction.id));
+  await getStorage().delete(correctionStorageKey);
 });
 
 test("passthrough bridge = honest source-only playback", async () => {

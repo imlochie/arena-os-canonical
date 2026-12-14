@@ -83,6 +83,8 @@ import {
   tempoCompatibility,
   validateStemSwap,
   normalizeTransitionConfig,
+  shouldEnableSessionMixCorrection,
+  sessionMixCorrectionEnvelope,
   type TransitionConfig,
   type TransitionMode,
   type LiveStemSectionAlignmentBasis,
@@ -1331,7 +1333,9 @@ function SessionDeck({
       }
       if (item?.mixCorrectionAssetId) {
         values[item.mixCorrectionAssetId] = {
-          volume: mixCorrectionEnabled ? 1 : 0,
+          volume: mixCorrectionEnabled
+            ? sessionMixCorrectionEnvelope(volumes, (item.stems ?? []).map((stem) => stem.stemType))
+            : 0,
           pan: 0,
           muted: false,
           solo: false,
@@ -1422,7 +1426,14 @@ function SessionDeck({
             { volume: request.volumes[stem.stemType] ?? 1, pan: 0, muted: false, solo: false },
           ])),
           ...(request.target.mixCorrectionAssetId
-            ? { [request.target.mixCorrectionAssetId]: { volume: 1, pan: 0, muted: false, solo: false } }
+            ? {
+              [request.target.mixCorrectionAssetId]: {
+                volume: mixCorrectionEnabled ? 1 : 0,
+                pan: 0,
+                muted: false,
+                solo: false,
+              },
+            }
             : {}),
         }
         : Object.fromEntries(targetIds.map((id) => [
@@ -1447,7 +1458,7 @@ function SessionDeck({
         : "The separated stems could not be prepared. The original track is still playing.");
       request.resolve(null);
     }
-  }, [assetIds, transport]);
+  }, [assetIds, mixCorrectionEnabled, transport]);
   useEffect(() => {
     void finishHandoff();
   }, [finishHandoff, stagingTarget]);
@@ -5737,6 +5748,10 @@ export default function SessionExperience({
     const isActive = deckIndex === activeDeck;
     const swapSetup = isActive ? currentSwapSetup : nextSwapSetup;
     const liveSwapFailures = failedLiveSwaps.filter((failure) => failure.sessionTrackId === item?.id);
+    const itemPerformanceSettings = item
+      ? transitions[item.id]?.performance ?? item.transition.performance ?? defaultPerformance()
+      : defaultPerformance();
+    const itemMix = item ? effectiveMix(item, mixes[item.id] ?? item.stemMix) : {};
     return {
       deckIndex,
       outputGroup: `session:${session.id}`,
@@ -5781,12 +5796,13 @@ export default function SessionExperience({
       },
       levels: item ? mixes[item.id] ?? {} : {},
       onLevel: item ? setLevel(item.id) : () => undefined,
-      performanceSettings: item
-        ? transitions[item.id]?.performance ?? item.transition.performance ?? defaultPerformance()
-        : defaultPerformance(),
-      mixCorrectionEnabled: item?.mixCorrectionAssetId != null
-        && (transitions[item.id]?.performance ?? item.transition.performance ?? defaultPerformance()).isolatedStem === null
-        && temporaryIsolation?.itemId !== item?.id,
+      performanceSettings: itemPerformanceSettings,
+      mixCorrectionEnabled: shouldEnableSessionMixCorrection({
+        hasCorrectionAsset: item?.mixCorrectionAssetId != null,
+        isolatedStem: itemPerformanceSettings.isolatedStem,
+        temporaryIsolationActive: temporaryIsolation?.itemId === item?.id,
+        levels: itemMix,
+      }),
       playbackRate,
       onPlaybackRateChange: changePlaybackRate,
       pitchModesAvailable,

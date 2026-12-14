@@ -743,7 +743,7 @@ export async function startSeparationForTrack(
 
   const [stemRows, previousJobs] = await Promise.all([
     db
-      .select({ engine: stemAssets.engine })
+      .select({ engine: stemAssets.engine, stemType: stemAssets.stemType })
       .from(stemAssets)
       .where(eq(stemAssets.sourceAssetId, track.sourceAssetId)),
     db
@@ -757,7 +757,9 @@ export async function startSeparationForTrack(
       .limit(1),
   ]);
 
-  const realStemCount = stemRows.filter((stem) => stem.engine !== "passthrough-unseparated").length;
+  const realStemCount = stemRows.filter((stem) =>
+    stem.engine !== "passthrough-unseparated" && stem.stemType !== "mix-correction",
+  ).length;
   if (realStemCount > 0) return { outcome: "already-separated", stemCount: realStemCount };
 
   const previousJob = previousJobs[0];

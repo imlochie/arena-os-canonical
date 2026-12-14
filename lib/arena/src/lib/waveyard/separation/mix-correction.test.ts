@@ -51,10 +51,10 @@ test("mix correction applies one headroom gain to every component", () => {
   const source = new Float32Array([0.9, -0.9, 0.1, -0.1]);
   const stems = [{
     sampleCount: 2,
-    channels: [new Float32Array([0.8, 0]), new Float32Array([0, 0])],
+    channels: [new Float32Array([1.5, 0]), new Float32Array([0, 0])],
   }];
   const gain = mixCorrectionHeadroomGain(source, stems);
   assert.ok(gain !== null && gain < 1);
-  assert.ok(Math.abs((0.9 - 0.8) * gain) <= 0.99);
+  assert.ok(Math.abs((0.9 - 1.5) * gain) <= 0.99);
   assert.equal(mixCorrectionHeadroomGain(source, [{ ...stems[0]!, sampleCount: 1 }]), null);
 });

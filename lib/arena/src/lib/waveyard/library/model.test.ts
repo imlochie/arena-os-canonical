@@ -69,6 +69,7 @@ test("resolveStemAvailability: real separated stems", () => {
       { stemType: "drums", engine: "demucs" },
       { stemType: "bass", engine: "demucs" },
       { stemType: "other", engine: "demucs" },
+      { stemType: "mix-correction", engine: "waveyard-source-residual" },
     ],
   });
   assert.deepEqual(availability, {

@@ -77,6 +77,29 @@ export function defaultTransitionConfig(): TransitionConfig {
   return { mode: "manual", crossfadeSeconds: 4, keepStems: [] };
 }
 
+export function shouldEnableSessionMixCorrection(input: {
+  hasCorrectionAsset: boolean;
+  isolatedStem: string | null;
+  temporaryIsolationActive: boolean;
+  levels: Record<string, number>;
+}): boolean {
+  return input.hasCorrectionAsset
+    && input.isolatedStem === null
+    && !input.temporaryIsolationActive
+    && Object.values(input.levels).length > 0
+    && Object.values(input.levels).every((level) => Number.isFinite(level) && Math.abs(level - 1) <= 0.0001);
+}
+
+export function sessionMixCorrectionEnvelope(
+  volumes: Record<string, number>,
+  stemTypes: string[],
+): number {
+  if (stemTypes.length === 0) return 0;
+  const levels = stemTypes.map((stemType) => volumes[stemType] ?? 1);
+  if (levels.some((level) => !Number.isFinite(level))) return 0;
+  return Math.max(0, Math.min(1, ...levels));
+}
+
 /**
  * Linear crossfade envelope. Gains are REAL multipliers applied to the two
  * transports' master gain nodes by the controller.

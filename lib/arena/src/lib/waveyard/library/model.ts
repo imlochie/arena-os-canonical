@@ -162,7 +162,9 @@ export function formatSeparationProgressPhase(phaseValue: unknown, modelValue: u
 }
 
 export function resolveStemAvailability(input: StemAvailabilityInput): StemAvailability {
-  const real = input.stems.filter((stem) => stem.engine !== PASSTHROUGH_ENGINE);
+  const real = input.stems.filter((stem) =>
+    stem.engine !== PASSTHROUGH_ENGINE && stem.stemType !== "mix-correction",
+  );
   if (real.length > 0) {
     return {
       status: "separated",

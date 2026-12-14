@@ -940,7 +940,7 @@ function main() {
       correctedMixToUploadedSource: siSdrDb(lih._orig!, correctedMix),
       maxCorrectedMixSampleError: +maxCorrectedMixSampleError.toFixed(7),
       commonGainToKeepCorrectionBelowMinus1dBFS: +(20 * Math.log10(commonSafeGain)).toFixed(2),
-      interpretation: "Adding source-minus-stem-sum as a hidden mix-correction layer reconstructs this exact uploaded passage by construction. It could preserve the clean original bed during role swaps, but it is not an independent melody stem; this prototype does not change the product pipeline.",
+      interpretation: "Adding source-minus-stem-sum as a hidden mix-correction layer reconstructs this exact passage, but it is not an independent melody stem and cannot improve isolated-stem quality. The product now stores this hidden layer for the root four-stem recipe with common headroom gain; listening files from this earlier challenge run remain uncorrected.",
     },
     lowFrequencyBassKickEnvelopeCorrelation: {
       waveyard: lih.isolationDiagnostics.bassVsKickLowFreqCorr,
@@ -1023,7 +1023,7 @@ function main() {
     "",
     "The Waveyard `other` stem is the first frequency-spill lead in this excerpt: its 1–3.5 kHz band is 3.56 dB higher and its >3.5 kHz band is 3.81 dB higher than Stem.fm's `Melody` export. This may be unwanted spill or legitimate guitar/synth detail; the source-identity caveat still applies.",
     "",
-    "A source-residual experiment (`original - sum of all four stems`) reconstructs this passage with zero sample error when added back to the stems. The correction signal itself peaks at +1.26 dBFS and would need about 2.27 dB of common attenuation to store safely. It is not a clean standalone melody stem, so a product fix would need to keep it hidden as a mix-correction layer rather than replace the user's `other` stem.",
+    "A source-residual experiment (`original - sum of all four stems`) reconstructs this passage with zero sample error when added back to the stems. The product now stores this hidden layer for the root four-stem recipe and applies one common headroom gain to source, stems and correction; it is not a clean standalone melody stem. This earlier listening bundle was generated before that product path and remains uncorrected.",
     "",
   ].join("\n"));
   console.log(`\nWrote full challenge report to ${reportPath}`);

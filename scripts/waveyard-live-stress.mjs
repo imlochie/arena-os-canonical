@@ -19,6 +19,7 @@ const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const require = createRequire(new URL("../artifacts/api-server/package.json", import.meta.url));
 const { chromium } = require("playwright-core");
 const realFullSongOnly = process.argv.includes("--real-full-song-only");
+const mixCorrectionOnly = process.argv.includes("--mix-correction-only");
 
 const types = ["vocals", "drums", "bass", "other"];
 const sessionId = "00000000-0000-4000-8000-000000000077";
@@ -110,6 +111,7 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
       decodedCount: 0,
       contexts: [],
       liveStemTimings: [],
+      mediaSources: [],
     };
     window.addEventListener("waveyard:live-stem-timing", (event) => {
       window.__stressProbe.liveStemTimings.push(event.detail);
@@ -146,6 +148,26 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
           return origStop(...args);
         };
         window.__stressProbe.buffers.push(node);
+        return node;
+      }
+      createGain() {
+        const node = super.createGain();
+        const origConnect = node.connect.bind(node);
+        node.connect = (target, ...args) => {
+          node.__nextNode = target;
+          return origConnect(target, ...args);
+        };
+        return node;
+      }
+      createMediaElementSource(media) {
+        const node = super.createMediaElementSource(media);
+        const origConnect = node.connect.bind(node);
+        node.connect = (target, ...args) => {
+          node.__media = media;
+          node.__inputNode ??= target;
+          return origConnect(target, ...args);
+        };
+        window.__stressProbe.mediaSources.push(node);
         return node;
       }
     };
@@ -271,8 +293,9 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
     return route.fulfill({ json: { session } });
   });
 
+  const expectedAudioCount = tracks[0]?.playback?.assetIds?.length ?? tracks[0]?.stems?.length ?? 0;
   const snapshot = () =>
-    page.evaluate(() => {
+    page.evaluate((expectedCount) => {
       const mem = performance.memory;
       const activeBuffers = window.__stressProbe.buffers.filter((b) => b.__started && !b.__stopped).length;
       const totalBuffers = window.__stressProbe.buffers.length;
@@ -289,23 +312,23 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
         workletRates: window.__stressProbe.workletRates,
         workletSchedules: window.__stressProbe.workletSchedules,
         decodedCount: window.__stressProbe.decodedCount,
-        playing: audios.length === 4 && audios.every((a) => !a.paused),
+        playing: audios.length === expectedCount && audios.every((a) => !a.paused),
         clock: audios[0]?.currentTime ?? 0,
       };
-    });
+    }, expectedAudioCount);
 
   await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
   const deck = page.locator('[data-role="current"]');
-  await page.waitForFunction(() => {
+  await page.waitForFunction((expectedCount) => {
     const audio = [...document.querySelectorAll('[data-role="current"] audio')];
-    return audio.length === 4 && audio.every((a) => a.readyState === 4);
-  }, null, { timeout: 30_000 });
+    return audio.length === expectedCount && audio.every((a) => a.readyState === 4);
+  }, expectedAudioCount, { timeout: 30_000 });
 
   await page.getByTestId("session-play").click();
-  await page.waitForFunction(() => {
+  await page.waitForFunction((expectedCount) => {
     const audio = [...document.querySelectorAll('[data-role="current"] audio')];
-    return audio.length === 4 && audio.every((a) => !a.paused && a.currentTime > 0.05);
-  }, null, { timeout: 15_000 });
+    return audio.length === expectedCount && audio.every((a) => !a.paused && a.currentTime > 0.05);
+  }, expectedAudioCount, { timeout: 15_000 });
 
   const chooseDonor = async (stemType, donorId) => {
     const t0 = Date.now();
@@ -389,7 +412,7 @@ function buildSyntheticFixtures() {
 
 const results = { timestamp: new Date().toISOString(), scenarios: {} };
 
-if (!realFullSongOnly) {
+if (!realFullSongOnly && !mixCorrectionOnly) {
 // === SCENARIO 1: Rapid Swap Storm (Beat Snap ON + 180ms slow network) ===
 console.log("=== Scenario 1: Rapid Swap Storm (15 swaps/restores, Beat Snap ON, 180ms network) ===");
 {
@@ -495,6 +518,99 @@ console.log("\n=== Scenario 2: Multi-Stem + Pitch-Lock + Speed Sweeps + Rapid Se
 }
 }
 
+if (mixCorrectionOnly) {
+  console.log("=== Scenario: Hidden correction follows session isolation and fader state ===");
+  const { assets, tracks } = buildSyntheticFixtures();
+  const correctionId = "a-mix-correction";
+  assets.set(correctionId, wav(90, 900, 1000 / 32767));
+  tracks[0].mixCorrectionAssetId = correctionId;
+  tracks[0].playback.assetIds.push(correctionId);
+  const s = await createStressSession({ assets, tracks });
+  try {
+    await s.page.waitForFunction(() => {
+      const audios = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audios.length === 5 && audios.every((audio) => audio.readyState === 4);
+    }, null, { timeout: 30_000 });
+    const correction = s.deck.locator('audio[data-waveyard-asset-url$="/a-mix-correction"]');
+    const correctionGain = () => s.page.evaluate(() => {
+      const mediaSource = window.__stressProbe.mediaSources.find((source) =>
+        source.__media?.dataset.waveyardAssetUrl?.endsWith("/a-mix-correction"));
+      return mediaSource?.__inputNode?.__nextNode?.gain?.value ?? null;
+    });
+    assert.equal(await correction.getAttribute("aria-hidden"), "true");
+    assert.equal(await correction.evaluate((audio) => audio.tabIndex), -1);
+    await s.page.waitForFunction(() => {
+      const source = window.__stressProbe.mediaSources.find((node) =>
+        node.__media?.dataset.waveyardAssetUrl?.endsWith("/a-mix-correction"));
+      return source?.__inputNode?.__nextNode?.gain?.value === 1;
+    }, null, { timeout: 5_000 });
+
+    await s.deck.getByTestId("quick-isolate-vocals").click();
+    await s.page.waitForFunction(
+      () => {
+        const source = window.__stressProbe.mediaSources.find((node) =>
+          node.__media?.dataset.waveyardAssetUrl?.endsWith("/a-mix-correction"));
+        return source?.__inputNode?.__nextNode?.gain?.value === 0;
+      },
+      null,
+      { timeout: 5_000 },
+    );
+    const isolatedGain = await correctionGain();
+    await s.deck.getByTestId("quick-isolate-vocals").click();
+    await s.page.waitForFunction(
+      () => {
+        const source = window.__stressProbe.mediaSources.find((node) =>
+          node.__media?.dataset.waveyardAssetUrl?.endsWith("/a-mix-correction"));
+        return source?.__inputNode?.__nextNode?.gain?.value === 1;
+      },
+      null,
+      { timeout: 5_000 },
+    );
+
+    const vocalLevel = s.deck.getByLabel("vocals level, current deck");
+    await vocalLevel.evaluate((input) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "0.7");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await s.page.waitForFunction(
+      () => {
+        const source = window.__stressProbe.mediaSources.find((node) =>
+          node.__media?.dataset.waveyardAssetUrl?.endsWith("/a-mix-correction"));
+        return source?.__inputNode?.__nextNode?.gain?.value === 0;
+      },
+      null,
+      { timeout: 5_000 },
+    );
+    const adjustedFaderGain = await correctionGain();
+    await s.deck.getByRole("button", { name: "Restore all current stems" }).click();
+    await s.page.waitForFunction(
+      () => {
+        const source = window.__stressProbe.mediaSources.find((node) =>
+          node.__media?.dataset.waveyardAssetUrl?.endsWith("/a-mix-correction"));
+        return source?.__inputNode?.__nextNode?.gain?.value === 1;
+      },
+      null,
+      { timeout: 5_000 },
+    );
+    const restoredGain = await correctionGain();
+    assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
+    assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
+    results.scenarios.mixCorrectionIsolationAndFader = {
+      hiddenFromAccessibilityTree: await correction.getAttribute("aria-hidden") === "true",
+      initialGain: 1,
+      isolatedGain,
+      adjustedFaderGain,
+      restoredGain,
+    };
+    console.log("PASS Scenario:", JSON.stringify(results.scenarios.mixCorrectionIsolationAndFader));
+  } finally {
+    await s.close();
+  }
+}
+
+if (!mixCorrectionOnly) {
 // === SCENARIO 3: Real 3.5-Minute (37–38 MB) Separated Song Stems in Chromium ===
 console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swap in Chromium ===");
 {
@@ -593,6 +709,7 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
   } else {
     console.log("SKIP Scenario 3: real stems not present");
   }
+}
 }
 
 const outDir = path.join(workspaceRoot, "generated-artifacts/waveyard-stress");
