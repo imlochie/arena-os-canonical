@@ -125,6 +125,10 @@ Evidence and limits:
 - All 157 focused elastic/live-layer tests passed, and the ArenaForge TypeScript
   check passed. Chromium confirmed continued playback, a mid-song seek, and
   clean restore. The app-level cold-start and memory goals remain open.
+- The full browser suite passed Scenario 1 (15 swaps, no active buffer sources
+  left after restore) but again timed out in Scenario 2 waiting for three
+  pitch-lock worklets; it did not reach Scenario 3. The isolated real-song
+  Scenario 3 passed three times after this change.
 
 The measured full-file pipeline still downloads, decodes, and prepares the
 entire WAV before the donor can play. A credible sub-second cold start requires
