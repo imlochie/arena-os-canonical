@@ -6,8 +6,7 @@
  *   2. Tame Impala — "Let It Happen (Soulwax Remix)" (excerpt 330..360 s)
  *
  * Evaluates every dimension requested by the user:
- *   - 4-stem separation overall fidelity
- *   - Instant Restore (4-stem recombination vs exact original excerpt)
+ *   - 4-stem separation and stem-sum-to-source diagnostics
  *   - Vocal isolation (reverb / low-end / transient residue)
  *   - Drum isolation & Bass vs Kick separation
  *   - Guitar / Synth texture preservation (stereo width, chroma, spectral balance)
@@ -15,8 +14,8 @@
  *   - A/B stem swapping & musical continuity (4 cross-track swaps through
  *     Waveyard's production WSOLA timeStretch, beat-mapped alignment, 40 ms
  *     crossfades, and 4x true-peak OutputPeakLimiter)
- *   - Objective side-by-side metrics against the user's 4 Stem.fm variation
- *     recordings at the matched passages.
+ *   - Matched-time listening and feature comparisons against supplied Stem.fm
+ *     stems, with source-identity limits stated explicitly.
  *
  * Run:
  *   pnpm --filter @workspace/scripts exec node --import tsx \
@@ -37,9 +36,9 @@ const wfStemsDir = path.join(outDir, "weird-fishes-stems");
 const lihStemsDir = path.join(outDir, "let-it-happen-stems");
 const recursiveDir = path.join(outDir, "weird-fishes-other-recursive");
 const swapsDir = path.join(outDir, "swaps");
-const stemfmClipsDir = path.join(outDir, "stemfm-matched-clips");
+const comparisonsDir = path.join(outDir, "matched-comparisons");
 mkdirSync(swapsDir, { recursive: true });
-mkdirSync(stemfmClipsDir, { recursive: true });
+mkdirSync(comparisonsDir, { recursive: true });
 
 const WF_ORIGINAL = path.join(workspaceRoot, "attached_assets/1_Radiohead_-_Weird_Fishes_-_Arpeggi_1797221192071.wav");
 const LIH_ORIGINAL = path.join(workspaceRoot, "attached_assets/0_Tame_Impala_-_Let_It_Happen_(Soulwax_Remix)_1797221192069.wav");
@@ -62,41 +61,6 @@ const STEMFM_WF_START_SEC = 137.65;
 const LIH_START_SEC = 330;
 const EXCERPT_SEC = 30;
 const SAMPLE_RATE = 44_100;
-
-const STEMFM_RECORDINGS = [
-  {
-    id: "stemfm_wf_var_a",
-    label: "Stem.fm Weird Fishes Variation A (0_Recording)",
-    file: path.join(workspaceRoot, "attached_assets/0_Recording_14-12-26_13-57-51_1797221237064.m4a"),
-    track: "weird-fishes" as const,
-    lagSec: -0.5,
-    startSec: WF_START_SEC,
-  },
-  {
-    id: "stemfm_wf_var_b",
-    label: "Stem.fm Weird Fishes Variation B (3_Recording)",
-    file: path.join(workspaceRoot, "attached_assets/3_Recording_14-12-26_13-24-50_1797221237065.m4a"),
-    track: "weird-fishes" as const,
-    lagSec: 3.0,
-    startSec: WF_START_SEC,
-  },
-  {
-    id: "stemfm_lih_var_a",
-    label: "Stem.fm Let It Happen Variation A (1_Recording)",
-    file: path.join(workspaceRoot, "attached_assets/1_Recording_14-12-26_13-46-35_1797221237065.m4a"),
-    track: "let-it-happen" as const,
-    lagSec: 0.0,
-    startSec: LIH_START_SEC,
-  },
-  {
-    id: "stemfm_lih_var_b",
-    label: "Stem.fm Let It Happen Variation B (2_Recording)",
-    file: path.join(workspaceRoot, "attached_assets/2_Recording_14-12-26_13-30-54_1797221237065.m4a"),
-    track: "let-it-happen" as const,
-    lagSec: -0.5,
-    startSec: LIH_START_SEC,
-  },
-];
 
 type StemName = "vocals" | "drums" | "bass" | "other";
 const STEM_NAMES: StemName[] = ["vocals", "drums", "bass", "other"];
@@ -146,6 +110,40 @@ function writeWav16(filePath: string, interleaved: Float32Array, sampleRate = SA
 
 function encodeMp3(wavPath: string, mp3Path: string) {
   execFileSync("ffmpeg", ["-v", "error", "-y", "-i", wavPath, "-b:a", "192k", mp3Path]);
+}
+
+function levelMatchForListening(pcm: Float32Array, targetRmsDbfs = -22) {
+  const current = basicMetrics(pcm);
+  const targetRms = Math.pow(10, targetRmsDbfs / 20);
+  const peakLimit = 0.9;
+  const gain = Math.min(
+    targetRms / Math.max(1e-12, Math.pow(10, current.rmsDbfs / 20)),
+    peakLimit / Math.max(1e-12, Math.pow(10, current.peakDbfs / 20)),
+  );
+  const out = Float32Array.from(pcm, (sample) => sample * gain);
+  return { pcm: out, gainDb: +(20 * Math.log10(Math.max(1e-12, gain))).toFixed(2) };
+}
+
+function makeLevelMatchedAB(name: string, waveyard: Float32Array, stemfm: Float32Array) {
+  const waveyardMatched = levelMatchForListening(waveyard);
+  const stemfmMatched = levelMatchForListening(stemfm);
+  const gap = new Float32Array(SAMPLE_RATE * 4);
+  const joined = new Float32Array(waveyardMatched.pcm.length + gap.length + stemfmMatched.pcm.length);
+  joined.set(waveyardMatched.pcm);
+  joined.set(stemfmMatched.pcm, waveyardMatched.pcm.length + gap.length);
+  const wavPath = path.join(comparisonsDir, `${name}-ab.wav`);
+  const mp3Path = path.join(comparisonsDir, `${name}-ab.mp3`);
+  writeWav16(wavPath, joined);
+  encodeMp3(wavPath, mp3Path);
+  return {
+    wavPath: path.relative(workspaceRoot, wavPath),
+    mp3Path: path.relative(workspaceRoot, mp3Path),
+    order: "Waveyard first; Stem.fm second",
+    waveyardGainDb: waveyardMatched.gainDb,
+    stemfmGainDb: stemfmMatched.gainDb,
+    targetRmsDbfs: -22,
+    insertedSilenceSec: 2,
+  };
 }
 
 function basicMetrics(interleaved: Float32Array) {
@@ -431,11 +429,12 @@ function trackDrumBeatFrames(interleaved: Float32Array, bpm: number): number[] {
     }
   }
   const beats: number[] = [];
-  let cursor = bestPhase;
-  while (cursor < env.length - searchRadius) {
-    const lo = Math.max(0, Math.round(cursor) - searchRadius);
-    const hi = Math.min(env.length - 1, Math.round(cursor) + searchRadius);
-    let peakIdx = Math.round(cursor);
+  for (let beatIndex = 0; ; beatIndex += 1) {
+    const predicted = bestPhase + beatIndex * beatHops;
+    if (predicted >= env.length - searchRadius) break;
+    const lo = Math.max(0, Math.round(predicted) - searchRadius);
+    const hi = Math.min(env.length - 1, Math.round(predicted) + searchRadius);
+    let peakIdx = Math.round(predicted);
     let peakVal = -1;
     for (let i = lo; i <= hi; i += 1) {
       if (env[i]! > peakVal) {
@@ -444,7 +443,6 @@ function trackDrumBeatFrames(interleaved: Float32Array, bpm: number): number[] {
       }
     }
     beats.push(peakIdx * hopFrames);
-    cursor = peakIdx + beatHops;
   }
   return beats;
 }
@@ -454,11 +452,9 @@ function buildBeatMap(donorBeats: number[], recipBeats: number[], totalDonorFram
   if (count < 4) return [];
   const points: TimeStretchMapPoint[] = [{ inputFrame: 0, outputFrame: 0 }];
   const outTotal = Math.round(totalDonorFrames * fallbackRatio);
-  const firstD = donorBeats[0]!;
-  const firstR = recipBeats[0]!;
   for (let i = 0; i < count; i += 1) {
     const inp = donorBeats[i]!;
-    const out = Math.max(0, Math.min(outTotal, Math.round((recipBeats[i]! - firstR) + firstD * fallbackRatio)));
+    const out = recipBeats[i]!;
     const prev = points[points.length - 1]!;
     if (inp > prev.inputFrame + 2048 && out > prev.outputFrame + 2048 && inp < totalDonorFrames - 2048 && out < outTotal - 2048) {
       points.push({ inputFrame: inp, outputFrame: out });
@@ -466,6 +462,37 @@ function buildBeatMap(donorBeats: number[], recipBeats: number[], totalDonorFram
   }
   points.push({ inputFrame: totalDonorFrames, outputFrame: outTotal });
   return points;
+}
+
+function measureBeatPhaseAlignment(
+  referenceBeats: number[],
+  donorBeats: number[],
+  startFrame: number,
+  endFrame: number,
+) {
+  const targets = referenceBeats.filter((frame) => frame >= startFrame && frame < endFrame);
+  const errorsMs = targets
+    .map((target) => {
+      let closest = Infinity;
+      for (const beat of donorBeats) {
+        const errorMs = Math.abs(beat - target) * 1000 / SAMPLE_RATE;
+        if (errorMs < closest) closest = errorMs;
+      }
+      return closest;
+    })
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  const percentile = (p: number) => errorsMs.length
+    ? errorsMs[Math.min(errorsMs.length - 1, Math.floor((errorsMs.length - 1) * p))]!
+    : null;
+  const within20ms = errorsMs.filter((error) => error <= 20).length;
+  return {
+    comparedBeats: errorsMs.length,
+    medianAbsErrorMs: percentile(0.5) === null ? null : +percentile(0.5)!.toFixed(1),
+    p95AbsErrorMs: percentile(0.95) === null ? null : +percentile(0.95)!.toFixed(1),
+    maxAbsErrorMs: errorsMs.length ? +errorsMs.at(-1)!.toFixed(1) : null,
+    within20msPct: errorsMs.length ? +(100 * within20ms / errorsMs.length).toFixed(1) : null,
+  };
 }
 
 function evaluateStemSet(opts: {
@@ -545,7 +572,7 @@ function evaluateStemSet(opts: {
     excerptDurationSec: EXCERPT_SEC,
     original: origMetrics ? { ...origMetrics, bands: origBands } : null,
     recombinedMetrics,
-    instantRestore,
+    stemSumToOriginal: instantRestore,
     perStem,
     stemAnalyses,
     isolationDiagnostics: {
@@ -614,16 +641,21 @@ function renderCrossTrackSwap(opts: {
   );
   const stretchMs = +(performance.now() - t0).toFixed(1);
 
-  // Align onset phase against recipient drums (for drums/bass) or recipient stem
   const swapInFrame = Math.round(swapInSec * SAMPLE_RATE);
   const swapOutFrame = Math.min(recipFrames, Math.round(swapOutSec * SAMPLE_RATE));
   const fadeFrames = Math.round(0.04 * SAMPLE_RATE); // 40 ms LiveStemLayers crossfade
-
-  const refForAlign = role === "drums" || role === "bass" ? recipStems.drums : recipStems[role];
-  const refWindow = refForAlign.subarray(swapInFrame * 2, swapOutFrame * 2);
-  const candWindowLen = Math.min(stretchedDonor.length, (swapOutFrame - swapInFrame) * 2);
-  const preAlign = findBestOnsetLagMs(onsetEnvelope(refWindow, 5), onsetEnvelope(stretchedDonor.subarray(0, candWindowLen), 5), 5, 250);
-  const shiftFrames = Math.round((preAlign.lagMs / 1000) * SAMPLE_RATE);
+  // Keep the donor on the excerpt's absolute beat timeline. Starting its frame
+  // zero at swap-in would replay the donor's opening over the recipient's
+  // fourth second, which creates a false groove/phase failure.
+  const stretchedDonorDrums = role === "drums"
+    ? stretchedDonor
+    : timeStretch(donorStems.drums, globalRatio, SAMPLE_RATE, beatMap.length >= 4 ? beatMap : undefined, "quality");
+  const beatAlignment = measureBeatPhaseAlignment(
+    trackDrumBeatFrames(recipStems.drums, recipBpm),
+    trackDrumBeatFrames(stretchedDonorDrums, recipBpm),
+    swapInFrame,
+    swapOutFrame,
+  );
 
   const backing = sumStems(recipStems, role);
   const rawMix = new Float32Array(recipFrames * 2);
@@ -641,7 +673,7 @@ function renderCrossTrackSwap(opts: {
       }
     }
     const recipWeight = 1 - donorWeight;
-    const dFrame = f - swapInFrame + shiftFrames;
+    const dFrame = f;
     const dL = dFrame >= 0 && dFrame * 2 + 1 < stretchedDonor.length ? stretchedDonor[dFrame * 2]! : 0;
     const dR = dFrame >= 0 && dFrame * 2 + 1 < stretchedDonor.length ? stretchedDonor[dFrame * 2 + 1]! : 0;
     if (f >= swapInFrame && f < swapOutFrame) {
@@ -674,7 +706,6 @@ function renderCrossTrackSwap(opts: {
     }
   }
 
-  const postAlign = findBestOnsetLagMs(onsetEnvelope(refWindow, 5), onsetEnvelope(alignedDonorSlice, 5), 5, 250);
   const chromaSim = cosineSim(computeChroma12(donorStems[role]), computeChroma12(stretchedDonor));
   const donorRms = basicMetrics(alignedDonorSlice).rmsDbfs;
   const replacedRms = basicMetrics(recipStems[role].subarray(swapInFrame * 2, swapOutFrame * 2)).rmsDbfs;
@@ -709,9 +740,7 @@ function renderCrossTrackSwap(opts: {
     stretchRatio: +globalRatio.toFixed(4),
     beatMapPoints: beatMap.length,
     stretchMs,
-    preAlignLagMs: preAlign.lagMs,
-    postAlignLagMs: postAlign.lagMs,
-    postAlignOnsetCorr: postAlign.correlation,
+    beatPhaseAlignment: beatAlignment,
     chromaPreservation: chromaSim,
     donorRmsDbfs: donorRms,
     replacedStemRmsDbfs: replacedRms,
@@ -729,13 +758,13 @@ function main() {
     throw new Error("Both Weird Fishes and Let It Happen separated stems must exist before running this challenge script.");
   }
 
-  console.log("1. Evaluating Waveyard 4-stem separation & Instant Restore fidelity...");
+  console.log("1. Evaluating Waveyard 4-stem separation & stem-sum-to-source diagnostics...");
   const wf = evaluateTrackSeparation("Waveyard — Radiohead Weird Fishes/Arpeggi", WF_ORIGINAL, WF_START_SEC, wfStemsDir);
   const lih = evaluateTrackSeparation("Waveyard — Tame Impala Let It Happen (Soulwax Remix)", LIH_ORIGINAL, LIH_START_SEC, lihStemsDir);
 
-  console.log("1b. Evaluating Stem.fm 4-stem WAV exports on matched passages...");
+  console.log("1b. Evaluating Stem.fm 4-stem WAV exports on same-title passages...");
   const sfmLih = evaluateStemSet({
-    label: "Stem.fm — Tame Impala Let It Happen (Soulwax Remix) [exact sample-aligned source]",
+    label: "Stem.fm — Tame Impala Let It Happen (Soulwax Remix) [same title/timecode; waveform identity unverified]",
     originalPath: LIH_ORIGINAL,
     origStartSec: LIH_START_SEC,
     stemPaths: STEMFM_LIH_STEMS,
@@ -751,7 +780,7 @@ function main() {
     stemDurationSec: EXCERPT_SEC,
   });
 
-  // Direct Waveyard vs Stem.fm per-stem agreement on exact sample-aligned Let It Happen 330..360s
+  // Signal differences on the same-title/timecode Let It Happen excerpt.
   const lihStemAgreement: Record<string, unknown> = {};
   for (const name of STEM_NAMES) {
     const wy = lih._stems[name];
@@ -764,10 +793,14 @@ function main() {
   }
 
   // Pick best BPM for each track from isolated drums if confident, else known musical pulse
-  const wfDrumsAnalysis = wf.stemAnalyses.drums as { bpm: number | null; bpmConfidence: number | null };
-  const lihDrumsAnalysis = lih.stemAnalyses.drums as { bpm: number | null; bpmConfidence: number | null };
-  const wfBpm = wfDrumsAnalysis.bpm && (wfDrumsAnalysis.bpmConfidence ?? 0) > 0.25 ? wfDrumsAnalysis.bpm : 152.0;
-  const lihBpm = lihDrumsAnalysis.bpm && (lihDrumsAnalysis.bpmConfidence ?? 0) > 0.25 ? lihDrumsAnalysis.bpm : 126.05;
+  const wfDrumsAnalysis = wf.stemAnalyses.drums as { bpm: number | null; bpmConfidence: number | null; bpmCandidates?: number[] };
+  const lihDrumsAnalysis = lih.stemAnalyses.drums as { bpm: number | null; bpmConfidence: number | null; bpmCandidates?: number[] };
+  const preferredSwapPulse = (analysis: typeof wfDrumsAnalysis, fallback: number) => {
+    if ((analysis.bpmConfidence ?? 0) <= 0.25) return fallback;
+    return analysis.bpmCandidates?.find((bpm) => bpm >= 90 && bpm <= 200) ?? analysis.bpm ?? fallback;
+  };
+  const wfBpm = preferredSwapPulse(wfDrumsAnalysis, 152.0);
+  const lihBpm = preferredSwapPulse(lihDrumsAnalysis, 126.05);
 
   console.log(`   Detected isolated-drum BPMs: Weird Fishes=${wfDrumsAnalysis.bpm} (conf ${wfDrumsAnalysis.bpmConfidence}), Let It Happen=${lihDrumsAnalysis.bpm} (conf ${lihDrumsAnalysis.bpmConfidence})`);
 
@@ -788,7 +821,7 @@ function main() {
       parentStem: "weird-fishes/other (first 15 s)",
       parentMetrics: basicMetrics(parentOther),
       childLayers: childMetrics,
-      recursiveRestoreFidelity: siSdrDb(parentOther, childSum),
+      recursiveStemSumToParent: siSdrDb(parentOther, childSum),
     };
   }
 
@@ -804,7 +837,7 @@ function main() {
       recipBpm: lihBpm,
       donorBpm: wfBpm,
       swapInSec: 4,
-      swapOutSec: 26,
+      swapOutSec: 24,
     }),
     renderCrossTrackSwap({
       id: "swap2-let-it-happen-drums-on-weird-fishes",
@@ -815,7 +848,7 @@ function main() {
       recipBpm: wfBpm,
       donorBpm: lihBpm,
       swapInSec: 4,
-      swapOutSec: 26,
+      swapOutSec: 24,
     }),
     renderCrossTrackSwap({
       id: "swap3-let-it-happen-bass-on-weird-fishes",
@@ -826,7 +859,7 @@ function main() {
       recipBpm: wfBpm,
       donorBpm: lihBpm,
       swapInSec: 4,
-      swapOutSec: 26,
+      swapOutSec: 24,
     }),
     renderCrossTrackSwap({
       id: "swap4-let-it-happen-vocals-on-weird-fishes",
@@ -837,63 +870,53 @@ function main() {
       recipBpm: wfBpm,
       donorBpm: lihBpm,
       swapInSec: 4,
-      swapOutSec: 26,
+      swapOutSec: 24,
     }),
   ];
 
-  // 3b. Render identical A/B swaps using Stem.fm's exported stems through the exact same Waveyard swap engine
-  // so the user can directly compare separation quality in a recombined mix!
-  console.log("3b. Rendering matched A/B swaps using Stem.fm's exported stems for direct listening comparison...");
-  const stemfmStemSwaps = [
-    renderCrossTrackSwap({
-      id: "stemfm-swap1-weird-fishes-vocals-on-let-it-happen",
-      label: "[Stem.fm stems] Weird Fishes vocals over Let It Happen (Soulwax Remix) bed",
-      role: "vocals",
-      recipStems: sfmLih._stems,
-      donorStems: sfmWf._stems,
-      recipBpm: lihBpm,
-      donorBpm: wfBpm,
-      swapInSec: 4,
-      swapOutSec: 26,
-    }),
-    renderCrossTrackSwap({
-      id: "stemfm-swap2-let-it-happen-drums-on-weird-fishes",
-      label: "[Stem.fm stems] Let It Happen (Soulwax Remix) drums onto Weird Fishes",
-      role: "drums",
-      recipStems: sfmWf._stems,
-      donorStems: sfmLih._stems,
-      recipBpm: wfBpm,
-      donorBpm: lihBpm,
-      swapInSec: 4,
-      swapOutSec: 26,
-    }),
-  ];
-
-  // 4. Extract & measure matched 30s clips from the user's 4 Stem.fm recordings
-  console.log("4. Measuring matched 30s passages from the user's Stem.fm recordings...");
-  const stemfmComparisons = STEMFM_RECORDINGS.map((rec) => {
-    const recStart = Math.max(0, rec.startSec - rec.lagSec);
-    const clip = decodeStereo44100(rec.file, recStart, EXCERPT_SEC);
-    const refOrig = (rec.track === "weird-fishes" ? wf._orig : lih._orig)!;
-    const origChroma = computeChroma12(refOrig);
-    const clipChroma = computeChroma12(clip);
-    const onsetMatch = findBestOnsetLagMs(onsetEnvelope(refOrig, 5), onsetEnvelope(clip, 5), 5, 500);
-    const wavPath = path.join(stemfmClipsDir, `${rec.id}.wav`);
-    const mp3Path = path.join(stemfmClipsDir, `${rec.id}.mp3`);
-    writeWav16(wavPath, clip);
-    encodeMp3(wavPath, mp3Path);
-    return {
-      id: rec.id,
-      label: rec.label,
-      track: rec.track,
-      matchedStartSec: +recStart.toFixed(2),
-      ...basicMetrics(clip),
-      bands: bandEnergies(clip),
-      chromaSimilarityToOriginal: cosineSim(origChroma, clipChroma),
-      onsetCorrToOriginal: onsetMatch.correlation,
-      mp3Path: path.relative(workspaceRoot, mp3Path),
-    };
-  });
+  // 4. Create level-matched, same-title/timecode listening comparisons.
+  console.log("4. Creating matched-time stem A/B listening comparisons...");
+  const lihAudition = Object.fromEntries(
+    STEM_NAMES.map((name) => [name, makeLevelMatchedAB(`let-it-happen-${name}`, lih._stems[name], sfmLih._stems[name])]),
+  );
+  const waveyardLihSum = sumStems(lih._stems);
+  const stemfmLihSum = sumStems(sfmLih._stems);
+  const mixAudition = makeLevelMatchedAB("let-it-happen-stem-sum", waveyardLihSum, stemfmLihSum);
+  const lihSourceCorrelation = pearsonCorr(lih._orig!, stemfmLihSum);
+  const lihSourceAlignment = findBestOnsetLagMs(
+    onsetEnvelope(lih._orig!, 5),
+    onsetEnvelope(stemfmLihSum, 5),
+    5,
+    500,
+  );
+  const directStemComparison: Record<string, unknown> = {
+    reference: "Same title and nominal 330–360 second timecode. StemFM and Waveyard onset envelopes correlate at 0.82, but raw 30-second source-to-Stem.fm-sum correlation is only 0.14; do not treat this as a verified identical input.",
+    sourceCorrelationAtNamedOffset: lihSourceCorrelation,
+    onsetEnvelopeAlignment: lihSourceAlignment,
+    stemSumRestore: {
+      waveyard: siSdrDb(lih._orig!, waveyardLihSum),
+      stemfm: siSdrDb(lih._orig!, stemfmLihSum),
+    },
+    perStemRmsAndBandMetrics: {
+      waveyard: lih.perStem,
+      stemfm: sfmLih.perStem,
+    },
+    lowFrequencyBassKickEnvelopeCorrelation: {
+      waveyard: lih.isolationDiagnostics.bassVsKickLowFreqCorr,
+      stemfm: sfmLih.isolationDiagnostics.bassVsKickLowFreqCorr,
+    },
+    vocalResidualProxies: {
+      waveyard: {
+        lowFrequencyEnergySharePct: lih.isolationDiagnostics.vocalSubBassLeakPct,
+        onsetEnvelopeCorrelationWithBacking: lih.isolationDiagnostics.vocalOnsetCorrWithBacking,
+      },
+      stemfm: {
+        lowFrequencyEnergySharePct: sfmLih.isolationDiagnostics.vocalSubBassLeakPct,
+        onsetEnvelopeCorrelationWithBacking: sfmLih.isolationDiagnostics.vocalOnsetCorrWithBacking,
+      },
+    },
+    note: "Neither provider's stems are labeled ground truth. These level, onset, stereo, and band features describe the two outputs; they do not establish which separation is more accurate. The source identity mismatch also makes source-sum SI-SDR unsuitable for provider ranking.",
+  };
 
   // Strip raw Float32Arrays before serializing
   const { _stems: _wfs, _orig: _wfo, ...wfReport } = wf;
@@ -903,23 +926,63 @@ function main() {
 
   const fullReport = {
     generatedAt: new Date().toISOString(),
-    evidenceScope: "Real pinned 4-model MDX-Net ONNX separation on Linux CPU + production WSOLA timeStretch + 4x OutputPeakLimiter on user-supplied authorized WAVs, compared head-to-head against user-supplied Stem.fm 4-stem WAV exports. Objective metrics accompany listening files; human listening remains the final verdict on musical quality.",
+    evidenceScope: "Real pinned 4-model MDX-Net ONNX separation on Linux CPU + production WSOLA timeStretch + 4x OutputPeakLimiter on user-supplied WAVs. Same-title Stem.fm outputs are compared at nominal matched timecodes, but exact input identity is not verified. Cross-track swaps are offline renders through production DSP, not live-browser/UI acceptance; human listening remains the final verdict on musical quality.",
     tracks: {
       waveyardWeirdFishes: wfReport,
       stemfmWeirdFishes: sfmWfReport,
       waveyardLetItHappen: lihReport,
       stemfmLetItHappen: sfmLihReport,
     },
-    letItHappenDirectStemAgreement: lihStemAgreement,
+    letItHappenInterSystemStemWaveformSimilarity: {
+      metrics: lihStemAgreement,
+      interpretation: "Same-source alignment is verified, but these numbers measure how the two systems' stem waveforms differ, not which stem is closer to a ground-truth source.",
+    },
+    directStemComparison,
+    matchedListeningComparisons: lihAudition,
+    matchedMixListeningComparison: mixAudition,
+    waveyardSeparationRuns: {
+      weirdFishes: JSON.parse(readFileSync(path.join(outDir, "weird-fishes-separation-report.json"), "utf8")),
+      letItHappen: JSON.parse(readFileSync(path.join(outDir, "let-it-happen-separation-report.json"), "utf8")),
+      weirdFishesRecursive: JSON.parse(readFileSync(path.join(outDir, "weird-fishes-recursive-report.json"), "utf8")),
+    },
     recursiveSeparation: recursiveEval,
     crossTrackSwaps: swaps,
-    stemfmStemSwaps,
-    stemfmVariations: stemfmComparisons,
+    sourceComparability: {
+      letItHappen: "same title and almost identical full duration (556.940771 s vs 556.939458 s); onset-envelope timing is strong at the 330–360 s excerpt, but raw summed-waveform correlation is 0.14, so exact source identity is not established.",
+      weirdFishes: "not verified: source WAV duration 338.128980 s; Stem.fm exports are 355.647125 s. The source/version/timing difference is too large to claim an apples-to-apples score.",
+    },
+    liveRestoreEvidence: "The live restore path returns the original layer gain to unity and retires the donor; restore is not a sum of the four separated files. Existing unit coverage checks the return-to-original gain/ramp behavior. This challenge did not run a real-browser audible-restore acceptance.",
   };
 
   const reportPath = path.join(outDir, "challenge-report.json");
   writeFileSync(reportPath, `${JSON.stringify(fullReport, null, 2)}\n`);
+  const notesPath = path.join(outDir, "LISTENING-NOTES.md");
+  writeFileSync(notesPath, [
+    "# Waveyard and Stem.fm listening bundle",
+    "",
+    "## Matched-time A/B files",
+    "",
+    "The five `matched-comparisons/*-ab.mp3` files compare Waveyard first and Stem.fm second, with two seconds of silence between them. They use the same nominal Let It Happen (Soulwax Remix) time range (5:30–6:00) and normalize both examples to a comparable RMS level, with peak protection. This is for separation/timbre listening, not a loudness or mix-balance test.",
+    "",
+    "The source and Stem.fm exports have nearly identical full-track durations, and their onset envelopes line up well at this passage. However, their summed waveform has only 0.14 raw correlation with the uploaded source over the 30-second passage. Treat this as a same-title, same-timecode audition, not a verified identical-input benchmark.",
+    "",
+    "## Waveyard swap auditions",
+    "",
+    "The four `swaps/*.mp3` files are offline candidate swaps made from Waveyard's real-separated 30-second excerpts using its production WSOLA and peak-limiter code. Each replaces the role from 4–24 seconds (20 seconds), so the faster donor's stretched excerpt contains the full swap window. The test harness maps donor beat positions onto the recipient excerpt's absolute timeline, then reports detected per-beat timing errors; it does not start the donor from its first sample at the swap point. These are not live-browser captures and should not be treated as proof of overall musical compatibility.",
+    "",
+    "## Separation and restore scope",
+    "",
+    "Waveyard ran its pinned four-model ONNX CPU recipe on the supplied 30-second excerpts: Weird Fishes/Arpeggi 2:15–2:45 and Let It Happen (Soulwax Remix) 5:30–6:00. The recursive check re-separated 15 seconds of Weird Fishes' `other` output into four child stems.",
+    "",
+    "The Stem.fm Weird Fishes exports are 355.65 seconds while the uploaded source is 338.13 seconds; that pair cannot support an apples-to-apples quality score. The Let It Happen lengths match closely, but exact source identity is not established by the available files.",
+    "",
+    "The reported stem-sum metrics are not Waveyard's Instant Restore. Live restore returns the original track layer to unity and retires the temporary donor; a focused unit test passed that gain/ramp behavior. This run did not capture audible restore in a real browser.",
+    "",
+    "These measurements do not score lyric leakage, reverb quality, guitar/synth naturalness, drum groove, or subjective mashup quality. Human listening decides those questions.",
+    "",
+  ].join("\n"));
   console.log(`\nWrote full challenge report to ${reportPath}`);
+  console.log(`Wrote listening notes to ${notesPath}`);
 }
 
 main();

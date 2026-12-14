@@ -546,3 +546,73 @@ mtime_ms = 1797212084013
 storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/05b33eaf-c440-43eb-bb57-57473351a721/4c0d52ce-d050-4d65-a0f9-d045609d7e33"
 storage_version_token = "1797212496370249"
 content_type = "audio/mpeg"
+
+[[outputs]]
+id = "--qd8dMrc1ZF5BnC7KBap"
+uri = "file://generated-artifacts/waveyard-stemfm-challenge/delivery/stemfm-head-to-head-listening-pack.zip"
+type = "unspecified"
+title = "Updated Waveyard vs Stem.fm listening pack"
+description = "Rebuilt with corrected absolute-timeline beat-mapped swaps, normalized stem A/Bs, reports, and source-identity caveats."
+logical_id = "8d7148c7-eb4e-4393-b6bc-77d7dce37bff"
+content_hash = "sha256:eaa7d6f8bbf9bde6da329c1bf1cf92f9dd6f9efc54a1678d3f07c5f5a52847aa"
+size = 10074021
+mtime_ms = 1797225218429
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/8d7148c7-eb4e-4393-b6bc-77d7dce37bff/9a19aad5-7cf5-4367-94a9-f5d40e337e1f"
+storage_version_token = "1797225227502749"
+content_type = "application/octet-stream"
+
+[[outputs]]
+id = "nVGTxwablk7qP6ZobU9Bp"
+uri = "file://generated-artifacts/waveyard-stemfm-challenge/matched-comparisons/let-it-happen-drums-ab.mp3"
+type = "audio"
+title = "Drums A/B: Waveyard then Stem.fm"
+description = "Same nominal Let It Happen time range, level-matched; two-second gap separates Waveyard and Stem.fm."
+logical_id = "059cbf41-39ac-412b-9e90-bd6f5edd2513"
+content_hash = "sha256:614e8da4314c59134b2d319d8fa06ff692e08b436f39f5b424309c0c3a3b68bf"
+size = 1489650
+mtime_ms = 1797225136577
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/059cbf41-39ac-412b-9e90-bd6f5edd2513/19429c9d-b31a-4412-b5b9-2a5300332a39"
+storage_version_token = "1797225193748359"
+content_type = "audio/mpeg"
+
+[[outputs]]
+id = "pEH1VCKcxDVmkCDyc4epc"
+uri = "file://generated-artifacts/waveyard-stemfm-challenge/matched-comparisons/let-it-happen-bass-ab.mp3"
+type = "audio"
+title = "Bass A/B: Waveyard then Stem.fm"
+description = "Same nominal Let It Happen time range, level-matched; two-second gap separates Waveyard and Stem.fm."
+logical_id = "101664b9-951b-48c9-a0be-e3b959b40b20"
+content_hash = "sha256:45710cf9eb729ef7f3d2fd24b68743eba6603dc2434e960b3f6209422b9c63ca"
+size = 1489650
+mtime_ms = 1797225141989
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/101664b9-951b-48c9-a0be-e3b959b40b20/a0739373-11cd-48d5-b9c1-2d714b076a67"
+storage_version_token = "1797225194249640"
+content_type = "audio/mpeg"
+
+[[outputs]]
+id = "QzpwW1aI3EqJp-6R5A7iN"
+uri = "file://generated-artifacts/waveyard-stemfm-challenge/matched-comparisons/let-it-happen-stem-sum-ab.mp3"
+type = "audio"
+title = "Stem-sum A/B: Waveyard then Stem.fm"
+description = "Level-matched re-sums of the four uploaded role exports. This is not Waveyard's Instant Restore."
+logical_id = "1e6c82fa-aaa3-4fdc-a973-a4b619fc1d3a"
+content_hash = "sha256:ec82cefe370c3136133ff3261d6b6672af553f01a315b45ebb1a09e09fdf1a67"
+size = 1489650
+mtime_ms = 1797225152281
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/1e6c82fa-aaa3-4fdc-a973-a4b619fc1d3a/aceb7d93-254e-4503-b923-ed1f2b744a43"
+storage_version_token = "1797225194769724"
+content_type = "audio/mpeg"
+
+[[outputs]]
+id = "dkXm0D3DSqU_HtCVRjrt8"
+uri = "file://generated-artifacts/waveyard-stemfm-challenge/swaps/swap3-let-it-happen-bass-on-weird-fishes.mp3"
+type = "audio"
+title = "Updated Waveyard bass cross-swap"
+description = "Corrected offline render: the donor stays on the recipient's beat-mapped timeline through the 20-second swap."
+logical_id = "956b14c6-96e8-4a9c-bf51-0bae575bd0ba"
+content_hash = "sha256:dcf656421f0b4f417c60d5b2ea3470d0f4311f8890782872db23c0b81ef6b280"
+size = 721650
+mtime_ms = 1797225122186
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/956b14c6-96e8-4a9c-bf51-0bae575bd0ba/c7203116-7abc-48e2-a920-8a539d354fdc"
+storage_version_token = "1797225227990662"
+content_type = "audio/mpeg"

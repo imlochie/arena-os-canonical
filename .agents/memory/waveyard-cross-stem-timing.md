@@ -26,3 +26,9 @@ For automated activity gates, do not treat `AudioParam.value` as the effective g
 **Why:** Reading the stale value made a real browser gate mute correctly but skip reopening on later activity, while unit mocks concealed the behavior.
 
 **How to apply:** When adding automated fades, ducks, or other conditional gain changes, test a close-and-reopen cycle with browser audio and measure output after the gate, not only the parameter value.
+
+For offline swap auditions, keep the donor on the recipient's absolute excerpt clock after WSOLA mapping. A splice at host time `t` must read the donor at the mapped output time `t`; restarting at donor frame zero at the splice replays the donor intro over the wrong host passage and creates a false timing failure.
+
+**Why:** A first audition harness reset the donor to sample zero at the transition, so its groove measurement described the harness error rather than beat-mapped playback.
+
+**How to apply:** Map same-role beat events onto the recipient timeline, read donor frames by that timeline through the crossfade, and keep the splice window inside the prepared donor buffer.
