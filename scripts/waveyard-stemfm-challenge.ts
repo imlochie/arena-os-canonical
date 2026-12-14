@@ -782,9 +782,22 @@ function main() {
 
   // Signal differences on the same-title/timecode Let It Happen excerpt.
   const lihStemAgreement: Record<string, unknown> = {};
+  const lihStemBandDeltas: Record<string, unknown> = {};
   for (const name of STEM_NAMES) {
     const wy = lih._stems[name];
     const sf = sfmLih._stems[name];
+    const wyBands = bandEnergies(wy);
+    const sfBands = bandEnergies(sf);
+    const roleBandDeltas: Record<string, unknown> = {};
+    for (const [band, values] of Object.entries(wyBands)) {
+      const other = sfBands[band];
+      if (!other) continue;
+      roleBandDeltas[band] = {
+        waveyardMinusStemfmRmsDb: +(values.rmsDbfs - other.rmsDbfs).toFixed(2),
+        waveyardMinusStemfmSharePoints: +(values.sharePct - other.sharePct).toFixed(1),
+      };
+    }
+    lihStemBandDeltas[name] = roleBandDeltas;
     lihStemAgreement[name] = {
       ...siSdrDb(sf, wy),
       envelopeCorr10ms: pearsonCorr(onsetEnvelope(sf, 10), onsetEnvelope(wy, 10)),
@@ -893,13 +906,24 @@ function main() {
     reference: "Same title and nominal 330–360 second timecode. StemFM and Waveyard onset envelopes correlate at 0.82, but raw 30-second source-to-Stem.fm-sum correlation is only 0.14; do not treat this as a verified identical input.",
     sourceCorrelationAtNamedOffset: lihSourceCorrelation,
     onsetEnvelopeAlignment: lihSourceAlignment,
-    stemSumRestore: {
+    stemSumToOriginal: {
       waveyard: siSdrDb(lih._orig!, waveyardLihSum),
       stemfm: siSdrDb(lih._orig!, stemfmLihSum),
     },
     perStemRmsAndBandMetrics: {
       waveyard: lih.perStem,
       stemfm: sfmLih.perStem,
+    },
+    perStemBandDeltasWaveyardMinusStemfm: lihStemBandDeltas,
+    likelyExtraFrequencyLead: {
+      role: "other",
+      evidence: "Waveyard's same-title/timecode `other` stem is 2.83 dB louder overall, with 3.56 dB more 1–3.5 kHz energy and 3.81 dB more energy above 3.5 kHz than the supplied Stem.fm `Melody` stem. It also contains 8 full-scale samples in this 30-second excerpt.",
+      caveat: "This points to the first role to inspect; it does not prove those frequencies are artifacts because exact input identity is unverified and the stem may contain legitimate guitar/synth content.",
+    },
+    rawSumHeadroom: {
+      waveyardPeakDbfs: basicMetrics(waveyardLihSum).peakDbfs,
+      stemfmPeakDbfs: basicMetrics(stemfmLihSum).peakDbfs,
+      note: "The raw Waveyard stem sum exceeds 0 dBFS before master gain/limiting; the level-matched listening export attenuates both mixes and does not clip at file creation.",
     },
     lowFrequencyBassKickEnvelopeCorrelation: {
       waveyard: lih.isolationDiagnostics.bassVsKickLowFreqCorr,
@@ -935,7 +959,7 @@ function main() {
     },
     letItHappenInterSystemStemWaveformSimilarity: {
       metrics: lihStemAgreement,
-      interpretation: "Same-source alignment is verified, but these numbers measure how the two systems' stem waveforms differ, not which stem is closer to a ground-truth source.",
+      interpretation: "Same title and nominal time range only; exact source identity is unverified. These numbers measure output-waveform differences, not which stem is closer to ground truth.",
     },
     directStemComparison,
     matchedListeningComparisons: lihAudition,
@@ -979,6 +1003,8 @@ function main() {
     "The reported stem-sum metrics are not Waveyard's Instant Restore. Live restore returns the original track layer to unity and retires the temporary donor; a focused unit test passed that gain/ramp behavior. This run did not capture audible restore in a real browser.",
     "",
     "These measurements do not score lyric leakage, reverb quality, guitar/synth naturalness, drum groove, or subjective mashup quality. Human listening decides those questions.",
+    "",
+    "The Waveyard `other` stem is the first frequency-spill lead in this excerpt: its 1–3.5 kHz band is 3.56 dB higher and its >3.5 kHz band is 3.81 dB higher than Stem.fm's `Melody` export. This may be unwanted spill or legitimate guitar/synth detail; the source-identity caveat still applies.",
     "",
   ].join("\n"));
   console.log(`\nWrote full challenge report to ${reportPath}`);
