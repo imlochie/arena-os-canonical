@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(new URL("../artifacts/api-server/package.json", import.meta.url));
 const { chromium } = require("playwright-core");
+const realFullSongOnly = process.argv.includes("--real-full-song-only");
 
 const types = ["vocals", "drums", "bass", "other"];
 const sessionId = "00000000-0000-4000-8000-000000000077";
@@ -108,7 +109,11 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
       workletSchedules: 0,
       decodedCount: 0,
       contexts: [],
+      liveStemTimings: [],
     };
+    window.addEventListener("waveyard:live-stem-timing", (event) => {
+      window.__stressProbe.liveStemTimings.push(event.detail);
+    });
     const NativeAudioContext = window.AudioContext;
     window.AudioContext = class extends NativeAudioContext {
       constructor(...args) {
@@ -384,6 +389,7 @@ function buildSyntheticFixtures() {
 
 const results = { timestamp: new Date().toISOString(), scenarios: {} };
 
+if (!realFullSongOnly) {
 // === SCENARIO 1: Rapid Swap Storm (Beat Snap ON + 180ms slow network) ===
 console.log("=== Scenario 1: Rapid Swap Storm (15 swaps/restores, Beat Snap ON, 180ms network) ===");
 {
@@ -487,6 +493,7 @@ console.log("\n=== Scenario 2: Multi-Stem + Pitch-Lock + Speed Sweeps + Rapid Se
     await s.browser.close();
   }
 }
+}
 
 // === SCENARIO 3: Real 3.5-Minute (37–38 MB) Separated Song Stems in Chromium ===
 console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swap in Chromium ===");
@@ -535,6 +542,13 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
         { timeout: 30_000 },
       );
       const realFullSongSwapToAudibleMs = Date.now() - tSwapStart;
+      const liveTimingEvents = await s.page.evaluate(() => window.__stressProbe.liveStemTimings);
+      const liveTiming = liveTimingEvents.findLast((item) => item.assetUrl.includes("/b-drums")) ?? null;
+      assert.ok(liveTiming, `The real-song live swap reports its download, decode, and tempo-match stages: ${JSON.stringify(liveTimingEvents)}`);
+      for (const field of ["selectionToAudibleMs", "downloadMs", "decodeMs", "tempoMatchMs", "transferBytes"]) {
+        assert.ok(Number.isFinite(liveTiming[field]) && liveTiming[field] >= 0,
+          `The real-song swap reports a finite ${field}: ${JSON.stringify(liveTiming)}`);
+      }
       const during = await s.snapshot();
 
       // Seek 2 minutes into the 3.5-minute song
@@ -545,6 +559,14 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
       await s.restoreOriginal("drums");
       await s.page.waitForTimeout(900);
       const afterRestore = await s.snapshot();
+      console.log("REAL_FULL_SONG_MEASUREMENTS", JSON.stringify({
+        realFullSongSwapToAudibleMs,
+        liveTiming,
+        before,
+        during,
+        afterSeek,
+        afterRestore,
+      }));
 
       assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
       assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
@@ -553,6 +575,7 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
 
       results.scenarios.realFullLengthSongSwap = {
         realFullSongSwapToAudibleMs,
+        liveTiming,
         before,
         during,
         afterSeek,

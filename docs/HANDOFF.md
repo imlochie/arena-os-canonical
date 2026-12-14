@@ -51,6 +51,57 @@ Verification:
 - **Real Chromium 155 beat-snap proof** (`CHROMIUM_PATH=/repl/tools/bin/chromium node scripts/waveyard-live-stems.mjs --beat-snap-only`): proved future beat-boundary scheduling, 2-beat DJ loop, snapped return to Original, and bar-snapped seek rescheduling.
 - **Automated unit & real-PCM suites**: 277/277 tests pass plus full `pnpm run typecheck`.
 
+### Full-length pitch-shift and compressed-playback investigation — 2026-12-14
+
+The 215.14-second real separated drum stem was also measured through the
+whole-buffer offline `pitchShift` function at +2 semitones: **16,680 ms
+(12.9× realtime)**, with **1,035 MiB peak RSS** and **925 MiB RSS after GC**.
+This is the offline Studio/preview path, not live Session key matching.
+Live Sessions use the streaming `LiveKeyShift` AudioWorklet instead. Its unit
+tests verify pitch and timeline duration, and the live-layer suite verifies
+worklet setup, channel changes, and cleanup (144 focused tests passed).
+
+A supplementary Node.js benchmark on the shared Linux Xeon processed three
+30-second synthetic stereo runs at 48 kHz in 0.79–0.90% of realtime CPU;
+measured p99 block time was 0.042–0.085 ms against a 2.667 ms audio-quantum
+budget. This is an algorithm-level indication only—not real browser
+AudioWorklet scheduling, audible quality, Windows, or mobile evidence.
+A Chromium key-matching acceptance attempt reached the live worklet and
+playback assertions but timed out waiting for the expected session-state PUT,
+so saved-mode reload behavior remains unverified by that run.
+
+For the same 215-second stem, FFmpeg produced **17.88 MB FLAC** (52.9% smaller)
+and **3.27 MB Opus** (91.4% smaller) from the 37.95 MB WAV. One local
+Chromium/loopback decode run measured WAV fetch/decode at 1,339/1,073 ms,
+FLAC at 586/618 ms, and Opus at 232/1,859 ms. These are single, uncontrolled
+local measurements, not network or device guarantees. All formats decoded to
+the same 72.4 MiB stereo Float32 PCM buffer, so compression reduces transfer
+size, not full-buffer decoded memory.
+
+The isolated real-song Chromium run using
+`scripts/waveyard-live-stress.mjs --real-full-song-only` measured **6,498 ms
+from the swap control to audible donor audio** for a 39.28 MB WAV, with no
+injected network delay.
+The live timing callback measured 725 ms download, 1,115 ms decode, and
+2,195 ms tempo matching; it reported 4,745 ms from selection to layer
+installation. The callback is earlier than the independent audible-gain
+observation, so the latter remains the user-facing latency measure. Peak
+observed JavaScript heap was 304 MiB during the swap and 296 MiB after
+restore—not total browser RSS or physical RAM. A prior run measured 5,979 ms
+and 236 MiB heap, showing meaningful run-to-run variation. The isolated
+real-song scenario passed; the full stress script's preceding synthetic
+multi-stem pitch-lock scenario timed out waiting for three worklets on this
+run, so this is not a fresh pass of the entire stress suite.
+
+The current runner has Chromium 155 but no installed Playwright Firefox or
+WebKit browser binaries. Native iOS Safari, physical Android touch/audio
+interruptions, and mobile memory therefore still require actual devices.
+The Windows x64 installer and DirectML/ONNX throughput still require a
+Windows x64 host and compatible GPU. Automated musical checks also do not
+replace human listening for lyrical, phrase, or overall mix quality; the
+owner found the three current real-stem demos coherent and demo 3 especially
+promising, but that is not yet a repeatable listening acceptance protocol.
+
 ## Volume-aware vocal placement across clean backing splits — 2026-12-06
 
 Manual placement now respects saved track-volume automation, using the same
