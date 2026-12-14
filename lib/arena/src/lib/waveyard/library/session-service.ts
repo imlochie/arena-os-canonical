@@ -167,6 +167,8 @@ export interface SessionTrackPayload {
   sourceAssetId: string | null;
   /** Real stems of the underlying track (empty if the track was deleted). */
   stems: TrackStem[];
+  /** Hidden source-residual asset used to keep a full stem mix coherent. */
+  mixCorrectionAssetId: string | null;
   /** What a deck should load — stems when separated, source otherwise.
    * Null when no playable asset is available. */
   playback: { assetIds: string[]; kind: "stems" | "source" } | null;
@@ -570,6 +572,7 @@ async function sessionPayload(sessionId: string): Promise<SessionDetailPayload> 
         track: (detail as TrackSummary | null) ?? summaries.get(row.trackId) ?? failSummary(row.trackId),
         sourceAssetId: detail?.source && sourceAvailability.get(detail.source.id) === true ? detail.source.id : null,
         stems: detail?.stems ?? [],
+        mixCorrectionAssetId: detail?.mixCorrectionAssetId ?? null,
         playback: detail === null ? null : sessionPlayback(
           detail,
           row.playbackPreference,
@@ -642,10 +645,22 @@ function sessionPlayback(
   if (preference === "stems") {
     const realStems = detail.stems.filter((stem) => stem.engine !== "passthrough-unseparated");
     if (realStems.length > 0) {
-      return { assetIds: realStems.map((stem) => stem.id), kind: "stems" };
+      return {
+        assetIds: [
+          ...realStems.map((stem) => stem.id),
+          ...(detail.mixCorrectionAssetId ? [detail.mixCorrectionAssetId] : []),
+        ],
+        kind: "stems",
+      };
     }
   }
   if (!sourceAvailable && detail.playback.kind === "source") return null;
+  if (detail.playback.kind === "stems" && detail.mixCorrectionAssetId) {
+    return {
+      ...detail.playback,
+      assetIds: [...detail.playback.assetIds, detail.mixCorrectionAssetId],
+    };
+  }
   return detail.playback;
 }
 

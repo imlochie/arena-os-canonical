@@ -75,6 +75,10 @@ import {
   type SeparationActiveMemoryPeak,
   type SeparationWorkerMemoryPeak,
 } from "./separation-memory";
+import {
+  mixCorrectionHeadroomGain,
+  writeMixCorrectionWav,
+} from "@workspace/arena/lib/waveyard/separation/mix-correction";
 
 /** Everything the handler needs from the outside world, injectable so the
  *  e2e test runs the FULL pipeline (decode → demix → encode → persist)
@@ -447,12 +451,12 @@ async function cleanupUnpublishedOutputs(
   }
 }
 
-function interleavePlanar(channels: Float32Array[]): Float32Array {
+function interleavePlanar(channels: Float32Array[], gain = 1): Float32Array {
   const frames = channels[0].length;
   const out = new Float32Array(frames * 2);
   for (let i = 0; i < frames; i += 1) {
-    out[i * 2] = channels[0][i];
-    out[i * 2 + 1] = channels[1][i];
+    out[i * 2] = channels[0][i] * gain;
+    out[i * 2 + 1] = channels[1][i] * gain;
   }
   return out;
 }
@@ -796,10 +800,14 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       stage: "validating",
       resolvedDevice,
     });
+    const shouldBuildMixCorrection = parentStem === null && (deepPass || recipe?.id === "stems_4");
+    const mixCorrectionGain = shouldBuildMixCorrection
+      ? mixCorrectionHeadroomGain(decoded.pcm, stemOutputs)
+      : null;
     const values: (typeof stemAssets.$inferInsert)[] = [];
     for (const stem of stemOutputs) {
       await assertSeparationNotCancelled(database, job.id, deps.signal);
-      const wav = encodeWav16(interleavePlanar(stem.channels), 44_100);
+      const wav = encodeWav16(interleavePlanar(stem.channels, mixCorrectionGain ?? 1), 44_100);
       // Layered stem types ("other/vocals") must become safe filenames.
       const stemPath = join(temporaryDirectory, `${stem.stemType.replace(/[^a-zA-Z0-9_-]+/g, "-")}.wav`);
       await writeFile(stemPath, wav);
@@ -827,6 +835,38 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
         fileSizeBytes: wav.length,
       });
     }
+    if (mixCorrectionGain !== null) {
+      await assertSeparationNotCancelled(database, job.id, deps.signal);
+      const correctionPath = join(temporaryDirectory, "mix-correction.wav");
+      const correctionBytes = await writeMixCorrectionWav(
+        correctionPath,
+        decoded.pcm,
+        stemOutputs,
+        mixCorrectionGain,
+      );
+      const checksum = await checksumFile(correctionPath);
+      const storageKey = privateObjectKey(job.projectId, "stem", "wav");
+      uploadedKeys.push(storageKey);
+      await storage.putFile(storageKey, correctionPath, "audio/wav");
+      await assertSeparationNotCancelled(database, job.id, deps.signal);
+      values.push({
+        projectId: job.projectId,
+        sourceAssetId: source.id,
+        separationJobId: job.id,
+        stemType: "mix-correction",
+        engine: "waveyard-source-residual",
+        model: "source-minus-separated-stems",
+        modelVersion: "1",
+        storageKey,
+        checksumSha256: checksum,
+        durationSeconds: Math.round(frames / 44_100),
+        sampleRate: 44_100,
+        channels: 2,
+        codec: "pcm_s16le",
+        format: "wav",
+        fileSizeBytes: correctionBytes,
+      });
+    }
 
     const durableWork = await database.transaction(async (tx) => {
       const [currentSource] = await tx.select({ checksumSha256: sourceAssets.checksumSha256 })
@@ -849,8 +889,11 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
             models: runModels,
             resolvedDevice,
             sourceChecksumSha256: source.checksumSha256,
-            outputCount: values.length,
+            outputCount: stemOutputs.length,
             stems: stemOutputs.map((stem) => stem.stemType),
+            mixCorrection: mixCorrectionGain === null
+              ? { available: false, reason: shouldBuildMixCorrection ? "unaligned-stems" : "not-supported-for-this-separation" }
+              : { available: true, gain: mixCorrectionGain, hidden: true },
           }),
         })
         .where(and(

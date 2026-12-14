@@ -124,6 +124,8 @@ export interface TrackDetail extends TrackSummary {
     bitrate: number | null;
   };
   stems: TrackStem[];
+  /** Hidden source-residual asset used only when the full stem mix is played. */
+  mixCorrectionAssetId: string | null;
   analysis: TrackAnalysis | null;
   /** What the player should load. Stems when separated (any count), the
    * source asset itself otherwise — honest, always real audio. */
@@ -649,6 +651,8 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     })
     .from(stemAssets)
     .where(eq(stemAssets.sourceAssetId, row.sourceAssetId));
+  const mixCorrectionAssetId = stemRows.find((stem) => stem.stemType === "mix-correction")?.id ?? null;
+  const visibleStemRows = stemRows.filter((stem) => stem.stemType !== "mix-correction");
 
   const [analysis] = await db
     .select({
@@ -681,12 +685,12 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     .orderBy(desc(processingJobs.updatedAt), desc(processingJobs.createdAt))
     .limit(1);
   const availability = resolveStemAvailability({
-    stems: stemRows,
+    stems: visibleStemRows,
     separationPending: latestJob !== undefined && ["queued", "preparing", "running", "processing", "finalizing"].includes(latestJob.status),
     separationJob: latestJob,
   });
-  const realStems = stemRows.filter((stem) => stem.engine !== "passthrough-unseparated");
-  const passthrough = stemRows.find((stem) => stem.engine === "passthrough-unseparated");
+  const realStems = visibleStemRows.filter((stem) => stem.engine !== "passthrough-unseparated");
+  const passthrough = visibleStemRows.find((stem) => stem.engine === "passthrough-unseparated");
   const playback =
     realStems.length > 0
       ? { assetIds: realStems.map((stem) => stem.id), kind: "stems" as const }
@@ -702,7 +706,8 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
       channels: source.channels,
       bitrate: source.bitrate,
     },
-    stems: stemRows,
+    stems: visibleStemRows,
+    mixCorrectionAssetId,
     analysis: analysis === undefined && isolatedDrumTempo === null ? null : {
       status: analysis === undefined
         ? "complete"

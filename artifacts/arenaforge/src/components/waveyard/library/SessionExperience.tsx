@@ -154,6 +154,7 @@ interface SessionTrackItem {
   track: { id: string; title: string; artist: string; durationSeconds: number };
   sourceAssetId: string | null;
   stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number }>;
+  mixCorrectionAssetId: string | null;
   playback: { assetIds: string[]; kind: "stems" | "source" } | null;
   playbackPreference: "source" | "stems" | null;
   stemMix: Record<string, number>;
@@ -324,7 +325,13 @@ function stemsPlaybackTarget(item: SessionTrackItem): SessionTrackItem | null {
   if (stems.length === 0) return null;
   return {
     ...item,
-    playback: { kind: "stems", assetIds: stems.map((stem) => stem.id) },
+    playback: {
+      kind: "stems",
+      assetIds: [
+        ...stems.map((stem) => stem.id),
+        ...(item.mixCorrectionAssetId ? [item.mixCorrectionAssetId] : []),
+      ],
+    },
     playbackPreference: "stems",
   };
 }
@@ -975,6 +982,7 @@ function SessionDeck({
   onProgress,
   onEnded,
   audioAssetPool,
+  mixCorrectionEnabled,
 }: {
   deckIndex: 0 | 1;
   outputGroup: string;
@@ -1042,6 +1050,7 @@ function SessionDeck({
   onProgress: (deckIndex: number, position: number) => void;
   onEnded: (deckIndex: number, itemId: string) => void;
   audioAssetPool: SessionAudioAssetPool;
+  mixCorrectionEnabled: boolean;
 }) {
   const assetIds = useMemo(() => item?.playback?.assetIds ?? [], [item?.playback]);
   const duration = item?.track.durationSeconds ?? 0;
@@ -1211,11 +1220,13 @@ function SessionDeck({
   const stemTypeByAsset = useMemo(() => {
     const map = new Map<string, string>();
     for (const stem of item?.stems ?? []) map.set(stem.id, stem.stemType);
+    if (item?.mixCorrectionAssetId) map.set(item.mixCorrectionAssetId, "mix-correction");
     for (const stem of stagingTarget?.stems ?? []) map.set(stem.id, stem.stemType);
+    if (stagingTarget?.mixCorrectionAssetId) map.set(stagingTarget.mixCorrectionAssetId, "mix-correction");
     return map;
-  }, [item?.stems, stagingTarget?.stems]);
+  }, [item?.stems, item?.mixCorrectionAssetId, stagingTarget?.stems, stagingTarget?.mixCorrectionAssetId]);
 
-  const swapKey = JSON.stringify(assetIds.map((id) => {
+  const swapKey = JSON.stringify(assetIds.filter((id) => id !== item?.mixCorrectionAssetId).map((id) => {
     const stemType = stemTypeByAsset.get(id) ?? "source";
     const donor = swaps[stemType] ?? null;
     const selectedAt = donor === null ? null : swapSelectionTimes[stemType] ?? null;
@@ -1318,18 +1329,30 @@ function SessionDeck({
       for (const stem of item?.stems ?? []) {
         values[stem.id] = { volume: volumes[stem.stemType] ?? 1, pan: 0, muted: false, solo: false };
       }
+      if (item?.mixCorrectionAssetId) {
+        values[item.mixCorrectionAssetId] = {
+          volume: mixCorrectionEnabled ? 1 : 0,
+          pan: 0,
+          muted: false,
+          solo: false,
+        };
+      }
       transport.applyMix(values);
     },
-    [item?.stems, transport],
+    [item?.stems, item?.mixCorrectionAssetId, mixCorrectionEnabled, transport],
   );
   const prepareHandoff = useCallback(
     (target: SessionTrackItem, volumes: Record<string, number>) => {
       const targetIds = target.playback?.assetIds ?? [];
+      const targetStemIds = [
+        ...target.stems.map((stem) => stem.id),
+        ...(target.mixCorrectionAssetId ? [target.mixCorrectionAssetId] : []),
+      ];
       const sourceToStems = item?.playback?.kind === "source"
         && target.playback?.kind === "stems"
         && target.stems.length > 0
-        && targetIds.length === target.stems.length
-        && target.stems.every((stem) => targetIds.includes(stem.id));
+        && targetIds.length === targetStemIds.length
+        && targetStemIds.every((id) => targetIds.includes(id));
       const stemsToSource = item?.playback?.kind === "stems"
         && target.playback?.kind === "source"
         && target.sourceAssetId !== null
@@ -1393,10 +1416,15 @@ function SessionDeck({
       ])));
       if (transport.playing) await transport.playChannels(targetIds, at);
       const targetMix: Record<string, MixerValues> = request.target.playback?.kind === "stems"
-        ? Object.fromEntries(request.target.stems.map((stem) => [
-          stem.id,
-          { volume: request.volumes[stem.stemType] ?? 1, pan: 0, muted: false, solo: false },
-        ]))
+        ? {
+          ...Object.fromEntries(request.target.stems.map((stem) => [
+            stem.id,
+            { volume: request.volumes[stem.stemType] ?? 1, pan: 0, muted: false, solo: false },
+          ])),
+          ...(request.target.mixCorrectionAssetId
+            ? { [request.target.mixCorrectionAssetId]: { volume: 1, pan: 0, muted: false, solo: false } }
+            : {}),
+        }
         : Object.fromEntries(targetIds.map((id) => [
           id,
           { volume: 1, pan: 0, muted: false, solo: false },
@@ -1521,6 +1549,8 @@ function SessionDeck({
           <audio
             key={assetId}
             aria-label={`${stemType} audio${donorAssetId ? " (swapped layer)" : ""}`}
+            aria-hidden={stemType === "mix-correction" ? true : undefined}
+            tabIndex={stemType === "mix-correction" ? -1 : undefined}
             data-waveyard-asset-url={`/api/assets/${assetId}`}
             ref={(element) => {
               mediaElements.current[assetId] = element;
@@ -5754,6 +5784,9 @@ export default function SessionExperience({
       performanceSettings: item
         ? transitions[item.id]?.performance ?? item.transition.performance ?? defaultPerformance()
         : defaultPerformance(),
+      mixCorrectionEnabled: item?.mixCorrectionAssetId != null
+        && (transitions[item.id]?.performance ?? item.transition.performance ?? defaultPerformance()).isolatedStem === null
+        && temporaryIsolation?.itemId !== item?.id,
       playbackRate,
       onPlaybackRateChange: changePlaybackRate,
       pitchModesAvailable,
