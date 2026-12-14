@@ -29,7 +29,7 @@ workerScope.onmessage = ({ data }) => {
       interleaved[frame * 2] = left[frame];
       interleaved[frame * 2 + 1] = right[frame];
     }
-    const stretched = timeStretch(interleaved, data.ratio, data.sampleRate, data.timeMap);
+    const stretched = timeStretch(interleaved, data.ratio, data.sampleRate, data.timeMap, "fast");
     const frameCount = stretched.length / 2;
     const outputLeft = new Float32Array(frameCount);
     const outputRight = new Float32Array(frameCount);

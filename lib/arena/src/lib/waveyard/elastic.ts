@@ -17,6 +17,7 @@
 import type { StereoBuffer } from "./mixer/dsp";
 
 export type TimeStretchMapPoint = { outputFrame: number; inputFrame: number };
+export type TimeStretchSearchMode = "quality" | "fast";
 
 const MAX_RATIO = 10;
 const MIN_RATIO = 0.1;
@@ -155,6 +156,7 @@ export function timeStretch(
   ratio: number,
   sampleRate: number,
   timeMap?: readonly { outputFrame: number; inputFrame: number }[],
+  searchMode: TimeStretchSearchMode = "quality",
 ): StereoBuffer {
   const frames = buffer.length / 2;
   const r = clampRatio(ratio);
@@ -238,8 +240,15 @@ export function timeStretch(
     return peak > 1e-5 && peak * peak > 12 * energy / samples;
   };
 
-  const coarseStep = Math.max(8, Math.round(sr / 12_000 / 2) * 2);
-  const coarseStride = Math.max(4, Math.round(sr / 12_000 / 2) * 2);
+  // Live swaps trade excess search density for latency; the selected candidate
+  // is still refined at full sample resolution. Offline/Studio renders retain
+  // the original denser search by default.
+  const coarseStep = searchMode === "fast"
+    ? Math.max(16, Math.round(sr / 6_000 / 2) * 2)
+    : Math.max(8, Math.round(sr / 12_000 / 2) * 2);
+  const coarseStride = searchMode === "fast"
+    ? Math.max(8, Math.round(sr / 6_000 / 2) * 2)
+    : Math.max(4, Math.round(sr / 12_000 / 2) * 2);
   let prevIn = 0;
   let k = 0;
   for (;;) {

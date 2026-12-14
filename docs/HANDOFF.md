@@ -102,6 +102,36 @@ replace human listening for lyrical, phrase, or overall mix quality; the
 owner found the three current real-stem demos coherent and demo 3 especially
 promising, but that is not yet a repeatable listening acceptance protocol.
 
+### Live swap search tuning — 2026-12-14
+
+The live tempo worker now uses a coarser WSOLA candidate scan and still refines
+the winning neighbourhood at full sample resolution. This mode is isolated to
+live swaps; Studio/offline renders keep the original denser search.
+
+Evidence and limits:
+- The 215.14-second Node DSP stress measured 774.5 ms at 1.08× and 689.8 ms at
+  0.92×, compared with the previously recorded 1,341.9/1,109.6 ms. These are
+  unpaired, Node-only runs and do not prove faster browser swaps.
+- The refreshed real-stem scorecard passed: 0 ms drum onset error, 0.2694
+  beat-map onset correlation, 0.9835 bass chroma preservation, 0.9472 vocal
+  chroma preservation, and no clipped samples. The three listening files are
+  regenerated; objective metrics are not a substitute for listening.
+- Three isolated real Chromium cold selections took 6,513, 8,047 and 6,996 ms
+  to become audible (median 6,996 ms). Measured download/decode/tempo-match
+  stages varied widely; the median tempo-match stage was 2,304 ms. Compared
+  with the earlier single 6,498 ms run, this does not establish an
+  end-to-end latency improvement. JS heap also varied substantially and is not
+  total browser RAM.
+- All 157 focused elastic/live-layer tests passed, and the ArenaForge TypeScript
+  check passed. Chromium confirmed continued playback, a mid-song seek, and
+  clean restore. The app-level cold-start and memory goals remain open.
+
+The measured full-file pipeline still downloads, decodes, and prepares the
+entire WAV before the donor can play. A credible sub-second cold start requires
+chunked/range-based audio delivery and incremental tempo processing, with the
+existing layer remaining audible until the first donor chunk is ready. Do not
+claim the search tuning alone makes Waveyard a proven stem.fm replacement.
+
 ## Volume-aware vocal placement across clean backing splits — 2026-12-06
 
 Manual placement now respects saved track-volume automation, using the same

@@ -124,6 +124,18 @@ test("timeStretch preserves pitch: a 440 Hz sine stays 440 Hz", () => {
   }
 });
 
+test("fast live timeStretch keeps tone and beat-map frame bounds", () => {
+  const input = sine(2, 440, 0.3);
+  const outputFrames = Math.round(2.02 * FS);
+  const output = timeStretch(input, outputFrames / (input.length / 2), FS, [
+    { outputFrame: 0, inputFrame: 0 },
+    { outputFrame: FS, inputFrame: Math.round(0.99 * FS) },
+    { outputFrame: outputFrames, inputFrame: input.length / 2 },
+  ], "fast");
+  assert.equal(output.length, outputFrames * 2);
+  assert.ok(Math.abs(dominantHz(output, FS) - 440) < 8);
+});
+
 test("timeStretch follows a validated local tempo map while preserving pitch and duration endpoints", () => {
   const input = sine(2, 440, 0.3);
   const outputFrames = Math.round(2.02 * FS);

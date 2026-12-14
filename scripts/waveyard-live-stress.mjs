@@ -542,6 +542,11 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
         { timeout: 30_000 },
       );
       const realFullSongSwapToAudibleMs = Date.now() - tSwapStart;
+      await s.page.waitForFunction(
+        () => window.__stressProbe.liveStemTimings.some((item) => item.assetUrl.includes("/b-drums")),
+        null,
+        { timeout: 5_000 },
+      );
       const liveTimingEvents = await s.page.evaluate(() => window.__stressProbe.liveStemTimings);
       const liveTiming = liveTimingEvents.findLast((item) => item.assetUrl.includes("/b-drums")) ?? null;
       assert.ok(liveTiming, `The real-song live swap reports its download, decode, and tempo-match stages: ${JSON.stringify(liveTimingEvents)}`);

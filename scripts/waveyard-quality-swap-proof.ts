@@ -508,14 +508,14 @@ const recipientFrames = recipientSlice.drums.length / 2;
   const donorFrames = rawDonor.length / 2;
 
   // 1) Measure constant-BPM stretch first (for honest comparison)
-  const constStretched = timeStretch(rawDonor, STRETCH_RATIO, sr);
+  const constStretched = timeStretch(rawDonor, STRETCH_RATIO, sr, undefined, "fast");
   const constCheck = findBestOnsetLagMs(recipientDrumEnv, onsetEnvelope(constStretched, sr, 5), 5, (beatSec * 1000) / 2);
 
   // 2) Now run Waveyard's local-tempo-map WSOLA locking Queen's live drum beats onto September's live groove!
   const beatMap = buildBeatTimeMap(donorBeats, recipientBeats, donorFrames, recipientFrames);
   const ratioForLength = recipientFrames / donorFrames;
   const t0 = performance.now();
-  const stretched = timeStretch(rawDonor, ratioForLength, sr, beatMap);
+  const stretched = timeStretch(rawDonor, ratioForLength, sr, beatMap, "fast");
   const stretchMs = +(performance.now() - t0).toFixed(1);
 
   const postAlignCheck = findBestOnsetLagMs(recipientDrumEnv, onsetEnvelope(stretched, sr, 5), 5, (beatSec * 1000) / 2);
@@ -584,7 +584,7 @@ console.log("\n=== Demo 2: Real Bass Swap (Queen 110 BPM -> September 126 BPM) =
   const ratioForLength = recipientFrames / (rawDonor.length / 2);
 
   const t0 = performance.now();
-  const stretchedBass = timeStretch(rawDonor, ratioForLength, sr, beatMap);
+  const stretchedBass = timeStretch(rawDonor, ratioForLength, sr, beatMap, "fast");
   const stretchMs = +(performance.now() - t0).toFixed(1);
 
   // Measure pitch/chroma preservation of the exact same musical span under +14.6% beat-mapped WSOLA!
@@ -645,7 +645,7 @@ console.log("\n=== Demo 3: Real Vocal Swap (Queen 110 BPM -> September 126 BPM) 
   const ratioForLength = recipientFrames / (rawDonor.length / 2);
 
   const t0 = performance.now();
-  const stretchedVocals = timeStretch(rawDonor, ratioForLength, sr, beatMap);
+  const stretchedVocals = timeStretch(rawDonor, ratioForLength, sr, beatMap, "fast");
   const stretchMs = +(performance.now() - t0).toFixed(1);
 
   // Measure vocal pitch/chroma preservation of the exact same musical span under +14.6% beat-mapped WSOLA!
