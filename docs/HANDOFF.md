@@ -1,5 +1,40 @@
 # Arena handoff — read this first
 
+## Uploaded Waveyard and Stem.fm audio audit — 2026-12-15
+
+Analyzed the supplied original tracks, four Waveyard stems per song, and six
+Stem.fm M4A recordings. This is signal analysis only; it is not an independent
+listening verdict.
+
+- The Tame Impala Soulwax source and Waveyard stems align within 1.5 ms. Their
+  uncorrected four-stem sum has **0.939 stereo correlation** after alignment and
+  is about **5.5 dB quieter** than the source. Its full-song 20–250 Hz energy
+  relative to 250–6,000 Hz is **+1.00 dB**, versus **+0.88 dB** for the source.
+  The two Stem.fm M4A recordings measure **−0.59 dB** and **−0.86 dB** on that
+  ratio, so the Waveyard sum is more low-heavy than those particular full-mix
+  recordings. The 5.5 dB level gap makes a separate full-mix correction check
+  important; the four attached stems do not include that correction asset.
+- The Tame bass stem's average 60–250 Hz levels are about equal to the drum
+  stem, while its 20–60 Hz level is **6.9 dB lower**. These band averages do
+  not establish perceived bass prominence or whether the bass line is musically
+  clear. The supplied Stem.fm files are full-mix recordings, not isolated bass
+  stems, so there is no role-to-role bleed comparison.
+- The Radiohead Waveyard stem set matches the earlier uploaded M4A source
+  (roughly **0.95 per-channel correlation**), but not the later WAV supplied as
+  the original (less than **0.03** in the tested alignment window). Do not use
+  that later WAV for a Waveyard-versus-Stem.fm quality verdict; the files are
+  not the same waveform/master.
+- For both pairs, whole-mix low-to-mid/high band ratios are close to their
+  Waveyard source references. This does not disprove the user's report of
+  extra frequencies in isolated or swapped stems. The hidden correction is
+  intentionally disabled during isolation and changed stem mixes, so it cannot
+  solve separation leakage in those paths.
+
+The next quality proof should target the exact audible swap or isolation that
+the user reported, with both services using the same source version and
+time-aligned role outputs. Do not infer per-stem quality from full-mix M4As or
+make a bass-gain adjustment based only on these whole-song averages.
+
 ## Native-tempo live donor media path — 2026-12-15
 
 Live sessions now opt into an HTML media-element donor path only when the

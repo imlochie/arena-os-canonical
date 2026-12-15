@@ -616,3 +616,17 @@ mtime_ms = 1797225122186
 storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/956b14c6-96e8-4a9c-bf51-0bae575bd0ba/c7203116-7abc-48e2-a920-8a539d354fdc"
 storage_version_token = "1797225227990662"
 content_type = "audio/mpeg"
+
+[[outputs]]
+id = "xvNVYZujqqZVt9IjSmK7L"
+uri = "file://research/stem-separation-notes.md"
+type = "text"
+title = "Waveyard separation research notes"
+description = "The scope, evidence checklist, and running findings for this GitHub code search."
+logical_id = "7e268920-92a1-44f0-852a-cebda4784404"
+content_hash = "sha256:f79c5a85674ba113bde5521c94aa13ce49e37d6a241c8a1532406e83eba54ed9"
+size = 2345
+mtime_ms = 1797306645094
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/7e268920-92a1-44f0-852a-cebda4784404/c80e1319-f65f-409b-9dc3-e7379cf7063b"
+storage_version_token = "1797306650165920"
+content_type = "text/markdown"
