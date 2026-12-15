@@ -409,6 +409,7 @@ export function MusicHome() {
   const [restoreAudioResults, setRestoreAudioResults] = useState<RestoreAudioItemResult[] | null>(null);
   const [restoreAudioMessage, setRestoreAudioMessage] = useState<string | null>(null);
   const [restoreAudioNeedsRetry, setRestoreAudioNeedsRetry] = useState(false);
+  const [restoreUploadCleanupFailed, setRestoreUploadCleanupFailed] = useState(false);
   const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
   const restoreRequestRef = useRef<XMLHttpRequest | null>(null);
   const [streamingBackupsOpen, setStreamingBackupsOpen] = useState(false);
@@ -420,6 +421,40 @@ export function MusicHome() {
   // Shared by full-library reads, notice/resume reads, and committed edits.
   const queueRequestVersion = useRef(0);
   const activeTrackSearchController = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const refreshMaintenanceStatus = async () => {
+      try {
+        const response = await fetch("/api/healthz", { cache: "no-store" });
+        if (!response.ok) return;
+        const body: unknown = await response.json();
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "maintenance" in body &&
+          typeof body.maintenance === "object" &&
+          body.maintenance !== null &&
+          "restoreUploadCleanup" in body.maintenance &&
+          (body.maintenance.restoreUploadCleanup === "ok" ||
+            body.maintenance.restoreUploadCleanup === "failed")
+        ) {
+          if (active) setRestoreUploadCleanupFailed(body.maintenance.restoreUploadCleanup === "failed");
+        }
+      } catch {
+        // A health check failure must not block library or restore controls.
+      }
+    };
+
+    void refreshMaintenanceStatus();
+    const interval = window.setInterval(() => void refreshMaintenanceStatus(), 30_000);
+    window.addEventListener("focus", refreshMaintenanceStatus);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshMaintenanceStatus);
+    };
+  }, []);
 
   const refresh = useCallback(async (query: string) => {
     activeTrackSearchController.current?.abort();
@@ -1767,6 +1802,11 @@ export function MusicHome() {
           {audioBackupMessage !== null && <p className="library-message" role="status" aria-live="polite">{audioBackupMessage}</p>}
           <div className="library-audio-restore" aria-label="Restore Waveyard audio backup">
             <strong>Restore a Waveyard ZIP</strong>
+            {restoreUploadCleanupFailed && (
+              <p className="library-maintenance-warning" role="alert" data-testid="restore-upload-cleanup-warning">
+                Some temporary restore files could not be cleaned up and may use extra disk space. Restoring backups is still available; restart the app to retry cleanup.
+              </p>
+            )}
             <div className="library-audio-backup-actions">
               <label className="button secondary file-button">
                 Choose backup ZIP

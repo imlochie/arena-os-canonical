@@ -337,8 +337,21 @@ export interface ArcadeRepositorySnapshot {
   files: ArcadeRepositoryDownloadFile[];
 }
 
+export type HealthStatusMaintenanceRestoreUploadCleanup = typeof HealthStatusMaintenanceRestoreUploadCleanup[keyof typeof HealthStatusMaintenanceRestoreUploadCleanup];
+
+
+export const HealthStatusMaintenanceRestoreUploadCleanup = {
+  ok: 'ok',
+  failed: 'failed',
+} as const;
+
+export type HealthStatusMaintenance = {
+  restoreUploadCleanup: HealthStatusMaintenanceRestoreUploadCleanup;
+};
+
 export interface HealthStatus {
   status: string;
+  maintenance: HealthStatusMaintenance;
 }
 
 export interface StemSeparationProgress {

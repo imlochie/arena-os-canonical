@@ -43,6 +43,8 @@ export * from './getLibraryAudioCaptureOptionsMediaMetadata';
 export * from './getLibraryAudioCaptureOptionsParams';
 export * from './getLibraryTracksParams';
 export * from './healthStatus';
+export * from './healthStatusMaintenance';
+export * from './healthStatusMaintenanceRestoreUploadCleanup';
 export * from './isolatedDrumTempoEvidence';
 export * from './libraryAudioBackupPreflightResponse';
 export * from './libraryAudioCaptureApplication';

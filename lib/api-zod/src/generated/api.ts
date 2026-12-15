@@ -1507,7 +1507,10 @@ export const CancelSeparationJobResponse = zod.object({
  * @summary Health check
  */
 export const HealthCheckResponse = zod.object({
-  "status": zod.string()
+  "status": zod.string(),
+  "maintenance": zod.object({
+  "restoreUploadCleanup": zod.enum(['ok', 'failed'])
+})
 })
 
 

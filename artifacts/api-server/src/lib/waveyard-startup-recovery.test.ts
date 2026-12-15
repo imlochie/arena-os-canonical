@@ -137,7 +137,10 @@ for (const mode of apiStartupModes) {
     assert.ok(address && typeof address !== "string");
     const response = await fetch(`http://127.0.0.1:${address.port}/api/healthz`);
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { status: "ok" });
+    assert.deepEqual(await response.json(), {
+      status: "ok",
+      maintenance: { restoreUploadCleanup: "ok" },
+    });
   });
 }
 
@@ -171,13 +174,31 @@ test("API starts serving health requests after restore-upload cleanup hits an I/
   assert.ok(address && typeof address !== "string");
   const response = await fetch(`http://127.0.0.1:${address.port}/api/healthz`);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { status: "ok" });
+  assert.deepEqual(await response.json(), {
+    status: "ok",
+    maintenance: { restoreUploadCleanup: "failed" },
+  });
   assert.equal(cleanupWarnings.length, 1, "the cleanup I/O failure is logged");
   assert.equal((cleanupWarnings[0] as NodeJS.ErrnoException).code, "ENOTDIR");
   assert.equal(cleanupSuccessLogs, 0);
   assert.equal(await readFile(unrelatedTempPath, "utf8"), "keep this file",
     "a cleanup failure must not remove unrelated temporary paths");
   assert.equal(await readFile(cleanupRootFile, "utf8"), "the cleanup root is intentionally invalid");
+
+  await startApiServerAfterBestEffortRestoreUploadCleanup(
+    async () => [],
+    () => undefined,
+    {
+      onCleanupComplete: () => undefined,
+      onCleanupFailure: () => undefined,
+    },
+  );
+  const recoveredResponse = await fetch(`http://127.0.0.1:${address.port}/api/healthz`);
+  assert.equal(recoveredResponse.status, 200);
+  assert.deepEqual(await recoveredResponse.json(), {
+    status: "ok",
+    maintenance: { restoreUploadCleanup: "ok" },
+  }, "a successful cleanup on a later run clears the maintenance warning");
 });
 
 test("background Waveyard maintenance can wait for the server listening event", async (context) => {

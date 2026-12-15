@@ -19,6 +19,14 @@ const TRANSIENT_CONNECTION_MESSAGE =
 
 export const WAVEYARD_RECOVERY_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000] as const;
 
+let restoreUploadCleanupFailed = false;
+
+export function getWaveyardStartupMaintenanceStatus() {
+  return {
+    restoreUploadCleanup: restoreUploadCleanupFailed ? "failed" as const : "ok" as const,
+  };
+}
+
 export async function waitForServerListening(server: Server): Promise<void> {
   if (server.listening) return;
   await once(server, "listening");
@@ -34,8 +42,10 @@ export async function startApiServerAfterBestEffortRestoreUploadCleanup<T>(
 ): Promise<T> {
   try {
     const cleaned = await cleanup();
+    restoreUploadCleanupFailed = false;
     if (cleaned.length > 0) logging.onCleanupComplete(cleaned.length);
   } catch (error) {
+    restoreUploadCleanupFailed = true;
     logging.onCleanupFailure(error);
   }
 

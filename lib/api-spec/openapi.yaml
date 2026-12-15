@@ -1121,8 +1121,16 @@ components:
       properties:
         status:
           type: string
+        maintenance:
+          type: object
+          properties:
+            restoreUploadCleanup:
+              type: string
+              enum: [ok, failed]
+          required: [restoreUploadCleanup]
       required:
         - status
+        - maintenance
     LibraryTrackListResponse:
       type: object
       properties:
