@@ -1,5 +1,20 @@
 # Arena handoff — read this first
 
+## Real-audio acceptance no longer invents song sections — 2026-12-15
+
+The CC0 full-track acceptance runner used to divide every recording into
+arbitrary intro/verse/chorus/outro fractions. Those labels were not measured
+and could make a planning run look more musically informed than it was.
+
+- The runner now passes no semantic sections to the planner, while preserving
+  measured BPM, key, beat-grid, and downbeat evidence.
+- Each analysis row reports that verified semantic sections were not produced.
+- A focused test proves both vocal and bed profiles leave sections empty.
+
+This fixes one false-evidence path; it does not add musical-quality gates or
+prove any real-song match. The CC0 corpus is not present in this checkout, so
+the production-path acceptance run remains unexecuted.
+
 ## Uploaded Waveyard and Stem.fm audio audit — 2026-12-15
 
 Analyzed the supplied original tracks, four Waveyard stems per song, and six

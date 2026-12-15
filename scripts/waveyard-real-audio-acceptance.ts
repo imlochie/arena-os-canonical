@@ -50,18 +50,7 @@ function decode(file: string, ffmpeg: string): Float32Array {
   return new Float32Array(stdout.buffer, stdout.byteOffset, stdout.byteLength / 4);
 }
 
-/** Deterministic sections so the planner has the structure evidence it normally gets from the DB. */
-function syntheticSections(durationMs: number): MashupSourceProfile["sections"] {
-  const at = (fraction: number) => Math.round(durationMs * fraction);
-  return [
-    { label: "intro", startMs: 0, endMs: at(0.1) },
-    { label: "verse", startMs: at(0.1), endMs: at(0.5) },
-    { label: "chorus", startMs: at(0.5), endMs: at(0.8) },
-    { label: "outro", startMs: at(0.8), endMs: durationMs },
-  ];
-}
-
-function profileFor(role: "vocals" | "instrumental", analysis: TrackAnalysis): MashupSourceProfile {
+export function profileFor(role: "vocals" | "instrumental", analysis: TrackAnalysis): MashupSourceProfile {
   return {
     role,
     bpm: analysis.bpm,
@@ -74,7 +63,10 @@ function profileFor(role: "vocals" | "instrumental", analysis: TrackAnalysis): M
     downbeatGridMs: analysis.downbeatGridMs,
     downbeatConfidence: analysis.downbeatConfidence,
     durationMs: analysis.durationMs,
-    sections: syntheticSections(analysis.durationMs),
+    // The analysis engine does not produce independently verified semantic
+    // sections. Keep structure unavailable rather than inventing verse/chorus
+    // labels from arbitrary duration fractions in a real-audio acceptance run.
+    sections: [],
   };
 }
 
@@ -93,6 +85,11 @@ function describeAnalysis(analysis: TrackAnalysis) {
     beatConfidence: analysis.beatConfidence,
     downbeatGridBeats: analysis.downbeatGridMs?.length ?? 0,
     downbeatConfidence: analysis.downbeatConfidence,
+    semanticSections: {
+      status: "not-produced",
+      count: 0,
+      reason: "The production analysis engine does not emit verified semantic section labels.",
+    },
   };
 }
 
@@ -201,4 +198,6 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  await main();
+}
