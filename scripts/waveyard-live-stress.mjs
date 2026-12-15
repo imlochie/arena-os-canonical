@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +20,7 @@ const require = createRequire(new URL("../artifacts/api-server/package.json", im
 const { chromium } = require("playwright-core");
 const realFullSongOnly = process.argv.includes("--real-full-song-only");
 const mixCorrectionOnly = process.argv.includes("--mix-correction-only");
+const mixCorrectionMemoryOnly = process.argv.includes("--mix-correction-memory-only");
 
 const types = ["vocals", "drums", "bass", "other"];
 const sessionId = "00000000-0000-4000-8000-000000000077";
@@ -50,6 +51,75 @@ function percentile(values, p) {
   if (!values.length) return 0;
   const sorted = values.slice().sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
+}
+
+function browserProcessMemory(browser) {
+  const rootPid = browser.process()?.pid;
+  if (!rootPid) return null;
+  const processes = new Map();
+  for (const entry of readdirSync("/proc", { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue;
+    const pid = Number(entry.name);
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      processes.set(pid, Number(fields[1]));
+    } catch {}
+  }
+  const tree = new Set([rootPid]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [pid, parentPid] of processes) {
+      if (!tree.has(pid) && tree.has(parentPid)) {
+        tree.add(pid);
+        changed = true;
+      }
+    }
+  }
+  let rssKiB = 0;
+  let pssKiB = 0;
+  let sampledProcesses = 0;
+  for (const pid of tree) {
+    try {
+      const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, "utf8");
+      const rss = /^Rss:\s+(\d+)\s+kB$/m.exec(rollup);
+      const pss = /^Pss:\s+(\d+)\s+kB$/m.exec(rollup);
+      if (!rss || !pss) continue;
+      rssKiB += Number(rss[1]);
+      pssKiB += Number(pss[1]);
+      sampledProcesses += 1;
+    } catch {}
+  }
+  return {
+    processCount: sampledProcesses,
+    rssMiB: +(rssKiB / 1024).toFixed(2),
+    pssMiB: +(pssKiB / 1024).toFixed(2),
+  };
+}
+
+function startBrowserMemorySampler(browser, intervalMs = 50) {
+  const samples = [];
+  const sample = () => {
+    const memory = browserProcessMemory(browser);
+    if (memory) samples.push({ atMs: Date.now(), ...memory });
+  };
+  sample();
+  const timer = setInterval(sample, intervalMs);
+  return {
+    samples,
+    stop() {
+      clearInterval(timer);
+      sample();
+      return {
+        sampleCount: samples.length,
+        peakRssMiB: Math.max(...samples.map((item) => item.rssMiB)),
+        peakPssMiB: Math.max(...samples.map((item) => item.pssMiB)),
+        first: samples[0] ?? null,
+        last: samples.at(-1) ?? null,
+      };
+    },
+  };
 }
 
 async function createStressSession({ assets, assetFilePaths, tracks, assetDelayMs = 0 }) {
@@ -412,7 +482,7 @@ function buildSyntheticFixtures() {
 
 const results = { timestamp: new Date().toISOString(), scenarios: {} };
 
-if (!realFullSongOnly && !mixCorrectionOnly) {
+if (!realFullSongOnly && !mixCorrectionOnly && !mixCorrectionMemoryOnly) {
 // === SCENARIO 1: Rapid Swap Storm (Beat Snap ON + 180ms slow network) ===
 console.log("=== Scenario 1: Rapid Swap Storm (15 swaps/restores, Beat Snap ON, 180ms network) ===");
 {
@@ -610,7 +680,94 @@ if (mixCorrectionOnly) {
   }
 }
 
-if (!mixCorrectionOnly) {
+if (mixCorrectionMemoryOnly) {
+  console.log("=== Scenario: Real full-length browser memory, four stems vs hidden correction ===");
+  const stemDir = path.join(workspaceRoot, "generated-artifacts/waveyard-real-world-acceptance/another-one-stems");
+  const stemPaths = new Map(types.map((stem) => [`a-${stem}`, path.join(stemDir, `${stem}-estimate.wav`)]));
+  const correctionPath = path.join(stemDir, "mix-correction-memory-fixture.wav");
+  for (const requiredPath of [...stemPaths.values(), correctionPath]) {
+    assert.ok(existsSync(requiredPath), `Missing memory fixture: ${requiredPath}`);
+  }
+
+  const runArm = async (withCorrection) => {
+    const assetFilePaths = new Map(stemPaths);
+    const playbackAssetIds = types.map((stem) => `a-${stem}`);
+    const track = {
+      id: "a",
+      position: 0,
+      sourceAssetId: null,
+      track: { id: "a", title: "Another One Bites the Dust", artist: "Queen", durationSeconds: 222.67 },
+      stems: types.map((stemType) => ({ id: `a-${stemType}`, stemType, engine: "waveyard-four-stem-local" })),
+      playback: { kind: "stems", assetIds: playbackAssetIds },
+      stemMix: { vocals: 1, drums: 1, bass: 1, other: 1 },
+      transition: { mode: "manual", crossfadeSeconds: 2, keepStems: [] },
+      analysis: {
+        bpm: 110, bpmConfidence: 0.92, beatConfidence: 0.92,
+        beatGridMs: Array.from({ length: 446 }, (_, beat) => beat * 500),
+        downbeatConfidence: 0.9,
+        downbeatGridMs: Array.from({ length: 112 }, (_, bar) => bar * 2000),
+        musicalKey: "C minor", keyConfidence: 0.85,
+      },
+    };
+    if (withCorrection) {
+      assetFilePaths.set("a-mix-correction", correctionPath);
+      track.mixCorrectionAssetId = "a-mix-correction";
+      track.playback.assetIds.push("a-mix-correction");
+    }
+    const s = await createStressSession({ assets: new Map(), assetFilePaths, tracks: [track] });
+    const sampler = startBrowserMemorySampler(s.browser);
+    try {
+      const expectedCount = withCorrection ? 5 : 4;
+      await s.page.waitForFunction((count) => {
+        const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+        return audio.length === count && audio.every((item) => item.readyState === 4);
+      }, expectedCount, { timeout: 45_000 });
+      const audioReady = await s.snapshot();
+      await s.page.getByTestId("session-play").click();
+      await s.page.waitForFunction((count) => {
+        const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+        return audio.length === count && audio.every((item) => !item.paused && item.currentTime > 0.05);
+      }, expectedCount, { timeout: 15_000 });
+      await s.page.waitForTimeout(2_000);
+      const duringPlayback = await s.snapshot();
+      assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
+      assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
+      const processMemory = sampler.stop();
+      return {
+        correctionLoaded: withCorrection,
+        audioElements: expectedCount,
+        correctionHidden: withCorrection
+          ? await s.page.locator('audio[data-waveyard-asset-url$="/a-mix-correction"]').getAttribute("aria-hidden") === "true"
+          : null,
+        readySnapshot: audioReady,
+        playingSnapshot: duringPlayback,
+        browserProcessMemory: processMemory,
+        pageErrors: s.pageErrors,
+        consoleErrors: s.consoleErrors,
+      };
+    } finally {
+      await s.close();
+    }
+  };
+
+  const fourStemArm = await runArm(false);
+  const correctionArm = await runArm(true);
+  results.scenarios.realFullLengthCorrectionMemory = {
+    browser: "Chromium from CHROMIUM_PATH or /repl/tools/bin/chromium",
+    source: "222.67-second, 44.1 kHz stereo PCM16 Waveyard-separated Queen stems",
+    correctionFixture: "Source-minus-four-stems PCM16 fixture; used for memory only, not a new quality claim.",
+    methodology: "Separate fresh Chromium process per arm; sampled process-tree RSS and PSS every 50 ms; JavaScript heap reported independently.",
+    fourStemArm,
+    correctionArm,
+    processTreeDeltaMiB: {
+      peakRssMiB: +(correctionArm.browserProcessMemory.peakRssMiB - fourStemArm.browserProcessMemory.peakRssMiB).toFixed(2),
+      peakPssMiB: +(correctionArm.browserProcessMemory.peakPssMiB - fourStemArm.browserProcessMemory.peakPssMiB).toFixed(2),
+    },
+  };
+  console.log("PASS Real full-length correction memory comparison:", JSON.stringify(results.scenarios.realFullLengthCorrectionMemory));
+}
+
+if (!mixCorrectionOnly && !mixCorrectionMemoryOnly) {
 // === SCENARIO 3: Real 3.5-Minute (37–38 MB) Separated Song Stems in Chromium ===
 console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swap in Chromium ===");
 {
