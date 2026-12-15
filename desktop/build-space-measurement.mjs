@@ -1,7 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { availableBuildSpaceBytes } from "./build-space-preflight.mjs";
+import {
+  availableBuildSpaceBytes,
+  buildSpaceStorageIdentity,
+} from "./build-space-preflight.mjs";
 
 const GIB = 1024 ** 3;
 
@@ -9,15 +12,27 @@ function roundedGiB(bytes) {
   return Math.round((bytes / GIB) * 100) / 100;
 }
 
-export function sampleBuildSpace(initialLocations, { statfs } = {}) {
-  return initialLocations.map(({ label, checkedPath }) => {
+export function sampleBuildSpace(initialLocations, { statfs, stat = statSync } = {}) {
+  return initialLocations.map(({ label, checkedPath, storageIdentity: baselineStorageIdentity }) => {
     try {
       if (typeof checkedPath !== "string" || !checkedPath) {
         throw new Error("Preflight did not supply a resolved storage path.");
       }
+      if (typeof baselineStorageIdentity !== "string") {
+        throw new Error("Preflight did not supply a local storage identity.");
+      }
       // Use precisely the path checked by preflight, including mounted folders.
       // Do not fall back to a drive root or an ancestor if it becomes unavailable.
-      return { label, freeBytes: availableBuildSpaceBytes(checkedPath, statfs) };
+      const currentIdentity = () => buildSpaceStorageIdentity(checkedPath, stat);
+      const storageIdentity = currentIdentity();
+      if (storageIdentity !== baselineStorageIdentity) {
+        throw new Error("The storage volume changed since preflight; the free-space sample is incomparable.");
+      }
+      const freeBytes = availableBuildSpaceBytes(checkedPath, statfs);
+      if (currentIdentity() !== storageIdentity) {
+        throw new Error("The storage volume changed during sampling; the free-space sample is incomparable.");
+      }
+      return { label, freeBytes };
     } catch (error) {
       return {
         label,

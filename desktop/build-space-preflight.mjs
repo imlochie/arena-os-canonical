@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, statfsSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statfsSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,10 +154,21 @@ export function availableBuildSpaceBytes(checkedPath, statfs = statfsSync) {
   return availableBytes;
 }
 
+export function buildSpaceStorageIdentity(checkedPath, stat = statSync) {
+  const stats = stat(checkedPath);
+  if (!Number.isFinite(stats.dev)) {
+    throw new Error("The filesystem did not provide a usable local storage identity.");
+  }
+  // `dev` identifies the local filesystem containing this resolved path. It is
+  // only used by the build-time sampler and is deliberately omitted from reports.
+  return String(stats.dev);
+}
+
 export function inspectBuildSpace(
   locations,
   {
     statfs = statfsSync,
+    stat = statSync,
     minimumFreeGiB = DEFAULT_BUILD_MIN_FREE_GIB,
     exists = pathEntryExists,
     realpath = realpathSync.native,
@@ -171,11 +182,16 @@ export function inspectBuildSpace(
   return locations.map(({ label, path: locationPath }) => {
     try {
       const checkedPath = realpath(existingAncestor(locationPath, exists, pathApi));
+      const storageIdentity = buildSpaceStorageIdentity(checkedPath, stat);
       const availableBytes = availableBuildSpaceBytes(checkedPath, statfs);
+      if (buildSpaceStorageIdentity(checkedPath, stat) !== storageIdentity) {
+        throw new Error("The storage volume changed during preflight; the free-space measurement is incomparable.");
+      }
       return {
         label,
         path: locationPath,
         checkedPath,
+        storageIdentity,
         availableBytes,
         availableGiB: Math.round((availableBytes / 1024 ** 3) * 10) / 10,
         belowMinimumFreeSpace: availableBytes < thresholdBytes,
@@ -186,6 +202,7 @@ export function inspectBuildSpace(
         label,
         path: locationPath,
         checkedPath: null,
+        storageIdentity: null,
         availableBytes: null,
         availableGiB: null,
         belowMinimumFreeSpace: true,

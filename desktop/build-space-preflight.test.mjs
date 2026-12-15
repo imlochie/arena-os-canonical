@@ -78,6 +78,7 @@ test("a custom npm cache checks its own drive before the cache directory exists"
     pathApi: path.win32,
     exists: (target) => ["C:\\", "E:\\"].includes(target),
     realpath: (target) => target,
+    stat: () => ({ dev: 1 }),
     statfs: (target) => {
       checked.push(target);
       return { bsize: 1, bavail: (target === "E:\\" ? 5 : 40) * GiB };
@@ -98,6 +99,7 @@ test("an unavailable npm cache volume blocks the build instead of checking the w
       pathApi: path.win32,
       exists,
       realpath: (target) => target,
+      stat: () => ({ dev: 1 }),
       statfs: () => { throw new Error("cache volume unavailable"); },
     });
     assert.equal(cache.availableBytes, null);
@@ -114,17 +116,19 @@ test("sampled reports retain npm cache drive consumption and its build phase", (
     pathApi: path.win32,
     exists: () => true,
     realpath: (target) => target,
+    stat: () => ({ dev: 1 }),
     statfs: () => ({ bsize: 1, bavail: 40 * GiB }),
+  });
+  const locations = sampleBuildSpace(initialLocations, {
+    stat: () => ({ dev: 1 }),
+    statfs: () => ({ bsize: 1, bavail: 33 * GiB }),
   });
   const report = summarizeBuildSpaceMeasurement({
     initialLocations,
     samples: [{
       phase: "dependencies-installed",
       checkpoint: true,
-      locations: [
-        { label: "workspace", freeBytes: 39 * GiB },
-        { label: "npm cache", freeBytes: 33 * GiB },
-      ],
+      locations,
     }],
   });
   const cache = report.locations.find(({ label }) => label === "npm cache");
@@ -199,6 +203,7 @@ test("a custom store on another drive is checked even before the store exists", 
     pathApi: path.win32,
     exists: (target) => ["C:\\", "D:\\"].includes(target),
     realpath: (target) => target,
+    stat: () => ({ dev: 1 }),
     statfs: (target) => {
       checked.push(target);
       return { bsize: 1, bavail: (target === "D:\\" ? 7 : 30) * GiB };
@@ -236,6 +241,7 @@ test("cross-drive links use the same resolved storage for preflight and sampling
         assert.equal(target, "C:\\Arena\\linked");
         return "E:\\Actual storage";
       },
+      stat: () => ({ dev: 42 }),
       statfs: (target) => {
         checked.push(target);
         return { bsize: 1, bavail: 40 * GiB };
@@ -243,6 +249,7 @@ test("cross-drive links use the same resolved storage for preflight and sampling
     });
     assert.equal(initialLocations[0].checkedPath, "E:\\Actual storage");
     const locations = sampleBuildSpace(initialLocations, {
+      stat: () => ({ dev: 42 }),
       statfs: (target) => {
         checked.push(target);
         return { bsize: 1, bavail: 34 * GiB };
@@ -271,10 +278,51 @@ test("mounted folders are sampled as folders, not collapsed to a drive root", ()
     pathApi: path.win32,
     exists: () => true,
     realpath: (target) => target,
+    stat: () => ({ dev: 71 }),
     statfs,
   });
-  assert.equal(sampleBuildSpace(initial, { statfs })[0].freeBytes, 30 * GiB);
+  assert.equal(sampleBuildSpace(initial, { stat: () => ({ dev: 71 }), statfs })[0].freeBytes, 30 * GiB);
   assert.deepEqual(checked, [mount, mount]);
+});
+
+test("a replaced mount is excluded from build consumption when its volume changes", () => {
+  const mount = "C:\\Mounted data";
+  const [baseline] = inspectBuildSpace([{ label: "build", path: mount }], {
+    pathApi: path.win32,
+    exists: () => true,
+    realpath: (target) => target,
+    stat: () => ({ dev: 84567123 }),
+    statfs: () => ({ bsize: 1, bavail: 40 * GiB }),
+  });
+  const [sample] = sampleBuildSpace([baseline], {
+    stat: () => ({ dev: 98765432 }),
+    statfs: () => ({ bsize: 1, bavail: 2 * GiB }),
+  });
+  assert.equal(sample.freeBytes, null);
+  assert.match(sample.inspectionError, /changed since preflight.*incomparable/);
+
+  const report = summarizeBuildSpaceMeasurement({
+    initialLocations: [baseline],
+    samples: [{ phase: "installer-ready", locations: [sample] }],
+  });
+  assert.equal(report.locations[0].failedSampleCount, 1);
+  assert.equal(report.locations[0].peakConsumptionGiB, null);
+  assert.equal(report.measuredPeakConsumptionGiB, null);
+  assert.doesNotMatch(JSON.stringify(report), /84567123|98765432|storageIdentity|checkedPath/);
+});
+
+test("preflight rejects a volume replacement during its free-space read", () => {
+  let calls = 0;
+  const [location] = inspectBuildSpace([{ label: "build", path: "C:\\Mounted data" }], {
+    pathApi: path.win32,
+    exists: () => true,
+    realpath: (target) => target,
+    stat: () => ({ dev: ++calls === 1 ? 101 : 202 }),
+    statfs: () => ({ bsize: 1, bavail: 40 * GiB }),
+  });
+  assert.equal(location.availableBytes, null);
+  assert.equal(location.belowMinimumFreeSpace, true);
+  assert.match(location.inspectionError, /changed during preflight.*incomparable/);
 });
 
 test("a native link to another storage volume is checked and sampled on that volume", async (t) => {
@@ -375,7 +423,13 @@ test("sampling requires preflight's resolved path and reports invalid measuremen
   assert.equal(sampleBuildSpace([{ label: "build", path: "C:\\Arena" }], {
     statfs: () => assert.fail("An unresolved location must never be sampled"),
   })[0].freeBytes, null);
-  const [invalid] = sampleBuildSpace([{ label: "build", checkedPath: "E:\\storage" }], {
+  const [invalid] = sampleBuildSpace([{
+    label: "build",
+    checkedPath: "E:\\storage",
+    storageIdentity: "1",
+  }], {
+    stat: () => ({ dev: 1 }),
+    // This fixture exercises invalid statfs data, not an actual filesystem.
     statfs: () => ({ bsize: 0, bavail: 1 }),
   });
   assert.equal(invalid.freeBytes, null);
@@ -810,7 +864,11 @@ test("sampling CLI reads preflight's PowerShell JSON and reports missing storage
     const initial = inspectBuildSpace([{ label: "build", path: root }]);
     await writeFile(initialPath, `\uFEFF${JSON.stringify([
       ...initial,
-      { label: "offline store", checkedPath: path.join(root, "missing") },
+      {
+        label: "offline store",
+        checkedPath: path.join(root, "missing"),
+        storageIdentity: initial[0].storageIdentity,
+      },
     ])}`);
     const result = spawnSync(process.execPath, [scriptPath, "--sample", initialPath], {
       encoding: "utf8",
