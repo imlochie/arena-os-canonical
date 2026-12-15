@@ -1270,6 +1270,7 @@ function SessionDeck({
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
           donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
           recipientBeatGridMs: donor !== null ? activeBeatGridMs : null,
+          progressiveLiveDonor: donor !== null,
         },
       ).then((installed) => {
         if (!stale && installed !== false && donor !== null && item !== null) {
@@ -3976,6 +3977,9 @@ export default function SessionExperience({
             donorBeatConfidence: selectedDonorTempo.beatConfidence,
           },
         ) ?? 1;
+        // The progressive native-tempo path needs only a bounded WAV header
+        // preflight. Do not fetch/decode the entire donor during hover/save warmup.
+        if (Math.abs(preparationRatio - 1) < 0.001) return;
         await decksRef.current[activeDeck]?.preloadStem(
           recipientStemId,
           liveStemAssetId(donorStem.id),
@@ -4010,24 +4014,47 @@ export default function SessionExperience({
     if (session === null || currentItem === null) return;
     const sessionDonor = session.tracks.find((item) => item.track.id === donorId);
     const existingStem = sessionDonor?.stems.find((stem) => stem.stemType === stemType);
+    const isNativeTempoDonor = (analysis: TempoAnalysis | undefined) => {
+      const recipientTempo = tempoForTrack(currentItem.track.id, currentItem.analysis, manualTempoCorrections);
+      const donorTempo = tempoForTrack(donorId, analysis, manualTempoCorrections);
+      const ratio = liveStemTempoStretchRatio(
+        recipientTempo.bpm,
+        donorTempo.bpm,
+        {
+          recipientBpmConfidence: recipientTempo.confidence,
+          donorBpmConfidence: donorTempo.confidence,
+          recipientBeatConfidence: recipientTempo.beatConfidence,
+          donorBeatConfidence: donorTempo.beatConfidence,
+        },
+      ) ?? 1;
+      return Math.abs(ratio - 1) < 0.001;
+    };
     const prefetch = (stemId: string) => {
       void decksRef.current[activeDeck]?.preloadStemAsset(liveStemAssetUrl(stemId)).catch(() => undefined);
     };
     if (existingStem) {
+      if (isNativeTempoDonor(sessionDonor?.analysis)) return;
       prefetch(existingStem.id);
       return;
     }
-    void fetch(`/api/library/tracks/${donorId}`, { cache: "no-store" })
+    void fetch(`/api/library/tracks/${encodeURIComponent(donorId)}?includeSessionAnalysis=true`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) return null;
-        const body = await response.json() as { track?: { stems?: SessionTrackItem["stems"] } };
+        const body = await response.json() as {
+          sessionAnalysis?: unknown;
+          track?: { stems?: SessionTrackItem["stems"] };
+        };
+        const analysis = body.sessionAnalysis && typeof body.sessionAnalysis === "object"
+          ? body.sessionAnalysis as TempoAnalysis
+          : undefined;
+        if (isNativeTempoDonor(analysis)) return null;
         return body.track?.stems?.find((stem) => stem.stemType === stemType)?.id ?? null;
       })
       .then((stemId) => { if (stemId) prefetch(stemId); })
       .catch(() => {
         // Prefetch is optional; selection still performs its normal fetch and reports failures.
       });
-  }, [activeDeck, currentItem, session]);
+  }, [activeDeck, currentItem, manualTempoCorrections, session]);
 
   // ------------------------------------------------------------------ swaps
   const requestSwap = useCallback(

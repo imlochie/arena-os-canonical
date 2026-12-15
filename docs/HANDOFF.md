@@ -1,5 +1,43 @@
 # Arena handoff — read this first
 
+## Native-tempo live donor media path — 2026-12-15
+
+Live sessions now opt into an HTML media-element donor path only when the
+computed tempo ratio is within 0.001 of native, pitch preservation is off, and
+no key shift is requested. It validates the donor with a bounded 44-byte
+PCM16-WAV range request, then connects the media element to the existing
+WebAudio gain graph. Native-tempo hover/save warming skips the previous
+whole-file fetch. Unsupported range/media delivery falls back to the existing
+AudioBuffer path; tempo-matched swaps still use full download, decode, and
+WSOLA.
+
+- The live-layer and range-reader suites passed **158/158**, library TypeScript
+  compilation passed, and the ArenaForge artifact typecheck passed.
+- Three fresh real Chromium runs used a full-length **39.28 MB / 222.67-second**
+  Queen drum stem in two session identities. Live-layer selection-to-audible
+  timing was **625–721 ms** (median **650 ms**); candidate-click-to-audible was
+  **1.39–1.48 s** (median **1.46 s**), including the session save. Playback
+  continued through a seek to 60 seconds and restoring the original in all runs.
+- Chromium created a media source and did not call `decodeAudioData` for the
+  streamed donor. The fixture server received no donor bytes before selection
+  or after the save response. With 64 KiB chunks delayed by 40 ms, **459–590
+  KiB** of the WAV had been delivered when it became audible (about 1.2–1.5%
+  of the file); the browser had requested a range covering the full asset, but
+  playback began while that response was still arriving. This controlled
+  localhost throttle does **not** prove reduced total browser RAM,
+  sub-second click-to-audible latency, mobile/browser compatibility, or
+  musical improvement. The same recording supplied both tracks, so this was
+  transport evidence, not a quality audition.
+- A separate matched-tempo control with ratio **0.873** continued through the
+  full-buffer path: candidate-click-to-audible was **5.57 s**, with 629 ms
+  download, 1,216 ms decode, and 2,085 ms tempo matching. This was one run and
+  is not directly comparable with the earlier four-run 6.60-second median.
+
+The path is a limited native-tempo latency improvement, not the general
+chunk-first WSOLA solution. Repeat on a real network and representative devices
+before widening eligibility. Continue to treat the 6.60-second tempo-matched
+cold-swap result and the user's mix-quality concerns separately.
+
 ## Full-length hidden-correction memory comparison — 2026-12-15
 
 A paired Chromium 155 measurement loaded the four full-length, 222.67-second

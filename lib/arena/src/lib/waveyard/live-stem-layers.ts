@@ -1107,18 +1107,18 @@ export class LiveStemLayers {
   private reportAudible(layer: Layer) {
     const timing = layer.timing;
     if (!timing) return;
-    if (timing.source === "stream") {
+    if (!("source" in timing)) {
       this.onTiming?.({
         assetUrl: layer.url,
         selectionToAudibleMs: Math.max(0, performance.now() - timing.selectedAt),
-        source: "stream",
-        downloadMs: null,
-        decodeMs: null,
-        tempoMatchMs: null,
+        source: "buffer",
+        downloadMs: timing.downloadMs,
+        decodeMs: timing.decodeMs,
+        tempoMatchMs: timing.tempoMatchMs,
         tempoStretchRatio: layer.tempoStretchRatio,
-        reusedPreparedBuffer: false,
+        reusedPreparedBuffer: timing.reusedPreparedBuffer,
         beatOffsetSeconds: layer.beatOffsetSeconds,
-        transferBytes: null,
+        transferBytes: timing.transferBytes,
       });
       layer.timing = null;
       return;
@@ -1126,14 +1126,14 @@ export class LiveStemLayers {
     this.onTiming?.({
       assetUrl: layer.url,
       selectionToAudibleMs: Math.max(0, performance.now() - timing.selectedAt),
-      source: "buffer",
-      downloadMs: timing.downloadMs,
-      decodeMs: timing.decodeMs,
-      tempoMatchMs: timing.tempoMatchMs,
+      source: "stream",
+      downloadMs: null,
+      decodeMs: null,
+      tempoMatchMs: null,
       tempoStretchRatio: layer.tempoStretchRatio,
-      reusedPreparedBuffer: timing.reusedPreparedBuffer,
+      reusedPreparedBuffer: false,
       beatOffsetSeconds: layer.beatOffsetSeconds,
-      transferBytes: timing.transferBytes,
+      transferBytes: null,
     });
     layer.timing = null;
   }

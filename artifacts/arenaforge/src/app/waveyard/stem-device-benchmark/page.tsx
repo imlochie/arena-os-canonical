@@ -133,11 +133,13 @@ function median(values: number[]) {
 }
 
 function medianStages(observations: Observation[]) {
+  const finiteValues = (values: Array<number | null>) =>
+    values.filter((value): value is number => value !== null && Number.isFinite(value));
   return {
     selectionToAudibleMs: median(observations.map(item => item.observedSelectionToAudibleMs)),
-    downloadMs: median(observations.map(item => item.downloadMs)),
-    decodeMs: median(observations.map(item => item.decodeMs)),
-    tempoMatchMs: median(observations.map(item => item.tempoMatchMs)),
+    downloadMs: median(finiteValues(observations.map(item => item.downloadMs))),
+    decodeMs: median(finiteValues(observations.map(item => item.decodeMs))),
+    tempoMatchMs: median(finiteValues(observations.map(item => item.tempoMatchMs))),
   };
 }
 

@@ -41,6 +41,7 @@ test("opt-in native-tempo PCM16 streaming validates a bounded range and never de
     assert.equal(f.mediaSources[0]!.connectedTo, f.gains.at(-1));
     assert.equal(audio.currentTime, 1.25, "the stream aligns its media element to recipient time plus donor beat offset");
     assert.equal(audio.paused, false);
+    assert.deepEqual(audio.mutedAtPlay, [true, false], "the readiness probe is silent before graph connection");
     assert.deepEqual(timings[0], {
       assetUrl: "/stream.wav",
       selectionToAudibleMs: timings[0]!.selectionToAudibleMs,
@@ -189,6 +190,7 @@ test("stream swaps retain beat-snap activation and recalculate alignment after a
   const restoreDocument = installFakeAudioDocument(audio);
   const f = fixture();
   globalThis.fetch = rangedFetcher() as typeof fetch;
+  f.media.currentTime = 7.25;
   let resolutions = 0;
   try {
     const pending = f.layers.replace("vocals", "/snapped-stream.wav", 1, undefined, 0.25, 0, {
@@ -197,14 +199,14 @@ test("stream swaps retain beat-snap activation and recalculate alignment after a
       resolveActivationTime: () => (++resolutions === 1 ? 7 : 9),
     });
     for (let i = 0; i < 30 && f.mediaSources.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
-    assert.equal(audio.currentTime, 1.25, "the first scheduled stream is pre-positioned for its boundary");
+    assert.equal(audio.currentTime, 1.5, "the media clock starts at the live recipient position, not a future offset");
     assert.ok(f.channel.inputGain.automation.some(event => event.type === "ramp" && event.value === 0 && event.time === 7.04),
       "the original path is only scheduled to fade at the snap boundary");
-    f.media.currentTime = 4;
+    f.media.currentTime = 4.5;
     f.layers.setPlaybackRate(1.05);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(resolutions, 2);
-    assert.equal(audio.currentTime, 0.25, "a seek/speed reschedule recalculates donor phase at the new boundary");
+    assert.equal(audio.currentTime, 0.75, "a seek/speed reschedule recalculates donor phase from the current recipient position");
     assert.ok(f.gains.at(-1)!.automation.some(event => event.type === "ramp" && event.time === 9.04));
     f.context.currentTime = 9;
     await new Promise(resolve => setTimeout(resolve, 25));
@@ -480,6 +482,8 @@ type FakeAudioElement = HTMLAudioElement & {
   currentTime: number;
   src: string;
   played: number;
+  muted: boolean;
+  mutedAtPlay: boolean[];
 };
 
 function fakeAudioElement(ready = true): FakeAudioElement {
@@ -491,10 +495,13 @@ function fakeAudioElement(ready = true): FakeAudioElement {
     currentTime: 0,
     src: "",
     played: 0,
+    muted: false,
+    mutedAtPlay: [] as boolean[],
     loop: false,
     preload: "",
     play() {
       this.played += 1;
+      this.mutedAtPlay.push(this.muted);
       this.paused = false;
       return Promise.resolve();
     },

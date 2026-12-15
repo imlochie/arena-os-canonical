@@ -22,6 +22,7 @@ const { chromium } = require("playwright-core");
 const realFullSongOnly = process.argv.includes("--real-full-song-only");
 const mixCorrectionOnly = process.argv.includes("--mix-correction-only");
 const mixCorrectionMemoryOnly = process.argv.includes("--mix-correction-memory-only");
+const nativeStreamOnly = process.argv.includes("--native-stream-only");
 
 const types = ["vocals", "drums", "bass", "other"];
 const sessionId = "00000000-0000-4000-8000-000000000077";
@@ -132,13 +133,19 @@ async function createStressSession({
   assets,
   assetFilePaths,
   tracks,
+  sessionTracks = tracks,
   assetDelayMs = 0,
+  assetChunkDelayMs = 0,
   captureProcessMemory = false,
   deferNavigation = false,
 }) {
   let fileServer = null;
   let fileServerPort = null;
   const bytesServedByAsset = new Map();
+  const assetRequests = new Map();
+  const recordServedBytes = (id, count) => {
+    bytesServedByAsset.set(id, (bytesServedByAsset.get(id) ?? 0) + count);
+  };
   if (assetFilePaths && assetFilePaths.size > 0) {
     fileServer = createServer((req, res) => {
       const id = decodeURIComponent((req.url ?? "/").replace(/^\//, "").split("?")[0]);
@@ -152,7 +159,9 @@ async function createStressSession({
       const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
       const start = range ? Number(range[1]) : 0;
       const end = range?.[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
-      bytesServedByAsset.set(id, (bytesServedByAsset.get(id) ?? 0) + end - start + 1);
+      const requests = assetRequests.get(id) ?? [];
+      requests.push({ range: req.headers.range ?? null, start, end, bytes: end - start + 1 });
+      assetRequests.set(id, requests);
       res.writeHead(range ? 206 : 200, {
         "Content-Type": "audio/wav",
         "Accept-Ranges": "bytes",
@@ -161,7 +170,25 @@ async function createStressSession({
         "Access-Control-Allow-Origin": "*",
         ...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
       });
-      createReadStream(filePath, { start, end }).pipe(res);
+      const stream = createReadStream(filePath, { start, end, highWaterMark: 64 * 1024 });
+      if (assetChunkDelayMs > 0 && id.startsWith("b-")) {
+        void (async () => {
+          try {
+            for await (const chunk of stream) {
+              if (res.destroyed) break;
+              if (!res.write(chunk)) await new Promise((resolve) => res.once("drain", resolve));
+              recordServedBytes(id, chunk.length);
+              await new Promise((resolve) => setTimeout(resolve, assetChunkDelayMs));
+            }
+            if (!res.destroyed) res.end();
+          } catch (error) {
+            if (!res.destroyed) res.destroy(error);
+          }
+        })();
+      } else {
+        stream.on("data", (chunk) => recordServedBytes(id, chunk.length));
+        stream.pipe(res);
+      }
     });
     await new Promise((resolve) => fileServer.listen(0, "127.0.0.1", resolve));
     fileServerPort = fileServer.address().port;
@@ -286,11 +313,11 @@ async function createStressSession({
   const session = {
     id: sessionId,
     name: "Stress Test Session",
-    currentSessionTrackId: tracks[0].id,
+    currentSessionTrackId: sessionTracks[0].id,
     positionSeconds: 0,
     keyMatchMode: "off",
     keyShifts: {},
-    tracks,
+    tracks: sessionTracks,
     swaps: [],
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -370,6 +397,10 @@ async function createStressSession({
         id: `swap-${++swapSeq}`,
         toStemAssetId: body.toStemAssetId ?? `${body.toTrackId}-${body.stemType}`,
         fromTrackId: tracks[0].id,
+        donorTrack: (() => {
+          const donor = tracks.find((item) => item.track.id === body.toTrackId);
+          return donor ? { ...donor.track, stems: donor.stems, analysis: donor.analysis } : null;
+        })(),
         createdAt: new Date().toISOString(),
       });
       return route.fulfill({ json: { session } });
@@ -382,7 +413,7 @@ async function createStressSession({
     return route.fulfill({ json: { session } });
   });
 
-  const expectedAudioCount = tracks[0]?.playback?.assetIds?.length ?? tracks[0]?.stems?.length ?? 0;
+  const expectedAudioCount = sessionTracks[0]?.playback?.assetIds?.length ?? sessionTracks[0]?.stems?.length ?? 0;
   const snapshot = () =>
     page.evaluate((expectedCount) => {
       const mem = performance.memory;
@@ -471,6 +502,7 @@ async function createStressSession({
     browser,
     browserPid: browserServer?.process().pid ?? null,
     bytesServedByAsset,
+    assetRequests,
     close,
     page,
     deck,
@@ -519,7 +551,7 @@ function buildSyntheticFixtures() {
 
 const results = { timestamp: new Date().toISOString(), scenarios: {} };
 
-if (!realFullSongOnly && !mixCorrectionOnly && !mixCorrectionMemoryOnly) {
+if (!realFullSongOnly && !mixCorrectionOnly && !mixCorrectionMemoryOnly && !nativeStreamOnly) {
 // === SCENARIO 1: Rapid Swap Storm (Beat Snap ON + 180ms slow network) ===
 console.log("=== Scenario 1: Rapid Swap Storm (15 swaps/restores, Beat Snap ON, 180ms network) ===");
 {
@@ -874,7 +906,7 @@ if (mixCorrectionMemoryOnly) {
   console.log("PASS Real full-length correction memory comparison:", JSON.stringify(results.scenarios.realFullLengthCorrectionMemory));
 }
 
-if (!mixCorrectionOnly && !mixCorrectionMemoryOnly) {
+if (!mixCorrectionOnly && !mixCorrectionMemoryOnly && !nativeStreamOnly) {
 // === SCENARIO 3: Real 3.5-Minute (37–38 MB) Separated Song Stems in Chromium ===
 console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swap in Chromium ===");
 {
@@ -914,8 +946,16 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
     try {
       const before = await s.snapshot();
       await s.deck.getByLabel("Snap stem changes").selectOption("beat");
+      const candidate = s.deck.getByTestId("live-swap-candidate-drums-b");
+      await s.deck.getByTestId("open-live-swap-drums").click();
+      await candidate.waitFor({ state: "visible", timeout: 10_000 });
+      const saved = s.page.waitForResponse(
+        (response) => response.url().endsWith("/swaps") && response.request().method() === "POST",
+        { timeout: 20_000 },
+      );
       const tSwapStart = Date.now();
-      await s.chooseDonor("drums", "b");
+      await candidate.click();
+      await saved;
       await s.page.waitForFunction(
         () => window.__stressProbe.buffers.some((b) => b.__started && b.__inputNode && b.__inputNode.gain.value > 0.9),
         null,
@@ -974,6 +1014,135 @@ console.log("\n=== Scenario 3: Real 3.5-Min (37–38 MB) Separated Song Stem Swa
     console.log("SKIP Scenario 3: real stems not present");
   }
 }
+}
+
+if (nativeStreamOnly) {
+  console.log("=== Scenario: Real full-length native-tempo PCM16 live stream ===");
+  const stemDir = path.join(workspaceRoot, "generated-artifacts/waveyard-real-world-acceptance/another-one-stems");
+  const assetFilePaths = new Map();
+  for (const stem of types) {
+    const filePath = path.join(stemDir, `${stem}-estimate.wav`);
+    assert.ok(existsSync(filePath), `Missing real PCM16 fixture: ${filePath}`);
+    assetFilePaths.set(`a-${stem}`, filePath);
+    // Use a second session track identity for the same source recording. This
+    // isolates stream mechanics from musical mismatch and WSOLA processing.
+    assetFilePaths.set(`b-${stem}`, filePath);
+  }
+  const mkTrack = (id, title) => ({
+    id,
+    position: id === "a" ? 0 : 1,
+    sourceAssetId: null,
+    track: { id, title, artist: "Queen", durationSeconds: 222.67 },
+    stems: types.map((stemType) => ({ id: `${id}-${stemType}`, stemType, engine: "waveyard-four-stem-local" })),
+    playback: { kind: "stems", assetIds: types.map((stemType) => `${id}-${stemType}`) },
+    stemMix: { vocals: 1, drums: 1, bass: 1, other: 1 },
+    transition: { mode: "manual", crossfadeSeconds: 2, keepStems: [] },
+    analysis: {
+      bpm: 110,
+      bpmConfidence: 0.92,
+      beatConfidence: 0.92,
+      beatGridMs: Array.from({ length: 450 }, (_, beat) => beat * (60_000 / 110)),
+      downbeatConfidence: 0.9,
+      downbeatGridMs: Array.from({ length: 112 }, (_, bar) => bar * (240_000 / 110)),
+      musicalKey: "A major",
+      keyConfidence: 0.85,
+    },
+  });
+  const tracks = [mkTrack("a", "Another One Bites the Dust A"), mkTrack("b", "Another One Bites the Dust B")];
+  const assetChunkDelayMs = 40;
+  const s = await createStressSession({
+    assetFilePaths,
+    tracks,
+    sessionTracks: [tracks[0]],
+    assetDelayMs: 0,
+    assetChunkDelayMs,
+  });
+  try {
+    const before = await s.snapshot();
+    const bytesBeforeSelection = s.bytesServedByAsset.get("b-drums") ?? 0;
+    await s.deck.getByLabel("Snap stem changes").selectOption("off");
+    const candidate = s.deck.getByTestId("live-swap-candidate-drums-b");
+    await s.deck.getByTestId("open-live-swap-drums").click();
+    await candidate.waitFor({ state: "visible", timeout: 10_000 });
+    const saved = s.page.waitForResponse(
+      (response) => response.url().endsWith("/swaps") && response.request().method() === "POST",
+      { timeout: 20_000 },
+    );
+    const candidateClickAt = Date.now();
+    await candidate.click();
+    await saved;
+    const bytesAfterSelectionSave = s.bytesServedByAsset.get("b-drums") ?? 0;
+    await s.page.waitForFunction(
+      () => window.__stressProbe.liveStemTimings.some((item) => item.assetUrl.includes("/b-drums")),
+      null,
+      { timeout: 10_000 },
+    );
+    const liveTimingEvents = await s.page.evaluate(() => window.__stressProbe.liveStemTimings);
+    const liveTiming = liveTimingEvents.findLast((item) => item.assetUrl.includes("/b-drums")) ?? null;
+    assert.ok(liveTiming, `The native-tempo real-donor swap reports timing: ${JSON.stringify(liveTimingEvents)}`);
+    assert.equal(liveTiming.source, "stream", `Expected media streaming, got ${JSON.stringify(liveTiming)}`);
+    assert.equal(liveTiming.downloadMs, null);
+    assert.equal(liveTiming.decodeMs, null);
+    assert.equal(liveTiming.tempoMatchMs, null);
+    const streamState = await s.page.evaluate(() => {
+      const source = window.__stressProbe.mediaSources.find((item) =>
+        item.__media?.src.includes("/b-drums"));
+      return {
+        sourceConnected: Boolean(source?.__inputNode),
+        paused: source?.__media?.paused ?? null,
+        currentTime: source?.__media?.currentTime ?? null,
+        decodedCount: window.__stressProbe.decodedCount,
+      };
+    });
+    const bytesServedAtAudible = Object.fromEntries(s.bytesServedByAsset);
+    const donorPath = assetFilePaths.get("b-drums");
+    const donorBytes = bytesServedAtAudible["b-drums"] ?? 0;
+    const donorFileBytes = statSync(donorPath).size;
+    assert.ok(streamState.sourceConnected, "The donor is routed through a WebAudio media source");
+    assert.equal(streamState.paused, false, "The donor media element is playing");
+    assert.ok(Number.isFinite(streamState.currentTime) && streamState.currentTime > 0);
+    assert.equal(streamState.decodedCount, before.decodedCount, "The streaming donor is not decoded into an AudioBuffer");
+    assert.ok(
+      donorBytes < donorFileBytes,
+      `The donor should begin before the throttled WAV finishes (${donorBytes}/${donorFileBytes} bytes)`,
+    );
+    const candidateClickToAudibleMs = Date.now() - candidateClickAt;
+
+    await s.seekTo(60);
+    await s.page.waitForTimeout(300);
+    const afterSeek = await s.page.evaluate(() => {
+      const source = window.__stressProbe.mediaSources.find((item) =>
+        item.__media?.src.includes("/b-drums"));
+      return { currentTime: source?.__media?.currentTime ?? null, paused: source?.__media?.paused ?? null };
+    });
+    assert.equal(afterSeek.paused, false, "The streamed donor remains audible after a session seek");
+    assert.ok(Number.isFinite(afterSeek.currentTime) && afterSeek.currentTime > 0);
+    await s.restoreOriginal("drums");
+    await s.page.waitForTimeout(900);
+    const afterRestore = await s.snapshot();
+    assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
+    assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
+    assert.equal(afterRestore.playing, true);
+    const report = {
+      candidateClickToAudibleMs,
+      liveTiming,
+      streamState,
+      bytesBeforeSelection,
+      bytesAfterSelectionSave,
+      bytesServedAtAudible: donorBytes,
+      requestsAtAudible: s.assetRequests.get("b-drums") ?? [],
+      donorFileBytes,
+      bytesWerePartialAtAudible: donorBytes < donorFileBytes,
+      transferThrottle: `${assetChunkDelayMs}ms per 64 KiB chunk for donor media`,
+      before,
+      afterSeek,
+      afterRestore,
+    };
+    results.scenarios.realFullLengthNativeTempoStream = report;
+    console.log("PASS Native stream scenario:", JSON.stringify(report));
+  } finally {
+    await s.close();
+  }
 }
 
 const outDir = path.join(workspaceRoot, "generated-artifacts/waveyard-stress");
