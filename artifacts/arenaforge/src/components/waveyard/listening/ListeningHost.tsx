@@ -202,6 +202,7 @@ export function ListeningWorkspace() {
             variant={variant}
             command={state.command}
             onMissing={state.setMissing}
+            onClose={state.setMissing}
           />
         </Suspense>
       )}

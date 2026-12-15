@@ -2096,11 +2096,13 @@ export default function SessionExperience({
   variant = "full",
   command = null,
   onMissing,
+  onClose,
 }: {
   sessionId: string;
   variant?: "full" | "compact";
   command?: HostCommand | null;
   onMissing?: () => void;
+  onClose?: () => void;
 }) {
   const audioAssetPool = useMemo(() => new SessionAudioAssetPool(), [sessionId]);
   useEffect(() => () => audioAssetPool.dispose(), [audioAssetPool]);
@@ -5931,6 +5933,17 @@ export default function SessionExperience({
             {currentItem?.track.artist || (currentItem ? "Unknown artist" : "")}
             {nextItem ? ` · next: ${nextItem.track.title}` : ""}
           </small>
+          {variant === "full" && onClose && (
+            <button
+              type="button"
+              className="button secondary"
+              data-testid="close-live-session"
+              title="Close the live mixer; your saved session remains available."
+              onClick={onClose}
+            >
+              Close live session
+            </button>
+          )}
         </div>
         <div className="wy-buttons">
           <button type="button" className="wy-icon" aria-label="Previous track" disabled={previousItem === null} onClick={() => previousItem && jumpTo(previousItem.id, playing)}>

@@ -43,6 +43,7 @@ const automationKeyboardOnly = process.argv.includes("--automation-keyboard-only
 const fullscreenKeyboardOnly = process.argv.includes("--fullscreen-keyboard-only");
 const viewAudioOnly = process.argv.includes("--view-audio-only");
 const liveDonorRecoveryOnly = process.argv.includes("--live-donor-recovery-only");
+const sessionCloseOnly = process.argv.includes("--session-close-only");
 const liveDonorRecoveryOnlyComplete = "LIVE_DONOR_RECOVERY_ONLY_COMPLETE";
 
 if (process.argv.includes("--automation-persistence-only")) {
@@ -51,7 +52,7 @@ if (process.argv.includes("--automation-persistence-only")) {
   process.exit(0);
 }
 
-if (!sessionModeRacesOnly && !liveDonorRecoveryOnly && !automationKeyboardOnly && !fullscreenKeyboardOnly && !viewAudioOnly) {
+if (!sessionModeRacesOnly && !liveDonorRecoveryOnly && !sessionCloseOnly && !automationKeyboardOnly && !fullscreenKeyboardOnly && !viewAudioOnly) {
   execFileSync("pnpm", ["--filter", "@workspace/scripts", "exec", "tsx", "--test",
     `${process.cwd()}/lib/arena/src/lib/waveyard/types/__tests__/multi-clip-operations.test.ts`], { stdio: "inherit" });
   execFileSync(
@@ -642,6 +643,12 @@ try {
   let liveTrackPatchRequestCount = 0;
   let liveDonorFetchCount = 0;
   let liveDrumDonorFetchCount = 0;
+  let delaySessionCloseDonorFetch = false;
+  let sessionCloseDonorFetchCount = 0;
+  let signalSessionCloseDonorFetchStarted;
+  const sessionCloseDonorFetchStarted = new Promise(resolve => { signalSessionCloseDonorFetchStarted = resolve; });
+  let releaseSessionCloseDonorFetch;
+  const sessionCloseDonorFetchRelease = new Promise(resolve => { releaseSessionCloseDonorFetch = resolve; });
 let liveDrumDonorResponseBodyLength = 0;
   let liveDrumDonorFailure = null;
   let signalFirstDonorFetchStarted;
@@ -832,6 +839,40 @@ let liveDrumDonorResponseBodyLength = 0;
       if (uploadSessionTrackIds.length === 1) resolveFirstUploadSessionTrack();
       if (uploadSessionTrackIds.length === 2) resolveSecondUploadSessionTrack();
       await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ session: uploadSessionPayload() }) });
+    } else if (route.request().method() === "GET" && [
+      liveDonorTrackId,
+      liveSearchDonorTrackId,
+      liveDrumDonorTrackId,
+    ].some((trackId) => url.pathname === `/api/library/tracks/${trackId}`)) {
+      const stem = url.pathname.endsWith(liveDrumDonorTrackId)
+        ? { id: liveDrumDonorDrumsAssetId, stemType: "drums", durationSeconds: 8 }
+        : {
+          id: url.pathname.endsWith(liveSearchDonorTrackId)
+            ? liveSearchDonorVocalsAssetId
+            : liveDonorVocalsAssetId,
+          stemType: "vocals",
+          durationSeconds: 8,
+        };
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          track: { id: url.pathname.split("/").at(-1), stems: [stem] },
+          sessionAnalysis: {
+            bpm: null,
+            bpmConfidence: null,
+            beatConfidence: null,
+            musicalKey: null,
+            keyConfidence: null,
+            beatGridMs: [],
+            sections: [],
+            vocalActivityStartsMs: [],
+            vocalActivityIntervals: [],
+            voicedPhraseStartsMs: [],
+            voicedPhraseIntervals: [],
+          },
+        }),
+      });
     } else if (url.pathname === `/api/library/sessions/${liveSessionId}` && route.request().method() === "GET") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ session: liveSessionPayload() }) });
     } else if (url.pathname === `/api/library/sessions/${liveSessionId}/state` && route.request().method() === "PUT") {
@@ -921,6 +962,7 @@ let liveDrumDonorResponseBodyLength = 0;
         stemType: request.stemType,
         fromTrackId: liveCurrentTrackId,
         toTrackId: donor.id,
+        toStemAssetId: donor.stemId,
         atSeconds: request.atSeconds,
         createdAt: new Date().toISOString(),
         donorTrack: {
@@ -1015,6 +1057,12 @@ let liveDrumDonorResponseBodyLength = 0;
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ queue: [] }) });
     } else if (url.pathname.endsWith("/sessions") && route.request().method() === "GET") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [] }) });
+    } else if (sessionCloseOnly && url.pathname === "/api/library/tracks" && route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(liveLibraryPayload()),
+      });
     } else if (url.pathname.endsWith("/collections")) {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ collections: [] }) });
     } else {
@@ -1045,25 +1093,42 @@ let liveDrumDonorResponseBodyLength = 0;
       return;
     }
     if (assetId === liveSearchDonorVocalsAssetId) {
-      await route.fulfill({ status: 200, contentType: "audio/wav", body: donorStemWav });
+      sessionCloseDonorFetchCount += 1;
+      if (delaySessionCloseDonorFetch) {
+        signalSessionCloseDonorFetchStarted();
+        await sessionCloseDonorFetchRelease;
+      }
+      try {
+        await route.fulfill({ status: 200, contentType: "audio/wav", body: donorStemWav });
+      } catch (error) {
+        if (!delaySessionCloseDonorFetch) throw error;
+      }
       return;
     }
     if (assetId === liveDrumDonorDrumsAssetId) {
       liveDrumDonorFetchCount += 1;
+      if (delaySessionCloseDonorFetch) {
+        signalSessionCloseDonorFetchStarted();
+        await sessionCloseDonorFetchRelease;
+      }
       if (liveDrumDonorFailure === "http") {
         await route.fulfill({ status: 503, headers: { "cache-control": "no-store" }, body: "Donor temporarily unavailable" });
         return;
       }
       const body = liveDrumDonorFailure === "decode" ? drumDonorStemWav.subarray(0, 12) : drumDonorStemWav;
       liveDrumDonorResponseBodyLength = body.byteLength;
-      await route.fulfill({
-        status: 200,
-        contentType: "audio/wav",
-        headers: { "cache-control": "no-store" },
-        // A RIFF/WAVE header with no format or samples must fail in the browser
-        // decoder, not in the HTTP status check.
-        body,
-      });
+      try {
+        await route.fulfill({
+          status: 200,
+          contentType: "audio/wav",
+          headers: { "cache-control": "no-store" },
+          // A RIFF/WAVE header with no format or samples must fail in the browser
+          // decoder, not in the HTTP status check.
+          body,
+        });
+      } catch (error) {
+        if (!delaySessionCloseDonorFetch) throw error;
+      }
       return;
     }
     if (assetId === liveVocalsAssetId) {
@@ -1732,6 +1797,69 @@ let liveDrumDonorResponseBodyLength = 0;
   mockLiveSessionActive = true;
   liveNextItem.sourceAssetId = liveNextVocalsAssetId;
   liveSessionTracks.push(liveNextItem);
+  if (sessionCloseOnly) {
+    await page.evaluate((id) => localStorage.setItem("waveyard.listening.sessionId", id), liveSessionId);
+    await page.goto(`${base}/waveyard/session/${liveSessionId}`, { waitUntil: "domcontentloaded" });
+    await page.getByTestId("listening-workspace").waitFor({ timeout: 20_000 });
+    delaySessionCloseDonorFetch = true;
+    await page.evaluate(() => {
+      window.__sessionCloseDonorAuditions = [];
+      window.__sessionCloseDonorSignals = [];
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        if (url.endsWith("/api/assets/arena-smoke-live-drum-donor-drums")) {
+          window.__sessionCloseDonorSignals.push(init?.signal ?? (input instanceof Request ? input.signal : null));
+        }
+        return originalFetch(input, init);
+      };
+      window.addEventListener("waveyard:live-stem-timing", (event) => {
+        if (event.detail?.assetUrl?.endsWith("/arena-smoke-live-drum-donor-drums")) {
+          window.__sessionCloseDonorAuditions.push(event.detail);
+        }
+      });
+    });
+    await page.getByTestId("open-live-swap-drums").click();
+    await page.getByTestId(`live-swap-candidate-drums-${liveDrumDonorTrackId}`).click();
+    await page.getByTestId("session-status").filter({ hasText: "drums source saved" }).waitFor({ timeout: 8_000 });
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("The donor download did not start before closing the live session")), 8_000);
+      sessionCloseDonorFetchStarted.then(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+    assert.equal(liveDrumDonorFetchCount, 1, "the user-selected donor starts one delayed fixture request");
+    await page.getByTestId("close-live-session").click();
+    await page.getByTestId("listening-workspace").waitFor({ state: "detached", timeout: 8_000 });
+    assert.equal(await page.evaluate(() => localStorage.getItem("waveyard.listening.sessionId")), null,
+      "closing the live session clears the active pointer");
+    assert.deepEqual(
+      await page.evaluate(() => window.__sessionCloseDonorSignals.map((signal) => signal?.aborted)),
+      [true],
+      "closing the live session aborts the donor fetch signal",
+    );
+    releaseSessionCloseDonorFetch();
+    await page.waitForTimeout(250);
+    assert.deepEqual(
+      await page.evaluate(() => window.__sessionCloseDonorAuditions),
+      [],
+      "releasing the delayed donor response after unmount never starts audible donor audio",
+    );
+    assert.equal(await page.locator('audio[aria-label="drums audio (swapped layer)"]').count(), 0,
+      "the closed session has no donor audio element");
+    const savedSessionAfterClose = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/library/sessions/${id}`, { cache: "no-store" });
+      return { status: response.status, session: (await response.json()).session };
+    }, liveSessionId);
+    assert.equal(savedSessionAfterClose.status, 200);
+    assert.equal(savedSessionAfterClose.session.id, liveSessionId,
+      "closing the mixer does not delete the persisted session");
+    assert.deepEqual(errors, [], "closing a session during a delayed donor request raises no browser errors");
+    console.log("PASS: closing the live session aborts the delayed donor request and blocks late audio.");
+    await browser.close();
+    process.exit(0);
+  }
   await page.evaluate((id) => localStorage.setItem("waveyard.listening.sessionId", id), liveSessionId);
   const errorsBeforeLiveSwap = errors.length;
   await page.goto(`${base}/waveyard/session/${liveSessionId}`, { waitUntil: "domcontentloaded" });
@@ -2001,6 +2129,7 @@ let liveDrumDonorResponseBodyLength = 0;
     "the live-swap picker must show the active stem pass rather than a misleading whole-job percentage",
   );
   await page.getByTestId(`live-swap-candidate-vocals-${liveDonorTrackId}`).click();
+  await page.getByTestId("button-apply-manual-entry").click();
   await page.getByTestId("session-status").filter({ hasText: "vocals source saved" }).waitFor({ timeout: 8_000 });
   await page.getByTestId("live-swap-pending-vocals").waitFor({ timeout: 8_000 });
   await new Promise((resolve, reject) => {
@@ -2037,6 +2166,7 @@ let liveDrumDonorResponseBodyLength = 0;
     "cancelling restores the original vocal source selection");
   await page.getByTestId("open-live-swap-vocals").click();
   await page.getByTestId(`live-swap-candidate-vocals-${liveDonorTrackId}`).click();
+  await page.getByTestId("button-apply-manual-entry").click();
   await page.getByTestId("session-status").filter({ hasText: "vocals source saved" }).waitFor({ timeout: 8_000 });
   await page.waitForFunction((assetId) => {
     const audio = document.querySelector(`audio[data-waveyard-asset-url$="/${assetId}"]`);
@@ -3512,11 +3642,66 @@ let liveDrumDonorResponseBodyLength = 0;
   report.push("A session handoff opens a linked, audio-backed Studio arrangement; clips, isolated mix, two distinct donor swaps, and supported crossfades survive reload.");
   report.push("A slow live stem switch can be cancelled without rewinding playback; later swaps, isolation, Camelot cueing, portrait keyboard-safe donor search, and landscape mobile controls pass.");
 
+  delaySessionCloseDonorFetch = true;
+  await page.evaluate(() => {
+    window.__sessionCloseDonorAuditions = [];
+    window.__sessionCloseDonorSignals = [];
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url.endsWith("/api/assets/arena-smoke-live-search-donor-vocals")) {
+        window.__sessionCloseDonorSignals.push(init?.signal ?? (input instanceof Request ? input.signal : null));
+      }
+      return originalFetch(input, init);
+    };
+    window.addEventListener("waveyard:live-stem-timing", (event) => {
+      if (event.detail?.assetUrl?.endsWith("/arena-smoke-live-search-donor-vocals")) {
+        window.__sessionCloseDonorAuditions.push(event.detail);
+      }
+    });
+  });
+  await page.getByTestId("open-live-swap-vocals").click();
+  await page.getByTestId(`live-swap-candidate-vocals-${liveSearchDonorTrackId}`).click();
+  await page.getByTestId("button-apply-manual-entry").click();
+  await page.getByTestId("session-status").filter({ hasText: "vocals source saved" }).waitFor({ timeout: 8_000 });
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("The donor download did not start before closing the live session")), 8_000);
+    sessionCloseDonorFetchStarted.then(() => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+  assert.equal(sessionCloseDonorFetchCount, 1, "the selected donor starts one delayed fixture download");
+  await page.getByTestId("close-live-session").click();
+  await page.getByTestId("listening-workspace").waitFor({ state: "detached", timeout: 8_000 });
+  assert.equal(await page.evaluate(() => localStorage.getItem("waveyard.listening.sessionId")), null,
+    "closing the live session clears only the active-session pointer");
+  assert.deepEqual(
+    await page.evaluate(() => window.__sessionCloseDonorSignals.map((signal) => signal?.aborted)),
+    [true],
+    "unmounting the real session deck aborts its donor fetch signal",
+  );
+  releaseSessionCloseDonorFetch();
+  await page.waitForTimeout(250);
+  assert.deepEqual(
+    await page.evaluate(() => window.__sessionCloseDonorAuditions),
+    [],
+    "releasing the delayed response after unmount never makes the donor audible",
+  );
+  assert.equal(await page.locator('audio[aria-label="vocals audio (swapped layer)"]').count(), 0,
+    "the closed session has no donor audio element");
+  const savedSessionAfterClose = await page.evaluate(async (id) => {
+    const response = await fetch(`/api/library/sessions/${id}`, { cache: "no-store" });
+    return { status: response.status, session: (await response.json()).session };
+  }, liveSessionId);
+  assert.equal(savedSessionAfterClose.status, 200);
+  assert.equal(savedSessionAfterClose.session.id, liveSessionId,
+    "closing the live mixer leaves the saved session available rather than deleting it");
+  delaySessionCloseDonorFetch = false;
+  report.push("Closing the live session through its control unmounts both decks, aborts a held donor request, and prevents the released response from becoming audible.");
+
   mockLiveSessionActive = false;
   const liveSessionPage = page;
-  await liveSessionPage.evaluate(() => localStorage.removeItem("waveyard.listening.sessionId"));
-  // Keep the fake session mounted until the context closes: its unmount saver
-  // intentionally persists, so unloading it mid-smoke would escape the fixture.
   page = await context.newPage();
   page.on("pageerror", err => errors.push(err.message));
   const routeSource = await readFile(new URL("../artifacts/arenaforge/src/routes.ts", import.meta.url), "utf8");
