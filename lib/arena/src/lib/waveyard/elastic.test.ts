@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { pitchShift, resampleBuffer, timeStretch } from "./elastic";
+import { pitchShift, resampleBuffer, timeStretch, timeStretchPlanar } from "./elastic";
 import { liveStemTempoStretchRatio, liveStemBeatOffsetSeconds } from "./library/session-logic";
 import type { StereoBuffer } from "./mixer/dsp";
 
@@ -101,6 +101,34 @@ test("timeStretch ratio 1 is an identity copy", () => {
     identityDiff = Math.max(identityDiff, Math.abs(out[i] - input[i]));
   }
   assert.ok(identityDiff === 0, `ratio 1 must copy exactly (${identityDiff})`);
+});
+
+test("planar live WSOLA matches elastic.ts output for stereo and duplicated mono at unity and tempo ratios", () => {
+  const frames = Math.round(0.18 * FS);
+  const left = new Float32Array(frames);
+  const right = new Float32Array(frames);
+  for (let i = 0; i < frames; i += 1) {
+    left[i] = Math.sin(2 * Math.PI * 330 * i / FS) * 0.3 + (i % 1800 < 48 ? 0.2 : 0);
+    right[i] = Math.cos(2 * Math.PI * 510 * i / FS) * 0.2;
+  }
+  for (const ratio of [1, 0.82, 1.17]) {
+    for (const mono of [false, true]) {
+      const sourceRight = mono ? null : right;
+      const interleaved = new Float32Array(frames * 2);
+      for (let i = 0; i < frames; i += 1) {
+        interleaved[i * 2] = left[i]!;
+        interleaved[i * 2 + 1] = (sourceRight ?? left)[i]!;
+      }
+      const expected = timeStretch(interleaved, ratio, FS, undefined, "fast");
+      const [actualLeft, actualRight] = timeStretchPlanar(left, sourceRight, ratio, FS, undefined, "fast");
+      assert.equal(actualLeft.length, expected.length / 2);
+      assert.equal(actualRight.length, expected.length / 2);
+      for (let i = 0; i < actualLeft.length; i += 1) {
+        assert.equal(actualLeft[i], expected[i * 2], `left ratio=${ratio} mono=${mono} frame=${i}`);
+        assert.equal(actualRight[i], expected[i * 2 + 1], `right ratio=${ratio} mono=${mono} frame=${i}`);
+      }
+    }
+  }
 });
 
 test("timeStretch clamps hostile ratios instead of failing", () => {

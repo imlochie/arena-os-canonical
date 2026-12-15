@@ -9,6 +9,7 @@
  *   CHROMIUM_PATH=/repl/tools/bin/chromium node scripts/waveyard-live-stress.mjs
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -53,8 +54,7 @@ function percentile(values, p) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
 }
 
-function browserProcessMemory(browser) {
-  const rootPid = browser.process()?.pid;
+function browserProcessMemory(rootPid) {
   if (!rootPid) return null;
   const processes = new Map();
   for (const entry of readdirSync("/proc", { withFileTypes: true })) {
@@ -98,10 +98,10 @@ function browserProcessMemory(browser) {
   };
 }
 
-function startBrowserMemorySampler(browser, intervalMs = 50) {
+function startBrowserMemorySampler(rootPid, intervalMs = 50) {
   const samples = [];
   const sample = () => {
-    const memory = browserProcessMemory(browser);
+    const memory = browserProcessMemory(rootPid);
     if (memory) samples.push({ atMs: Date.now(), ...memory });
   };
   sample();
@@ -113,18 +113,32 @@ function startBrowserMemorySampler(browser, intervalMs = 50) {
       sample();
       return {
         sampleCount: samples.length,
-        peakRssMiB: Math.max(...samples.map((item) => item.rssMiB)),
-        peakPssMiB: Math.max(...samples.map((item) => item.pssMiB)),
+        peakRssMiB: samples.length ? Math.max(...samples.map((item) => item.rssMiB)) : null,
+        peakPssMiB: samples.length ? Math.max(...samples.map((item) => item.pssMiB)) : null,
         first: samples[0] ?? null,
         last: samples.at(-1) ?? null,
+        minimumSampledProcessCount: samples.length
+          ? Math.min(...samples.map((item) => item.processCount))
+          : 0,
+        maximumSampledProcessCount: samples.length
+          ? Math.max(...samples.map((item) => item.processCount))
+          : 0,
       };
     },
   };
 }
 
-async function createStressSession({ assets, assetFilePaths, tracks, assetDelayMs = 0 }) {
+async function createStressSession({
+  assets,
+  assetFilePaths,
+  tracks,
+  assetDelayMs = 0,
+  captureProcessMemory = false,
+  deferNavigation = false,
+}) {
   let fileServer = null;
   let fileServerPort = null;
+  const bytesServedByAsset = new Map();
   if (assetFilePaths && assetFilePaths.size > 0) {
     fileServer = createServer((req, res) => {
       const id = decodeURIComponent((req.url ?? "/").replace(/^\//, "").split("?")[0]);
@@ -138,6 +152,7 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
       const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
       const start = range ? Number(range[1]) : 0;
       const end = range?.[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+      bytesServedByAsset.set(id, (bytesServedByAsset.get(id) ?? 0) + end - start + 1);
       res.writeHead(range ? 206 : 200, {
         "Content-Type": "audio/wav",
         "Accept-Ranges": "bytes",
@@ -153,14 +168,18 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
   }
   const chromiumExecutable = process.env.CHROMIUM_PATH
     ?? (existsSync("/repl/tools/bin/chromium") ? "/repl/tools/bin/chromium" : undefined);
-  const browser = await chromium.launch({
+  const launchOptions = {
     ...(chromiumExecutable ? { executablePath: chromiumExecutable } : {}),
     args: [
       "--no-sandbox",
       "--autoplay-policy=no-user-gesture-required",
       "--enable-precise-memory-info",
     ],
-  });
+  };
+  const browserServer = captureProcessMemory ? await chromium.launchServer(launchOptions) : null;
+  const browser = browserServer
+    ? await chromium.connect(browserServer.wsEndpoint())
+    : await chromium.launch(launchOptions);
   const context = await browser.newContext({ serviceWorkers: "block" });
   const page = await context.newPage();
   const pageErrors = [];
@@ -387,18 +406,21 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
       };
     }, expectedAudioCount);
 
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
   const deck = page.locator('[data-role="current"]');
-  await page.waitForFunction((expectedCount) => {
-    const audio = [...document.querySelectorAll('[data-role="current"] audio')];
-    return audio.length === expectedCount && audio.every((a) => a.readyState === 4);
-  }, expectedAudioCount, { timeout: 30_000 });
+  const initialize = async () => {
+    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.waitForFunction((expectedCount) => {
+      const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audio.length === expectedCount && audio.every((a) => a.readyState === 4);
+    }, expectedAudioCount, { timeout: 45_000 });
 
-  await page.getByTestId("session-play").click();
-  await page.waitForFunction((expectedCount) => {
-    const audio = [...document.querySelectorAll('[data-role="current"] audio')];
-    return audio.length === expectedCount && audio.every((a) => !a.paused && a.currentTime > 0.05);
-  }, expectedAudioCount, { timeout: 15_000 });
+    await page.getByTestId("session-play").click();
+    await page.waitForFunction((expectedCount) => {
+      const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audio.length === expectedCount && audio.every((a) => !a.paused && a.currentTime > 0.05);
+    }, expectedAudioCount, { timeout: 15_000 });
+  };
+  if (!deferNavigation) await initialize();
 
   const chooseDonor = async (stemType, donorId) => {
     const t0 = Date.now();
@@ -441,10 +463,25 @@ async function createStressSession({ assets, assetFilePaths, tracks, assetDelayM
 
   const close = async () => {
     await browser.close();
+    if (browserServer) await browserServer.close();
     if (fileServer) await new Promise((resolve) => fileServer.close(resolve));
   };
 
-  return { browser, close, page, deck, snapshot, chooseDonor, restoreOriginal, seekTo, pageErrors, consoleErrors };
+  return {
+    browser,
+    browserPid: browserServer?.process().pid ?? null,
+    bytesServedByAsset,
+    close,
+    page,
+    deck,
+    snapshot,
+    initialize,
+    chooseDonor,
+    restoreOriginal,
+    seekTo,
+    pageErrors,
+    consoleErrors,
+  };
 }
 
 function buildSyntheticFixtures() {
@@ -689,7 +726,7 @@ if (mixCorrectionMemoryOnly) {
     assert.ok(existsSync(requiredPath), `Missing memory fixture: ${requiredPath}`);
   }
 
-  const runArm = async (withCorrection) => {
+  const runArm = async (withCorrection, repetition) => {
     const assetFilePaths = new Map(stemPaths);
     const playbackAssetIds = types.map((stem) => `a-${stem}`);
     const track = {
@@ -714,28 +751,55 @@ if (mixCorrectionMemoryOnly) {
       track.mixCorrectionAssetId = "a-mix-correction";
       track.playback.assetIds.push("a-mix-correction");
     }
-    const s = await createStressSession({ assets: new Map(), assetFilePaths, tracks: [track] });
-    const sampler = startBrowserMemorySampler(s.browser);
+    const s = await createStressSession({
+      assets: new Map(),
+      assetFilePaths,
+      tracks: [track],
+      captureProcessMemory: true,
+      deferNavigation: true,
+    });
+    const sampler = startBrowserMemorySampler(s.browserPid);
     try {
+      assert.ok(s.browserPid, "Chromium process PID must be available for RSS/PSS sampling.");
+      const beforeLoad = browserProcessMemory(s.browserPid);
+      assert.ok(beforeLoad?.processCount > 0, "Chromium process tree must be measurable.");
+      await s.initialize();
       const expectedCount = withCorrection ? 5 : 4;
-      await s.page.waitForFunction((count) => {
-        const audio = [...document.querySelectorAll('[data-role="current"] audio')];
-        return audio.length === count && audio.every((item) => item.readyState === 4);
-      }, expectedCount, { timeout: 45_000 });
       const audioReady = await s.snapshot();
-      await s.page.getByTestId("session-play").click();
       await s.page.waitForFunction((count) => {
         const audio = [...document.querySelectorAll('[data-role="current"] audio')];
-        return audio.length === count && audio.every((item) => !item.paused && item.currentTime > 0.05);
+        return audio.length === count
+          && audio.every((item) => item.readyState === 4 && !item.paused && item.currentTime > 0.05);
       }, expectedCount, { timeout: 15_000 });
-      await s.page.waitForTimeout(2_000);
+      await s.page.waitForTimeout(10_000);
       const duringPlayback = await s.snapshot();
+      const mediaDetails = await s.page.evaluate(() =>
+        [...document.querySelectorAll('[data-role="current"] audio')].map((item) => ({
+          id: item.dataset.waveyardAssetUrl?.split("/").at(-1) ?? null,
+          durationSeconds: Number.isFinite(item.duration) ? +item.duration.toFixed(3) : null,
+          readyState: item.readyState,
+          currentTimeSeconds: +item.currentTime.toFixed(2),
+          paused: item.paused,
+        })),
+      );
+      assert.equal(mediaDetails.length, expectedCount, "Each arm loads its expected full-length audio assets.");
+      assert.ok(mediaDetails.every((item) => item.readyState === 4 && (item.durationSeconds ?? 0) > 220),
+        `All audio assets must have full-length metadata: ${JSON.stringify(mediaDetails)}`);
+      assert.ok(mediaDetails.every((item) => item.currentTimeSeconds >= 8 && !item.paused),
+        `Every layer must continue playing through the steady-state sample: ${JSON.stringify(mediaDetails)}`);
+      const fileBytesServed = Object.fromEntries(s.bytesServedByAsset);
+      assert.ok([...assetFilePaths.keys()].every((id) => (fileBytesServed[id] ?? 0) > 0),
+        `Every requested full-length file must be served: ${JSON.stringify(fileBytesServed)}`);
       assert.equal(s.pageErrors.length, 0, `Page errors: ${s.pageErrors.join("; ")}`);
       assert.equal(s.consoleErrors.length, 0, `Console errors: ${s.consoleErrors.join("; ")}`);
       const processMemory = sampler.stop();
       return {
+        repetition,
+        beforeLoad,
         correctionLoaded: withCorrection,
         audioElements: expectedCount,
+        mediaDetails,
+        fileBytesServed,
         correctionHidden: withCorrection
           ? await s.page.locator('audio[data-waveyard-asset-url$="/a-mix-correction"]').getAttribute("aria-hidden") === "true"
           : null,
@@ -750,19 +814,62 @@ if (mixCorrectionMemoryOnly) {
     }
   };
 
-  const fourStemArm = await runArm(false);
-  const correctionArm = await runArm(true);
-  results.scenarios.realFullLengthCorrectionMemory = {
-    browser: "Chromium from CHROMIUM_PATH or /repl/tools/bin/chromium",
-    source: "222.67-second, 44.1 kHz stereo PCM16 Waveyard-separated Queen stems",
-    correctionFixture: "Source-minus-four-stems PCM16 fixture; used for memory only, not a new quality claim.",
-    methodology: "Separate fresh Chromium process per arm; sampled process-tree RSS and PSS every 50 ms; JavaScript heap reported independently.",
-    fourStemArm,
-    correctionArm,
-    processTreeDeltaMiB: {
-      peakRssMiB: +(correctionArm.browserProcessMemory.peakRssMiB - fourStemArm.browserProcessMemory.peakRssMiB).toFixed(2),
-      peakPssMiB: +(correctionArm.browserProcessMemory.peakPssMiB - fourStemArm.browserProcessMemory.peakPssMiB).toFixed(2),
+  const measurements = [];
+  for (let repetition = 1; repetition <= 2; repetition += 1) {
+    const order = repetition % 2 === 1 ? [false, true] : [true, false];
+    for (const withCorrection of order) {
+      measurements.push(await runArm(withCorrection, repetition));
+    }
+  }
+  const arms = {
+    fourStems: measurements.filter((measurement) => !measurement.correctionLoaded),
+    fourStemsPlusCorrection: measurements.filter((measurement) => measurement.correctionLoaded),
+  };
+  const median = (values) => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    const middle = Math.floor(sorted.length / 2);
+    return +(sorted.length % 2
+      ? sorted[middle]
+      : ((sorted[middle - 1] + sorted[middle]) / 2)).toFixed(2);
+  };
+  const summary = Object.fromEntries(Object.entries(arms).map(([name, armMeasurements]) => [
+    name,
+    {
+      repetitions: armMeasurements.length,
+      medianPeakProcessRssMiB: median(armMeasurements.map((measurement) => measurement.browserProcessMemory.peakRssMiB)),
+      medianPeakProcessPssMiB: median(armMeasurements.map((measurement) => measurement.browserProcessMemory.peakPssMiB)),
+      medianPeakJsHeapMiB: median(armMeasurements.map((measurement) => measurement.playingSnapshot.usedHeapMiB)),
+      processMemorySamples: armMeasurements.map((measurement) => measurement.browserProcessMemory),
     },
+  ]));
+  const hashFile = (filePath) => createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  results.scenarios.realFullLengthCorrectionMemory = {
+    browser: "Chromium from CHROMIUM_PATH or /repl/tools/bin/chromium; process tree measured through launchServer PID",
+    source: "222.67-second, 44.1 kHz stereo PCM16 Waveyard-separated Queen stems",
+    correctionFixture: {
+      method: "Source minus the four matched Waveyard stems, resampled to 44.1 kHz; memory fixture only, not a new quality claim.",
+      sha256: hashFile(correctionPath),
+      bytes: statSync(correctionPath).size,
+    },
+    inputs: Object.fromEntries([...stemPaths].map(([id, filePath]) => [id, {
+      bytes: statSync(filePath).size,
+      sha256: hashFile(filePath),
+    }])),
+    methodology: "Two paired repetitions in alternating arm order; fresh Chromium process per run; sample starts before navigation and samples process-tree RSS/PSS every 50 ms. JS heap is reported separately. Audio loaded from uncached local file responses and played for 10 seconds.",
+    summary,
+    measurements,
+    processTreeDeltaMiB: {
+      exploratoryMedianPeakRssMiB: +(
+        summary.fourStemsPlusCorrection.medianPeakProcessRssMiB
+        - summary.fourStems.medianPeakProcessRssMiB
+      ).toFixed(2),
+      exploratoryMedianPeakPssMiB: +(
+        summary.fourStemsPlusCorrection.medianPeakProcessPssMiB
+        - summary.fourStems.medianPeakProcessPssMiB
+      ).toFixed(2),
+    },
+    interpretationLimit: "Two repetitions are exploratory, not a statistically robust memory estimate. HTML audio readyState and file-server byte counts do not prove the browser retains every decoded PCM sample; PSS is the primary process metric, RSS is secondary, and neither is physical RAM for all system processes.",
   };
   console.log("PASS Real full-length correction memory comparison:", JSON.stringify(results.scenarios.realFullLengthCorrectionMemory));
 }

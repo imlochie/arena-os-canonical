@@ -1,5 +1,58 @@
 # Arena handoff — read this first
 
+## Full-length hidden-correction memory comparison — 2026-12-15
+
+A paired Chromium 155 measurement loaded the four full-length, 222.67-second
+Queen Waveyard stems, then repeated with those same stems plus a hidden
+source-minus-stems correction WAV. Each arm ran in two fresh browser processes
+in alternating order; all four/five assets were served completely, reported
+the expected duration, and played for ten seconds. The correction audio was
+hidden from accessibility and playback controls as intended.
+
+- Median peak Chromium-process-tree PSS was **534.96 MiB** with four stems and
+  **547.71 MiB** with the correction layer: an exploratory **+12.75 MiB**.
+- Median peak Chromium-process-tree RSS changed by **+15.11 MiB**; median
+  JavaScript heap changed by **+1.49 MiB**. These are separate measurements:
+  JS heap is not total browser memory, RSS counts shared pages, and neither
+  value is total system/physical RAM.
+- Report and fixture provenance are under ignored
+  `generated-artifacts/waveyard-stress/browser-stress-report.json`; the
+  correction fixture is for memory measurement, not new mix-quality evidence.
+  Two runs per arm are exploratory, not a stable device-wide estimate.
+
+The cold-swap path remains whole-file download, decode, then WSOLA before the
+new layer can start. Picker hover warms preparation early, and a direct
+selection already starts warming before the save request; simply moving work
+earlier in that same request would not solve the cold-click delay. A sub-second
+cold start needs incremental delivery/preparation and a measured seamless
+handoff; it is not implemented or claimed here.
+
+## Planar WSOLA worker and refreshed cold-swap measurements — 2026-12-15
+
+The live tempo worker now passes planar channel arrays through WSOLA instead
+of allocating full-length interleaved input and output arrays and splitting
+the stretched result back into planes. This uses the same segment-selection
+and accumulation logic; it does not implement streaming or change the offline
+Studio `timeStretch` interface.
+
+- Exact sample comparisons for stereo and duplicated mono passed at unity and
+  tempo ratios. The focused elastic suite passed **16/16** tests and the live
+  layer suite passed **142/142**; focused TypeScript compilation passed.
+- Four fresh Chromium runs with a full-length real donor measured **6.51–6.71 s**
+  from selecting the stem to audible playback; the median was **6.60 s**.
+  Stage times varied between runs. Compared with earlier uncontrolled runs,
+  this does not prove an end-to-end latency improvement or a memory reduction.
+- The selected audio remained playing during preparation and a 120-second seek;
+  restore completed with no active donor buffer left.
+- The hidden-correction comparison remains separate: its two-run exploratory
+  median peak process-tree PSS delta was **+12.75 MiB**. Do not merge that with
+  JS-heap figures or claim total physical RAM.
+
+The next material latency milestone is still a chunk-first, beat-safe donor
+handoff while full-file preparation continues. It needs continuity, cancellation,
+seek/speed rescheduling, memory-bound, and real Chromium tests before it can
+replace the current whole-file path.
+
 ## Live stem swap snap, DJ rhythm clock, mid-fade sync, and pre-decode budget guard — 2026-12-13
 
 Live stem swaps and DJ controls in `SessionExperience`, `useStemTransport`, and

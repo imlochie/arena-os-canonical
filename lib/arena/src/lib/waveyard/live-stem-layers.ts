@@ -445,16 +445,16 @@ const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal, 
       const left = Float32Array.from(buffer.getChannelData(0));
       const right = buffer.numberOfChannels > 1
         ? Float32Array.from(buffer.getChannelData(1))
-        : Float32Array.from(left);
+        : null;
       worker.postMessage(
         {
           left: left.buffer,
-          right: right.buffer,
+          ...(right ? { right: right.buffer } : {}),
           ratio,
           sampleRate: buffer.sampleRate,
           ...(timeMap ? { timeMap } : {}),
         },
-        [left.buffer, right.buffer],
+        right ? [left.buffer, right.buffer] : [left.buffer],
       );
     } catch (error) {
       cleanup();

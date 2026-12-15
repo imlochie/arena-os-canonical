@@ -158,12 +158,50 @@ export function timeStretch(
   timeMap?: readonly { outputFrame: number; inputFrame: number }[],
   searchMode: TimeStretchSearchMode = "quality",
 ): StereoBuffer {
-  const frames = buffer.length / 2;
+  return timeStretchCore(buffer, null, null, ratio, sampleRate, timeMap, searchMode, false) as StereoBuffer;
+}
+
+/**
+ * Live-worker variant that consumes and returns planar channels. It uses the
+ * same WSOLA decisions and accumulation order as timeStretch without creating
+ * full-track interleaved input or output buffers.
+ */
+export function timeStretchPlanar(
+  left: Float32Array,
+  right: Float32Array | null,
+  ratio: number,
+  sampleRate: number,
+  timeMap?: readonly { outputFrame: number; inputFrame: number }[],
+  searchMode: TimeStretchSearchMode = "quality",
+): readonly [Float32Array, Float32Array] {
+  return timeStretchCore(null, left, right, ratio, sampleRate, timeMap, searchMode, true) as readonly [Float32Array, Float32Array];
+}
+
+function timeStretchCore(
+  buffer: StereoBuffer | null,
+  planarLeft: Float32Array | null,
+  planarRight: Float32Array | null,
+  ratio: number,
+  sampleRate: number,
+  timeMap: readonly { outputFrame: number; inputFrame: number }[] | undefined,
+  searchMode: TimeStretchSearchMode,
+  planarOutput: boolean,
+): StereoBuffer | readonly [Float32Array, Float32Array] {
+  const frames = buffer ? buffer.length / 2 : planarLeft!.length;
+  const leftAt = (frame: number) => buffer ? buffer[frame * 2]! : planarLeft![frame]!;
+  const rightAt = (frame: number) => buffer ? buffer[frame * 2 + 1]! : (planarRight ?? planarLeft)![frame]!;
   const r = clampRatio(ratio);
   const outFrames = Math.round(frames * r);
-  if (frames === 0) return new Float32Array(outFrames * 2);
+  if (frames === 0) {
+    return planarOutput
+      ? [new Float32Array(outFrames), new Float32Array(outFrames)]
+      : new Float32Array(outFrames * 2);
+  }
   const mapping = timeMap === undefined ? null : validateTimeMap(timeMap, frames, outFrames);
-  if (mapping === null && Math.abs(r - 1) < 1e-9) return Float32Array.from(buffer);
+  if (mapping === null && Math.abs(r - 1) < 1e-9) {
+    if (!planarOutput) return Float32Array.from(buffer!);
+    return [Float32Array.from(planarLeft!), Float32Array.from(planarRight ?? planarLeft!)];
+  }
 
   const sr = Math.max(1, sampleRate);
   const frame = Math.min(8192, Math.max(64, Math.floor(sr * 0.04) & ~1));
@@ -177,10 +215,12 @@ export function timeStretch(
 
   const guide = new Float32Array(frames);
   for (let i = 0; i < frames; i += 1) {
-    guide[i] = (buffer[i * 2]! + buffer[i * 2 + 1]!) * 0.5;
+    guide[i] = (leftAt(i) + rightAt(i)) * 0.5;
   }
 
-  const out = new Float32Array(outFrames * 2);
+  const out = planarOutput ? null : new Float32Array(outFrames * 2);
+  const outLeft = planarOutput ? new Float32Array(outFrames) : null;
+  const outRight = planarOutput ? new Float32Array(outFrames) : null;
   const wsum = new Float32Array(outFrames);
 
   /** Similarity of candidate start p with the natural continuation. */
@@ -228,8 +268,8 @@ export function timeStretch(
     const start = Math.max(0, position);
     const end = Math.min(frames, position + frame);
     for (let i = start; i < end; i += 1) {
-      const l = buffer[i * 2]!;
-      const r = buffer[i * 2 + 1]!;
+      const l = leftAt(i);
+      const r = rightAt(i);
       const al = l < 0 ? -l : l;
       const ar = r < 0 ? -r : r;
       if (al > peak) peak = al;
@@ -298,8 +338,13 @@ export function timeStretch(
       const src = inPos + i;
       const dst = outPos + i;
       if (src < frames) {
-        out[dst * 2]! += buffer[src * 2]! * w;
-        out[dst * 2 + 1]! += buffer[src * 2 + 1]! * w;
+        if (planarOutput) {
+          outLeft![dst]! += leftAt(src) * w;
+          outRight![dst]! += rightAt(src) * w;
+        } else {
+          out![dst * 2]! += leftAt(src) * w;
+          out![dst * 2 + 1]! += rightAt(src) * w;
+        }
       }
       wsum[dst]! += w;
     }
@@ -310,10 +355,15 @@ export function timeStretch(
   for (let i = 0; i < outFrames; i += 1) {
     const w = wsum[i]!;
     const norm = w > 1e-3 ? 1 / w : 0;
-    out[i * 2]! *= norm;
-    out[i * 2 + 1]! *= norm;
+    if (planarOutput) {
+      outLeft![i]! *= norm;
+      outRight![i]! *= norm;
+    } else {
+      out![i * 2]! *= norm;
+      out![i * 2 + 1]! *= norm;
+    }
   }
-  return out;
+  return planarOutput ? [outLeft!, outRight!] : out!;
 }
 
 function validateTimeMap(
