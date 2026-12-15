@@ -7,6 +7,7 @@ import {
   LIVE_STEM_MIN_DONOR_RMS_DBFS,
   LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES,
   LIVE_STEM_SWITCH_TIMEOUT_MS,
+  LiveStemSwitchTimeoutError,
   LiveStemLayers,
   recipientVocalLayerEnergyMessage,
 } from "./live-stem-layers";
@@ -19,6 +20,264 @@ test("a quiet recipient vocal layer under an active backing produces a cautious 
   const check = assessRecipientVocalLayerEnergy(0.0002, 0.08);
   assert.equal(check.state, "quiet-over-active-bed");
   assert.match(recipientVocalLayerEnergyMessage(check), /voice may remain/i);
+});
+
+test("opt-in native-tempo PCM16 streaming validates a bounded range and never decodes the donor", async () => {
+  const audio = fakeAudioElement();
+  const restoreDocument = installFakeAudioDocument(audio);
+  const f = fixture(undefined, timing => timings.push(timing));
+  const timings: Array<{ source?: string; downloadMs: number | null; decodeMs: number | null; transferBytes: number | null }> = [];
+  const ranges: Array<string | null> = [];
+  globalThis.fetch = rangedFetcher(range => ranges.push(range)) as typeof fetch;
+  try {
+    await f.layers.replace("vocals", "/stream.wav", 1, undefined, 0.25, 0, {
+      progressiveLiveDonor: true,
+    });
+    assert.deepEqual(ranges, ["bytes=0-43"], "preflight transfers only the bounded WAV header");
+    assert.equal(f.decodeCount, 0, "the successful media stream never calls decodeAudioData");
+    assert.equal(f.sources.length, 0, "the streaming donor does not create an AudioBufferSourceNode");
+    assert.equal(f.mediaSources.length, 1);
+    assert.equal(f.mediaSources[0]!.element, audio);
+    assert.equal(f.mediaSources[0]!.connectedTo, f.gains.at(-1));
+    assert.equal(audio.currentTime, 1.25, "the stream aligns its media element to recipient time plus donor beat offset");
+    assert.equal(audio.paused, false);
+    assert.deepEqual(timings[0], {
+      assetUrl: "/stream.wav",
+      selectionToAudibleMs: timings[0]!.selectionToAudibleMs,
+      source: "stream",
+      downloadMs: null,
+      decodeMs: null,
+      tempoMatchMs: null,
+      tempoStretchRatio: 1,
+      reusedPreparedBuffer: false,
+      beatOffsetSeconds: 0.25,
+      transferBytes: null,
+    });
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("the previously audible layer remains until a stream candidate reaches canplay", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  await f.layers.replace("vocals", "/existing");
+  const existing = f.sources[0]!;
+  const audio = fakeAudioElement(false);
+  const restoreDocument = installFakeAudioDocument(audio);
+  globalThis.fetch = rangedFetcher() as typeof fetch;
+  try {
+    const pending = f.layers.replace("vocals", "/slow-stream.wav", 1, undefined, 0.25, 0, {
+      progressiveLiveDonor: true,
+    });
+    for (let i = 0; i < 30 && !audio.src; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(audio.src, "/slow-stream.wav");
+    assert.equal(existing.stopped, false, "the current donor remains running during media readiness");
+    assert.equal(f.channel.inputGain.gain.value, 0, "the original stays muted behind the current donor");
+    assert.equal(f.mediaSources.length, 0, "no replacement source is installed before canplay");
+    audio.readyState = 3;
+    audio.dispatchEvent(new Event("canplay"));
+    await pending;
+    assert.equal(existing.stopped, false, "the old donor is only retired after stream readiness and activation");
+    assert.equal(f.mediaSources.length, 1);
+    assert.equal(f.channel.inputGain.gain.value, 0);
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("rejected range preflight falls back to the unchanged full-buffer donor path", async () => {
+  const audio = fakeAudioElement();
+  const restoreDocument = installFakeAudioDocument(audio);
+  const f = fixture();
+  const requests: Array<string | null> = [];
+  globalThis.fetch = async (_url, init) => {
+    const range = new Headers(init?.headers).get("Range");
+    requests.push(range);
+    return range ? new Response(new Uint8Array(44), { status: 200 }) : response();
+  };
+  try {
+    await f.layers.replace("vocals", "/range-unsupported.wav", 1, undefined, 0, 0, {
+      progressiveLiveDonor: true,
+    });
+    assert.deepEqual(requests, ["bytes=0-43", null]);
+    assert.equal(f.decodeCount, 1);
+    assert.equal(f.sources.length, 1);
+    assert.equal(f.mediaSources.length, 0);
+    assert.equal(f.channel.inputGain.gain.value, 0);
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("streaming stays opt-in and ratios outside the native-tempo window keep full-buffer preparation", async () => {
+  const f = fixture(async (_context, buffer) => buffer);
+  const requests: Array<string | null> = [];
+  globalThis.fetch = async (_url, init) => {
+    requests.push(new Headers(init?.headers).get("Range"));
+    return response();
+  };
+  try {
+    await f.layers.replace("vocals", "/default-buffer.wav");
+    await f.layers.replace("vocals", "/tempo-matched-buffer.wav", 1.0011, undefined, 0, 0, {
+      progressiveLiveDonor: true,
+    });
+    assert.deepEqual(requests, [null, null], "neither default behavior nor tempo-matched donors issue a Range preflight");
+    assert.equal(f.decodeCount, 2);
+    assert.equal(f.mediaSources.length, 0);
+    assert.equal(f.sources.length, 2);
+  } finally { f.layers.dispose(); }
+});
+
+test("a valid range header followed by media failure falls back before replacing the old layer", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  await f.layers.replace("vocals", "/old-audible-layer");
+  const old = f.sources[0]!;
+  const audio = fakeAudioElement(false);
+  const restoreDocument = installFakeAudioDocument(audio);
+  globalThis.fetch = rangedFetcher() as typeof fetch;
+  try {
+    const pending = f.layers.replace("vocals", "/unplayable-stream.wav", 1, undefined, 0, 0, {
+      progressiveLiveDonor: true,
+    });
+    for (let i = 0; i < 30 && !audio.src; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    audio.dispatchEvent(new Event("error"));
+    await pending;
+    assert.equal(old.stopped, false, "the old donor remains through the fallback crossfade");
+    assert.equal(f.decodeCount, 2, "both the prior donor and fallback candidate use the full-buffer decoder");
+    assert.equal(f.sources.length, 2);
+    assert.equal(f.mediaSources.length, 0);
+    assert.equal(audio.src, "");
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("stream layers preserve seek, pause/resume, and playback-rate resynchronization", async () => {
+  const audio = fakeAudioElement();
+  const restoreDocument = installFakeAudioDocument(audio);
+  const f = fixture();
+  globalThis.fetch = rangedFetcher() as typeof fetch;
+  try {
+    await f.layers.replace("vocals", "/transport-stream.wav", 1, undefined, 0.25, 0, {
+      progressiveLiveDonor: true,
+    });
+    f.layers.setPlaybackRate(1.1);
+    assert.equal(audio.playbackRate, 1.1);
+    f.layers.pause();
+    assert.equal(audio.paused, true);
+    assert.equal(f.mediaSources[0]!.connectedTo, f.gains.at(-1), "pause keeps the media source attached for resume");
+    f.media.currentTime = 7;
+    f.layers.sync(["vocals"]);
+    await Promise.resolve();
+    assert.equal(audio.currentTime, 1.25, "seek resynchronizes using the donor beat offset");
+    assert.equal(audio.paused, false);
+    assert.equal(audio.playbackRate, 1.1);
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("stream swaps retain beat-snap activation and recalculate alignment after a reschedule", async () => {
+  const audio = fakeAudioElement();
+  const restoreDocument = installFakeAudioDocument(audio);
+  const f = fixture();
+  globalThis.fetch = rangedFetcher() as typeof fetch;
+  let resolutions = 0;
+  try {
+    const pending = f.layers.replace("vocals", "/snapped-stream.wav", 1, undefined, 0.25, 0, {
+      progressiveLiveDonor: true,
+      snapRequested: true,
+      resolveActivationTime: () => (++resolutions === 1 ? 7 : 9),
+    });
+    for (let i = 0; i < 30 && f.mediaSources.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(audio.currentTime, 1.25, "the first scheduled stream is pre-positioned for its boundary");
+    assert.ok(f.channel.inputGain.automation.some(event => event.type === "ramp" && event.value === 0 && event.time === 7.04),
+      "the original path is only scheduled to fade at the snap boundary");
+    f.media.currentTime = 4;
+    f.layers.setPlaybackRate(1.05);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(resolutions, 2);
+    assert.equal(audio.currentTime, 0.25, "a seek/speed reschedule recalculates donor phase at the new boundary");
+    assert.ok(f.gains.at(-1)!.automation.some(event => event.type === "ramp" && event.time === 9.04));
+    f.context.currentTime = 9;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const result = await pending;
+    assert.deepEqual(result, { installed: true, snap: "scheduled" });
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("cancelling or disposing a stream still waiting for media readiness leaves the old layer intact", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  await f.layers.replace("vocals", "/retained-before-stream");
+  const old = f.sources[0]!;
+  const audio = fakeAudioElement(false);
+  const restoreDocument = installFakeAudioDocument(audio);
+  globalThis.fetch = rangedFetcher() as typeof fetch;
+  try {
+    const pending = f.layers.replace("vocals", "/cancelled-stream.wav", 1, undefined, 0, 0, {
+      progressiveLiveDonor: true,
+    });
+    for (let i = 0; i < 30 && !audio.src; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    f.layers.cancelPending("vocals");
+    assert.equal(await pending, false);
+    assert.equal(old.stopped, false);
+    assert.equal(f.channel.inputGain.gain.value, 0);
+    assert.equal(audio.src, "", "cancellation releases the unfinished media resource");
+
+    const disposeAudio = fakeAudioElement(false);
+    restoreDocument();
+    const restoreDisposeDocument = installFakeAudioDocument(disposeAudio);
+    const disposing = f.layers.replace("vocals", "/disposed-stream.wav", 1, undefined, 0, 0, {
+      progressiveLiveDonor: true,
+    });
+    for (let i = 0; i < 30 && !disposeAudio.src; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
+    f.layers.dispose();
+    assert.equal(await disposing, false);
+    assert.equal(old.stopped, true, "disposal releases the retained layer");
+    assert.equal(disposeAudio.src, "");
+    restoreDisposeDocument();
+  } finally {
+    f.layers.dispose();
+    restoreDocument();
+  }
+});
+
+test("stream range preflight timeout keeps LiveStemSwitchTimeoutError and the old donor", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  await f.layers.replace("vocals", "/timeout-retained");
+  const old = f.sources[0]!;
+  let rangeSignal: AbortSignal | undefined;
+  globalThis.fetch = (_url, init) => {
+    rangeSignal = init?.signal as AbortSignal;
+    return new Promise<Response>(() => {});
+  };
+  try {
+    const pending = f.layers.replace("vocals", "/timeout-stream.wav", 1, undefined, 0, 0, {
+      progressiveLiveDonor: true,
+    });
+    const rejected = assert.rejects(pending, error => error instanceof LiveStemSwitchTimeoutError);
+    mock.timers.tick(LIVE_STEM_SWITCH_TIMEOUT_MS);
+    await rejected;
+    assert.equal(rangeSignal?.aborted, true);
+    assert.equal(old.stopped, false);
+    assert.equal(f.channel.inputGain.gain.value, 0);
+  } finally {
+    f.layers.dispose();
+    mock.timers.reset();
+  }
 });
 
 test("sparse or instrumental moments stay inconclusive instead of being called failed separation", () => {
@@ -70,6 +329,7 @@ function fixture(
     connectedTo: unknown;
     playbackRate: { value: number; setValueAtTime(value: number, time: number): void };
   }> = [];
+  const mediaSources: Array<{ element: HTMLAudioElement; connectedTo: unknown; connect(destination: unknown): void; disconnect(): void }> = [];
   const gains: Array<{ automation: Array<{ type: string; value?: number; time: number }>; connectedTo: unknown }> = [];
   let decodeCount = 0;
   const context = {
@@ -91,6 +351,16 @@ function fixture(
         stop() { this.stopped = true; },
       };
       sources.push(source);
+      return source;
+    },
+    createMediaElementSource(element: HTMLAudioElement) {
+      const source = {
+        element,
+        connectedTo: null as unknown,
+        connect(destination: unknown) { this.connectedTo = destination; },
+        disconnect() { this.connectedTo = null; },
+      };
+      mediaSources.push(source);
       return source;
     },
     createGain() {
@@ -139,6 +409,7 @@ function fixture(
     channels,
     media: channel.source.mediaElement,
     sources,
+    mediaSources,
     gains,
     context,
     get decodeCount() { return decodeCount; },
@@ -199,6 +470,90 @@ test("a sustained quiet recipient drum interval ducks only the donor and resumes
 
 function response(ok = true) {
   return { ok, status: ok ? 200 : 503, arrayBuffer: async () => new ArrayBuffer(4) } as Response;
+}
+
+type FakeAudioElement = HTMLAudioElement & {
+  readyState: number;
+  duration: number;
+  paused: boolean;
+  playbackRate: number;
+  currentTime: number;
+  src: string;
+  played: number;
+};
+
+function fakeAudioElement(ready = true): FakeAudioElement {
+  const element = Object.assign(new EventTarget(), {
+    readyState: ready ? 3 : 0,
+    duration: 2,
+    paused: true,
+    playbackRate: 1,
+    currentTime: 0,
+    src: "",
+    played: 0,
+    loop: false,
+    preload: "",
+    play() {
+      this.played += 1;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    pause() { this.paused = true; },
+    removeAttribute(name: string) { if (name === "src") this.src = ""; },
+    load() {},
+  });
+  return element as unknown as FakeAudioElement;
+}
+
+function installFakeAudioDocument(element: FakeAudioElement) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { createElement: (tag: string) => {
+      assert.equal(tag, "audio");
+      return element;
+    } },
+  });
+  return () => {
+    if (descriptor) Object.defineProperty(globalThis, "document", descriptor);
+    else delete (globalThis as unknown as { document?: unknown }).document;
+  };
+}
+
+function pcm16WavHeaderResponse() {
+  const dataBytes = 384_000;
+  const total = 44 + dataBytes;
+  const header = new Uint8Array(44);
+  const view = new DataView(header.buffer);
+  const writeFourCc = (offset: number, value: string) => {
+    for (let i = 0; i < 4; i += 1) header[offset + i] = value.charCodeAt(i);
+  };
+  writeFourCc(0, "RIFF");
+  view.setUint32(4, total - 8, true);
+  writeFourCc(8, "WAVE");
+  writeFourCc(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 2, true);
+  view.setUint32(24, 48_000, true);
+  view.setUint32(28, 192_000, true);
+  view.setUint16(32, 4, true);
+  view.setUint16(34, 16, true);
+  writeFourCc(36, "data");
+  view.setUint32(40, dataBytes, true);
+  return new Response(header, {
+    status: 206,
+    headers: { "Content-Range": `bytes 0-43/${total}` },
+  });
+}
+
+function rangedFetcher(onRequest?: (range: string | null) => void) {
+  return async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const range = headers.get("Range");
+    onRequest?.(range);
+    return range ? pcm16WavHeaderResponse() : response();
+  };
 }
 
 test("a nearly silent donor is rejected without interrupting the audible layer", async () => {

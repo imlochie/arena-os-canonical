@@ -1,5 +1,6 @@
 import type { TimeStretchMapPoint } from "./elastic";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
+import { openPcm16WavRangeReader } from "./pcm16-wav-range-reader";
 
 export const LIVE_STEM_SWITCH_TIMEOUT_MS = 15_000;
 export const LIVE_STEM_MIN_DONOR_RMS_DBFS = -55;
@@ -205,9 +206,10 @@ type Layer = {
   lastActivityTime: number | null;
   lastRecipientPosition: number | null;
   activityScratch: Float32Array<ArrayBuffer>;
-  source: AudioBufferSourceNode | AudioWorkletNode | null;
-  sourceMode: "buffer" | "worklet" | null;
-  timing: PreparedAudio | null;
+  source: AudioBufferSourceNode | AudioWorkletNode | MediaElementAudioSourceNode | null;
+  sourceMode: "buffer" | "worklet" | "media" | null;
+  mediaElement: HTMLAudioElement | null;
+  timing: PreparedAudio | StreamTiming | null;
 };
 
 type PreparedAudio = {
@@ -220,18 +222,31 @@ type PreparedAudio = {
   reusedPreparedBuffer: boolean;
 };
 
+type StreamTiming = {
+  selectedAt: number;
+  source: "stream";
+};
+
+type StreamCandidate = {
+  element: HTMLAudioElement;
+  duration: number;
+  sampleRate: number;
+};
+
 export type LiveStemTiming = {
   assetUrl: string;
   selectionToAudibleMs: number;
+  /** Stream timing intentionally does not claim whole-file transfer/decode work. */
+  source?: "buffer" | "stream";
   /** Preparation work may have completed during candidate hover, before selection. */
-  downloadMs: number;
-  decodeMs: number;
-  tempoMatchMs: number;
+  downloadMs: number | null;
+  decodeMs: number | null;
+  tempoMatchMs: number | null;
   tempoStretchRatio: number;
   reusedPreparedBuffer: boolean;
   /** Offset used to align the donor against the receiving layer's playback clock. */
   beatOffsetSeconds: number;
-  transferBytes: number;
+  transferBytes: number | null;
 };
 
 export type LiveStemSwapResult = {
@@ -255,6 +270,8 @@ export type LiveStemSwapOptions = {
   donorBeatGridMs?: readonly number[] | null;
   /** Measured active rhythm-clock beat grid (ms) for beat-locked local WSOLA. */
   recipientBeatGridMs?: readonly number[] | null;
+  /** Explicitly opt into HTML media streaming for exact native-tempo, uncorrected donors. */
+  progressiveLiveDonor?: boolean;
 };
 
 /**
@@ -380,8 +397,32 @@ const PREFETCHED_ASSET_TTL_MS = 30_000;
 const MAX_PREFETCHED_ASSETS = 2;
 const MAX_PREFETCHED_ASSET_BYTES = 8 * 1024 * 1024;
 const WORKLET_READY_TIMEOUT_MS = 5_000;
+const STREAM_READY_TIMEOUT_MS = 5_000;
 const workletModules = new WeakMap<AudioContext, Promise<void>>();
 const pitchLockBudgetOwners = new WeakMap<AudioContext, Set<LiveStemLayers>>();
+
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new DOMException("Live stem operation was cancelled.", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener("abort", abort);
+      reject(new DOMException("Live stem operation was cancelled.", "AbortError"));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener("abort", abort);
+        if (signal.aborted) reject(new DOMException("Live stem operation was cancelled.", "AbortError"));
+        else resolve(value);
+      },
+      error => {
+        signal.removeEventListener("abort", abort);
+        reject(signal.aborted ? new DOMException("Live stem operation was cancelled.", "AbortError") : error);
+      },
+    );
+  });
+}
 
 export function ensureLiveStemWorklet(context: AudioContext, workletUrl: string) {
   if (!context.audioWorklet || typeof AudioWorkletNode === "undefined") {
@@ -508,6 +549,8 @@ export class LiveStemLayers {
           (layer.source as AudioBufferSourceNode).playbackRate.setValueAtTime(this.playbackRate, now);
         } else if (layer.sourceMode === "worklet" && layer.source) {
           (layer.source as AudioWorkletNode).port.postMessage({ type: "rate", value: this.playbackRate });
+        } else if (layer.sourceMode === "media" && layer.mediaElement) {
+          layer.mediaElement.playbackRate = this.playbackRate;
         }
       }
     }
@@ -607,6 +650,9 @@ export class LiveStemLayers {
     if (this.layers.size === 0) {
       this.pitchPreserving = true;
       return;
+    }
+    if ([...this.layers.values()].some(layer => layer.sourceMode === "media")) {
+      throw new Error("Pitch lock cannot be enabled while a progressive live donor is active. Replace it with a buffered donor first.");
     }
     this.assertPitchLockMemoryBudget();
     const context = this.context();
@@ -800,8 +846,8 @@ export class LiveStemLayers {
   }
 
   private stopEngine(
-    source: AudioBufferSourceNode | AudioWorkletNode | null,
-    mode: "buffer" | "worklet" | null,
+    source: AudioBufferSourceNode | AudioWorkletNode | MediaElementAudioSourceNode | null,
+    mode: "buffer" | "worklet" | "media" | null,
   ) {
     if (!source) return;
     if (mode === "buffer") {
@@ -810,20 +856,33 @@ export class LiveStemLayers {
       const worklet = source as AudioWorkletNode;
       worklet.port.postMessage({ type: "dispose" });
       worklet.port.close();
+    } else if (mode === "media") {
+      // Stopping a donor also releases its network-backed media pipeline.
+      // Pause is handled separately and retains the node for a later resume.
     }
     source.disconnect();
   }
 
   private stop(layer: Layer) {
+    if (layer.sourceMode === "media" && layer.mediaElement) {
+      layer.mediaElement.pause();
+      layer.mediaElement.removeAttribute("src");
+      layer.mediaElement.load();
+    }
     this.stopEngine(layer.source, layer.sourceMode);
     layer.source = null;
     layer.sourceMode = null;
+    layer.mediaElement = null;
   }
 
   private pauseLayer(layer: Layer) {
     if (!layer.source) return;
     if (layer.sourceMode === "worklet") {
       (layer.source as AudioWorkletNode).port.postMessage({ type: "pause" });
+      return;
+    }
+    if (layer.sourceMode === "media" && layer.mediaElement) {
+      layer.mediaElement.pause();
       return;
     }
     this.stop(layer);
@@ -946,7 +1005,12 @@ export class LiveStemLayers {
     return ((position + layer.beatOffsetSeconds) % layer.duration + layer.duration) % layer.duration;
   }
 
-  private async start(layer: Layer, channel: Channel, activationTime?: number): Promise<boolean> {
+  private async start(
+    layer: Layer,
+    channel: Channel,
+    activationTime?: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     if (this.disposed) return false;
     const context = this.context();
     const media = channel.source.mediaElement;
@@ -956,6 +1020,19 @@ export class LiveStemLayers {
     const scheduledAt = activationTime !== undefined && activationTime > context.currentTime + 0.01
       ? activationTime
       : undefined;
+    if (layer.sourceMode === "media" && layer.source && layer.mediaElement) {
+      layer.mediaElement.playbackRate = this.playbackRate;
+      // Unlike AudioBufferSourceNode, a media element cannot be started at a
+      // future AudioContext time. Run it silently from the current recipient
+      // position so its clock reaches the snapped position when the gain opens.
+      layer.mediaElement.currentTime = this.alignedOffset(layer, media.currentTime);
+      if (media.paused || media.ended) {
+        layer.mediaElement.pause();
+        return false;
+      }
+      await awaitWithSignal(Promise.resolve(layer.mediaElement.play()), signal);
+      return scheduledAt !== undefined;
+    }
     if (layer.sourceMode === "worklet" && layer.source) {
       const worklet = layer.source as AudioWorkletNode;
       if (scheduledAt !== undefined && !media.paused && !media.ended) {
@@ -1030,9 +1107,26 @@ export class LiveStemLayers {
   private reportAudible(layer: Layer) {
     const timing = layer.timing;
     if (!timing) return;
+    if (timing.source === "stream") {
+      this.onTiming?.({
+        assetUrl: layer.url,
+        selectionToAudibleMs: Math.max(0, performance.now() - timing.selectedAt),
+        source: "stream",
+        downloadMs: null,
+        decodeMs: null,
+        tempoMatchMs: null,
+        tempoStretchRatio: layer.tempoStretchRatio,
+        reusedPreparedBuffer: false,
+        beatOffsetSeconds: layer.beatOffsetSeconds,
+        transferBytes: null,
+      });
+      layer.timing = null;
+      return;
+    }
     this.onTiming?.({
       assetUrl: layer.url,
       selectionToAudibleMs: Math.max(0, performance.now() - timing.selectedAt),
+      source: "buffer",
       downloadMs: timing.downloadMs,
       decodeMs: timing.decodeMs,
       tempoMatchMs: timing.tempoMatchMs,
@@ -1323,6 +1417,90 @@ export class LiveStemLayers {
   }
 
   /**
+   * Opt-in progressive path: validate only the bounded PCM16 header first,
+   * then prove the browser media pipeline can load and play the same URL.
+   * No sample-body range is fetched or decoded here; HTML media owns streaming.
+   */
+  private async prepareStreamCandidate(
+    url: string,
+    signal: AbortSignal,
+  ): Promise<StreamCandidate> {
+    const reader = await openPcm16WavRangeReader(url, { signal });
+    if (signal.aborted) throw new DOMException("Stem preparation was cancelled.", "AbortError");
+    const duration = reader.header.dataBytes / reader.header.blockAlign / reader.header.sampleRate;
+    if (!(duration > 0) || !Number.isFinite(duration)) {
+      throw new Error("The PCM16 WAV donor has no playable audio.");
+    }
+    if (typeof document === "undefined" || typeof document.createElement !== "function") {
+      throw new Error("HTML audio streaming is unavailable.");
+    }
+    const element = document.createElement("audio");
+    element.preload = "auto";
+    element.loop = true;
+    // This readiness probe runs before the element is connected to the
+    // WebAudio gain graph, so keep its direct media output silent.
+    element.muted = true;
+    element.src = url;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout>;
+        const cleanup = () => {
+          clearTimeout(timer);
+          element.removeEventListener("canplay", ready);
+          element.removeEventListener("error", failed);
+          signal.removeEventListener("abort", aborted);
+        };
+        const ready = () => {
+          if (!(element.duration > 0) || !Number.isFinite(element.duration)) {
+            cleanup();
+            reject(new Error("The browser could not determine donor stream duration."));
+            return;
+          }
+          cleanup();
+          resolve();
+        };
+        const failed = () => {
+          cleanup();
+          reject(new Error("The browser could not load the donor media stream."));
+        };
+        const aborted = () => {
+          cleanup();
+          reject(new DOMException("Stem preparation was cancelled.", "AbortError"));
+        };
+        timer = setTimeout(() => {
+          cleanup();
+          reject(new Error("The donor media stream did not become ready."));
+        }, STREAM_READY_TIMEOUT_MS);
+        element.addEventListener("canplay", ready, { once: true });
+        element.addEventListener("error", failed, { once: true });
+        signal.addEventListener("abort", aborted, { once: true });
+        if (signal.aborted) aborted();
+        else if (element.readyState >= 3) ready();
+      });
+      // Check playability before the caller creates/replaces a layer. The
+      // candidate is not connected to the audible graph during this probe.
+      const result = element.play();
+      if (result && typeof result.then === "function") await awaitWithSignal(result, signal);
+      element.pause();
+      element.muted = false;
+      if (signal.aborted) throw new DOMException("Stem preparation was cancelled.", "AbortError");
+      return { element, duration, sampleRate: reader.header.sampleRate };
+    } catch (error) {
+      element.pause();
+      element.removeAttribute("src");
+      element.load();
+      throw error;
+    }
+  }
+
+  private discardStreamCandidate(candidate: StreamCandidate | null) {
+    if (!candidate) return;
+    candidate.element.pause();
+    candidate.element.removeAttribute("src");
+    candidate.element.load();
+  }
+
+  /**
    * Warm the selected donor while its session change is being saved. The
    * decoded (and, when needed, tempo-matched) buffer is short-lived and never
    * becomes audible until replace() installs it.
@@ -1410,7 +1588,7 @@ export class LiveStemLayers {
     }
     if (this.disposed) return false;
     const key = url
-      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
+      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}:${options.progressiveLiveDonor === true ? "stream" : "buffer"}`
       : options.snapRequested === true
         ? `restore:1:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
         : "";
@@ -1481,6 +1659,7 @@ export class LiveStemLayers {
     let replacementInput: GainNode | null = null;
     let replacementKeyNode: AudioWorkletNode | null = null;
     let replacementLayer: Layer | null = null;
+    let streamCandidate: StreamCandidate | null = null;
     let activationChannel: Channel | null = null;
     let scheduledPrevious: Layer | undefined;
     let scheduledAt: number | undefined;
@@ -1495,9 +1674,26 @@ export class LiveStemLayers {
           reject(new LiveStemSwitchTimeoutError());
         }, LIVE_STEM_SWITCH_TIMEOUT_MS);
       });
+      const streamEligible = options.progressiveLiveDonor === true
+        && Math.abs(tempoStretchRatio - 1) < 0.001
+        && !this.pitchPreserving
+        && keyShiftSemitones === 0;
+      if (streamEligible) {
+        try {
+          streamCandidate = await Promise.race([
+            this.prepareStreamCandidate(url, operation.controller.signal),
+            deadline,
+          ]);
+        } catch (error) {
+          if (operation.controller.signal.aborted) throw error;
+          // Range rejection, unsupported media, and stream readiness failures
+          // all preserve the existing full-buffer preparation path.
+          streamCandidate = null;
+        }
+      }
       const retainedBuffer = previous?.url === url
         && previous.tempoStretchRatio === tempoStretchRatio ? previous.buffer : null;
-      const prepared = await Promise.race([
+      let prepared: PreparedAudio | null = streamCandidate ? null : await Promise.race([
         retainedBuffer ? Promise.resolve({
           buffer: retainedBuffer, selectedAt, downloadMs: 0, decodeMs: 0,
           tempoMatchMs: 0, transferBytes: 0, reusedPreparedBuffer: true,
@@ -1527,6 +1723,31 @@ export class LiveStemLayers {
       input.connect(replacementKeyNode ?? activityGate ?? channel.gain);
       replacementKeyNode?.connect(activityGate ?? channel.gain);
       activityGate?.connect(channel.gain);
+      let streamSource: MediaElementAudioSourceNode | null = null;
+      if (streamCandidate) {
+        try {
+          streamSource = ctx.createMediaElementSource(streamCandidate.element);
+          streamSource.connect(input);
+        } catch {
+          streamSource?.disconnect();
+          streamSource = null;
+          this.discardStreamCandidate(streamCandidate);
+          streamCandidate = null;
+        }
+      }
+      const installedBuffer = prepared?.buffer ?? null;
+      if (!streamCandidate && !installedBuffer) {
+        // createMediaElementSource can be unavailable even after media readiness;
+        // fall back before touching the currently audible layer.
+        const fallback = await Promise.race([
+          this.getPreparedBuffer(url, tempoStretchRatio, operation.controller.signal, selectedAt, {
+            donorBeatGridMs: options.donorBeatGridMs,
+            recipientBeatGridMs: options.recipientBeatGridMs,
+          }),
+          deadline,
+        ]);
+        prepared = fallback;
+      }
       const layer: Layer = {
         channelId: id,
         url,
@@ -1534,10 +1755,10 @@ export class LiveStemLayers {
         beatOffsetSeconds,
         keyShiftSemitones,
         keyShiftNode: replacementKeyNode,
-        buffer: prepared.buffer,
-        pcmBytes: audioBufferPcmBytes(prepared.buffer),
-        duration: prepared.buffer.duration,
-        sampleRate: prepared.buffer.sampleRate,
+        buffer: prepared?.buffer ?? null,
+        pcmBytes: prepared ? audioBufferPcmBytes(prepared.buffer) : 0,
+        duration: streamCandidate?.duration ?? prepared!.buffer.duration,
+        sampleRate: streamCandidate?.sampleRate ?? prepared!.buffer.sampleRate,
         input,
         activityGate,
         activityGateTarget: 1,
@@ -1547,9 +1768,12 @@ export class LiveStemLayers {
         lastActivityTime: null,
         lastRecipientPosition: null,
         activityScratch: new Float32Array(channel.sourceAnalyser?.fftSize ?? 2048),
-        source: null,
-        sourceMode: null,
-        timing: prepared,
+        source: streamSource,
+        sourceMode: streamSource ? "media" : null,
+        mediaElement: streamCandidate?.element ?? null,
+        timing: streamCandidate
+          ? { selectedAt, source: "stream" }
+          : prepared,
       };
       replacementLayer = layer;
       scheduledPrevious = previous;
@@ -1572,7 +1796,7 @@ export class LiveStemLayers {
         } else {
           operation.activationTime = undefined;
         }
-        const scheduled = await this.start(layer, channel, scheduledAt);
+        const scheduled = await this.start(layer, channel, scheduledAt, operation.controller.signal);
         if (scheduledAt !== undefined && !scheduled) {
           const media = channel.source.mediaElement;
           const paused = media.paused || media.ended;
@@ -1605,6 +1829,7 @@ export class LiveStemLayers {
         this.cancelFutureRamp(channel.inputGain, now);
         if (previous) this.cancelFutureRamp(previous.input, now);
         if (layer.sourceMode === "buffer") this.stop(layer);
+        else if (layer.sourceMode === "media") layer.mediaElement?.pause();
       }
       if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
         this.cancelFutureRamp(input, ctx.currentTime, 0);
@@ -1621,11 +1846,14 @@ export class LiveStemLayers {
       }
       this.layers.set(id, layer);
       if (layer.source) this.reportAudible(layer);
+      // The installed Layer now owns its media element.
+      streamCandidate = null;
       if (previous) this.retire(previous, scheduledAt !== undefined);
       replacementKeyNode = null; // The installed layer owns the processor.
       replacementLayer = null;
       return snapResult === null ? undefined : { installed: true, snap: snapResult };
     } catch (error) {
+      this.discardStreamCandidate(streamCandidate);
       if (replacementLayer) {
         const now = this.context().currentTime;
         this.cancelFutureRamp(replacementLayer.input, now, 0);
