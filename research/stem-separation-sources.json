@@ -1,0 +1,68 @@
+{
+  "accessed": "2026-12-15",
+  "sources": [
+    {
+      "id": "signalsmith-repo",
+      "title": "Signalsmith Stretch source repository",
+      "url": "https://github.com/Signalsmith-Audio/signalsmith-stretch",
+      "type": "repository",
+      "notes": "MIT-licensed upstream; 618 stars, not archived, pushed 2026-10-22."
+    },
+    {
+      "id": "signalsmith-web",
+      "title": "Signalsmith Stretch WebAudio package README",
+      "url": "https://registry.npmjs.org/signalsmith-stretch/1.3.2",
+      "type": "package documentation",
+      "notes": "Official WASM/AudioWorklet API; supports rate/pitch scheduling, incremental addBuffers, and dropping consumed buffers."
+    },
+    {
+      "id": "signalsmith-npm",
+      "title": "Signalsmith Stretch npm package metadata",
+      "url": "https://registry.npmjs.org/signalsmith-stretch",
+      "type": "package metadata",
+      "notes": "Version 1.3.2 is MIT, 232286 unpacked bytes, published 2025-06-27."
+    },
+    {
+      "id": "msst-repo",
+      "title": "Music Source Separation Training",
+      "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training",
+      "type": "repository",
+      "notes": "MIT repository with actively maintained separation architectures including SCNet; repository code license is not by itself proof of checkpoint or training-data rights."
+    },
+    {
+      "id": "scnet-release",
+      "title": "MSST v1.0.17 SCNet XL release",
+      "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/tag/v1.0.17",
+      "type": "release",
+      "notes": "Publisher lists a 214143287-byte masked SCNet checkpoint and SDR 9.8286; this is not an independently verified Waveyard result."
+    },
+    {
+      "id": "separator",
+      "title": "python-audio-separator",
+      "url": "https://github.com/nomadkaraoke/python-audio-separator",
+      "type": "repository",
+      "notes": "MIT local wrapper for several existing separation families; not a new SCNet runtime."
+    },
+    {
+      "id": "fast-bss-eval",
+      "title": "fast_bss_eval",
+      "url": "https://github.com/fakufaku/fast_bss_eval",
+      "type": "repository",
+      "notes": "MIT BSS Eval metrics, including source-to-interference evaluation; requires aligned reference sources for useful role-level comparison."
+    },
+    {
+      "id": "musdb",
+      "title": "MUSDB18 dataset information",
+      "url": "https://sigsep.github.io/datasets/musdb.html",
+      "type": "dataset documentation",
+      "notes": "Reference-stem benchmark; dataset terms are separate from the licenses of separation code and should be reviewed before redistribution."
+    },
+    {
+      "id": "demucs",
+      "title": "Demucs repository",
+      "url": "https://github.com/facebookresearch/demucs",
+      "type": "repository",
+      "notes": "MIT-licensed but archived upstream; Waveyard already has a Demucs-based deep separation path."
+    }
+  ]
+}
