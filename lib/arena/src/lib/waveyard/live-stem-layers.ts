@@ -398,6 +398,22 @@ const MAX_PREFETCHED_ASSETS = 2;
 const MAX_PREFETCHED_ASSET_BYTES = 8 * 1024 * 1024;
 const WORKLET_READY_TIMEOUT_MS = 5_000;
 const STREAM_READY_TIMEOUT_MS = 5_000;
+
+export function createStemTransportClosedGate() {
+  let closed = false;
+  return {
+    close() {
+      closed = true;
+    },
+    isClosed() {
+      return closed;
+    },
+    run<T>(closedValue: T, operation: () => T): T {
+      return closed ? closedValue : operation();
+    },
+  };
+}
+
 const workletModules = new WeakMap<AudioContext, Promise<void>>();
 const pitchLockBudgetOwners = new WeakMap<AudioContext, Set<LiveStemLayers>>();
 

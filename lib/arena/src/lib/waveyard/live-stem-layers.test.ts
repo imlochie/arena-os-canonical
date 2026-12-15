@@ -3,6 +3,7 @@ import { afterEach, mock, test } from "node:test";
 import {
   assessRecipientVocalLayerEnergy,
   buildLiveStemBeatTimeMap,
+  createStemTransportClosedGate,
   estimateDecodedWavPcmBytes,
   LIVE_STEM_MIN_DONOR_RMS_DBFS,
   LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES,
@@ -2188,6 +2189,39 @@ test("disposal aborts donor and compressed preloads, and ignored late downloads 
     await f.layers.preloadAsset("/after-close");
     assert.equal(requests.size, 2, "a disposed layer owner cannot start new network work");
   } finally { f.layers.dispose(); }
+});
+
+test("a closed transport cannot create graphs or start late replace and preload work", async () => {
+  const gate = createStemTransportClosedGate();
+  const graphs = new Map<string, object>();
+  const requests: string[] = [];
+  const ensureGraph = (id: string) => {
+    if (gate.isClosed()) return null;
+    const graph = {};
+    graphs.set(id, graph);
+    return graph;
+  };
+  const replace = (id: string, url: string) => gate.run(Promise.resolve(false), () => {
+    ensureGraph(id);
+    requests.push(url);
+    return Promise.resolve(true);
+  });
+  const preload = (id: string, url: string) => gate.run(Promise.resolve(), () => {
+    ensureGraph(id);
+    requests.push(url);
+    return Promise.resolve();
+  });
+
+  assert.ok(ensureGraph("vocals"));
+  assert.equal(graphs.size, 1, "an open transport can own a channel graph");
+  gate.close();
+  graphs.clear();
+  assert.equal(gate.isClosed(), true);
+  assert.equal(await replace("vocals", "/late-donor"), false);
+  await preload("drums", "/late-preload");
+  assert.equal(ensureGraph("bass"), null);
+  assert.equal(graphs.size, 0, "no graph becomes owned after teardown");
+  assert.deepEqual(requests, [], "late callbacks do not start network work");
 });
 
 test("a decoder that finishes after disposal cannot install or retain its donor", async () => {

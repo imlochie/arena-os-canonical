@@ -6,7 +6,12 @@ import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { startMediaWithin, type MediaStartOutcome } from "./media-play-start";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
-import { ensureLiveStemWorklet, LiveStemLayers, normalizeSessionPlaybackRate } from "./live-stem-layers";
+import {
+  createStemTransportClosedGate,
+  ensureLiveStemWorklet,
+  LiveStemLayers,
+  normalizeSessionPlaybackRate,
+} from "./live-stem-layers";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
 export { SessionAudioAssetPool } from "./session-audio-asset-pool";
 export type { SessionAudioMediaLease } from "./session-audio-asset-pool";
@@ -343,6 +348,8 @@ export function useStemTransport(
   const currentPlaybackIds = useRef(playbackIds);
   currentPlaybackIds.current = playbackIds;
   const previousIds = useRef(ids);
+  const transportClosed = useRef<ReturnType<typeof createStemTransportClosedGate> | null>(null);
+  if (!transportClosed.current) transportClosed.current = createStemTransportClosedGate();
   const media = useRef<Record<string, HTMLAudioElement | null>>({});
   const graphs = useRef<Record<string, AudioGraph>>({});
   const context = useRef<AudioContext | null>(null);
@@ -396,6 +403,7 @@ export function useStemTransport(
   }, [applyMasterVolumeRealtime]);
 
   const ensureGraph = useCallback((id: string) => {
+    if (transportClosed.current!.isClosed()) return null;
     const element = media.current[id];
     if (!element) return null;
     if (!context.current) {
@@ -501,15 +509,22 @@ export function useStemTransport(
     keyShiftSemitones = 0,
     options?: Parameters<LiveStemLayers["replace"]>[6],
   ) => {
-    if (url) ensureGraph(id);
-    return liveLayers.current!.replace(id, url, tempoStretchRatio, selectedAt, beatOffsetSeconds, keyShiftSemitones, options);
+    return transportClosed.current!.run<ReturnType<LiveStemLayers["replace"]>>(
+      Promise.resolve(false),
+      () => {
+        if (url) ensureGraph(id);
+        return liveLayers.current!.replace(id, url, tempoStretchRatio, selectedAt, beatOffsetSeconds, keyShiftSemitones, options);
+      },
+    );
   }, [ensureGraph]);
   const preloadStem = useCallback((id: string, url: string, tempoStretchRatio = 1, selectedAt?: number) => {
-    if (!ensureGraph(id)) throw new Error("A stem audio channel could not be prepared.");
-    return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt);
+    return transportClosed.current!.run(Promise.resolve(), () => {
+      if (!ensureGraph(id)) throw new Error("A stem audio channel could not be prepared.");
+      return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt);
+    });
   }, [ensureGraph]);
   const preloadStemAsset = useCallback((url: string) => {
-    return liveLayers.current!.preloadAsset(url);
+    return transportClosed.current!.run(Promise.resolve(), () => liveLayers.current!.preloadAsset(url));
   }, []);
   const setPlaybackRate = useCallback((value: number) => {
     const rate = normalizeSessionPlaybackRate(value);
@@ -1100,6 +1115,7 @@ export function useStemTransport(
 
   useEffect(
     () => () => {
+      transportClosed.current!.close();
       // Track changes replace ids/pause callbacks, but must NOT close this
       // physical deck's AudioContext. Close only when the deck unmounts.
       playRequest.current += 1;
