@@ -37,6 +37,7 @@
 - [Waveyard worklet test boundary](waveyard-worklet-boundary.md) — keep Vite-only worklet URLs at the browser adapter so Node tests can import the DSP core.
 - [Waveyard touch gesture tests](waveyard-touch-tests.md) — preflight visible touch coordinates so offscreen clip bounds do not turn gesture failures into misleading scroll results.
 - [Waveyard startup recovery](waveyard-startup-recovery.md) — retry transient database outages at boot within bounds; fail fast on schema errors.
+- [Waveyard restore route acceptance](waveyard-restore-route-acceptance.md) — test restore availability through the mounted HTTP API with isolated database and storage paths.
 - [Playwright touch evidence](playwright-touch-emulation.md) — native pan needs touch input; Chromium emulation is not proof of iOS Safari or physical Android behavior.
 - [Arcade emulator evidence](arcade-emulator-test-evidence.md) — wait for initialized fixture output; distinguish import refusal from runtime sandbox isolation.
 - [Artifact workflow ports](artifact-workflow-ports.md) — after stale Vite/API copies collide with managed ports, stop the exact services, then restart and verify each expected port.

@@ -605,3 +605,132 @@ test("a real restore route serves playable MP3, FLAC, and M4A files in an isolat
   }
 });
 
+test("the real library restore API succeeds when startup upload cleanup hits an I/O failure", { timeout: 60_000 }, async () => {
+  assert.ok(root);
+  const trackId = randomUUID();
+  const title = "Restore after cleanup failure";
+  const originalFilename = "restore-after-cleanup-failure.wav";
+  const fixturePath = path.join(root, originalFilename);
+  const audioBytes = await makeCompressedFixture(fixturePath, ["-c:a", "pcm_s16le"]);
+  const checksumSha256 = createHash("sha256").update(audioBytes).digest("hex");
+  const archivePath = `audio/Restore Artist/Restore Album/${trackId} - ${title}.wav`;
+  const manifest = {
+    trackId,
+    title,
+    artist: "Restore Artist",
+    album: "Restore Album",
+    durationSeconds: 3.5,
+    codec: "pcm_s16le",
+    originalFilename,
+    archivePath,
+    fileSizeBytes: audioBytes.length,
+    checksumSha256,
+  };
+  const { createAudioBackupCsv, createVerifiedAudioBackupZip } = await import(
+    "../lib/arena/src/lib/waveyard/library/audio-backup.ts"
+  );
+  const csv = Buffer.from(createAudioBackupCsv([manifest]));
+  const archive = await createVerifiedAudioBackupZip([
+    {
+      name: archivePath,
+      bytes: audioBytes.length,
+      sha256: checksumSha256,
+      open: async () => Readable.from([audioBytes]),
+    },
+    {
+      name: "manifest.csv",
+      bytes: csv.length,
+      sha256: createHash("sha256").update(csv).digest("hex"),
+      open: async () => Readable.from([csv]),
+    },
+  ]);
+
+  const cleanupRootFile = path.join(root, "restore-cleanup-root-is-a-file");
+  const unrelatedTempPath = path.join(root, "unrelated-temporary-file");
+  writeFileSync(cleanupRootFile, "cleanup must fail without changing this file");
+  writeFileSync(unrelatedTempPath, "preserve unrelated temporary data");
+  const cleanupWarnings: unknown[] = [];
+  let cleanupSuccesses = 0;
+  let apiServer: Server | undefined;
+  try {
+    const [{ default: app }, { cleanupAbandonedAudioRestoreUploadDirectories }, startupRecovery] = await Promise.all([
+      import("../artifacts/api-server/src/app.ts"),
+      import("../lib/arena/src/lib/waveyard/worker-local/index.ts"),
+      import("../artifacts/api-server/src/lib/waveyard-startup-recovery.ts"),
+    ]);
+    apiServer = await startupRecovery.startApiServerAfterBestEffortRestoreUploadCleanup(
+      () => cleanupAbandonedAudioRestoreUploadDirectories(cleanupRootFile),
+      () => app.listen(0, "127.0.0.1"),
+      {
+        onCleanupComplete: () => { cleanupSuccesses += 1; },
+        onCleanupFailure: (error) => cleanupWarnings.push(error),
+      },
+    );
+    await startupRecovery.waitForServerListening(apiServer);
+    const address = apiServer.address();
+    assert.ok(address && typeof address !== "string");
+
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/library/audio-backup/restore`, {
+      method: "POST",
+      headers: { "content-type": "application/zip" },
+      body: readFileSync(archive.path),
+    });
+    assert.equal(response.status, 200, "the mounted API accepts a restore after cleanup failure");
+    const events = (await response.text())
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const completion = events.at(-1);
+    assert.deepEqual(
+      {
+        type: completion?.type,
+        totalTracks: completion?.totalTracks,
+        restored: completion?.restored,
+        duplicates: completion?.duplicates,
+        failed: completion?.failed,
+      },
+      { type: "complete", totalTracks: 1, restored: 1, duplicates: 0, failed: 0 },
+    );
+    const results = completion?.results as Array<{ status: string; title: string; trackId: string }>;
+    assert.equal(results.length, 1);
+    assert.deepEqual(
+      { status: results[0]?.status, title: results[0]?.title },
+      { status: "restored", title },
+      "the endpoint reports the restored library track",
+    );
+    assert.match(results[0]?.trackId ?? "", /^[0-9a-f-]{36}$/i);
+
+    const libraryResponse = await fetch(`http://127.0.0.1:${address.port}/api/library/tracks`);
+    assert.equal(libraryResponse.status, 200);
+    const libraryBody = await libraryResponse.json() as { tracks: Array<{ id: string; title: string; artist: string; album: string }> };
+    const restoredTrack = libraryBody.tracks.find((track) => track.id === results[0]?.trackId);
+    assert.deepEqual(
+      restoredTrack && {
+        id: restoredTrack.id,
+        title: restoredTrack.title,
+        artist: restoredTrack.artist,
+        album: restoredTrack.album,
+      },
+      {
+        id: results[0]?.trackId,
+        title,
+        artist: "Restore Artist",
+        album: "Restore Album",
+      },
+      "the library API exposes the persisted restored result",
+    );
+    assert.equal(cleanupWarnings.length, 1, "the injected cleanup failure is reported");
+    assert.equal((cleanupWarnings[0] as NodeJS.ErrnoException).code, "ENOTDIR");
+    assert.equal(cleanupSuccesses, 0);
+    assert.equal(readFileSync(cleanupRootFile, "utf8"), "cleanup must fail without changing this file");
+    assert.equal(readFileSync(unrelatedTempPath, "utf8"), "preserve unrelated temporary data");
+  } finally {
+    if (apiServer?.listening) {
+      await new Promise<void>((resolve, reject) => {
+        apiServer!.close((error) => error ? reject(error) : resolve());
+      });
+    }
+    await archive.dispose();
+  }
+});
+
