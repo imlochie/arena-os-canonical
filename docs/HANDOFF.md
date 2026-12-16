@@ -1,5 +1,21 @@
 # Arena handoff — read this first
 
+## Stem.fm parity evidence correction — 2026-12-16
+
+- The six supplied Stem.fm files are full-mix M4A recordings. The role-labeled
+  WAV files attached to the project are Waveyard outputs, not verified Stem.fm
+  references.
+- The existing `waveyard-stemfm-challenge` report mapped those Waveyard WAVs as
+  Stem.fm stems. Its provider-to-provider stem metrics and A/B listening files
+  are invalid and must not be used to claim parity. Its Waveyard-only separation,
+  correction, recursive, and offline swap measurements remain separate evidence.
+- The challenge runner now requires an explicit manifest with four Stem.fm WAV
+  stems per track, the uploaded source hashes, and user-confirmed source
+  identity/time offsets. This confirms local file integrity and records the
+  user's assertion; it does not independently authenticate Stem.fm provenance.
+- No Stem.fm role-level parity is proven until those isolated stems are supplied
+  and the matched comparisons pass alignment checks and human listening.
+
 ## Quality gates and pinned real-audio evidence — 2026-12-16
 
 The exact-truth fixture work builds on the existing Waveyard harmonic candidate,
