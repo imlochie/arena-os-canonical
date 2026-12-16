@@ -8,6 +8,7 @@
  *     --out generated-artifacts/waveyard-quality-lab/evaluation.json --seed=659
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { dirname, relative, resolve, sep } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -20,8 +21,15 @@ import {
   MUSICAL_FIXTURE_DEFECTS,
   generateWaveyardMusicalFixture,
   serializableFixtureTruth,
+  type FixtureDimension,
   type WaveyardMusicalFixture,
 } from "./waveyard-musical-fixtures.ts";
+import {
+  REQUIRED_PRODUCTION_PATHS,
+  evaluateReviewReadiness,
+  type GateEvidence,
+  type QualityScenarioEvidence,
+} from "./waveyard-review-readiness.ts";
 
 function monoBed(fixture: WaveyardMusicalFixture): Float32Array {
   const mono = new Float32Array(fixture.stems.bass.length / 2);
@@ -101,6 +109,85 @@ function vocalHarmony(fixture: WaveyardMusicalFixture) {
   };
 }
 
+function asGateEvidence(
+  result: FixtureDimension,
+  evidenceRef: string,
+): GateEvidence {
+  return { ...result, evidenceRef };
+}
+
+function unavailableEvidence(evidenceRef: string): GateEvidence {
+  return { status: "unavailable", confidence: null, value: null, threshold: null, evidenceRef };
+}
+
+function scenarioForReadiness(
+  fixture: WaveyardMusicalFixture,
+  result: ReturnType<typeof evaluateMusicalFixture>,
+): QualityScenarioEvidence {
+  const expectedFailures: Partial<Record<WaveyardMusicalFixture["defect"], QualityScenarioEvidence["expectedFailures"]>> = {
+    "late-drums": ["beatPhraseEntry"],
+    "dissonant-vocal": ["melodyHarmonyFit"],
+    "misassigned-vocal": ["rolePlacement"],
+    "masked-vocal": ["energyMasking"],
+    "broken-section": ["sectionTransition"],
+  };
+  const fixtureId = `waveyard-seed-${fixture.seed}-${fixture.defect}`;
+  const construction = fixture.constructionChecks.dimensions;
+  const harmony = result.offlineHarmonicCandidate.accuracyGate;
+  const vocal = result.existingMashupHarmonyScorer;
+  const melodyHarmonyStatus: GateEvidence["status"] = vocal.status === "expected-result" ? "pass"
+    : vocal.status === "unavailable" ? "unavailable"
+      : "fail";
+  const dimensions: QualityScenarioEvidence["dimensions"] = {
+    tempoAgreement: unavailableEvidence(`${fixtureId}#tempoAgreement`),
+    beatPhraseEntry: asGateEvidence(construction.timing, `${fixtureId}#beatPhraseEntry`),
+    localPhaseDrift: unavailableEvidence(`${fixtureId}#localPhaseDrift`),
+    harmonyRecognition: {
+      status: harmony.status as GateEvidence["status"],
+      confidence: null,
+      value: harmony.value,
+      threshold: harmony.threshold,
+      evidenceRef: `${fixtureId}#offlineHarmonicCandidate`,
+    },
+    melodyHarmonyFit: {
+      status: melodyHarmonyStatus,
+      confidence: vocal.confidence,
+      value: vocal.similarity,
+      threshold: vocal.threshold,
+      evidenceRef: `${fixtureId}#existingMashupHarmonyScorer`,
+    },
+    vocalPhraseIntegrity: asGateEvidence(construction.vocalPhrase, `${fixtureId}#vocalPhraseIntegrity`),
+    rolePlacement: asGateEvidence(construction.roleAssignment, `${fixtureId}#rolePlacement`),
+    sectionTransition: asGateEvidence(construction.sectionTransitions, `${fixtureId}#sectionTransition`),
+    energyMasking: asGateEvidence(construction.vocalMasking, `${fixtureId}#energyMasking`),
+    sourceFidelity: unavailableEvidence(`${fixtureId}#sourceFidelity`),
+    outputSafety: unavailableEvidence(`${fixtureId}#outputSafety`),
+    playback: unavailableEvidence(`${fixtureId}#playback`),
+    performance: unavailableEvidence(`${fixtureId}#performance`),
+  };
+  return {
+    id: fixtureId,
+    kind: fixture.defect === "none" ? "known-good" : "known-bad",
+    expectedFailures: expectedFailures[fixture.defect] ?? [],
+    source: {
+      kind: "synthetic-exact-truth",
+      evidenceRef: `${fixtureId}#constructionTruth`,
+      rightsVerified: true,
+    },
+    dimensions,
+  };
+}
+
+function workspaceRevision(projectRoot: string): { revision: string; committed: boolean } {
+  try {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectRoot, encoding: "utf8" }).trim();
+    const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: projectRoot, encoding: "utf8" }).trim().length > 0;
+    return { revision: dirty ? `${head}+working-tree` : head, committed: !dirty };
+  } catch {
+    return { revision: "", committed: false };
+  }
+}
+
 export function evaluateMusicalFixture(fixture: WaveyardMusicalFixture) {
   const candidate = analyzeHarmonicCandidate(monoBed(fixture));
   const reference = {
@@ -121,12 +208,6 @@ export function evaluateMusicalFixture(fixture: WaveyardMusicalFixture) {
     threshold: 0.8,
     evidence: "Whole-song macro-F1 against exact synthetic chord intervals; this does not represent real-song accuracy.",
   };
-  const blockers = [
-    "This run uses a synthetic fixture and an offline harmonic candidate, not the production analysis route.",
-    "Import, separation, live swap/restore, Studio render, and export paths were not exercised.",
-  ];
-  if (expectedHarmony.status !== "expected-result") blockers.push("The existing mashup harmony scorer did not produce the expected result for this fixture.");
-  if (candidateGate.status !== "pass") blockers.push("The offline harmonic candidate did not reach the synthetic chord-accuracy threshold.");
   return {
     schemaVersion: 1,
     fixtureId: `waveyard-seed-${fixture.seed}-${fixture.defect}`,
@@ -151,7 +232,6 @@ export function evaluateMusicalFixture(fixture: WaveyardMusicalFixture) {
       promotionEligible: false,
       limitation: "Experimental offline candidate; these synthetic metrics do not establish production accuracy.",
     },
-    reviewReadiness: { status: "blocked", blockers },
   };
 }
 
@@ -170,10 +250,29 @@ async function main() {
   }
 
   const cases: Array<ReturnType<typeof evaluateMusicalFixture>> = [];
+  const fixtureInputs: WaveyardMusicalFixture[] = [];
   for (const defect of MUSICAL_FIXTURE_DEFECTS) {
     const fixture = generateWaveyardMusicalFixture(seed, defect);
+    fixtureInputs.push(fixture);
     cases.push(evaluateMusicalFixture(fixture));
   }
+  const workspace = workspaceRevision(projectRoot);
+  const readinessInput = {
+    candidateRevision: workspace.revision,
+    evidenceRevision: workspace.revision,
+    generatedAt: new Date().toISOString(),
+    committed: workspace.committed,
+    isolatedEnvironment: {
+      database: false,
+      storage: false,
+      worker: false,
+      browser: false,
+      userLibraryUntouched: false,
+    },
+    productionPaths: Object.fromEntries(REQUIRED_PRODUCTION_PATHS.map((path) => [path, "not-run" as const])),
+    scenarios: fixtureInputs.map((fixture, index) => scenarioForReadiness(fixture, cases[index]!)),
+  };
+  const reviewReadiness = evaluateReviewReadiness(readinessInput);
   const report = {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -184,11 +283,10 @@ async function main() {
       constructionTruth: "Exact deterministic truth from the fixture generator.",
       productionAcceptance: false,
     },
+    candidateRevision: workspace.revision,
+    reviewEvidence: readinessInput,
     cases,
-    reviewReadiness: {
-      status: "blocked",
-      reason: "Synthetic calibration is not a production-path quality proof.",
-    },
+    reviewReadiness,
   };
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, `${JSON.stringify(report, null, 2)}\n`);
@@ -199,8 +297,11 @@ async function main() {
       construction: fixture.constructionChecks.status,
       mashupHarmony: fixture.existingMashupHarmonyScorer.status,
       candidateMacroF1: fixture.offlineHarmonicCandidate.accuracyGate.value,
-      reviewReadiness: fixture.reviewReadiness.status,
     })),
+    reviewReadiness: {
+      status: reviewReadiness.status,
+      blockerCount: reviewReadiness.blockers.length,
+    },
   }, null, 2));
 }
 
