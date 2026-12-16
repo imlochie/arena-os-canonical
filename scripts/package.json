@@ -8,6 +8,12 @@
     "waveyard-audio-restore": "node ./waveyard-audio-restore.mjs",
     "waveyard-audio-restore-integration": "tsx --test ./waveyard-audio-restore.integration.test.ts",
     "waveyard-audio-capture-ui": "node ./waveyard-audio-capture-ui.mjs",
+    "waveyard-review-gate": "tsx ./waveyard-review-gate.ts",
+    "waveyard-quality-fast": "tsx --test ./waveyard-musical-fixtures.test.ts ./waveyard-pitched-artifacts.test.ts ./waveyard-production-render-quality.test.ts ./waveyard-review-gate.test.ts ./waveyard-real-audio-acceptance.test.ts ./waveyard-separation-quality.test.ts",
+    "waveyard-real-audio-contract-fast": "tsx --test ./waveyard-real-audio-acceptance.test.ts",
+    "waveyard-quality-lab": "tsx ./waveyard-quality-lab.ts",
+    "waveyard-live-stem-fast": "tsx --test ../lib/arena/src/lib/waveyard/live-stem-layers.test.ts ../lib/arena/src/lib/waveyard/library/session-logic.test.ts ../lib/arena/src/lib/waveyard/library/session-save-queue.test.ts ./waveyard-live-stem-timing-budget.test.mjs",
+    "waveyard-mashup-route-acceptance": "tsx --test ./waveyard-mashup-route-acceptance.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {

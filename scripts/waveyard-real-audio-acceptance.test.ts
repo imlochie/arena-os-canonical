@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { profileFor } from "./waveyard-real-audio-acceptance.ts";
+import { profileFor, verifyPinnedCorpusBytes } from "./waveyard-real-audio-acceptance.ts";
 
 const measured = {
   file: "known-track.mp3",
@@ -14,6 +15,11 @@ const measured = {
   beatConfidence: 0.85,
   downbeatGridMs: [0, 2000],
   downbeatConfidence: 0.82,
+  sourceSha256: "a".repeat(64),
+  title: "Known track",
+  creator: "Known creator",
+  itemUrl: "https://example.invalid/track",
+  excerptStart: "00:00:00",
 };
 
 test("real-audio profiles preserve measured features without inventing semantic sections", () => {
@@ -28,4 +34,16 @@ test("real-audio profiles preserve measured features without inventing semantic 
   assert.equal(vocals.musicalKey, measured.musicalKey);
   assert.deepEqual(vocals.beatGridMs, measured.beatGridMs);
   assert.deepEqual(vocals.downbeatGridMs, measured.downbeatGridMs);
+});
+
+test("real-audio acceptance refuses cache bytes that differ from the pinned manifest", () => {
+  const bytes = Buffer.from("pinned audio bytes");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const track = { file: "track.mp3", bytes: bytes.length, sha256 };
+
+  assert.equal(verifyPinnedCorpusBytes(track, bytes), sha256);
+  assert.throws(
+    () => verifyPinnedCorpusBytes(track, Buffer.from("substituted audio")),
+    /does not match its pinned size and SHA-256/,
+  );
 });

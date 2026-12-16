@@ -1,90 +1,61 @@
 {
-  "schemaVersion": 1,
-  "purpose": "Real-audio acceptance corpus for Waveyard mashup generation. NOT synthetic. Evidence for measured analysis behaviour only; it is not evidence of musical quality, and no listening test has been run against it.",
+  "schemaVersion": 2,
+  "purpose": "Pinned public-domain real-audio robustness corpus for Waveyard analysis and planning. Recordings are not musical ground truth and do not certify mashup quality.",
   "license": {
     "id": "CC0-1.0",
-    "url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
-    "note": "Public domain dedication. No attribution required. Downloaded from a public repository; audio is deliberately not committed to this repo (36 MB) so the corpus stays reproducible without bloating history."
+    "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "note": "Each selected recording's Library of Congress Citizen DJ item page states that the creator dedicated that work to the public domain. Per-item rights pages are recorded below."
   },
   "source": {
-    "repository": "https://github.com/farmmer938-lgtm/aeris-cc0-music",
-    "commit": "51ab767ca32558ae5686344fc3b29c7a4498b145",
-    "tracksPath": "tracks",
-    "retrieved": "2026-11-14"
+    "repository": "https://citizen-dj.labs.loc.gov/loc-fma/use/",
+    "revision": "Library of Congress Citizen DJ FMA public-domain sample pack; each excerpt pinned by source URL and SHA-256",
+    "retrieved": "2026-12-15"
   },
   "groundTruth": {
     "status": "unverified",
-    "detail": "The upstream README publishes a BPM and key per track, but those values disagree with BOTH this repo's analyser and librosa, and the two engines disagree with each other in different directions. They must not be treated as ground truth. Cross-engine agreement (see docs/waveyard-completion-ledger.md) is the reference used instead.",
-    "fields": [
-      "bpm",
-      "key"
-    ]
+    "detail": "These are real musical excerpts used to measure robustness only. No BPM, key, phrase, or section metadata is treated as truth; production analysis may abstain.",
+    "fields": ["bpm", "key", "phrase", "sections"]
   },
   "tracks": [
     {
-      "file": "afterglow-vast.mp3",
-      "bytes": 3659564,
-      "sha256": "7830116b105bd635faf95a8710229ff44de37c9558529c5dcf8dbda96cf80ab2"
+      "file": "aimer-les-fourmis.mp3",
+      "title": "Aimer les fourmis",
+      "creator": "Monplaisir",
+      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-140809/",
+      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Aimer-les-fourmis_fma-140809_001_00-01-39.mp3",
+      "excerptStart": "00:01:39",
+      "bytes": 380298,
+      "sha256": "1a7cb7e003d4b5f8bced4a105b8c9ef8a51205b884a4a733e217c099d4d1cfe2"
     },
     {
-      "file": "ash.mp3",
-      "bytes": 3493484,
-      "sha256": "672e5e17c78ba8bda95b1a369336b6e8daf59009ff9e26e9ccbdd65c448bdf00"
+      "file": "allegro-can-bro.mp3",
+      "title": "Allegro Can Bro (Beethoven Symphony No.5)",
+      "creator": "Mons J",
+      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-116584/",
+      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Allegro-Can-Bro-Beethoven-Symphony-No5_fma-116584_001_00-00-00.mp3",
+      "excerptStart": "00:00:00",
+      "bytes": 223070,
+      "sha256": "add038454dd00d92a83f19622833c9a906d40d632ecf0b91ba3ac5c55969657f"
     },
     {
-      "file": "bedroom-window-outlands.mp3",
-      "bytes": 2337644,
-      "sha256": "d9041b1f2605edc9df80b19f7e5e2afdf095dc85560fb3bb9b78e6b37410dafd"
+      "file": "belano.mp3",
+      "title": "Belano",
+      "creator": "Monplaisir",
+      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-151412/",
+      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Belano_fma-151412_001_00-00-45.mp3",
+      "excerptStart": "00:00:45",
+      "bytes": 721279,
+      "sha256": "cb69e4f735ec14d38812d0335a70a7e343f4953826b99fb09a412b0f7d5f6f7d"
     },
     {
-      "file": "bedroom-window-vast.mp3",
-      "bytes": 4153964,
-      "sha256": "5d8d47abd3ce46ab1f000c623acebaf0cabf36169fa785c9be60c1518ff884e5"
-    },
-    {
-      "file": "beneath.mp3",
-      "bytes": 3202604,
-      "sha256": "e9e7fc1f9e788e4a837d9e125485b2bc4cee341ae438ee3d7e8e8d51c9786654"
-    },
-    {
-      "file": "colder-air.mp3",
-      "bytes": 2184044,
-      "sha256": "2c6e193070893d310f02c737e8714fb39964a6aa47e9a99e2ff08ac0f47a9f3a"
-    },
-    {
-      "file": "evergreen-open-road.mp3",
-      "bytes": 1545644,
-      "sha256": "a6352e6ef322da2b1ec7ba91dcad1af09f6cec0b7f5d205c039dd5e424de8a76"
-    },
-    {
-      "file": "horizon-monolith.mp3",
-      "bytes": 2745644,
-      "sha256": "569f4d669cb29096f9529b324f01e7ed6724c962a69e2b8931b805b1c944fbcf"
-    },
-    {
-      "file": "old-photos-outlands.mp3",
-      "bytes": 4153964,
-      "sha256": "14330bd85b6a227c784d9b6776130d1982fb93e4d70d8bf6a6e31c65ead535f3"
-    },
-    {
-      "file": "overdrive-signal-lost.mp3",
-      "bytes": 2401964,
-      "sha256": "a0f1eb549762b746900369976be85741229696d3ebef96a43f1c0c80daa2ae5f"
-    },
-    {
-      "file": "quiet-room.mp3",
-      "bytes": 2287724,
-      "sha256": "dfa5b6c372eeb079b9eb76c30cfb8229fb95c0ba0f4ee8f58636d46344ec971a"
-    },
-    {
-      "file": "signal-lost.mp3",
-      "bytes": 3202604,
-      "sha256": "9cdde114358cf6551aeaf36ed88774ecf158ae76ba89704f4277e513e0b483ed"
-    },
-    {
-      "file": "the-long-walk-signal-lost.mp3",
-      "bytes": 2002604,
-      "sha256": "430f17a23b1b62d2d92e206aed7f46e2e03cecbd852b190e4dc82cda48579a36"
+      "file": "ancient-heavy-tech-donjon.mp3",
+      "title": "Ancient Heavy Tech Donjon",
+      "creator": "Komiku",
+      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-158398/",
+      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Ancient-Heavy-Tech-Donjon_fma-158398_001_00-01-33.mp3",
+      "excerptStart": "00:01:33",
+      "bytes": 104398,
+      "sha256": "5de2e3e985ad122d7c26d49713b63ffa3c5b1907b5d29cda699a1348d8e8c2f4"
     }
   ]
 }

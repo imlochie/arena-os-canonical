@@ -52,8 +52,10 @@ test("seed changes the musical material rather than only the fixture label", () 
 test("whole-passage gates catch deliberately introduced musical defects", () => {
   const cases = [
     { defect: "late-drums" as const, dimension: "timing" as const },
+    { defect: "late-vocal-entry" as const, dimension: "phraseEntry" as const },
     { defect: "dissonant-vocal" as const, dimension: "melodyHarmony" as const },
     { defect: "misassigned-vocal" as const, dimension: "roleAssignment" as const },
+    { defect: "random-pitched-tone" as const, dimension: "unexpectedPitchedContent" as const },
     { defect: "masked-vocal" as const, dimension: "vocalMasking" as const },
     { defect: "broken-section" as const, dimension: "sectionTransitions" as const },
   ];

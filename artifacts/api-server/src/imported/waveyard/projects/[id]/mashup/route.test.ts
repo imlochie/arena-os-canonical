@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { and, desc, eq, inArray } from "drizzle-orm";
 
 import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
+import { measureUnexplainedPitchedContent } from "@workspace/arena/lib/waveyard/mixer/pitched-artifacts";
 import { applyEvidenceStemRecommendations } from "@workspace/arena/lib/waveyard/studio/mashup-bed";
 import {
   createPersistedClipTempoMap,
@@ -180,6 +181,15 @@ const ACCEPTANCE = {
   introBedDrumsHz: 330,
   introSeconds: 8,
 } as const;
+
+function acceptancePitchTruth(frequencyHz: number, startMs: number, endMs: number) {
+  return {
+    startMs,
+    endMs,
+    midi: Math.round(69 + 12 * Math.log2(frequencyHz / 440)),
+    confidence: 1,
+  };
+}
 
 /** One decaying percussive hit. */
 function hit(frames: Int32Array, startFrame: number, frequency: number, amplitude: number) {
@@ -1334,7 +1344,11 @@ test(
     assert.equal(planBody.evidence?.bed.bassAttacks.status, "measured",
       "the plan response must expose current persisted bass-attack evidence");
     if (!realFixture) assert.equal(planBody.evidence?.bed.drumEvents.persistence, "database");
-    if (!realFixture) assert.equal(planBody.evidence?.bed.bassAttacks.persistence, "database");
+    if (!realFixture) assert.equal(
+      planBody.evidence?.bed.bassAttacks.persistence,
+      "database",
+      JSON.stringify(planBody.evidence?.bed.bassAttacks),
+    );
     if (!realFixture) assert.ok(planBody.bed?.warning.length, "the plan must explain leakage honestly");
     assert.ok(planBody.plan && planBody.plan.durationMs > 0, "the production planner must return an arrangement");
     if (!realFixture) {
@@ -3213,12 +3227,35 @@ test(
         `the export must reproduce the planned length (${exportSeconds}s vs ${acceptancePlan.plan.durationMs}ms)`,
       );
 
+      const routePitchTruth = [
+        acceptancePitchTruth(ACCEPTANCE.bedBassHz, 0, exportWindow),
+        acceptancePitchTruth(ACCEPTANCE.bedOtherHz, 0, exportWindow),
+        acceptancePitchTruth(ACCEPTANCE.donorDrumsHz, donorRenderStartMs, donorRenderEndMs),
+        ...vocalSegments.map((segment) => acceptancePitchTruth(
+          expectedVocalHz,
+          segment.mashupStartMs,
+          segment.mashupEndMs,
+        )),
+      ];
+      const renderPitchedArtifacts = measureUnexplainedPitchedContent(
+        acceptanceRenderWav!.samples,
+        RATE,
+        routePitchTruth,
+      );
+      const exportPitchedArtifacts = measureUnexplainedPitchedContent(
+        acceptanceExportWav!.samples,
+        RATE,
+        routePitchTruth,
+      );
+      assert.equal(renderPitchedArtifacts.status, "pass", `production render contains an unexplained pitched artifact: ${JSON.stringify(renderPitchedArtifacts)}`);
+      assert.equal(exportPitchedArtifacts.status, "pass", `production export contains an unexplained pitched artifact: ${JSON.stringify(exportPitchedArtifacts)}`);
+
       // Preserve the audio evidence for download. A passing assertion without
       // the audible result is not evidence the owner can judge.
       if (evidenceDir) {
         await writeFile(path.join(evidenceDir, "acceptance-evidence.json"), JSON.stringify({
           fixture: ACCEPTANCE,
-          note: "Percussive parts are synthetic bar-structured hits with one distinct frequency per role. This proves source attribution, section re-derivation and render/save/reopen/export agreement end to end. It is NOT a musical-quality judgement and no listening test has been run against it.",
+          note: "Percussive parts are synthetic bar-structured hits with one distinct frequency per role. This proves source attribution, section re-derivation, render/save/reopen/export agreement, and sustained unexplained-pitch rejection against exact fixture truth. It is not a complete musical-quality verdict.",
           plan: {
             plannedAgainst: acceptancePlan.plannedAgainst,
             masterBpm: acceptancePlan.plan.masterBpm,
@@ -3247,7 +3284,7 @@ test(
             composed: composedSectionList,
             original: { status: originalSections?.status ?? "unavailable", reason: originalSections?.reason, value: originalSections?.value ?? null },
             selectedEntryMs: acceptanceEntryMs,
-            firstBodySectionStartMs: bodySections[0]?.startMs ?? null,
+            nextDetectedSectionStartMs: composedSectionList.find((section) => section.startMs > acceptanceEntryMs)?.startMs ?? null,
             entryIsDetectedBoundary: composedSectionList.some((section) => section.startMs === acceptanceEntryMs),
           },
           introContrast: accIntroCase,
@@ -3258,6 +3295,7 @@ test(
             padsHz: renderPads,
             vocalHz: renderVocal.hz,
             vocalEnergy: renderVocal.energy,
+            pitchedArtifacts: renderPitchedArtifacts,
           },
           export: {
             originalDrumsHz: exportOriginalDrums,
@@ -3270,6 +3308,7 @@ test(
             durationSeconds: exportSeconds,
             fileSizeBytes: acceptanceExportAsset.fileSizeBytes,
             checksumSha256: acceptanceExportAsset.checksumSha256,
+            pitchedArtifacts: exportPitchedArtifacts,
           },
           reopened: {
             clipCount: accReopenedClips.length,

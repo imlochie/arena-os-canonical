@@ -73,7 +73,12 @@ import {
   DESKTOP_STEM_ANALYSIS_ENGINE,
   DESKTOP_STEM_ANALYSIS_ENGINE_VERSION,
 } from "@workspace/arena/lib/waveyard/types/analysis-provenance";
-import { DRUM_ANALYSIS_ENGINE, DRUM_ANALYSIS_ENGINE_VERSION } from "@workspace/arena/lib/waveyard/types/drum-analysis";
+import {
+  DRUM_ANALYSIS_ENGINE,
+  DRUM_ANALYSIS_ENGINE_VERSION,
+  LOCAL_DRUM_ANALYSIS_ENGINE,
+  LOCAL_DRUM_ANALYSIS_ENGINE_VERSION,
+} from "@workspace/arena/lib/waveyard/types/drum-analysis";
 import {
   bassAnalysisProvenanceReason,
   BASS_PITCH_MIN_CONFIDENCE,
@@ -540,12 +545,45 @@ async function loadMeasuredBedGrooveEvidence(
   const persistedDrumAnalyses = drumStemIds.length
     ? await db.select().from(drumAnalyses).where(inArray(drumAnalyses.stemAssetId, drumStemIds))
     : [];
-  const drumAnalysisByStem = new Map(persistedDrumAnalyses.map((analysis) => [analysis.stemAssetId, analysis]));
+  const drumAnalysisByStem = new Map<string, typeof persistedDrumAnalyses[number]>();
+  for (const stem of relevantStems.filter((item) => item.stemType === "drums" || item.stemType === "percussion")) {
+    const current = persistedDrumAnalyses.find((analysis) => analysis.stemAssetId === stem.id
+      && analysis.status === "complete"
+      && ((analysis.analysisEngine === DRUM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === DRUM_ANALYSIS_ENGINE_VERSION)
+        || (analysis.analysisEngine === LOCAL_DRUM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === LOCAL_DRUM_ANALYSIS_ENGINE_VERSION)
+        || (analysis.analysisEngine === DESKTOP_STEM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === DESKTOP_STEM_ANALYSIS_ENGINE_VERSION))
+      && analysis.projectId === projectId
+      && analysis.sourceAssetId === bedId
+      && analysis.sourceChecksumSha256 === source.checksumSha256
+      && analysis.stemChecksumSha256 === stem.checksumSha256);
+    const fallback = persistedDrumAnalyses.find((analysis) => analysis.stemAssetId === stem.id);
+    const selected = current ?? fallback;
+    if (selected) drumAnalysisByStem.set(stem.id, selected);
+  }
   const bassStemIds = relevantStems.filter((stem) => stem.stemType === "bass").map((stem) => stem.id);
   const persistedBassAnalyses = bassStemIds.length
     ? await db.select().from(bassAnalyses).where(inArray(bassAnalyses.stemAssetId, bassStemIds))
     : [];
-  const bassAnalysisByStem = new Map(persistedBassAnalyses.map((analysis) => [analysis.stemAssetId, analysis]));
+  const bassAnalysisByStem = new Map<string, typeof persistedBassAnalyses[number]>();
+  for (const stem of relevantStems.filter((item) => item.stemType === "bass")) {
+    const current = persistedBassAnalyses.find((analysis) => analysis.stemAssetId === stem.id
+      && analysis.status === "complete"
+      && !bassAnalysisProvenanceReason({
+        sourceAssetId: analysis.sourceAssetId,
+        expectedSourceAssetId: source.id,
+        stemAssetId: analysis.stemAssetId,
+        expectedStemAssetId: stem.id,
+        sourceChecksumSha256: analysis.sourceChecksumSha256,
+        expectedSourceChecksumSha256: source.checksumSha256,
+        stemChecksumSha256: analysis.stemChecksumSha256,
+        expectedStemChecksumSha256: stem.checksumSha256,
+        analysisEngine: analysis.analysisEngine,
+        analysisEngineVersion: analysis.analysisEngineVersion,
+      }));
+    const fallback = persistedBassAnalyses.find((analysis) => analysis.stemAssetId === stem.id);
+    const selected = current ?? fallback;
+    if (selected) bassAnalysisByStem.set(stem.id, selected);
+  }
   const persistedBassPitchRows = persistedBassAnalyses.length
     ? await db.select({
       bassAnalysisId: bassPitchSegments.bassAnalysisId,
@@ -712,6 +750,7 @@ async function loadMeasuredBedGrooveEvidence(
         const analysis = drumAnalysisByStem.get(stem.id);
         const supportedEngine = analysis && (
           (analysis.analysisEngine === DRUM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === DRUM_ANALYSIS_ENGINE_VERSION)
+          || (analysis.analysisEngine === LOCAL_DRUM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === LOCAL_DRUM_ANALYSIS_ENGINE_VERSION)
           || (analysis.analysisEngine === DESKTOP_STEM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === DESKTOP_STEM_ANALYSIS_ENGINE_VERSION)
         );
         if (analysis?.status === "complete"

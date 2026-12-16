@@ -13,8 +13,8 @@ import test, { after, before } from "node:test";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const apiRequire = createRequire(new URL("../artifacts/api-server/package.json", import.meta.url));
 const { chromium } = apiRequire("playwright-core");
-const { Client } = apiRequire("pg");
-const base = process.env.TEST_BASE_URL || "http://localhost:80";
+const { Client } = createRequire(new URL("../lib/db/package.json", import.meta.url))("pg");
+const base = process.env.WAVEYARD_APP_BASE_URL || process.env.TEST_BASE_URL || "http://localhost:80";
 
 let root: string | null = null;
 let pgDataDir: string | null = null;
@@ -36,6 +36,7 @@ let localOwnerId = "";
 const apiRequests: Array<{ method: string; path: string }> = [];
 const servedAssets: string[] = [];
 const servedAssetResponses = new Map<string, { status: number; contentType: string | null }>();
+const decodedAndPlayed: Array<{ trackId: string; format: string; sourceSha256: string; mimeType: string; durationSeconds: number; playedSeconds: number }> = [];
 
 function embeddedBinary(name: string) {
   const platform = process.platform === "win32" ? "windows-x64" : "linux-x64";
@@ -565,6 +566,17 @@ test("a real restore route serves playable MP3, FLAC, and M4A files in an isolat
           && !audio.paused
           && audio.currentTime > start + 0.2;
       }, { assetId: track.sourceAssetId, start: startingPosition }, { timeout: 10_000 });
+      const playedSeconds = await page.locator('audio[aria-label="source audio"]').evaluate((audio) =>
+        (audio as HTMLAudioElement).currentTime,
+      );
+      decodedAndPlayed.push({
+        trackId: track.id,
+        format: fixture.extension,
+        sourceSha256: fixture.checksumSha256,
+        mimeType: fixture.mimeType,
+        durationSeconds: track.durationSeconds,
+        playedSeconds,
+      });
       assert.ok(servedAssets.includes(track.sourceAssetId), `${fixture.title} was served by the actual asset route`);
       assert.deepEqual(
         servedAssetResponses.get(track.sourceAssetId),
@@ -597,6 +609,24 @@ test("a real restore route serves playable MP3, FLAC, and M4A files in an isolat
       assert.equal(entry.origin, expectedApiOrigin, `browser API ${entry.path} stayed on the app origin`);
       assert.ok(apiRequests.some((request) => request.method === entry.method && request.path === entry.path),
         `browser API request ${entry.method} ${entry.path} was served by the isolated route harness`);
+    }
+    const evidencePath = process.env.WAVEYARD_AUDIO_RESTORE_EVIDENCE_PATH;
+    if (evidencePath) {
+      writeFileSync(evidencePath, `${JSON.stringify({
+        schemaVersion: 1,
+        status: "pass",
+        pairId: "isolated-generated-audio-import",
+        platform: `${process.platform}-${process.arch}-node${process.versions.node}`,
+        browserEngine: "chromium",
+        appBaseUrl: base,
+        isolatedDatabase: true,
+        isolatedStorage: true,
+        restoreRouteStatus: restoreResponse.status(),
+        restoredTracks: decodedAndPlayed,
+        checks: ["archive-checksum-validation", "production-restore-route", "persisted-track-metadata", "asset-route", "browser-decode-and-playback"],
+        browserApiRequests,
+        pageErrors,
+      }, null, 2)}\n`);
     }
     await browserContext.close();
   } finally {

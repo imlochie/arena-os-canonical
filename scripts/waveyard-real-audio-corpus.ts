@@ -1,13 +1,13 @@
 /**
  * Fetches the real-audio acceptance corpus for Waveyard mashup generation.
  *
- * The audio is deliberately **not** committed (36 MB of mp3). This script
- * reproduces the exact corpus from a pinned upstream commit and verifies every
- * file against the sha256 in `fixtures/waveyard-real-audio/corpus.json`, so a
- * measurement taken today can be re-run later and is known to be the same input.
+ * The audio is deliberately **not** committed. This script
+ * downloads the pinned Library of Congress Citizen DJ excerpts and verifies
+ * every file's size and SHA-256 before caching it, so a measurement can be
+ * reproduced against the exact same input bytes.
  *
- * Licence: CC0 1.0 (public domain dedication) — see the manifest. Nothing here
- * touches a commercial recording.
+ * Licence: CC0 1.0 (each selected item's creator dedication is recorded in the
+ * manifest). No commercial recording or user media is accessed.
  *
  * Usage:
  *   tsx scripts/waveyard-real-audio-corpus.ts            # fetch + verify
@@ -18,17 +18,25 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type CorpusTrack = { file: string; bytes: number; sha256: string };
+type CorpusTrack = {
+  file: string;
+  bytes: number;
+  sha256: string;
+  url: string;
+  title: string;
+  creator: string;
+  itemUrl: string;
+};
 
 type CorpusManifest = {
   schemaVersion: number;
   purpose: string;
   license: { id: string; url: string; note: string };
-  source: { repository: string; commit: string; tracksPath: string; retrieved: string };
+  source: { repository: string; revision: string; retrieved: string };
   groundTruth: { status: string; detail: string; fields: string[] };
   tracks: CorpusTrack[];
 };
@@ -46,18 +54,32 @@ async function main(): Promise<void> {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as CorpusManifest;
   mkdirSync(outputDirectory, { recursive: true });
 
-  const rawBase = `https://raw.githubusercontent.com/${manifest.source.repository.replace("https://github.com/", "")}`;
-  const pinnedBase = `${rawBase}/${manifest.source.commit}/${manifest.source.tracksPath}`;
-
   let fetched = 0;
   let alreadyPresent = 0;
   const failures: string[] = [];
 
   for (const track of manifest.tracks) {
+    const downloadUrl = new URL(track.url);
+    const rightsUrl = new URL(track.itemUrl);
+    if (!/^[a-z0-9][a-z0-9._-]*\.mp3$/i.test(track.file)
+      || downloadUrl.origin !== "https://citizen-dj.labs.loc.gov"
+      || !downloadUrl.pathname.startsWith("/audio/samplepacks/loc-fma/")
+      || rightsUrl.origin !== "https://citizen-dj.labs.loc.gov"
+      || !/^\/items\/loc-fma\/fma-[0-9]+\/$/.test(rightsUrl.pathname)
+      || !/^[a-f0-9]{64}$/.test(track.sha256)
+      || !Number.isSafeInteger(track.bytes) || track.bytes <= 0) {
+      failures.push(`${track.file || "<unnamed>"}: malformed pinned source record`);
+      continue;
+    }
     const destination = join(outputDirectory, track.file);
     let bytes: Buffer | null = null;
 
     if (existsSync(destination)) {
+      const stat = lstatSync(destination);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        failures.push(`${track.file}: cached entry is not a regular file`);
+        continue;
+      }
       bytes = readFileSync(destination);
       if (sha256(bytes) !== track.sha256) {
         // Stale or partial file: refetch rather than trust it.
@@ -72,12 +94,16 @@ async function main(): Promise<void> {
         failures.push(`${track.file}: missing or checksum mismatch (verify-only mode)`);
         continue;
       }
-      const response = await fetch(`${pinnedBase}/${track.file}`);
+      const response = await fetch(track.url);
       if (!response.ok) {
         failures.push(`${track.file}: HTTP ${response.status}`);
         continue;
       }
       bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length !== track.bytes) {
+        failures.push(`${track.file}: ${bytes.length} bytes != expected ${track.bytes}`);
+        continue;
+      }
       const digest = sha256(bytes);
       if (digest !== track.sha256) {
         failures.push(`${track.file}: sha256 ${digest.slice(0, 12)}… != expected ${track.sha256.slice(0, 12)}…`);
@@ -94,7 +120,7 @@ async function main(): Promise<void> {
 
   const report = {
     corpus: manifest.source.repository,
-    commit: manifest.source.commit,
+    revision: manifest.source.revision,
     license: manifest.license.id,
     groundTruth: manifest.groundTruth.status,
     outputDirectory,

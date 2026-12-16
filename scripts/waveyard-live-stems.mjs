@@ -30,6 +30,11 @@ const studioSelectionFreshnessOnly = process.argv.includes("--studio-selection-f
 const requireBrowserEngines = process.env.WAVEYARD_REQUIRE_BROWSER_ENGINES === "1"
   || process.argv.includes("--require-browser-engines");
 const headedWebKit = process.argv.includes("--headed-webkit");
+const appBaseUrl = (process.env.WAVEYARD_APP_BASE_URL?.trim() || "http://localhost:80").replace(/\/$/, "");
+const appBase = new URL(appBaseUrl);
+if (appBase.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(appBase.hostname)) {
+  throw new Error("WAVEYARD_APP_BASE_URL must point to a local HTTP Waveyard app.");
+}
 if (process.argv.includes("--session-controls-matrix")) {
   const { spawnSync } = await import("node:child_process");
   const skippedEngines = [];
@@ -1764,13 +1769,13 @@ try {
     for (const scenario of ["cancel", "timeout"]) {
       // Let the old page finish its keepalive state save before forcing a
       // deterministic fixture track for this scenario.
-      await page.goto("http://localhost:80/waveyard");
+      await page.goto(appBaseUrl + "/waveyard");
       await page.bringToFront();
       await page.evaluate(() => window.localStorage.removeItem("waveyard:queue-change"));
       session.currentSessionTrackId = "a";
       session.positionSeconds = 0;
       session.swaps = [];
-      await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+      await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
       await page.bringToFront();
       await page.waitForFunction(() => {
         const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -1895,8 +1900,8 @@ try {
         if (pages.every(target => finishedPages.has(target))) signalBothFinished();
       };
       try {
-        await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
-        await mirror.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+        await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
+        await mirror.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
         for (const target of pages) {
           await target.waitForFunction(() => {
             const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -2168,7 +2173,7 @@ try {
         && lead.analysis?.musicalKey && donorMetadata?.analysis?.musicalKey
         ? "camelot"
         : "off";
-      await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+      await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
       await page.waitForFunction((browserId) => {
         const audio = [...document.querySelectorAll('[data-role="current"] audio')];
         return audio.length === 4 && audio.every(element => element.readyState >= 2
@@ -2569,6 +2574,9 @@ try {
           };
         }
         const expectedDonorAssetUrl = `/api/assets/${donor.browserId}-${combination.stemType}`;
+        await page.waitForFunction(({ index, assetUrl }) =>
+          window.liveStemTimings.slice(index).some(entry => entry.assetUrl === assetUrl),
+        { index: timingCount, assetUrl: expectedDonorAssetUrl }, { timeout: 5_000 });
         const timing = await page.evaluate(({ index, assetUrl }) =>
           window.liveStemTimings.slice(index).find(entry => entry.assetUrl === assetUrl) ?? null,
         { index: timingCount, assetUrl: expectedDonorAssetUrl });
@@ -2589,19 +2597,22 @@ try {
             && Math.abs(timing.tempoStretchRatio - 1) >= 0.001,
         };
         if (manualVocalEntry !== null && typeof manualVocalEntry.persistedEntryMs === "number") {
-          const expectedBufferOffsetSeconds = manualVocalEntry.persistedEntryMs / 1_000
-            * (timing?.tempoStretchRatio ?? 1);
+          const tempoRatio = combination.expectedTempoStretchRatio ?? timing?.tempoStretchRatio ?? 1;
           const liveDonorSources = layerGains.donor.filter(source =>
-            source.stopped === false && typeof source.startedOffset === "number",
+            source.stopped === false && typeof source.startedOffset === "number"
+              && typeof source.recipientTimeAtStart === "number",
           );
           assert.ok(liveDonorSources.length > 0, "the chosen phrase has an active donor buffer source");
+          const expectedAtAudibleStart = (source) => manualVocalEntry.persistedEntryMs / 1_000 * tempoRatio
+            + Math.max(0, source.recipientTimeAtStart - manualVocalEntry.recipientPositionSeconds) * tempoRatio;
           const closestStart = liveDonorSources.reduce((best, source) =>
-            Math.abs(source.startedOffset - expectedBufferOffsetSeconds)
-              < Math.abs(best.startedOffset - expectedBufferOffsetSeconds) ? source : best,
+            Math.abs(source.startedOffset - expectedAtAudibleStart(source))
+              < Math.abs(best.startedOffset - expectedAtAudibleStart(best)) ? source : best,
           );
+          const expectedBufferOffsetSeconds = expectedAtAudibleStart(closestStart);
           const startErrorSeconds = Math.abs(closestStart.startedOffset - expectedBufferOffsetSeconds);
           assert.ok(startErrorSeconds <= 0.15,
-            `the actual tempo-stretched vocal buffer must begin at the persisted measured phrase (expected ${expectedBufferOffsetSeconds.toFixed(3)}s, error ${startErrorSeconds.toFixed(3)}s): ${JSON.stringify(liveDonorSources)}`);
+            `the actual tempo-stretched vocal buffer must begin at the persisted measured phrase, advanced on the receiving clock while preparation completed: ${JSON.stringify({ expectedBufferOffsetSeconds, startErrorSeconds, persistedEntryMs: manualVocalEntry.persistedEntryMs, configuredTempoRatio: combination.expectedTempoStretchRatio, timingTempoRatio: timing?.tempoStretchRatio, manualVocalEntry, liveDonorSources })}`);
           const taggedVocalSource = await page.evaluate(({ startedOffset, recipientTimeAtStart }) => {
             const source = window.audioProbe.buffers.find(node =>
               Math.abs((node.startedOffset ?? Infinity) - startedOffset) < 0.005
@@ -2800,7 +2811,7 @@ try {
     session.keyMatchMode = "off";
     session.keyShifts = {};
     session.swaps = [];
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await page.waitForFunction(() => document.querySelectorAll('[data-role="current"] audio').length === 4);
     await page.getByRole("button", { name: "Current only" }).click();
     await page.getByTestId("session-handoff").click();
@@ -2851,7 +2862,7 @@ try {
     session.currentSessionTrackId = "a";
     session.positionSeconds = 0;
     session.swaps = [];
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 4 && audio.every(element => element.readyState === 4);
@@ -2953,7 +2964,7 @@ try {
     session.swaps = [];
     session.currentSessionTrackId = "a";
     session.positionSeconds = 0;
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 4 && audio.every(element =>
@@ -3148,11 +3159,11 @@ try {
       // Unmount the previous session before resetting its server fixture. This
       // makes the scenario boundary deterministic even when WebKit's unload
       // keepalive request is scheduled late.
-      await page.goto("http://localhost:80/waveyard");
+      await page.goto(appBaseUrl + "/waveyard");
       session.swaps = [];
       session.currentSessionTrackId = "a";
       session.positionSeconds = 0;
-      await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+      await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
       try {
         await page.waitForFunction(() => {
           const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -3510,7 +3521,7 @@ try {
     // This is a functional check of the real-device harness in a simulated
     // mobile viewport. It is not a physical-device performance result.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("http://localhost:80/waveyard/stem-device-benchmark");
+    await page.goto(appBaseUrl + "/waveyard/stem-device-benchmark");
     await page.getByRole("heading", { name: "Measure live stem swaps" }).waitFor();
     await page.getByLabel("Device class").selectOption("Phone");
     await page.getByLabel("Paired trials per tempo mode").selectOption("3");
@@ -3576,8 +3587,8 @@ try {
     const firstTab = page;
     const secondTab = await context.newPage();
     await Promise.all([
-      firstTab.goto(`http://localhost:80/waveyard/session/${sessionId}`),
-      secondTab.goto(`http://localhost:80/waveyard/session/${sessionId}`),
+      firstTab.goto(`${appBaseUrl}/waveyard/session/${sessionId}`),
+      secondTab.goto(`${appBaseUrl}/waveyard/session/${sessionId}`),
     ]);
     const waitForStemAudio = targetPage => targetPage.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -3677,7 +3688,7 @@ try {
     session.positionSeconds = 0;
     tracks[0].stemMix = {};
     tracks[0].transition = { mode: "manual", crossfadeSeconds: 2, keepStems: [] };
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     const deck = page.locator('[data-role="current"]');
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -3789,7 +3800,7 @@ try {
       ...libraryRows[0],
       stemAvailability: { status: "source-only", reason: "Separation has not started." },
     };
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 1 && audio[0].readyState === 4;
@@ -3898,7 +3909,7 @@ try {
   } else if (process.argv.includes("--studio-persistence-only")) {
     tracks[0].stemMix = { vocals: 0.42 };
     const originalAssets = assetSnapshot();
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     assert.equal((await page.getByTestId("studio-track-selection-count").innerText()).trim(),
       "3 selected of 3 selectable tracks", "all initially bindable entries are selected");
     const projectsBeforePartial = studioProjectCreations;
@@ -4253,7 +4264,7 @@ try {
     session.positionSeconds = 0;
     const validDonor = assets.get("b-vocals");
     assets.set("b-vocals", Buffer.from("RIFFcorrupt!"));
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 4 && audio.every(element => element.readyState === 4);
@@ -4327,7 +4338,7 @@ try {
     session.positionSeconds = 0;
 
     try {
-      await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+      await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
       const deck = page.locator('[data-role="current"]');
       await page.waitForFunction(() => {
         const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -4530,7 +4541,7 @@ try {
       failAsset = null;
 
       const failureDeck = page.locator('[data-role="current"]');
-      await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+      await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
       await page.waitForFunction(() => {
         const audio = [...document.querySelectorAll('[data-role="current"] audio')];
         return audio.length === 4 && audio.every(element => element.readyState === 4);
@@ -4771,7 +4782,7 @@ try {
           new URL(response.url()).pathname === "/api/assets/b-vocals"
           && response.request().resourceType() === "fetch",
         );
-        await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+        await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
         await waitForReadyDeck();
         const play = page.getByTestId("session-play");
         await play.click();
@@ -4905,7 +4916,7 @@ try {
     session.currentSessionTrackId = "a";
     const olderFailure = gate({ failAfterPersist: true });
     sameStemSaveResponses = new Map([["b", olderFailure]]);
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await waitForReadyDeck();
     await page.getByTestId("session-play").click();
     await page.waitForFunction(() => document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed") === "true");
@@ -4929,7 +4940,7 @@ try {
     parallelSwapDeleteRequests.splice(0);
     const cancelledOlderSave = gate();
     sameStemSaveResponses = new Map([["b", cancelledOlderSave]]);
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await waitForReadyDeck();
     await page.getByTestId("session-play").click();
     await page.waitForFunction(() => document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed") === "true");
@@ -4968,7 +4979,7 @@ try {
       downbeatGridMs: Array.from({ length: 22 }, (_, bar) => bar * 4_000),
     };
     for (const [index, type] of types.entries()) assets.set(`a-${type}`, wav(90, 130 + index * 40));
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     const deck = page.locator('[data-role="current"]');
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -5082,7 +5093,7 @@ try {
     // Longer fixtures keep this focused acceptance flow on one recipient.
     tracks[0].track.durationSeconds = 90;
     for (const [index, type] of types.entries()) assets.set(`a-${type}`, wav(90, 130 + index * 40));
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     const deck = page.locator('[data-role="current"]');
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -5197,7 +5208,7 @@ try {
       page, session, tracks, sourceOnlyTrack, assets, wav, toggle: toggleForFade, chooseLiveSource: chooseFadeDonor,
     });
   } else {
-  await page.goto("http://localhost:80/waveyard");
+  await page.goto(appBaseUrl + "/waveyard");
   await page.evaluate(() => localStorage.clear());
   if (keyMatchingOnly) {
     session.tracks = ["a", "b"].map((id, position) => {
@@ -5208,7 +5219,7 @@ try {
     session.currentSessionTrackId = "a";
     session.positionSeconds = 0;
     session.swaps = [];
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     const keyCurrent = page.locator('[data-role="current"]');
     await keyCurrent.getByText("Test a", { exact: true }).waitFor();
     await page.waitForFunction(() =>
@@ -5490,7 +5501,7 @@ try {
   session.positionSeconds = 0;
   exposeSeparatedSource = false;
   showSeparationProgress = true;
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   try {
     await page.waitForFunction(() => [...document.querySelectorAll('[data-role="current"] audio')].length === 4 &&
       [...document.querySelectorAll('[data-role="current"] audio')].every(a => a.readyState >= 2));
@@ -5600,7 +5611,7 @@ try {
     session.currentSessionTrackId = "a";
     session.positionSeconds = 0;
     session.swaps = [];
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 4 && audio.every(element =>
@@ -5730,7 +5741,7 @@ try {
 
   const secondPage = await context.newPage();
   secondPage.on("pageerror", error => console.log("SECOND_PAGE_ERROR", error.stack));
-  await secondPage.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await secondPage.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   if (disableBroadcastChannel) {
     assert.ok(await Promise.all([firstPage, secondPage].map(targetPage =>
       targetPage.evaluate(() => typeof BroadcastChannel === "undefined"),
@@ -6343,7 +6354,7 @@ try {
   assert.equal(session.currentSessionTrackId, "a", "timing comparisons use the same recipient track");
   session.positionSeconds = 0;
   session.swaps = [];
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => {
     const audio = [...document.querySelectorAll('[data-role="current"] audio')];
     return audio.length === 4 && audio.every(element =>
@@ -6504,7 +6515,7 @@ try {
       localStorage.setItem("waveyard:auto-crossfade", "off");
       localStorage.removeItem("waveyard:queue-change");
     });
-    await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
     const pitchFixtureLoaded = await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 4 && audio.every(element =>
@@ -7131,7 +7142,7 @@ if (donorAlignment != null && donorAlignment.errorSeconds >= 0.18 && engineName 
 
   if (!pitchTransitionOnly) {
   const donorMirror = await context.newPage();
-  await donorMirror.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await donorMirror.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await donorMirror.waitForFunction(() =>
     [...document.querySelectorAll('[data-role="current"] audio')].length === 4
       && [...document.querySelectorAll('[data-role="current"] audio')].every(audio => audio.readyState === 4),
@@ -7490,7 +7501,7 @@ if (donorAlignment != null && donorAlignment.errorSeconds >= 0.18 && engineName 
     },
   ];
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   current = page.locator('[data-role="current"]');
   try {
     await page.waitForFunction(() => {
@@ -8148,7 +8159,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
     await browser.close();
     process.exit(0);
   }
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   current = page.locator('[data-role="current"]');
   await current.getByText("Test a", { exact: true }).waitFor();
   await page.waitForFunction(() => {
@@ -8263,7 +8274,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
   session.currentSessionTrackId = "a";
   session.positionSeconds = 0;
   session.swaps = [];
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => {
     const audio = [...document.querySelectorAll('[data-role="current"] audio')];
     return audio.length === 4 && audio.every(element =>
@@ -8287,7 +8298,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
     await current.getByText(previousItem.track.title, { exact: true }).waitFor();
   }
   assert.equal(session.currentSessionTrackId, "a", "the cross-tab transition check starts from the first session entry");
-  await secondPage.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await secondPage.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await secondPage.waitForFunction(() =>
     document.querySelector('[data-role="current"] h3')?.textContent?.trim() === "Test a");
   await secondPage.waitForFunction(() => {
@@ -8352,7 +8363,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
   session.positionSeconds = 0;
   exposeSeparatedSource = false;
   showSeparationProgress = false;
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => [...document.querySelectorAll('[data-role="current"] audio')].length === 4 &&
     [...document.querySelectorAll('[data-role="current"] audio')].every(a => a.readyState === 4));
   current = page.locator('[data-role="current"]');
@@ -8385,7 +8396,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
   showSeparationProgress = false;
   unstartedCurrentSessionTrack = true;
   currentSessionSeparationRequests = 0;
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => {
     const audio = document.querySelector('[data-role="current"] audio');
     return audio && window.audioProbe.assetUrl(audio).endsWith("/a-source") && audio.readyState >= 2;
@@ -8729,7 +8740,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
   session.positionSeconds = 0;
   session.swaps = [];
   exposeSeparatedSource = false;
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => [...document.querySelectorAll('[data-role="current"] audio')].length === 4 &&
     [...document.querySelectorAll('[data-role="current"] audio')].every(a => a.readyState === 4));
   assert.equal(await page.getByLabel("vocals level, current deck").inputValue(), "0.42",
@@ -8975,7 +8986,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
 
   studioHasRemix = false;
   automaticRemixAttempts = 0;
-  await page.goto(`http://localhost:80/waveyard/projects/${studioProjectId}?view=studio`);
+  await page.goto(`${appBaseUrl}/waveyard/projects/${studioProjectId}?view=studio`);
   const buildArrangementButton = page.getByRole("button", { name: "Build automatic arrangement", exact: true });
   await buildArrangementButton.waitFor();
   await buildArrangementButton.click();
@@ -8990,7 +9001,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
   studioHasRemix = true;
   console.log("PASS: Studio arrangement creation recovers from a network failure and opens on retry.");
 
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => document.querySelector('[data-testid="session-handoff"]'));
   failStudioHandoff = true;
   await page.getByTestId("session-handoff").click();
@@ -8999,7 +9010,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
     "a failed handoff does not show a misleading project link");
   failStudioHandoff = false;
 
-  await page.goto(`http://localhost:80/waveyard/projects/${studioProjectId}?view=studio`);
+  await page.goto(`${appBaseUrl}/waveyard/projects/${studioProjectId}?view=studio`);
   await page.getByRole("heading", { name: "Mixer console" }).waitFor();
   let signalSecondStudioProjectRequest;
   const secondStudioProjectRequested = new Promise(resolve => {
@@ -9106,7 +9117,7 @@ if (!transitionDonorWorkletsReady && engineName === "webkit") {
   session.swaps = [];
   session.currentSessionTrackId = "a";
   session.positionSeconds = 0;
-  await page.goto(`http://localhost:80/waveyard/session/${sessionId}`);
+  await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
   await page.waitForFunction(() => document.querySelector('[data-testid="session-handoff"]'));
   const vocalsIsolationPad = page.getByTestId("quick-isolate-vocals");
   await vocalsIsolationPad.waitFor();

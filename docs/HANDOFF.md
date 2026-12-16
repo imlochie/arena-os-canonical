@@ -1,5 +1,167 @@
 # Arena handoff — read this first
 
+## Verified local test matrix — 2026-12-16
+
+The integrated lab now runs generated musical controls, licensed-corpus
+abstention, isolated import/decode, local analysis, opt-in real-model
+separation, Studio render/export, and Chromium live stem swaps/restoration.
+Exact-truth evaluation is now applied to production separation output. The
+latest separation run correctly fails closed: vocals, drums, and other improve
+over the original mix, but the bass stem is **6.47 dB worse** than the original
+mix under SI-SDR. This is a real readiness blocker; do not treat model
+execution, playback, or the older integrated report as proof of stem quality.
+The fresh integrated report at
+`generated-artifacts/waveyard-quality-lab/runs/integrated-final-current-20261216/`
+passed 11 of 12 workflow entries and all independent musical/technical
+dimensions. It is blocked by the local-separation failure, one unsupported
+case, and the dirty candidate worktree. Fresh full integrated evidence must be
+regenerated after any separation-quality fix.
+
+```sh
+pnpm --filter @workspace/scripts run waveyard-quality-fast
+pnpm --filter @workspace/scripts run waveyard-live-stem-fast
+pnpm --filter @workspace/scripts run waveyard-mashup-route-acceptance
+pnpm --filter @workspace/scripts run waveyard-quality-lab -- --with-local-separation --run <slug>
+```
+
+Verified on this checkout after separation-oracle wiring: generated musical
+and review-gate suite **35/35**; generated production-render quality suite
+**7/7**; live swap/session/restore and latency checks **241/241**; and scripts
+TypeScript check. Isolated PostgreSQL Studio render/save/reopen/export **1/1**,
+local-analysis worker suite **3/3**, browser import/decode plus live swap and
+restore, and the real four-model ONNX production worker completed in the fresh
+integrated run. Its measured separation quality failed as described above.
+The fresh review gate records 11/12 coverage entries passing, all dimensions
+passing, and the local-separation blocker. The older integrated report at
+`generated-artifacts/waveyard-quality-lab/runs/integrated-final-20261216/`
+predates the exact-truth separation gate and is stale for readiness. The
+current focused report at
+`generated-artifacts/waveyard-quality-lab/runs/integrated-final-current-20261216/production-local-separation/`
+verifies source alignment and records per-role evidence. Import evidence
+covers generated MP3, FLAC, and M4A restored through the production route,
+served from isolated storage, decoded and played in Chromium. The browser run
+captured all four roles and verified playback after restore.
+
+Do not label this revision ready for human review until the bass separation
+quality gate passes on known-good controls and a clean committed revision has
+fresh integrated evidence. All checks in this matrix ran with
+local installed tools; `pnpm` encountered the sandbox's registry DNS
+preflight. Local-loopback workflows required the permitted isolated runner.
+
+## Pre-review musical quality gate foundation — 2026-12-15
+
+Added `scripts/waveyard-review-gate.ts`, a fail-closed evidence-bundle
+validator, plus a `@workspace/scripts` command and tests. It blocks readiness on
+stale or wrong-revision evidence, missing artifacts or byte/hash mismatches,
+unavailable/failed dimensions, numeric threshold contradictions, confidence
+below 0.8, or unsupported cases. Artifact references resolve relative to the
+bundle and must point to regular files under ignored `generated-artifacts/`;
+the CLI verifies every declared SHA-256 against those bytes. Musical dimensions remain
+separate; the report carries references, measured values, thresholds,
+confidence and failure locations. It also blocks uncommitted/untracked worktree
+changes and a candidate SHA different from checked-out HEAD so old commit
+evidence cannot certify local edits. Required coverage names generated controls,
+pinned-corpus robustness, import/decode/analysis, local separation, live
+swap/restore, Studio render, export, browser playback, output safety and
+performance. Every scenario identifies distinct recipient and donor tracks,
+source artifact hashes, and an eight-second-or-longer passage window. Generated
+known-good and known-bad controls cover all four stem roles on one identified
+pair. Unlabelled real recordings may use a null role and must abstain; the gate
+does not demand invented stem labels for them.
+The bundle must also identify the candidate recipient/donor pair and provide
+four candidate renders. Musical dimensions must name that candidate pair.
+Workflow coverage names the pair actually used by its isolated acceptance
+fixture; a passing workflow cannot substitute for candidate-specific musical
+evidence.
+
+The gate is only an aggregator today. It does not yet produce evidence by
+running every required production workflow. The generated oracle has a separate
+production `planMashup` + `renderMashupWithBus` test for coherent harmony,
+dissonance, phrase entry, unexplained pitched-event sensitivity and output
+safety. `mixer/pitched-artifacts.ts` also inspects rendered PCM using an
+8192-sample FFT from 20 Hz to 6 kHz. It tracks every qualifying peak,
+including a quieter wrong tone underneath a valid melody, and reports
+sustained peaks with no active note or harmonic explanation. Note truth is
+matched to the full spectral window; the recipient remains on its source
+timeline while the donor vocal is placed and stretched. It abstains unless
+note truth is confident, and reports the supplied note-truth confidence rather
+than inflating it with the number of analyzed windows. Thresholds are
+calibrated on generated mixes.
+Production-render controls now cross two independently seeded songs: the
+recipient bed and donor vocal have distinct rendered audio and melody, while
+the generator retains exact shared chord truth. The planner and production
+mix-bus renderer pass the full-passage control at a matched pulse and at an
+eight-percent donor tempo difference. Production bus renders also exercise
+donor drum, bass, and other-stem swaps, verify the output true-peak ceiling,
+and reject a donor whose melody is dissonant despite matched pulse and chords.
+Exact event truth rejects deliberately late drum and vocal material. These
+cross-song controls exercise the real song-pair DSP path; they are not yet
+assembled into the review-gate bundle.
+`pnpm --filter @workspace/scripts run waveyard-quality-lab -- --run <slug>`
+runs the controls and retains source-stem WAVs, both songs' construction truth,
+the production mashup, role-swap renders, SHA-256 values, and per-dimension
+results in ignored `generated-artifacts/waveyard-quality-lab/runs/`. It records
+the candidate commit and reports dirty worktrees as blocked.
+The isolated mashup route acceptance now passes against a temporary local
+Postgres database and storage directory. It exercises the production route's
+synthetic setup, planning, render, Studio save/reopen, export, and pitched-artifact
+scan on the rendered and exported audio. That
+acceptance run found and fixed a real issue: the route excluded the local drum
+analysis engine and could select an arbitrary duplicate analysis row, causing
+current persisted stem evidence to be replaced with request-time measurements.
+The route now accepts the current local engine and prefers complete
+checksum-current records. This route suite is not connected to the review
+bundle producer; it still does not prove production import/decode or local
+separation of realistic songs, live stem swap/restore, browser playback, or
+quality for a corpus pair.
+Import/decode, local separation, live swap/restore, HTTP save/reopen/export,
+and browser playback are still not connected to review evidence. No candidate
+is ready for review through this command yet. The initial 0.8 confidence floor
+needs calibration on the generated controls. See
+`waveyard-pre-review-quality-gates.md` for the contract and remaining work.
+
+Verification: generated quality gates **27/27**, live stem/session checks
+**241/241**, isolated route acceptance **1/1** with render/export artifacts,
+project-reference build, API-server typecheck, scripts typecheck, and
+`git diff --check` all pass. Building project references first refreshes
+workspace database declarations used by the API-server check.
+Extending the seeded oracle added a late-vocal-entry case and exposed that its
+normal seed measured -24.35 dB vocal-to-bed while an
+old −12 dB fixture threshold incorrectly rejected the known-good control. The
+synthetic-only threshold is now −30 dB; the deliberately attenuated control
+still fails. Scenario evidence records expected/observed verdicts: generated
+good controls must accept, generated bad controls must reject, and realistic
+unlabelled pinned audio must abstain. The fast fixture, pitched-artifact,
+production-render, and gate suites pass **23/23**; scripts TypeScript and
+`git diff --check` pass. The CLI generated
+all eight seed-659 WAV/truth cases, including a sustained unexplained-pitch
+defect, wrote checksummed scenario results, accepted the known-good case, and
+rejected each injected defect; an output path outside
+the ignored fixture directory was refused. Added a fast CI workflow to run the
+fixture, production-render, and gate tests and preserve the replay bundle; it
+has not run on this diff. The gate suite also proves that missing artifact
+verification and mismatched bytes block readiness. The CLI's real-path and
+SHA-256 artifact resolver is typechecked but has not yet been exercised by a
+full ready evidence bundle. `git diff --check` passes.
+pnpm commands could not pass their package-registry DNS preflight, so these
+checks used installed local tools. The dead Aeris pin has been replaced with
+four item-level CC0 excerpts from the Library of Congress Citizen DJ FMA
+collection. Their creator-rights pages, source URLs, lengths, and SHA-256
+values are pinned in `scripts/fixtures/waveyard-real-audio/corpus.json`; all
+four cached files verify, decode, and pass through the production analysis and
+planner. The downloader was exercised by removing one ignored cache file and
+re-fetching it; the result was fetched=1, alreadyPresent=3, verified=4, with no
+failures. The production real-audio runner analyzed all four clips and all 12
+directed pairs; zero tempos were trusted, so those planner results are not
+quality passes. Its machine-readable report explicitly marks quality as
+`abstain` with zero measured quality pairs. Each input now records source URL,
+creator, rights page, and digest, and the analyzer itself refuses cache bytes
+that fail the pinned size/hash check (covered by a regression test). These
+4.3-30 second clips are robustness inputs only and provide no truth for mashup
+quality. Corpus acquisition is unblocked, but corpus-pair rendering and the
+complete production-route quality evidence bundle are still missing. No
+review-readiness pass is claimed.
+
 ## Real-audio acceptance no longer invents song sections — 2026-12-15
 
 The CC0 full-track acceptance runner used to divide every recording into

@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 
 import { count, eq } from "drizzle-orm";
 
-import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
+import { decodeWav16, encodeWav16, renderNotes } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
 import { getStorage } from "@workspace/arena/lib/waveyard/storage";
 import { SEPARATION_QUEUE } from "@workspace/arena/lib/waveyard/queue";
@@ -55,7 +55,7 @@ import {
   tracks,
 } from "@workspace/db/waveyardSchema";
 import { findMdxModel } from "@workspace/arena/lib/waveyard/separation/mdx";
-import { evaluateFourStemSeparation, type FourStemSamples } from "@workspace/arena/lib/waveyard/separation/quality";
+import { evaluateFourStemSeparation, siSdrDb, type FourStemSamples } from "@workspace/arena/lib/waveyard/separation/quality";
 import { LIVE_STEM_MIN_DONOR_RMS_DBFS } from "../live-stem-layers";
 import { requestSeparationCancellation } from "@workspace/arena/lib/waveyard/separation/cancel";
 import { retrySeparationJob } from "@workspace/arena/lib/waveyard/separation/retry";
@@ -80,8 +80,13 @@ import {
   SEPARATION_PROCESS_RSS_SAMPLE_INTERVAL_MS,
 } from "./separation-memory";
 import { FOUR_STEM_MODELS, stagePinnedModels } from "./pinned-models.test-helper";
+import { generateWaveyardMusicalFixture } from "../../../../../../scripts/waveyard-musical-fixtures";
 
 const KIM = findMdxModel("kim_vocal_2")!;
+
+function installedModelDirectory(workspaceRoot: string): string {
+  return resolve(process.env.WAVEYARD_MODELS_DIR ?? join(workspaceRoot, "artifacts/api-server/.data/waveyard-models"));
+}
 
 function audioMetrics(samples: Float32Array) {
   let sumSquares = 0;
@@ -165,18 +170,48 @@ test("progress sampling can miss a fast model pass without losing authoritative 
 });
 
 async function createFourStemProbeSource(durationSeconds: number) {
-  const sampleCount = durationSeconds * 44_100;
-  const interleaved = new Float32Array(sampleCount * 2);
-  for (let index = 0; index < sampleCount; index += 1) {
-    const phase = (2 * Math.PI * 220 * index) / 44_100;
-    const overtone = (2 * Math.PI * 660 * index) / 44_100;
-    interleaved[index * 2] = 0.28 * Math.sin(phase) + 0.08 * Math.sin(overtone);
-    interleaved[index * 2 + 1] = 0.25 * Math.sin(phase + 0.2) + 0.07 * Math.sin(overtone + 0.4);
+  const fixture = generateWaveyardMusicalFixture(659);
+  const frames = Math.min(Math.round(durationSeconds * 44_100), fixture.stems.vocals.length);
+  const generatedBassNotes = fixture.expectedEvents
+    .filter((event) => event.role === "bass" && event.midi !== undefined)
+    .map((event) => ({ startMs: event.startMs, durationMs: event.durationMs, midi: event.midi!, velocity: 0.72 }));
+  const generatedBass = renderNotes(generatedBassNotes, "pluck", fixture.sampleRate, fixture.durationMs / 1000, 0.38);
+  const generatedStems = { ...fixture.stems, bass: generatedBass };
+  const resampleStem = (input: Float32Array) => {
+    const output = new Float32Array(frames * 2);
+    const inputFrames = input.length / 2;
+    for (let frame = 0; frame < frames; frame += 1) {
+      const position = frame / 2;
+      const first = Math.min(inputFrames - 1, Math.floor(position));
+      const second = Math.min(inputFrames - 1, first + 1);
+      const fraction = position - first;
+      for (let channel = 0; channel < 2; channel += 1) {
+        const left = input[first * 2 + channel]!;
+        const right = input[second * 2 + channel]!;
+        output[frame * 2 + channel] = left + (right - left) * fraction;
+      }
+    }
+    return output;
+  };
+  const truth: FourStemSamples = {
+    vocals: resampleStem(generatedStems.vocals),
+    drums: resampleStem(generatedStems.drums),
+    bass: resampleStem(generatedStems.bass),
+    other: resampleStem(generatedStems.other),
+  };
+  const interleaved = new Float32Array(frames * 2);
+  for (const role of ["vocals", "drums", "bass", "other"] as const) {
+    for (let index = 0; index < interleaved.length; index += 1) interleaved[index] += truth[role][index]!;
   }
   const directory = await mkdtemp(join(tmpdir(), "waveyard-four-stem-multichunk-"));
   const path = join(directory, "multi-chunk-source.wav");
   await writeFile(path, encodeWav16(interleaved, 44_100));
-  return { directory, path, sampleCount };
+  const referencePaths = {} as Record<keyof FourStemSamples, string>;
+  for (const role of ["vocals", "drums", "bass", "other"] as const) {
+    referencePaths[role] = join(directory, `${role}-truth.wav`);
+    await writeFile(referencePaths[role], encodeWav16(truth[role], 44_100));
+  }
+  return { directory, path, sampleCount: frames, referencePaths };
 }
 
 async function createMemoryMeasurementSource(realWavPath?: string) {
@@ -484,7 +519,7 @@ test("a pinned local Kim model completes a failed separation through the product
   try {
     const arenaRoot = fileURLToPath(new URL("../../../../", import.meta.url));
     const workspaceRoot = resolve(arenaRoot, "../..");
-    const pinnedModelPath = join(workspaceRoot, "artifacts/api-server/.data/waveyard-models", KIM.file);
+    const pinnedModelPath = join(installedModelDirectory(workspaceRoot), KIM.file);
     if (!existsSync(pinnedModelPath)) {
       t.skip("Pinned Kim model is not installed locally; the deterministic ONNX plumbing test remains available.");
       return;
@@ -535,7 +570,7 @@ test("a pinned local Kim model completes a failed separation through the product
 test("stopping a running pinned four-model job terminates its native worker and preserves session playback", { timeout: 240_000 }, async (t) => {
   const arenaRoot = fileURLToPath(new URL("../../../../", import.meta.url));
   const workspaceRoot = resolve(arenaRoot, "../..");
-  const modelDirectory = join(workspaceRoot, "artifacts/api-server/.data/waveyard-models");
+  const modelDirectory = installedModelDirectory(workspaceRoot);
   for (const spec of FOUR_STEM_MODELS) {
     const modelPath = join(modelDirectory, spec.file);
     if (!existsSync(modelPath)) {
@@ -655,7 +690,7 @@ test("stopping a running pinned four-model job terminates its native worker and 
 test("the pinned four-model recipe completes through the production worker on retry", { timeout: 600_000 }, async (t) => {
   const arenaRoot = fileURLToPath(new URL("../../../../", import.meta.url));
   const workspaceRoot = resolve(arenaRoot, "../..");
-  const modelDirectory = join(workspaceRoot, "artifacts/api-server/.data/waveyard-models");
+  const modelDirectory = installedModelDirectory(workspaceRoot);
   for (const spec of FOUR_STEM_MODELS) {
     const modelPath = join(modelDirectory, spec.file);
     if (!existsSync(modelPath)) {
@@ -872,8 +907,15 @@ test("the pinned four-model recipe completes through the production worker on re
     assert.equal(job.status, "complete");
     assert.equal(job.errorCode, null);
     const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-    assert.equal(stems.length, 4);
+    assert.equal(stems.length, 5, "four user-facing stems plus the hidden mix-correction asset are persisted");
     const stemsByType = new Map(stems.map((stem) => [stem.stemType, stem]));
+    assert.deepEqual([...stemsByType.keys()].sort(), ["bass", "drums", "mix-correction", "other", "vocals"]);
+    const correction = stemsByType.get("mix-correction");
+    assert.equal(correction?.engine, "waveyard-source-residual");
+    assert.equal(correction?.model, "source-minus-separated-stems");
+    const estimatePcm = {} as FourStemSamples;
+    const referencePcm = {} as FourStemSamples;
+    const estimatePaths = {} as Record<keyof FourStemSamples, string>;
     for (const [stemType, modelId] of [
       ["vocals", "kim_vocal_2"],
       ["drums", "kuielab_b_drums"],
@@ -891,9 +933,57 @@ test("the pinned four-model recipe completes through the production worker on re
       assert.ok(decoded, `${stemType} is a readable WAV`);
       assert.equal(decoded.sampleRate, 44_100);
       assert.equal(decoded.frames, source.sampleCount);
+      estimatePcm[stemType] = decoded.samples;
+      estimatePaths[stemType] = storedPath!;
+      const reference = decodeWav16(new Uint8Array(await readFile(source.referencePaths[stemType])));
+      assert.ok(reference, `${stemType} exact generated source truth is a readable WAV`);
+      assert.equal(reference.sampleRate, 44_100);
+      assert.equal(reference.frames, source.sampleCount);
+      referencePcm[stemType] = reference.samples;
+    }
+    const sourceDecoded = decodeWav16(new Uint8Array(await readFile(source.path)))!;
+    const qualityMetrics = evaluateFourStemSeparation(
+      sourceDecoded.samples,
+      referencePcm,
+      estimatePcm,
+      Math.min(22_050, Math.floor(sourceDecoded.frames / 4)),
+      sourceDecoded.sampleRate,
+    );
+    const correctionPath = getStorage().getLocalPath(correction!.storageKey);
+    assert.ok(correctionPath && existsSync(correctionPath), "mix-correction WAV exists in isolated storage");
+    const correctionAudio = decodeWav16(new Uint8Array(await readFile(correctionPath!)));
+    assert.ok(correctionAudio, "mix-correction audio decodes for residual analysis");
+    const residualBassSiSdrDb = siSdrDb(referencePcm.bass, correctionAudio.samples);
+    const qualityReportPath = process.env.WAVEYARD_SEPARATION_QUALITY_REPORT_PATH?.trim();
+    if (qualityReportPath) {
+      const sourceSha256 = await checksumFile(source.path);
+      const stems = {} as Record<keyof FourStemSamples, { sourceSha256: string; estimateSha256: string; metrics: (typeof qualityMetrics.perStem)[keyof FourStemSamples] }>;
+      for (const role of ["vocals", "drums", "bass", "other"] as const) {
+        stems[role] = {
+          sourceSha256: await checksumFile(source.referencePaths[role]),
+          estimateSha256: await checksumFile(estimatePaths[role]),
+          metrics: qualityMetrics.perStem[role],
+        };
+      }
+      await writeFile(qualityReportPath, `${JSON.stringify({
+        schemaVersion: 1,
+        status: "measured",
+        pairId: "seed-659-production-four-stem-separation",
+        source: { sha256: sourceSha256, sampleRate: sourceDecoded.sampleRate, frames: sourceDecoded.frames },
+        referenceAlignment: qualityMetrics.referenceAlignment,
+        edgeTrimFrames: qualityMetrics.edgeTrimFrames,
+        minimumImprovementOverMixtureDb: 0,
+        stems,
+        mixCorrectionBassSiSdrDb: residualBassSiSdrDb,
+        recombinedMix: {
+          siSdrDb: qualityMetrics.recombinedMixSiSdrDb,
+          residualSdrDb: qualityMetrics.recombinedMixResidualSdrDb,
+          residualRmsDbfs: qualityMetrics.recombinedMixResidualRmsDbfs,
+        },
+      }, null, 2)}\n`);
     }
     t.diagnostic(
-      `Pinned multi-chunk four-model retry completed on ${job.resolvedDevice} with ${WAVEYARD_ORT_EXECUTION_MODE} mode (intra=${WAVEYARD_ORT_INTRA_OP_THREADS}, inter=${WAVEYARD_ORT_INTER_OP_THREADS}) in ${elapsedMs} ms; chunks ${completedModelPasses.map(({ model, chunkCount }) => `${model}=${chunkCount}`).join(", ")}; ${requestSamples.length} library/session probe rounds; max library read ${Math.max(...requestSamples.map(({ libraryMs }) => libraryMs))} ms; max session read ${Math.max(...requestSamples.map(({ sessionMs }) => sessionMs))} ms; max playback timer gap ${maxPlaybackGapMs} ms. Synthetic input proves worker execution and responsiveness, not separation quality.`,
+      `Pinned multi-chunk four-model retry completed on ${job.resolvedDevice} with ${WAVEYARD_ORT_EXECUTION_MODE} mode (intra=${WAVEYARD_ORT_INTRA_OP_THREADS}, inter=${WAVEYARD_ORT_INTER_OP_THREADS}) in ${elapsedMs} ms; chunks ${completedModelPasses.map(({ model, chunkCount }) => `${model}=${chunkCount}`).join(", ")}; ${requestSamples.length} library/session probe rounds; max library read ${Math.max(...requestSamples.map(({ libraryMs }) => libraryMs))} ms; max session read ${Math.max(...requestSamples.map(({ sessionMs }) => sessionMs))} ms; max playback timer gap ${maxPlaybackGapMs} ms; exact-truth SI-SDR ${JSON.stringify(qualityMetrics.perStem)}; mix-correction-to-bass SI-SDR ${residualBassSiSdrDb.toFixed(2)} dB.`,
     );
   } finally {
     await harness?.restore();
@@ -905,7 +995,7 @@ test("the pinned four-model recipe completes through the production worker on re
 test("repeated pinned four-model jobs do not keep growing process memory after session release", { timeout: 1_800_000 }, async (t) => {
   const arenaRoot = fileURLToPath(new URL("../../../../", import.meta.url));
   const workspaceRoot = resolve(arenaRoot, "../..");
-  const modelDirectory = join(workspaceRoot, "artifacts/api-server/.data/waveyard-models");
+  const modelDirectory = installedModelDirectory(workspaceRoot);
   for (const spec of FOUR_STEM_MODELS) {
     const modelPath = join(modelDirectory, spec.file);
     if (!existsSync(modelPath)) {
@@ -1185,7 +1275,7 @@ if (changingMemoryInputsJson) {
   test("changing real excerpts do not keep growing process memory after session release", { timeout: 900_000 }, async (t) => {
     const arenaRoot = fileURLToPath(new URL("../../../../", import.meta.url));
     const workspaceRoot = resolve(arenaRoot, "../..");
-    const modelDirectory = join(workspaceRoot, "artifacts/api-server/.data/waveyard-models");
+    const modelDirectory = installedModelDirectory(workspaceRoot);
     type MemorySongFixture = {
       id: string;
       title: string;
@@ -1549,7 +1639,7 @@ if (realAudioInputPath) {
   test("the pinned four-model recipe separates real audio", { timeout: timeoutMs }, async (t) => {
     const arenaRoot = fileURLToPath(new URL("../../../../", import.meta.url));
     const workspaceRoot = resolve(arenaRoot, "../..");
-    const modelDirectory = join(workspaceRoot, "artifacts/api-server/.data/waveyard-models");
+    const modelDirectory = installedModelDirectory(workspaceRoot);
     for (const spec of FOUR_STEM_MODELS) {
       const modelPath = join(modelDirectory, spec.file);
       assert.ok(existsSync(modelPath), `Pinned ${spec.id} weights must be installed for this measurement.`);

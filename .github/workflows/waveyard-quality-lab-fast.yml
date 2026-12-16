@@ -1,0 +1,59 @@
+name: Waveyard generated musical oracle sensitivity
+
+# Fast, deterministic generated controls, cross-song renders, and evidence-gate tests.
+# This job is deliberately not a review-ready signal: it exercises seeded
+# production planning/rendering and the synthetic oracle, not import/separation,
+# live-session routes, export, browser playback, or real-song quality.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated-musical-fixtures:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install scripts and Waveyard dependencies
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..."
+
+      - name: Verify musical fixture sensitivity and review-gate behavior
+        run: pnpm --filter @workspace/scripts run waveyard-quality-fast
+
+      - name: Render cross-song controls and write replay report
+        run: pnpm --filter @workspace/scripts run waveyard-quality-lab -- --run ci-${{ github.sha }}
+
+      - name: Typecheck scripts workspace
+        run: pnpm --filter @workspace/scripts run typecheck
+
+      - name: Generate checksummed synthetic review fixtures
+        run: pnpm --filter @workspace/scripts exec tsx ./waveyard-musical-fixtures.ts --out generated-artifacts/waveyard-quality-lab/ci-seed-659 --seed 659
+
+      - name: Preserve fixture truth, song-pair renders, and gate results
+        uses: actions/upload-artifact@v4
+        with:
+          name: waveyard-quality-lab-replay
+          path: |
+            generated-artifacts/waveyard-quality-lab/ci-seed-659
+            generated-artifacts/waveyard-quality-lab/runs/ci-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7

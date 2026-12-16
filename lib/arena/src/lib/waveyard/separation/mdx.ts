@@ -87,7 +87,7 @@ export const MDX_MODELS: MdxModelSpec[] = [
     secondaryStem: "instrumental",
     params: { nFft: 7680, dimF: 3072, dimT: 256, hop: 1024, compensate: 1.021, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/Kim_Vocal_2.onnx",
-    license: "verify-before-bundling (UVR/MDX-Net community model; seed fallback if redistribution is unclear)",
+    license: "Author grants use including commercial use (Kimberley Jensen, 2026-10-02); redistribution not separately established",
   },
   {
     id: "kuielab_b_drums",
@@ -99,7 +99,7 @@ export const MDX_MODELS: MdxModelSpec[] = [
     secondaryStem: "instrumental",
     params: { nFft: 6144, dimF: 2048, dimT: 128, hop: 1024, compensate: 1.035, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/kuielab_b_drums.onnx",
-    license: "verify-before-bundling (KUIELab MDX-Net challenge model via UVR resources)",
+    license: "MIT (KUIELab MDX-Net source and pretrained-model submission; retain attribution)",
   },
   {
     id: "kuielab_b_bass",
@@ -111,7 +111,7 @@ export const MDX_MODELS: MdxModelSpec[] = [
     secondaryStem: "instrumental",
     params: { nFft: 6144, dimF: 2048, dimT: 256, hop: 1024, compensate: 1.035, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/kuielab_b_bass.onnx",
-    license: "verify-before-bundling (KUIELab MDX-Net challenge model via UVR resources)",
+    license: "MIT (KUIELab MDX-Net source and pretrained-model submission; retain attribution)",
   },
   {
     id: "kuielab_b_other",
@@ -123,7 +123,7 @@ export const MDX_MODELS: MdxModelSpec[] = [
     secondaryStem: "instrumental",
     params: { nFft: 6144, dimF: 2048, dimT: 256, hop: 1024, compensate: 1.035, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/kuielab_b_other.onnx",
-    license: "verify-before-bundling (KUIELab MDX-Net challenge model via UVR resources)",
+    license: "MIT (KUIELab MDX-Net source and pretrained-model submission; retain attribution)",
   },
 ];
 

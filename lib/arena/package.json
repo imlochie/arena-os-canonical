@@ -354,6 +354,7 @@
     "./lib/waveyard/mixer/eq7.test": "./src/lib/waveyard/mixer/eq7.test.ts",
     "./lib/waveyard/mixer/eq7": "./src/lib/waveyard/mixer/eq7.ts",
     "./lib/waveyard/mixer/gain": "./src/lib/waveyard/mixer/gain.ts",
+    "./lib/waveyard/mixer/pitched-artifacts": "./src/lib/waveyard/mixer/pitched-artifacts.ts",
     "./lib/waveyard/mixer/inserts.test": "./src/lib/waveyard/mixer/inserts.test.ts",
     "./lib/waveyard/mixer/inserts": "./src/lib/waveyard/mixer/inserts.ts",
     "./lib/waveyard/mixer/lofi.test": "./src/lib/waveyard/mixer/lofi.test.ts",

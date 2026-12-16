@@ -9,8 +9,9 @@
  *     --out generated-artifacts/waveyard-quality-lab-fixtures --seed 659
  */
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -25,8 +26,10 @@ export type MusicalFixtureRole = (typeof MUSICAL_FIXTURE_ROLES)[number];
 export const MUSICAL_FIXTURE_DEFECTS = [
   "none",
   "late-drums",
+  "late-vocal-entry",
   "dissonant-vocal",
   "misassigned-vocal",
+  "random-pitched-tone",
   "masked-vocal",
   "broken-section",
 ] as const;
@@ -83,7 +86,9 @@ export type MusicalFixtureQuality = {
     timing: FixtureDimension;
     melodyHarmony: FixtureDimension;
     vocalPhrase: FixtureDimension;
+    phraseEntry: FixtureDimension;
     roleAssignment: FixtureDimension;
+    unexpectedPitchedContent: FixtureDimension;
     sectionTransitions: FixtureDimension;
     vocalMasking: FixtureDimension;
   };
@@ -148,6 +153,22 @@ function sumStems(stems: Record<MusicalFixtureRole, Float32Array>): Float32Array
     for (let index = 0; index < length; index += 1) mix[index] += stem[index]!;
   }
   return mix;
+}
+
+function writeFixtureArtifact(root: string, path: string, contents: string | Uint8Array): void {
+  const realRoot = realpathSync(root);
+  const realParent = realpathSync(dirname(path));
+  const parentRelative = relative(realRoot, realParent);
+  if (parentRelative === ".." || parentRelative.startsWith(`..${sep}`) || isAbsolute(parentRelative)) {
+    throw new Error(`Refusing to write outside the fixture artifact root: ${path}`);
+  }
+  if (existsSync(path)) {
+    const existing = lstatSync(path);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error(`Refusing to overwrite a non-regular fixture artifact: ${path}`);
+    }
+  }
+  writeFileSync(path, contents);
 }
 
 function makeDrumStem(
@@ -238,9 +259,41 @@ function evaluateFixture(
     : dimension(phraseFit === 1 ? "pass" : "fail", phraseFit, 1,
       "Fraction of vocal notes fully contained in the declared whole-passage vocal phrases.");
 
+  const phraseEntryErrors = input.vocalPhrases.flatMap((phrase) => {
+    const expected = input.expectedEvents
+      .filter((event) => event.role === "vocals" && event.startMs >= phrase.startMs && event.startMs < phrase.endMs)
+      .sort((left, right) => left.startMs - right.startMs)[0];
+    if (!expected) return [];
+    const actual = input.renderedEvents.find((event) => event.id === expected.id);
+    return actual ? [Math.abs(actual.startMs - expected.startMs)] : [Number.POSITIVE_INFINITY];
+  });
+  const phraseEntryFit = phraseEntryErrors.length
+    ? phraseEntryErrors.filter((error) => error <= 20).length / phraseEntryErrors.length
+    : null;
+  const phraseEntry = phraseEntryFit === null
+    ? dimension("unavailable", null, null, "No generated vocal phrase entry events were available.")
+    : dimension(phraseEntryFit === 1 ? "pass" : "fail", phraseEntryFit, 1,
+      "Fraction of vocal phrase starts whose first note is within 20 ms of its exact construction-truth entry.");
+
   const roleFit = MUSICAL_FIXTURE_ROLES.filter((role) => input.stemOrigins[role] === role).length / MUSICAL_FIXTURE_ROLES.length;
   const roleAssignment = dimension(roleFit === 1 ? "pass" : "fail", roleFit, 1,
     "Fraction of rendered stem channels whose origin role matches the required arrangement role.");
+
+  const expectedPitchedEvents = new Map(input.expectedEvents
+    .filter((event) => event.midi !== undefined)
+    .map((event) => [event.id, event]));
+  const renderedPitchedEvents = input.renderedEvents.filter((event) => event.midi !== undefined);
+  const unexpectedPitchCount = renderedPitchedEvents.filter((event) => {
+    const expected = expectedPitchedEvents.get(event.id);
+    return !expected || expected.midi !== event.midi || expected.role !== event.role;
+  }).length;
+  const unexpectedPitchRatio = renderedPitchedEvents.length
+    ? unexpectedPitchCount / renderedPitchedEvents.length
+    : null;
+  const unexpectedPitchedContent = unexpectedPitchRatio === null
+    ? dimension("unavailable", null, null, "No pitched events or exact construction truth were supplied.")
+    : dimension(unexpectedPitchRatio === 0 ? "pass" : "fail", unexpectedPitchRatio, 0,
+      "Fraction of rendered pitched events without an exact source-note, role, and identity counterpart; generated audio is synthesized from these event records.");
 
   const expectedBoundaries = input.expectedSections.slice(1).map((section) => section.startMs);
   const actualBoundaries = input.sections.slice(1).map((section) => section.startMs);
@@ -262,10 +315,10 @@ function evaluateFixture(
   const vocalToBedDb = activeIntervals.length ? db(vocalRms / Math.max(bedRms, 1e-12)) : null;
   const vocalMasking = vocalToBedDb === null
     ? dimension("unavailable", null, null, "No vocal phrase audio was available for a masking estimate.")
-    : dimension(vocalToBedDb >= -12 ? "pass" : "fail", vocalToBedDb, -12,
-      "Vocal-to-accompaniment RMS during generated vocal note intervals; this synthetic threshold is not a universal mix target.");
+    : dimension(vocalToBedDb >= -30 ? "pass" : "fail", vocalToBedDb, -30,
+      "Vocal-to-accompaniment RMS during generated vocal note intervals; -30 dB separates the seeded normal and deliberately attenuated controls and is not a universal mix target.");
 
-  const dimensions = { timing, melodyHarmony, vocalPhrase, roleAssignment, sectionTransitions, vocalMasking };
+  const dimensions = { timing, melodyHarmony, vocalPhrase, phraseEntry, roleAssignment, unexpectedPitchedContent, sectionTransitions, vocalMasking };
   const statuses = Object.values(dimensions).map((result) => result.status);
   return {
     status: statuses.includes("unavailable") ? "unavailable"
@@ -278,15 +331,22 @@ function evaluateFixture(
 export function generateWaveyardMusicalFixture(
   seed: number,
   defect: MusicalFixtureDefect = "none",
+  matchHarmonyTo?: Pick<WaveyardMusicalFixture, "bpm" | "key" | "chords">,
+  tempoOverride?: number,
 ): WaveyardMusicalFixture {
   assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0x7fffffff, "seed must be a non-negative 31-bit integer");
   assert.ok((MUSICAL_FIXTURE_DEFECTS as readonly string[]).includes(defect), "unsupported fixture defect");
   const random = makeRandom(seed);
-  const rootPc = Math.floor(random() * 12);
-  const mode = random() < 0.5 ? "major" : "minor";
+  const matchedKey = matchHarmonyTo?.key.split(" ");
+  const matchedRootPc = matchedKey ? PITCH_CLASSES.indexOf(matchedKey[0]!) : -1;
+  assert.ok(!matchHarmonyTo || (matchedRootPc >= 0 && (matchedKey?.[1] === "major" || matchedKey?.[1] === "minor")),
+    "matched fixture must carry a supported key and mode");
+  const rootPc = matchHarmonyTo ? matchedRootPc : Math.floor(random() * 12);
+  const mode = matchHarmonyTo ? matchedKey![1] as "major" | "minor" : random() < 0.5 ? "major" : "minor";
   const scale = mode === "major" ? MAJOR_SCALE : MINOR_SCALE;
   const progression = PROGRESSIONS[mode][Math.floor(random() * PROGRESSIONS[mode].length)]!;
-  const bpm = 92 + Math.floor(random() * 37);
+  const bpm = tempoOverride ?? matchHarmonyTo?.bpm ?? 92 + Math.floor(random() * 37);
+  assert.ok(Number.isFinite(bpm) && bpm >= 60 && bpm <= 180, "tempo must stay in the supported 60–180 BPM range");
   const beatMs = 60_000 / bpm;
   const totalBeats = BARS * BEATS_PER_BAR;
   const durationMs = Math.round(totalBeats * beatMs);
@@ -318,6 +378,7 @@ export function generateWaveyardMusicalFixture(
   const otherNotes: NoteEvent[] = [];
   const expectedDrums: FixtureMusicalEvent[] = [];
   const renderedDrums: FixtureMusicalEvent[] = [];
+  const firstVocalEventBySection = new Set<string>();
 
   for (let bar = 0; bar < BARS; bar += 1) {
     const degree = progression[bar % progression.length]!;
@@ -329,7 +390,8 @@ export function generateWaveyardMusicalFixture(
       return midi;
     }) as [number, number, number];
     // Keep one octave around middle C while preserving the chord intervals.
-    const normalizedChord = chordMidis.map((midi) => midi + 12 * Math.max(0, Math.floor((60 - midi) / 12))) as [number, number, number];
+    const normalizedChord = matchHarmonyTo?.chords[bar]?.midiNotes
+      ?? chordMidis.map((midi) => midi + 12 * Math.max(0, Math.floor((60 - midi) / 12))) as [number, number, number];
     const startMs = Math.round(bar * BEATS_PER_BAR * beatMs);
     const endMs = Math.round((bar + 1) * BEATS_PER_BAR * beatMs);
     chords.push({ bar, startMs, endMs, rootMidi: normalizedChord[0], midiNotes: normalizedChord });
@@ -403,7 +465,10 @@ export function generateWaveyardMusicalFixture(
         };
         const actual: FixtureMusicalEvent = defect === "dissonant-vocal"
           ? { ...expected, midi: midi + 6 }
-          : expected;
+          : defect === "late-vocal-entry" && !firstVocalEventBySection.has(section.label)
+            ? { ...expected, startMs: expected.startMs + Math.round(beatMs * 0.4) }
+            : expected;
+        firstVocalEventBySection.add(section.label);
         expectedEvents.push(expected);
         renderedEvents.push(actual);
         vocalNotes.push({
@@ -414,6 +479,23 @@ export function generateWaveyardMusicalFixture(
         });
       }
     }
+  }
+
+  if (defect === "random-pitched-tone") {
+    const unexpectedNote: FixtureMusicalEvent = {
+      id: "artifact-random-pitched-tone",
+      role: "other",
+      startMs: Math.round(beatMs * 4),
+      durationMs: Math.round(beatMs * 8),
+      midi: 94,
+    };
+    renderedEvents.push(unexpectedNote);
+    otherNotes.push({
+      startMs: unexpectedNote.startMs,
+      durationMs: unexpectedNote.durationMs,
+      midi: unexpectedNote.midi!,
+      velocity: 0.82,
+    });
   }
 
   const vocals = renderNotes(
@@ -507,26 +589,79 @@ export function serializableFixtureTruth(fixture: WaveyardMusicalFixture) {
 async function main() {
   const outputFlag = process.argv.indexOf("--out");
   const output = outputFlag >= 0 ? process.argv[outputFlag + 1] : undefined;
-  if (!output) throw new Error("Pass --out generated-artifacts/<directory> to write fixture audio.");
+  if (!output) throw new Error("Pass --out generated-artifacts/waveyard-quality-lab/<run-directory> to write fixture audio.");
+  const seedIndex = process.argv.indexOf("--seed");
   const seedArg = process.argv.find((arg) => arg.startsWith("--seed="));
-  const seed = seedArg ? Number(seedArg.slice("--seed=".length)) : 659;
+  const seed = seedArg ? Number(seedArg.slice("--seed=".length))
+    : seedIndex >= 0 ? Number(process.argv[seedIndex + 1]) : 659;
+  assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0x7fffffff, "--seed must be a non-negative 31-bit integer");
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const artifactRoot = resolve(repoRoot, "generated-artifacts", "waveyard-quality-lab");
   const outRoot = resolve(output);
+  const outRelative = relative(artifactRoot, outRoot);
+  if (!outRelative || outRelative === ".." || outRelative.startsWith(`..${sep}`) || isAbsolute(outRelative)) {
+    throw new Error(`Fixture output must be a child of ${artifactRoot}.`);
+  }
   const defects = MUSICAL_FIXTURE_DEFECTS;
+  const fixtureResults: Array<Record<string, unknown>> = [];
+  mkdirSync(artifactRoot, { recursive: true });
+  const realRepoRoot = realpathSync(repoRoot);
+  const realArtifactRoot = realpathSync(artifactRoot);
+  const artifactRelative = relative(realRepoRoot, realArtifactRoot);
+  if (!artifactRelative || artifactRelative === ".." || artifactRelative.startsWith(`..${sep}`) || isAbsolute(artifactRelative)) {
+    throw new Error(`Fixture artifact root must resolve inside the repository: ${realArtifactRoot}`);
+  }
+  mkdirSync(outRoot, { recursive: true });
+  const realOutRoot = realpathSync(outRoot);
+  const realOutRelative = relative(realArtifactRoot, realOutRoot);
+  if (!realOutRelative || realOutRelative === ".." || realOutRelative.startsWith(`..${sep}`) || isAbsolute(realOutRelative)) {
+    throw new Error(`Fixture output must resolve inside ${realArtifactRoot}.`);
+  }
   for (const defect of defects) {
     const fixture = generateWaveyardMusicalFixture(seed, defect);
     const directory = resolve(outRoot, defect);
     mkdirSync(directory, { recursive: true });
-    for (const role of MUSICAL_FIXTURE_ROLES) {
-      writeFileSync(resolve(directory, `${role}.wav`), encodeWav16(fixture.stems[role], fixture.sampleRate));
+    const realDirectory = realpathSync(directory);
+    const realDirectoryRelative = relative(realArtifactRoot, realDirectory);
+    if (realDirectoryRelative === ".." || realDirectoryRelative.startsWith(`..${sep}`) || isAbsolute(realDirectoryRelative)) {
+      throw new Error(`Fixture output escaped the generated-artifacts directory: ${directory}`);
     }
-    writeFileSync(resolve(directory, "truth.json"), `${JSON.stringify(serializableFixtureTruth(fixture), null, 2)}\n`);
+    const assets: Record<string, { path: string; bytes: number; sha256: string }> = {};
+    for (const role of MUSICAL_FIXTURE_ROLES) {
+      const wav = encodeWav16(fixture.stems[role], fixture.sampleRate);
+      const path = `${defect}/${role}.wav`;
+      writeFixtureArtifact(realArtifactRoot, resolve(realDirectory, `${role}.wav`), new Uint8Array(wav));
+      assets[role] = {
+        path,
+        bytes: wav.byteLength,
+        sha256: createHash("sha256").update(new Uint8Array(wav)).digest("hex"),
+      };
+    }
+    const truthText = `${JSON.stringify(serializableFixtureTruth(fixture), null, 2)}\n`;
+    writeFixtureArtifact(realArtifactRoot, resolve(realDirectory, "truth.json"), truthText);
+    assets.truth = {
+      path: `${defect}/truth.json`,
+      bytes: Buffer.byteLength(truthText),
+      sha256: createHash("sha256").update(truthText).digest("hex"),
+    };
     console.log(`${defect}: ${fixture.quality.status} (${Object.entries(fixture.quality.dimensions).map(([name, result]) => `${name}=${result.status}`).join(", ")})`);
+    fixtureResults.push({
+      id: `waveyard-seed-${seed}-${defect}`,
+      defect,
+      expectedOutcome: defect === "none" ? "accept" : "reject",
+      observedOutcome: fixture.quality.status === "coherent" ? "accept"
+        : fixture.quality.status === "incoherent" ? "reject" : "abstain",
+      status: (defect === "none" ? fixture.quality.status === "coherent" : fixture.quality.status === "incoherent") ? "pass" : "fail",
+      dimensions: fixture.quality.dimensions,
+      assets,
+    });
   }
-  writeFileSync(resolve(outRoot, "suite.json"), `${JSON.stringify({
+  writeFixtureArtifact(realArtifactRoot, resolve(realOutRoot, "suite.json"), `${JSON.stringify({
     schemaVersion: 1,
     seed,
-    fixtures: defects.map((defect) => ({ id: `waveyard-seed-${seed}-${defect}`, defect, path: defect, truthFile: `${defect}/truth.json` })),
+    fixtures: fixtureResults,
   }, null, 2)}\n`);
+  if (fixtureResults.some((result) => result.status !== "pass")) process.exitCode = 1;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
