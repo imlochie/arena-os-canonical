@@ -10,7 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -57,6 +57,8 @@ export type FixtureChord = {
   bar: number;
   startMs: number;
   endMs: number;
+  root: string;
+  quality: "major" | "minor" | "diminished";
   rootMidi: number;
   midiNotes: [number, number, number];
 };
@@ -107,7 +109,7 @@ export type WaveyardMusicalFixture = {
   renderedEvents: FixtureMusicalEvent[];
   stemOrigins: Record<MusicalFixtureRole, MusicalFixtureRole>;
   stems: Record<MusicalFixtureRole, Float32Array>;
-  quality: MusicalFixtureQuality;
+  constructionChecks: MusicalFixtureQuality;
 };
 
 function makeRandom(seed: number): () => number {
@@ -262,8 +264,8 @@ function evaluateFixture(
   const vocalToBedDb = activeIntervals.length ? db(vocalRms / Math.max(bedRms, 1e-12)) : null;
   const vocalMasking = vocalToBedDb === null
     ? dimension("unavailable", null, null, "No vocal phrase audio was available for a masking estimate.")
-    : dimension(vocalToBedDb >= -12 ? "pass" : "fail", vocalToBedDb, -12,
-      "Vocal-to-accompaniment RMS during generated vocal note intervals; this synthetic threshold is not a universal mix target.");
+    : dimension(vocalToBedDb >= -30 ? "pass" : "fail", vocalToBedDb, -30,
+      "Vocal-to-accompaniment RMS during generated vocal note intervals; this permissive synthetic-fixture threshold only distinguishes the injected masking fault and is not a mix target.");
 
   const dimensions = { timing, melodyHarmony, vocalPhrase, roleAssignment, sectionTransitions, vocalMasking };
   const statuses = Object.values(dimensions).map((result) => result.status);
@@ -328,11 +330,23 @@ export function generateWaveyardMusicalFixture(
       if (index > 0 && midi <= rootDegreeMidi) midi += 12;
       return midi;
     }) as [number, number, number];
-    // Keep one octave around middle C while preserving the chord intervals.
-    const normalizedChord = chordMidis.map((midi) => midi + 12 * Math.max(0, Math.floor((60 - midi) / 12))) as [number, number, number];
+    const normalizedChord = chordMidis;
     const startMs = Math.round(bar * BEATS_PER_BAR * beatMs);
     const endMs = Math.round((bar + 1) * BEATS_PER_BAR * beatMs);
-    chords.push({ bar, startMs, endMs, rootMidi: normalizedChord[0], midiNotes: normalizedChord });
+    const thirdInterval = (normalizedChord[1] - normalizedChord[0]) % 12;
+    const fifthInterval = (normalizedChord[2] - normalizedChord[0]) % 12;
+    const quality = thirdInterval === 4 && fifthInterval === 7 ? "major"
+      : thirdInterval === 3 && fifthInterval === 7 ? "minor"
+        : "diminished";
+    chords.push({
+      bar,
+      startMs,
+      endMs,
+      root: PITCH_CLASSES[((normalizedChord[0] % 12) + 12) % 12]!,
+      quality,
+      rootMidi: normalizedChord[0],
+      midiNotes: normalizedChord,
+    });
 
     const barStartBeat = bar * BEATS_PER_BAR;
     const bassPattern = [normalizedChord[0] - 24, normalizedChord[2] - 24];
@@ -457,7 +471,7 @@ export function generateWaveyardMusicalFixture(
     stemOrigins,
     stems,
   };
-  const quality = evaluateFixture(fixtureBase);
+  const constructionChecks = evaluateFixture(fixtureBase);
   return {
     schemaVersion: 1,
     seed,
@@ -476,7 +490,7 @@ export function generateWaveyardMusicalFixture(
     renderedEvents: fixtureBase.renderedEvents,
     stemOrigins,
     stems,
-    quality,
+    constructionChecks,
   };
 }
 
@@ -499,7 +513,13 @@ export function serializableFixtureTruth(fixture: WaveyardMusicalFixture) {
     expectedEvents: fixture.expectedEvents,
     renderedEvents: fixture.renderedEvents,
     stemOrigins: fixture.stemOrigins,
-    quality: fixture.quality,
+    constructionChecks: fixture.constructionChecks,
+    reviewReadiness: {
+      status: "blocked",
+      blockers: [
+        "This fixture run validates generated construction truth only; it does not run production analysis, separation, live swap/restore, Studio render, or export.",
+      ],
+    },
     evidenceScope: "Deterministic synthetic audio with exact construction truth; calibration fixture only, not real-song quality evidence.",
   };
 }
@@ -510,7 +530,13 @@ async function main() {
   if (!output) throw new Error("Pass --out generated-artifacts/<directory> to write fixture audio.");
   const seedArg = process.argv.find((arg) => arg.startsWith("--seed="));
   const seed = seedArg ? Number(seedArg.slice("--seed=".length)) : 659;
-  const outRoot = resolve(output);
+  const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const generatedRoot = resolve(projectRoot, "generated-artifacts");
+  const outRoot = resolve(projectRoot, output);
+  const relativeOutput = relative(generatedRoot, outRoot);
+  if (!relativeOutput || relativeOutput === ".." || relativeOutput.startsWith(`..${sep}`)) {
+    throw new Error("Fixture audio must be written under generated-artifacts/.");
+  }
   const defects = MUSICAL_FIXTURE_DEFECTS;
   for (const defect of defects) {
     const fixture = generateWaveyardMusicalFixture(seed, defect);
@@ -520,7 +546,7 @@ async function main() {
       writeFileSync(resolve(directory, `${role}.wav`), encodeWav16(fixture.stems[role], fixture.sampleRate));
     }
     writeFileSync(resolve(directory, "truth.json"), `${JSON.stringify(serializableFixtureTruth(fixture), null, 2)}\n`);
-    console.log(`${defect}: ${fixture.quality.status} (${Object.entries(fixture.quality.dimensions).map(([name, result]) => `${name}=${result.status}`).join(", ")})`);
+    console.log(`${defect}: construction=${fixture.constructionChecks.status}, review=blocked (${Object.entries(fixture.constructionChecks.dimensions).map(([name, result]) => `${name}=${result.status}`).join(", ")})`);
   }
   writeFileSync(resolve(outRoot, "suite.json"), `${JSON.stringify({
     schemaVersion: 1,

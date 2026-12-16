@@ -1,5 +1,35 @@
 # Arena handoff — read this first
 
+## Seeded musical fixtures now exercise existing harmony evidence — 2026-12-16
+
+The exact-truth fixture work builds on the existing Waveyard harmonic candidate,
+ground-truth scorer, and mashup vocal-to-chord scorer. It does not copy the
+historical PR branch or treat the experimental candidate as production quality.
+
+- `scripts/waveyard-musical-fixtures.ts` creates deterministic eight-bar,
+  four-stem audio with a known key, chord sequence, beat grid, vocal phrases,
+  sections, and role labels. It includes deliberate timing, harmony, role,
+  masking, and section-boundary defects.
+- `scripts/waveyard-musical-fixture-evaluation.ts` sends the generated bed
+  through the existing offline harmonic candidate and scores its full-song
+  chord timeline with `scripts/waveyard-harmonic-ground-truth-evaluation.mjs`.
+  It also evaluates generated vocals with the existing mashup harmony scorer.
+- The mashup scorer distinguished the constructed in-chord vocal passage
+  (**0.988 similarity**) from an injected tritone clash (**0.000**) in the
+  focused test. Each generated defect failed its intended separate
+  construction check.
+- The offline harmonic candidate named no chords on the seed-659 generated
+  bed: macro-F1 was **0** and abstention on labeled chord bins was **100%**.
+  The report records that failure and keeps review readiness blocked. This is
+  evidence about the experimental candidate on one synthetic timbre, not a
+  real-song accuracy claim or a reason to tune only for this fixture.
+- Run the audio generator and evaluator with the commands documented in their
+  headers. Reports and WAVs stay under ignored `generated-artifacts/`.
+
+This is a synthetic calibration milestone only. It does not yet exercise
+production import, separation, live swap/restore, Studio render, export,
+independent real-song labels, or platform/device coverage.
+
 ## Real-audio acceptance no longer invents song sections — 2026-12-15
 
 The CC0 full-track acceptance runner used to divide every recording into
