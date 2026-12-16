@@ -1,6 +1,6 @@
 # Arena handoff — read this first
 
-## Seeded musical fixtures now exercise existing harmony evidence — 2026-12-16
+## Quality gates and pinned real-audio evidence — 2026-12-16
 
 The exact-truth fixture work builds on the existing Waveyard harmonic candidate,
 ground-truth scorer, and mashup vocal-to-chord scorer. It does not copy the
@@ -8,8 +8,9 @@ historical PR branch or treat the experimental candidate as production quality.
 
 - `scripts/waveyard-musical-fixtures.ts` creates deterministic eight-bar,
   four-stem audio with a known key, chord sequence, beat grid, vocal phrases,
-  sections, and role labels. It includes deliberate timing, harmony, role,
-  masking, and section-boundary defects.
+  sections, and role labels. Seeds vary backbeat/half-time/syncopated grooves,
+  section lengths, and melody-bed timbre. It includes deliberate fixed beat
+  lateness, gradual phase drift, harmony, role, masking, and section defects.
 - `scripts/waveyard-musical-fixture-evaluation.ts` sends the generated bed
   through the existing offline harmonic candidate and scores its full-song
   chord timeline with `scripts/waveyard-harmonic-ground-truth-evaluation.mjs`.
@@ -23,12 +24,76 @@ historical PR branch or treat the experimental candidate as production quality.
   The report records that failure and keeps review readiness blocked. This is
   evidence about the experimental candidate on one synthetic timbre, not a
   real-song accuracy claim or a reason to tune only for this fixture.
-- Run the audio generator and evaluator with the commands documented in their
-  headers. Reports and WAVs stay under ignored `generated-artifacts/`.
+- `scripts/waveyard-review-readiness.ts` now requires current evidence for 13
+  musical dimensions, all seven production paths, all three scenario classes,
+  and a disposable environment. Its tests reject missing, stale, low-confidence,
+  mismatched-revision, dirty-candidate, and unlicensed evidence. The current
+  candidate remains blocked; these tests validate the gate, not the product.
+- The prior 13-track CC0 source now returns 404. It was replaced with three
+  full mixes from the pinned BriefRoute CC0 catalog
+  (`787da12886e9d48362247a6b84413afcfbcb8f98`). The downloader verifies the
+  catalog and license hashes, each archived Free Music Archive license page,
+  and each audio checksum before use. The verified tracks yielded **6/6**
+  planner pairings; only **1/3** tracks had trusted tempo and key estimates.
+  These are full-mix robustness inputs, not labeled stems or musical ground
+  truth.
+- `pnpm --filter @workspace/scripts run waveyard-quality-fast` passes **20/20**
+  offline checks. The isolated restore integration passes **2/2** tests through
+  the real restore route. The real-audio planner run found **6/6** pairings,
+  but every stretch ratio was **1.0** because only one track had trusted tempo
+  and key evidence; this is not a tempo-match validation.
+- The fast tier includes the existing hidden-correction reconstruction tests:
+  encoded stems plus the correction recover the synthetic source within PCM
+  rounding. That proves the reconstruction mechanism, not that real separated
+  stems are clean or free of leakage.
+- The production mashup route acceptance passed on generated-tone fixtures:
+  render, save, reopen, edit, and persisted WAV export all ran through the real
+  API handlers and isolated PostgreSQL. It is route evidence, not musical
+  quality evidence. This test exposed a stale drum-engine version allowlist;
+  the planner now accepts the current local drum-analysis engine version rather
+  than silently falling back to request-time detection.
+- The four installed MDX model checksums matched their registry. The production
+  local worker completed all four model passes on CPU in **48.5 s** using its
+  isolated synthetic fixture; it persisted four selectable stems plus the
+  hidden `mix-correction` asset. Library/session probes remained responsive
+  (maximum **6/5 ms**), with an **82 ms** largest playback-timer gap. The test
+  does not establish separation quality. This run also exposed an optional
+  ONNX provider-library warning and unavailable Python vocal/harmony-analysis
+  executors in the test harness; the worker completed separation despite those
+  missing analysis services.
+- A repeatable production-worker run used the verified CC0 `Dangerous Voyage` mix:
+  a 20-second excerpt from the 179.78-second source passed the four-model retry
+  path on Linux x64 CPU. One run took **101.5 s** for
+  separation and **108.8 s** from input decode to stems (**5.08× slower than
+  real time**); its playback timer's largest gap was **153 ms**. All four outputs were readable stereo
+  44.1 kHz WAVs with finite in-range samples. The vocal estimate was **−74.2
+  dBFS**, below Waveyard's **−55 dBFS** live-donor energy floor. Because this
+  full mix has no labeled vocal stem, that low level is a warning to investigate,
+  not a measured separation error. The report explicitly says sound quality was
+  not evaluated.
+- Reproducible tiers are available as `waveyard-quality-fast`,
+  `waveyard-quality-real-audio`, and `waveyard-quality-real-separation`.
+  `waveyard-quality-full` runs all tiers and writes test logs plus one review
+  bundle. It fingerprints the source tree, checks report revisions and run
+  windows, and hashes evidence files before building the gate result. Reports
+  and WAVs stay under ignored `generated-artifacts/`.
+- The latest synthetic evaluation still has **99 readiness blockers** and the
+  harmonic candidate's macro-F1 remains **0**. The gate correctly stays closed.
 
-This is a synthetic calibration milestone only. It does not yet exercise
-production import, separation, live swap/restore, Studio render, export,
-independent real-song labels, or platform/device coverage.
+This remains a blocked pre-review milestone. The current checks cover synthetic
+construction, direct production analysis/planning, local separation execution,
+restore, and the production Studio render/export routes on synthetic audio.
+They do not cover the complete disposable import/decode → live swap → Studio
+render/export journey on real audio. The real-separation run uses inserted
+test-library data rather than the production import route. Real CC0 mixes have
+no verified stem labels, so they do not prove isolation quality or clean role
+separation. Keep the user's reported Stem.fm quality advantage unresolved; do
+not report review-ready or Stem.fm parity from these results.
+
+The earlier cold-swap latency and memory measurements, offline pitch-shift
+throughput, Firefox/WebKit timing, native iOS/Android behavior, Windows x64
+packaging/DirectML performance, and human A/B listening have not been retested
+by this quality run. They remain open evidence gaps.
 
 ## Real-audio acceptance no longer invents song sections — 2026-12-15
 
@@ -41,9 +106,10 @@ and could make a planning run look more musically informed than it was.
 - Each analysis row reports that verified semantic sections were not produced.
 - A focused test proves both vocal and bed profiles leave sections empty.
 
-This fixes one false-evidence path; it does not add musical-quality gates or
-prove any real-song match. The CC0 corpus is not present in this checkout, so
-the production-path acceptance run remains unexecuted.
+This fixes one false-evidence path; it does not prove any real-song match.
+The source is now pinned and rights/hash-verified, but its acceptance run only
+measures direct analysis and planner behavior. It does not add stem-quality
+ground truth or replace production route coverage.
 
 ## Uploaded Waveyard and Stem.fm audio audit — 2026-12-15
 

@@ -872,8 +872,20 @@ test("the pinned four-model recipe completes through the production worker on re
     assert.equal(job.status, "complete");
     assert.equal(job.errorCode, null);
     const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-    assert.equal(stems.length, 4);
+    assert.equal(stems.length, 5, "the four requested stems and one hidden source-residual correction are persisted");
     const stemsByType = new Map(stems.map((stem) => [stem.stemType, stem]));
+    const correction = stemsByType.get("mix-correction");
+    assert.ok(correction, "the source-residual correction is persisted separately from the four selectable stems");
+    assert.equal(correction.engine, "waveyard-source-residual");
+    assert.equal(correction.model, "source-minus-separated-stems");
+    assert.equal(correction.modelVersion, "1");
+    const correctionPath = getStorage().getLocalPath(correction.storageKey);
+    assert.ok(correctionPath && existsSync(correctionPath), "the hidden correction audio exists in storage");
+    assert.equal(await checksumFile(correctionPath!), correction.checksumSha256);
+    const decodedCorrection = decodeWav16(new Uint8Array(await readFile(correctionPath!)));
+    assert.ok(decodedCorrection, "the correction is a readable WAV");
+    assert.equal(decodedCorrection.sampleRate, 44_100);
+    assert.equal(decodedCorrection.frames, source.sampleCount);
     for (const [stemType, modelId] of [
       ["vocals", "kim_vocal_2"],
       ["drums", "kuielab_b_drums"],
@@ -1024,7 +1036,7 @@ test("repeated pinned four-model jobs do not keep growing process memory after s
       assertActiveMemoryPeaks(runPasses);
       assert.equal(job.status, "complete", `repetition ${run + 1} completes`);
       const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-      assert.equal(stems.length, 4, `repetition ${run + 1} persists all four stems`);
+      assert.equal(stems.length, 5, `repetition ${run + 1} persists four stems plus one hidden correction`);
       const memory = await sampleMemory();
       if (process.platform === "win32" && job.resolvedDevice === "dml") {
         // Give the Windows-side one-second GPU counter sampler a chance to
@@ -1394,7 +1406,7 @@ if (changingMemoryInputsJson) {
         );
         assertActiveMemoryPeaks(runPasses);
         const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-        assert.equal(stems.length, 4, `changing excerpt ${run + 1} persists all four stems`);
+        assert.equal(stems.length, 5, `changing excerpt ${run + 1} persists four stems plus one hidden correction`);
         const memory = await sampleMemory();
         jobReports.push({
           input: {
@@ -1694,8 +1706,21 @@ if (realAudioInputPath) {
 
       const [job] = await f.database.select().from(processingJobs).where(eq(processingJobs.id, f.job.id));
       assert.equal(job.status, "complete");
-      const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-      assert.equal(stems.length, 4, "the recipe persists vocals, drums, bass, and melody");
+      const persistedAssets = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
+      assert.equal(persistedAssets.length, 5, "the recipe persists four selectable stems and one hidden source correction");
+      const corrections = persistedAssets.filter((asset) => asset.stemType === "mix-correction");
+      assert.equal(corrections.length, 1);
+      const correction = corrections[0]!;
+      assert.equal(correction.engine, "waveyard-source-residual");
+      assert.equal(correction.model, "source-minus-separated-stems");
+      const correctionPath = getStorage().getLocalPath(correction.storageKey);
+      assert.ok(correctionPath && existsSync(correctionPath), "the real-audio source correction is stored");
+      assert.equal(await checksumFile(correctionPath!), correction.checksumSha256);
+      const decodedCorrection = decodeWav16(new Uint8Array(await readFile(correctionPath!)));
+      assert.ok(decodedCorrection, "the hidden real-audio correction is a readable WAV");
+      assert.equal(decodedCorrection.frames, processedFrames);
+      const stems = persistedAssets.filter((asset) => asset.stemType !== "mix-correction");
+      assert.equal(stems.length, 4, "the selectable outputs remain vocals, drums, bass, and melody");
 
       const measuredStems: Record<string, ReturnType<typeof audioMetrics>> = {};
       const outputIntegrity: Record<string, { readablePcm16Stereo44100: boolean; correctDuration: boolean; finiteSamples: boolean; inPcmRange: boolean }> = {};
@@ -1789,6 +1814,8 @@ if (realAudioInputPath) {
       );
       const report = {
         schemaVersion: 8,
+        candidateRevision: process.env.WAVEYARD_QUALITY_REVISION?.trim() || null,
+        generatedAt: new Date().toISOString(),
         platform: process.platform,
         osType: osType(),
         osRelease: release(),

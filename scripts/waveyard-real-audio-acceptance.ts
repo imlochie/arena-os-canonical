@@ -21,8 +21,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { analysePcm } from "../lib/arena/src/lib/waveyard/worker-local/analysis-engine";
@@ -34,6 +34,11 @@ import {
   trustedAnalysisBpm,
   hasReliableMixingConfidence,
 } from "../lib/arena/src/lib/waveyard/types/analysis-confidence";
+import {
+  verifyWaveyardRealAudioCorpusCache,
+  type CorpusManifest,
+} from "./waveyard-real-audio-corpus.ts";
+import { getWaveyardQualityRevision } from "./waveyard-quality-revision.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const corpusDirectory = resolve(here, "..", "generated-artifacts", "waveyard-real-audio");
@@ -94,17 +99,22 @@ function describeAnalysis(analysis: TrackAnalysis) {
 }
 
 async function main(): Promise<void> {
+  const projectRoot = resolve(here, "..");
+  const candidate = getWaveyardQualityRevision(projectRoot);
+  const generatedAt = new Date().toISOString();
   const ffmpeg = process.env.ARENA_FFMPEG_PATH;
   if (!ffmpeg) {
     console.error("ARENA_FFMPEG_PATH must point at an ffmpeg binary.");
     process.exit(1);
   }
   const manifestPath = join(here, "fixtures", "waveyard-real-audio", "corpus.json");
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-    source: { repository: string; commit: string };
-    license: { id: string };
-    tracks: Array<{ file: string }>;
-  };
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as CorpusManifest;
+  const corpusVerification = verifyWaveyardRealAudioCorpusCache();
+  if (!corpusVerification.ok) {
+    console.error("Pinned corpus verification failed:");
+    for (const failure of corpusVerification.failures) console.error(`  - ${failure}`);
+    process.exit(1);
+  }
   if (!existsSync(corpusDirectory) || manifest.tracks.some((track) => !existsSync(join(corpusDirectory, track.file)))) {
     console.error("Corpus is not populated. Run: tsx scripts/waveyard-real-audio-corpus.ts");
     process.exit(1);
@@ -158,10 +168,24 @@ async function main(): Promise<void> {
 
   const planned = pairs.filter((pair) => pair.ok);
   const report = {
-    evidence: "real CC0 audio through the production analysis and planning code; measured behaviour only, NOT a musical-quality claim",
+    candidateRevision: candidate.revision,
+    generatedAt,
+    evidence: "hash- and rights-verified CC0 full mixes through production analysis and planning; robustness evidence only, NOT separation or musical-quality proof",
     listeners: 0,
     synthetic: false,
-    corpus: { repository: manifest.source.repository, commit: manifest.source.commit, license: manifest.license.id },
+    scope: {
+      input: "Full-mix recordings, not verified stems.",
+      plannerSlots: "The planner's vocal/bed inputs are test slots only; the source recordings do not establish those roles.",
+      covers: ["decode", "analysis", "mashup planning"],
+      doesNotCover: ["local separation", "live swap or restore", "Studio render", "export", "musical quality"],
+    },
+    corpus: {
+      ...corpusVerification.source,
+      license: manifest.license,
+      groundTruth: manifest.groundTruth,
+      provenanceVerified: corpusVerification.provenanceVerified,
+      tracks: corpusVerification.tracks,
+    },
     analysis: [...analyses.values()].map(describeAnalysis),
     summary: {
       tracks: files.length,
@@ -192,7 +216,13 @@ async function main(): Promise<void> {
 
   const outIndex = process.argv.indexOf("--out");
   if (outIndex !== -1 && process.argv[outIndex + 1]) {
-    const destination = resolve(process.argv[outIndex + 1]!);
+    const generatedRoot = resolve(projectRoot, "generated-artifacts");
+    const destination = resolve(projectRoot, process.argv[outIndex + 1]!);
+    const relativeOutput = relative(generatedRoot, destination);
+    if (!relativeOutput || relativeOutput === ".." || relativeOutput.startsWith(`..${sep}`)) {
+      throw new Error("Acceptance reports must be written under generated-artifacts/.");
+    }
+    mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, JSON.stringify(report, null, 2));
     console.log(`\nWrote ${destination}`);
   }

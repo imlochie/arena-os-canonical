@@ -136,3 +136,9 @@ Waveyard should function as a Stem.fm replacement with extra features. Live stem
 **Why:** The residual contains whatever the four model stems omitted; it can restore the original mix at unity but would also leak a muted or soloed role back into playback.
 
 **How to apply:** Keep it hidden, apply only to the root four-stem mix at unity faders, disable it for stem isolation or any changed stem fader, and scale it with the deck's fade envelope. Apply one shared headroom gain to the original stems and residual. Validate the summed mix on real songs separately from isolated-stem quality and browser playback.
+
+**User-reported A/B baseline:** The user hears Stem.fm as clearly cleaner, without Waveyard's extra-frequency artifacts. They described Waveyard vocals as good, drums slightly out of time, and bass barely noticeable.
+
+**Why:** The user's direct comparison is the current product-quality baseline, not an objective measurement or a claim about all tracks.
+
+**How to apply:** Compare identical sources and playback states. Track clean summed-mix reconstruction separately from isolated-stem purity, drum timing, and bass audibility. Do not claim Stem.fm parity until the user confirms the rendered result.

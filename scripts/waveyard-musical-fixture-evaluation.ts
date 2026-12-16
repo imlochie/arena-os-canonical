@@ -8,7 +8,6 @@
  *     --out generated-artifacts/waveyard-quality-lab/evaluation.json --seed=659
  */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { dirname, relative, resolve, sep } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -30,6 +29,7 @@ import {
   type GateEvidence,
   type QualityScenarioEvidence,
 } from "./waveyard-review-readiness.ts";
+import { getWaveyardQualityRevision } from "./waveyard-quality-revision.ts";
 
 function monoBed(fixture: WaveyardMusicalFixture): Float32Array {
   const mono = new Float32Array(fixture.stems.bass.length / 2);
@@ -126,6 +126,7 @@ function scenarioForReadiness(
 ): QualityScenarioEvidence {
   const expectedFailures: Partial<Record<WaveyardMusicalFixture["defect"], QualityScenarioEvidence["expectedFailures"]>> = {
     "late-drums": ["beatPhraseEntry"],
+    "phase-drift": ["beatPhraseEntry", "localPhaseDrift"],
     "dissonant-vocal": ["melodyHarmonyFit"],
     "misassigned-vocal": ["rolePlacement"],
     "masked-vocal": ["energyMasking"],
@@ -141,7 +142,7 @@ function scenarioForReadiness(
   const dimensions: QualityScenarioEvidence["dimensions"] = {
     tempoAgreement: unavailableEvidence(`${fixtureId}#tempoAgreement`),
     beatPhraseEntry: asGateEvidence(construction.timing, `${fixtureId}#beatPhraseEntry`),
-    localPhaseDrift: unavailableEvidence(`${fixtureId}#localPhaseDrift`),
+    localPhaseDrift: asGateEvidence(construction.localPhaseDrift, `${fixtureId}#localPhaseDrift`),
     harmonyRecognition: {
       status: harmony.status as GateEvidence["status"],
       confidence: null,
@@ -176,16 +177,6 @@ function scenarioForReadiness(
     },
     dimensions,
   };
-}
-
-function workspaceRevision(projectRoot: string): { revision: string; committed: boolean } {
-  try {
-    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: projectRoot, encoding: "utf8" }).trim();
-    const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: projectRoot, encoding: "utf8" }).trim().length > 0;
-    return { revision: dirty ? `${head}+working-tree` : head, committed: !dirty };
-  } catch {
-    return { revision: "", committed: false };
-  }
 }
 
 export function evaluateMusicalFixture(fixture: WaveyardMusicalFixture) {
@@ -256,7 +247,7 @@ async function main() {
     fixtureInputs.push(fixture);
     cases.push(evaluateMusicalFixture(fixture));
   }
-  const workspace = workspaceRevision(projectRoot);
+  const workspace = getWaveyardQualityRevision(projectRoot);
   const readinessInput = {
     candidateRevision: workspace.revision,
     evidenceRevision: workspace.revision,

@@ -26,6 +26,7 @@ test("seeded multistem demo is reproducible and carries exact musical truth", ()
   assert.deepEqual(Object.keys(first.stems).sort(), [...MUSICAL_FIXTURE_ROLES].sort());
   assert.equal(first.beatGridMs.length, 32);
   assert.equal(first.downbeatGridMs.length, 8);
+  assert.equal(first.sectionBarLengths.reduce((total, bars) => total + bars, 0), 8);
   assert.equal(first.expectedEvents.length, first.renderedEvents.length);
   assert.equal(serializableFixtureTruth(first).evidenceScope.startsWith("Deterministic synthetic"), true);
   assert.equal(serializableFixtureTruth(first).reviewReadiness.status, "blocked");
@@ -47,11 +48,16 @@ test("seed changes the musical material rather than only the fixture label", () 
     || first.renderedEvents.some((event, index) => event.midi !== other.renderedEvents[index]?.midi),
     "a distinct seed should change the key, tempo or note sequence",
   );
+  const fixtures = [659, 660, 661, 662].map((seed) => generateWaveyardMusicalFixture(seed));
+  assert.ok(new Set(fixtures.map((fixture) => fixture.groovePatternId)).size > 1);
+  assert.ok(new Set(fixtures.map((fixture) => fixture.sectionBarLengths.join(","))).size > 1);
+  assert.ok(new Set(fixtures.map((fixture) => fixture.otherInstrument)).size > 1);
 });
 
 test("whole-passage gates catch deliberately introduced musical defects", () => {
   const cases = [
     { defect: "late-drums" as const, dimension: "timing" as const },
+    { defect: "phase-drift" as const, dimension: "localPhaseDrift" as const },
     { defect: "dissonant-vocal" as const, dimension: "melodyHarmony" as const },
     { defect: "misassigned-vocal" as const, dimension: "roleAssignment" as const },
     { defect: "masked-vocal" as const, dimension: "vocalMasking" as const },
@@ -64,6 +70,16 @@ test("whole-passage gates catch deliberately introduced musical defects", () => 
     assert.ok(fixture.constructionChecks.dimensions[scenario.dimension].evidence.length > 0);
     assert.equal(fixture.constructionChecks.dimensions[scenario.dimension].confidence, 1);
   }
+  assert.equal(
+    generateWaveyardMusicalFixture(659, "late-drums").constructionChecks.dimensions.localPhaseDrift.status,
+    "pass",
+    "a constant late offset is a beat-entry defect, not local drift",
+  );
+  assert.equal(
+    generateWaveyardMusicalFixture(659, "phase-drift").constructionChecks.dimensions.timing.status,
+    "fail",
+    "gradual drift also moves whole-passage onsets outside the timing tolerance",
+  );
 });
 
 test("generated note truth exercises existing Waveyard harmony scoring", () => {
@@ -121,6 +137,5 @@ test("the existing harmonic candidate scorer reports generated whole-song eviden
   assert.equal(report.offlineHarmonicCandidate.metrics.referenceCoverageFraction, 1);
   assert.ok(report.offlineHarmonicCandidate.metrics.chord, "known construction truth must produce a machine-readable chord score");
   assert.equal(report.offlineHarmonicCandidate.promotionEligible, false);
-  assert.equal(report.reviewReadiness.status, "blocked");
   assert.equal(report.existingMashupHarmonyScorer.status, "expected-result");
 });

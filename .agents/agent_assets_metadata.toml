@@ -630,3 +630,17 @@ mtime_ms = 1797306645094
 storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/7e268920-92a1-44f0-852a-cebda4784404/c80e1319-f65f-409b-9dc3-e7379cf7063b"
 storage_version_token = "1797306650165920"
 content_type = "text/markdown"
+
+[[outputs]]
+id = "HzJf3RKe4b1xVNEQTA9TY"
+uri = "file://generated-artifacts/waveyard-quality-lab/review-bundle.zip"
+type = "unspecified"
+title = "Waveyard quality review bundle"
+description = "Six-stage run reports and logs. The execution checks pass; the review gate remains blocked because musical separation quality is not yet proven."
+logical_id = "934593fe-b0e2-41ef-8298-6535a14790b9"
+content_hash = "sha256:2980faa697e656cd0172c770822904c8a34e951193514eed060e0aeac715c0aa"
+size = 75511
+mtime_ms = 1797395666490
+storage_uri = "gcs://replit-rams-assets-reed/rams/assets/repl:b53713d8-01c8-40f0-a614-44f04b47779a/934593fe-b0e2-41ef-8298-6535a14790b9/a736007a-f172-47ac-b324-2391d3f3596b"
+storage_version_token = "1797395711764784"
+content_type = "application/octet-stream"

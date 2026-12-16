@@ -6,7 +6,7 @@
  * Generate assets only into generated-artifacts:
  *
  *   pnpm --filter @workspace/scripts exec tsx ./waveyard-musical-fixtures.ts \
- *     --out generated-artifacts/waveyard-quality-lab-fixtures --seed 659
+ *     --out generated-artifacts/waveyard-quality-lab-fixtures --seed=659
  */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -25,6 +25,7 @@ export type MusicalFixtureRole = (typeof MUSICAL_FIXTURE_ROLES)[number];
 export const MUSICAL_FIXTURE_DEFECTS = [
   "none",
   "late-drums",
+  "phase-drift",
   "dissonant-vocal",
   "misassigned-vocal",
   "masked-vocal",
@@ -35,10 +36,52 @@ export type MusicalFixtureDefect = (typeof MUSICAL_FIXTURE_DEFECTS)[number];
 const SAMPLE_RATE = 22_050;
 const BARS = 8;
 const BEATS_PER_BAR = 4;
-const SECTION_BARS = 2;
 const PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];
 const MINOR_SCALE = [0, 2, 3, 5, 7, 8, 10];
+const SECTION_BAR_PATTERNS = [
+  [2, 2, 2, 2],
+  [1, 3, 2, 2],
+  [2, 1, 3, 2],
+  [1, 2, 3, 2],
+] as const;
+const DRUM_GROOVES = [
+  {
+    id: "straight-backbeat",
+    hits: [
+      { kind: "kick", beatOffset: 0, duration: 0.18 },
+      { kind: "kick", beatOffset: 2, duration: 0.18 },
+      { kind: "snare", beatOffset: 1, duration: 0.16 },
+      { kind: "snare", beatOffset: 3, duration: 0.16 },
+      ...Array.from({ length: 8 }, (_, index) => ({ kind: "hat" as const, beatOffset: index / 2, duration: 0.07 })),
+    ],
+  },
+  {
+    id: "half-time",
+    hits: [
+      { kind: "kick", beatOffset: 0, duration: 0.2 },
+      { kind: "kick", beatOffset: 2.75, duration: 0.16 },
+      { kind: "snare", beatOffset: 2, duration: 0.18 },
+      ...Array.from({ length: 8 }, (_, index) => ({ kind: "hat" as const, beatOffset: index / 2, duration: 0.06 })),
+    ],
+  },
+  {
+    id: "syncopated-break",
+    hits: [
+      { kind: "kick", beatOffset: 0, duration: 0.18 },
+      { kind: "kick", beatOffset: 1.5, duration: 0.15 },
+      { kind: "kick", beatOffset: 2.75, duration: 0.16 },
+      { kind: "snare", beatOffset: 1, duration: 0.15 },
+      { kind: "snare", beatOffset: 3.5, duration: 0.16 },
+      ...[0.5, 1.25, 2, 2.5, 3, 3.25, 3.75].map((beatOffset) => ({
+        kind: "hat" as const,
+        beatOffset,
+        duration: 0.06,
+      })),
+    ],
+  },
+] as const;
+export type FixtureGroovePattern = (typeof DRUM_GROOVES)[number]["id"];
 const PROGRESSIONS = {
   major: [[0, 4, 5, 3], [0, 5, 3, 4], [1, 4, 0, 0]],
   minor: [[0, 5, 2, 6], [0, 3, 6, 5], [1, 6, 4, 5]],
@@ -83,6 +126,7 @@ export type MusicalFixtureQuality = {
   status: "coherent" | "incoherent" | "unavailable";
   dimensions: {
     timing: FixtureDimension;
+    localPhaseDrift: FixtureDimension;
     melodyHarmony: FixtureDimension;
     vocalPhrase: FixtureDimension;
     roleAssignment: FixtureDimension;
@@ -98,6 +142,9 @@ export type WaveyardMusicalFixture = {
   sampleRate: number;
   bpm: number;
   key: string;
+  groovePatternId: FixtureGroovePattern;
+  sectionBarLengths: number[];
+  otherInstrument: Exclude<SynthInstrument, "choir" | "sub-bass">;
   durationMs: number;
   beatGridMs: number[];
   downbeatGridMs: number[];
@@ -216,6 +263,23 @@ function evaluateFixture(
     : dimension(timingCoverage >= 0.98 ? "pass" : "fail", timingCoverage, 0.98,
       "Fraction of whole-passage events within 20 ms of their exact construction-truth onset.");
 
+  const drumPhaseOffsets = input.expectedEvents
+    .filter((event) => event.drumKind !== undefined)
+    .map((expected) => {
+      const actual = renderedById.get(expected.id);
+      return actual ? actual.startMs - expected.startMs : null;
+    })
+    .filter((offset): offset is number => offset !== null);
+  const midpoint = Math.floor(drumPhaseOffsets.length / 2);
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length);
+  const phaseDriftMs = drumPhaseOffsets.length >= 2
+    ? Math.abs(mean(drumPhaseOffsets.slice(midpoint)) - mean(drumPhaseOffsets.slice(0, midpoint)))
+    : null;
+  const localPhaseDrift = phaseDriftMs === null
+    ? dimension("unavailable", null, null, "Fewer than two drum onsets have construction-truth timing.")
+    : dimension(phaseDriftMs <= 20 ? "pass" : "fail", phaseDriftMs, 20,
+      "Difference between early- and late-passage median phase offset for exact drum onsets; constant latency is not counted as drift.");
+
   const vocalNotes = input.renderedEvents.filter((event) => event.role === "vocals" && event.midi !== undefined);
   let harmonicMatches = 0;
   for (const note of vocalNotes) {
@@ -267,7 +331,7 @@ function evaluateFixture(
     : dimension(vocalToBedDb >= -30 ? "pass" : "fail", vocalToBedDb, -30,
       "Vocal-to-accompaniment RMS during generated vocal note intervals; this permissive synthetic-fixture threshold only distinguishes the injected masking fault and is not a mix target.");
 
-  const dimensions = { timing, melodyHarmony, vocalPhrase, roleAssignment, sectionTransitions, vocalMasking };
+  const dimensions = { timing, localPhaseDrift, melodyHarmony, vocalPhrase, roleAssignment, sectionTransitions, vocalMasking };
   const statuses = Object.values(dimensions).map((result) => result.status);
   return {
     status: statuses.includes("unavailable") ? "unavailable"
@@ -293,12 +357,16 @@ export function generateWaveyardMusicalFixture(
   const totalBeats = BARS * BEATS_PER_BAR;
   const durationMs = Math.round(totalBeats * beatMs);
   const durationSeconds = durationMs / 1000;
+  const groove = DRUM_GROOVES[seed % DRUM_GROOVES.length]!;
+  const sectionBarLengths = [...SECTION_BAR_PATTERNS[seed % SECTION_BAR_PATTERNS.length]!];
   const beatGridMs = Array.from({ length: totalBeats }, (_, beat) => Math.round(beat * beatMs));
   const downbeatGridMs = Array.from({ length: BARS }, (_, bar) => Math.round(bar * BEATS_PER_BAR * beatMs));
   const sectionLabels = ["intro", "verse", "chorus", "outro"] as const;
+  let sectionCursorBar = 0;
   const sections: FixtureSection[] = sectionLabels.map((label, index) => {
-    const startBeat = index * SECTION_BARS * BEATS_PER_BAR;
-    const endBeat = startBeat + SECTION_BARS * BEATS_PER_BAR;
+    const startBeat = sectionCursorBar * BEATS_PER_BAR;
+    sectionCursorBar += sectionBarLengths[index]!;
+    const endBeat = sectionCursorBar * BEATS_PER_BAR;
     return {
       label,
       startBeat,
@@ -378,13 +446,7 @@ export function generateWaveyardMusicalFixture(
     });
     otherNotes.push(...padNotes);
 
-    const drumPattern: Array<{ kind: "kick" | "snare" | "hat"; beatOffset: number; duration: number }> = [];
-    for (let beat = 0; beat < BEATS_PER_BAR; beat += 1) {
-      if (beat === 0 || beat === 2) drumPattern.push({ kind: "kick", beatOffset: beat, duration: 0.18 });
-      if (beat === 1 || beat === 3) drumPattern.push({ kind: "snare", beatOffset: beat, duration: 0.16 });
-      drumPattern.push({ kind: "hat", beatOffset: beat, duration: 0.07 });
-      drumPattern.push({ kind: "hat", beatOffset: beat + 0.5, duration: 0.07 });
-    }
+    const drumPattern = groove.hits;
     for (const [hitIndex, hit] of drumPattern.entries()) {
       const startBeat = barStartBeat + hit.beatOffset;
       const expected: FixtureMusicalEvent = {
@@ -394,8 +456,13 @@ export function generateWaveyardMusicalFixture(
         durationMs: Math.round(beatMs * hit.duration),
         drumKind: hit.kind,
       };
-      const actual: FixtureMusicalEvent = defect === "late-drums"
-        ? { ...expected, startMs: expected.startMs + Math.round(beatMs / 2) }
+      const phaseOffsetMs = defect === "late-drums"
+        ? Math.round(beatMs / 2)
+        : defect === "phase-drift"
+          ? Math.round((bar / Math.max(1, BARS - 1)) * beatMs * 0.3)
+          : 0;
+      const actual: FixtureMusicalEvent = phaseOffsetMs
+        ? { ...expected, startMs: expected.startMs + phaseOffsetMs }
         : expected;
       expectedDrums.push(expected);
       renderedDrums.push(actual);
@@ -438,8 +505,9 @@ export function generateWaveyardMusicalFixture(
     defect === "masked-vocal" ? 0.018 : 0.3,
   );
   const bass = renderNotes(bassNotes, "sub-bass", SAMPLE_RATE, durationSeconds, 0.48);
-  const instrument: SynthInstrument = seed % 3 === 0 ? "strings" : seed % 3 === 1 ? "pad" : "pluck";
-  const other = renderNotes(otherNotes, instrument, SAMPLE_RATE, durationSeconds, 0.1);
+  const otherInstrument: Exclude<SynthInstrument, "choir" | "sub-bass"> =
+    seed % 3 === 0 ? "strings" : seed % 3 === 1 ? "pad" : "pluck";
+  const other = renderNotes(otherNotes, otherInstrument, SAMPLE_RATE, durationSeconds, 0.1);
   const drums = makeDrumStem(renderedDrums, durationSeconds, seed);
   let stems: Record<MusicalFixtureRole, Float32Array> = { vocals, drums, bass, other };
   let stemOrigins: Record<MusicalFixtureRole, MusicalFixtureRole> = {
@@ -479,6 +547,9 @@ export function generateWaveyardMusicalFixture(
     sampleRate: SAMPLE_RATE,
     bpm,
     key: `${PITCH_CLASSES[rootPc]} ${mode}`,
+    groovePatternId: groove.id,
+    sectionBarLengths,
+    otherInstrument,
     durationMs,
     beatGridMs,
     downbeatGridMs,
@@ -503,6 +574,9 @@ export function serializableFixtureTruth(fixture: WaveyardMusicalFixture) {
     sampleRate: fixture.sampleRate,
     bpm: fixture.bpm,
     key: fixture.key,
+    groovePatternId: fixture.groovePatternId,
+    sectionBarLengths: fixture.sectionBarLengths,
+    otherInstrument: fixture.otherInstrument,
     durationMs: fixture.durationMs,
     beatGridMs: fixture.beatGridMs,
     downbeatGridMs: fixture.downbeatGridMs,

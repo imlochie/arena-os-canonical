@@ -73,7 +73,12 @@ import {
   DESKTOP_STEM_ANALYSIS_ENGINE,
   DESKTOP_STEM_ANALYSIS_ENGINE_VERSION,
 } from "@workspace/arena/lib/waveyard/types/analysis-provenance";
-import { DRUM_ANALYSIS_ENGINE, DRUM_ANALYSIS_ENGINE_VERSION } from "@workspace/arena/lib/waveyard/types/drum-analysis";
+import {
+  DRUM_ANALYSIS_ENGINE,
+  DRUM_ANALYSIS_ENGINE_VERSION,
+  LOCAL_DRUM_ANALYSIS_ENGINE,
+  LOCAL_DRUM_ANALYSIS_ENGINE_VERSION,
+} from "@workspace/arena/lib/waveyard/types/drum-analysis";
 import {
   bassAnalysisProvenanceReason,
   BASS_PITCH_MIN_CONFIDENCE,
@@ -712,6 +717,7 @@ async function loadMeasuredBedGrooveEvidence(
         const analysis = drumAnalysisByStem.get(stem.id);
         const supportedEngine = analysis && (
           (analysis.analysisEngine === DRUM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === DRUM_ANALYSIS_ENGINE_VERSION)
+          || (analysis.analysisEngine === LOCAL_DRUM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === LOCAL_DRUM_ANALYSIS_ENGINE_VERSION)
           || (analysis.analysisEngine === DESKTOP_STEM_ANALYSIS_ENGINE && analysis.analysisEngineVersion === DESKTOP_STEM_ANALYSIS_ENGINE_VERSION)
         );
         if (analysis?.status === "complete"
