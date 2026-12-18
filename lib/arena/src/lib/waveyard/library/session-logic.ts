@@ -1607,6 +1607,89 @@ export function liveStemCandidateDonorEntryMs(
   return Math.min(candidate.donorWindowEndMs - 1, Math.max(candidate.donorWindowStartMs, Math.round(donorMs)));
 }
 
+type VocalEntryTrack = {
+  beatGridMs: number[] | null;
+  beatConfidence: number | null;
+  sections: LiveStemSection[] | null;
+  voicedPhraseIntervals: VocalInterval[] | null;
+};
+
+function vocalEntrances(track: VocalEntryTrack) {
+  const grid = orderedBeatGrid(track.beatGridMs);
+  const runs = track.voicedPhraseIntervals;
+  if (!grid || !runs?.length || !Number.isFinite(track.beatConfidence)
+    || track.beatConfidence! < 0.6 || track.beatConfidence! > 1) return [];
+  return (track.sections ?? []).flatMap((section) => {
+    if (!section.sourceChecksumSha256) return [];
+    const evidence = parsePassageFingerprint(section.passageFingerprint, {
+      sourceChecksumSha256: section.sourceChecksumSha256,
+      startBeatIndex: section.startBeatIndex,
+      endBeatIndex: section.endBeatIndex,
+    })?.vocalActivity;
+    if (evidence?.status !== "measured") return [];
+    return (evidence.value.entryBeds ?? []).flatMap((bed) => {
+      const beats = grid.slice(bed.startBeatIndex, bed.startBeatIndex + 8);
+      const end = beatBoundaryMs(grid, bed.startBeatIndex + 8);
+      if (beats.length !== 8 || end === null) return [];
+      const period = (end - beats[0]!) / 8;
+      const index = runs.findIndex((r) => r.confidence >= 0.8 && r.confidence <= 1
+        && Math.abs(r.startMs - beats[0]!) <= period / 4
+        && Math.abs(r.endMs - end) <= period / 2);
+      if (index < 0) return [];
+      const run = runs[index]!;
+      const restStart = runs[index - 1]?.endMs ?? 0;
+      if (run.startMs - restStart < period) return [];
+      return [{ bed, beats, end, period, run, restStart }];
+    });
+  });
+}
+
+function centeredSimilarity(left: number[], right: number[]) {
+  const center = (values: number[]) => {
+    const mean = values.reduce((sum, n) => sum + n, 0) / values.length;
+    return values.map((n) => n - mean);
+  };
+  const a = center(left);
+  const b = center(right);
+  const norm = Math.hypot(...a) * Math.hypot(...b);
+  return norm > 1e-6 ? a.reduce((sum, n, i) => sum + n * b[i]!, 0) / norm : 0;
+}
+
+/** Independent native-speed path for a measured rest followed by a complete
+ * eight-beat vocal. No inferred section labels or global BPM/key guesses.
+ * The existing section matcher remains authoritative for all other swaps. */
+export function matchUpcomingVocalEntry(
+  recipient: VocalEntryTrack, donor: VocalEntryTrack, positionMs: number, donorDurationMs: number,
+) {
+  if (!Number.isFinite(positionMs) || positionMs < 0 || !Number.isFinite(donorDurationMs)) return null;
+  const target = vocalEntrances(recipient).find(({ run, period }) =>
+    run.startMs > positionMs && run.startMs - positionMs <= period * 4);
+  if (!target) return null;
+  const matches = vocalEntrances(donor).flatMap((source) => {
+    const tolerance = Math.min(target.period, source.period) / 8;
+    const deltas = target.beats.map((beat, i) => source.beats[i]! - beat);
+    deltas.push(source.end - target.end);
+    // Take the median over the full grid so a noisy first beat cannot set phase.
+    const offsetMs = deltas.sort((a, b) => a - b)[4]!;
+    const onsetErrorMs = Math.abs(source.run.startMs - offsetMs - target.run.startMs);
+    if (deltas.some((delta) => Math.abs(delta - offsetMs) > tolerance)
+      || onsetErrorMs > tolerance || source.end > donorDurationMs || source.run.endMs > donorDurationMs
+      || Math.abs(source.run.endMs - offsetMs - target.run.endMs) > tolerance * 2) return [];
+    const fromMs = Math.max(target.restStart, source.restStart - offsetMs);
+    // Leave a beat for the save and the existing graph's crossfade.
+    const untilMs = Math.min(target.run.startMs, source.run.startMs - offsetMs) - target.period;
+    if (fromMs >= untilMs || positionMs >= untilMs) return [];
+    const rhythm = centeredSimilarity(target.bed.energy, source.bed.energy);
+    const harmony = [0, 12, 24, 36].map((i) => centeredSimilarity(
+      target.bed.chroma.slice(i, i + 12), source.bed.chroma.slice(i, i + 12),
+    ));
+    if (rhythm < PASSAGE_MATCH_SIMILARITY_THRESHOLD
+      || harmony.some((score) => score < PASSAGE_MATCH_SIMILARITY_THRESHOLD)) return [];
+    return [{ fromMs, untilMs, offsetMs, onsetErrorMs, rhythm, harmony }];
+  });
+  return matches.sort((a, b) => a.onsetErrorMs - b.onsetErrorMs || b.rhythm - a.rhythm)[0] ?? null;
+}
+
 /** Pick the highest-ranked still-valid entry candidate for a direct live vocal swap. */
 export function liveStemAutomaticEntryChoice(
   candidates: readonly LiveStemSectionAlignmentCandidate[],

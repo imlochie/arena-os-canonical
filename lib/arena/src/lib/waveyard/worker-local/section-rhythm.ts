@@ -8,6 +8,7 @@ import {
   type PassageRollingStemActivity,
   type PassageRollingWindow,
   type PassageVocalRun,
+  type VocalEntryBed,
   unavailablePassageEvidence,
 } from "../types/passage-compatibility";
 import { ANALYSIS_PCM_RATE, chromaFromPcm, fftInPlace } from "./analysis-engine";
@@ -868,6 +869,56 @@ export function passageVocalActivityEvidence(
 }
 
 /** Builds only features measured from the source PCM and versioned beat grid. */
+// Measure the accompaniment at a voiced entrance. Comparing the two full
+// mixes here would include the very melody about to be removed.
+export function measureVocalEntryBed(
+  source: Float32Array, voice: Float32Array, grid: number[], startBeatIndex: number,
+): VocalEntryBed | null {
+  const energy = new Array<number>(32).fill(0);
+  const chroma = new Array<number>(48).fill(0);
+  const size = 16384;
+  const real = new Float64Array(size);
+  const imag = new Float64Array(size);
+  let voicePower = 0;
+  let samples = 0;
+  for (let beat = 0; beat < 8; beat++) {
+    const start = grid[startBeatIndex + beat];
+    const end = beatBoundaryMs(startBeatIndex + beat + 1, grid);
+    if (start === undefined || end === null) return null;
+    const from = Math.round(start * ANALYSIS_PCM_RATE / 1000);
+    const to = Math.round(end * ANALYSIS_PCM_RATE / 1000);
+    const length = to - from;
+    if (length < 4096 || length > size || to > Math.min(source.length, voice.length)) return null;
+    real.fill(0);
+    imag.fill(0);
+    for (let i = 0; i < length; i++) {
+      const v = voice[from + i]!;
+      const bed = source[from + i]! - v;
+      voicePower += v * v;
+      energy[beat * 4 + Math.floor(i * 4 / length)]! += bed * bed * 4 / length;
+      real[i] = bed * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (length - 1)));
+    }
+    samples += length;
+    fftInPlace(real, imag);
+    for (let bin = 1; bin < size / 2; bin++) {
+      const hz = bin * ANALYSIS_PCM_RATE / size;
+      if (hz < 40 || hz > 2000) continue;
+      const pitch = Math.round(69 + 12 * Math.log2(hz / 440)) % 12;
+      chroma[Math.floor(beat / 2) * 12 + pitch]! += real[bin]! ** 2 + imag[bin]! ** 2;
+    }
+  }
+  // A pitch tracker can lock onto quiet bleed. Require actual lead energy.
+  const backingPower = energy.reduce((sum, n) => sum + n, 0) / energy.length;
+  if (!(backingPower > 1e-6 && voicePower / samples > Math.max(1e-6, backingPower / 100))) return null;
+  const peak = Math.max(...energy);
+  for (let i = 0; i < 48; i += 12) {
+    const total = chroma.slice(i, i + 12).reduce((sum, n) => sum + n, 0);
+    if (!(total > 0 && Number.isFinite(total))) return null;
+    for (let k = i; k < i + 12; k++) chroma[k]! /= total;
+  }
+  return { startBeatIndex, energy: energy.map((n) => n / peak), chroma };
+}
+
 export function buildPassageFingerprint(input: {
   sourceChecksumSha256: string;
   startBeatIndex: number;
@@ -880,6 +931,7 @@ export function buildPassageFingerprint(input: {
   stemActivityProfiles?: readonly StemActivityProfile[];
   stemActivityBoundaryChanges?: readonly StemActivityBoundaryChange[];
   vocalActivity?: PassageVocalActivityEvidence;
+  vocalPcm?: Float32Array;
 }): PassageFingerprint {
   const { startBeatIndex, endBeatIndex, beatGridMs, envelope, frameMs, pcm } = input;
   const rhythmSignature = sectionRhythmSignature(startBeatIndex, endBeatIndex, beatGridMs, envelope, frameMs);
@@ -895,6 +947,22 @@ export function buildPassageFingerprint(input: {
     input.stemActivityProfiles ?? [],
   );
   const rmsDb = sectionRmsDb(pcm, startBeatIndex, endBeatIndex, beatGridMs);
+  const vocalActivity = passageVocalActivityEvidence(
+    input.vocalActivity, beatBoundaryMs(startBeatIndex, beatGridMs), beatBoundaryMs(endBeatIndex, beatGridMs),
+  );
+  const voice = input.vocalPcm;
+  if (voice && vocalActivity.status === "measured" && (input.beatConfidence ?? 0) >= 0.6) {
+    const runs = vocalActivity.value.pitchContinuityRuns;
+    const beds = rollingWindows.flatMap(({ startBeatIndex: index }) => {
+      const beat = beatGridMs[index]!;
+      const period = beatGridMs[index + 1]! - beat;
+      if (!runs.some((r) => r.confidence >= 0.8 && Math.abs(r.startMs - beat) <= period / 4
+        && r.endMs - r.startMs >= period * 4)) return [];
+      const bed = measureVocalEntryBed(pcm, voice, beatGridMs, index);
+      return bed ? [bed] : [];
+    });
+    if (beds.length) vocalActivity.value.entryBeds = beds;
+  }
   const intervals = beatGridMs.slice(startBeatIndex + 1, endBeatIndex)
     .map((time, index) => time - beatGridMs[startBeatIndex + index]!)
     .filter((interval) => Number.isFinite(interval) && interval > 0)
@@ -941,11 +1009,7 @@ export function buildPassageFingerprint(input: {
       ? unavailablePassageEvidence("Source passage RMS is unavailable (empty or effectively silent audio).")
       : { status: "measured", value: { rmsDb }, method: "source PCM section RMS", confidence: null },
     downbeatConfidence: unavailablePassageEvidence("The persisted beat grid does not independently identify downbeats."),
-    vocalActivity: passageVocalActivityEvidence(
-      input.vocalActivity,
-      beatBoundaryMs(startBeatIndex, beatGridMs),
-      beatBoundaryMs(endBeatIndex, beatGridMs),
-    ),
+    vocalActivity,
     instrumentalDensity: unavailablePassageEvidence("Separated non-vocal stem activity is not part of source-only structural analysis."),
     stemActivity: passageStemActivityEvidence(
       input.stemActivityProfiles ?? [],

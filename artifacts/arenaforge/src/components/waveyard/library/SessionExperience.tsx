@@ -73,6 +73,7 @@ import {
   liveStemSectionAlignmentCandidates,
   liveStemCandidateDonorEntryMs,
   liveStemAutomaticEntryChoice,
+  matchUpcomingVocalEntry,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
   normalizeManualTempoBpm,
@@ -2222,6 +2223,7 @@ export default function SessionExperience({
   const [failedLiveSwaps, setFailedLiveSwaps] = useState<FailedLiveSwap[]>([]);
   const [cancelledSwapIds, setCancelledSwapIds] = useState<Set<string>>(() => new Set());
   const pendingSwapRequestSequenceRef = useRef(0);
+  const vocalChoiceRef = useRef(0);
   const swapMutationRequestVersionsRef = useRef(new Map<string, number>());
   const pendingSwapCancelRequestsRef = useRef(new Set<string>());
   const [openSwapStem, setOpenSwapStem] = useState<string | null>(null);
@@ -5523,6 +5525,52 @@ export default function SessionExperience({
         sections: donorAnalysis.sections,
       };
     };
+    // The whole-mix matcher can legitimately abstain when the two leads
+    // differ. Only use the accompaniment measurement for the unmodified
+    // session pair, at the exact speed and pitch that were measured.
+    const upcomingVocalEntry = async (donorId: string) => {
+      const donor = donors.find((item) => item.track.id === donorId);
+      const deck = decksRef.current[activeDeck];
+      if (!donor?.analysis || !currentItem.analysis || !deck?.transport.playing
+        || activeVocalSwap || currentSwapSetup.hasInstrumentalSwap || currentKeyShift !== 0
+        || (keyMode !== "off" && keyMode !== "preserve") || playbackRate !== 1
+        || recipientTempo.corrected || !donor.mixCorrectionAssetId) return null;
+      const settings = transitions[currentItem.id]?.performance ?? currentItem.transition.performance ?? defaultPerformance();
+      if (settings.snap !== "off" || !shouldEnableSessionMixCorrection({
+        hasCorrectionAsset: currentItem.mixCorrectionAssetId !== null,
+        isolatedStem: settings.isolatedStem,
+        temporaryIsolationActive: temporaryIsolation?.itemId === currentItem.id,
+        levels: currentAudioMix,
+      })) return null;
+      const donorTempo = tempoForTrack(donorId, donor.analysis, manualTempoCorrections);
+      if (donorTempo.corrected || liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, {
+        recipientBpmConfidence: recipientTempo.confidence, donorBpmConfidence: donorTempo.confidence,
+        recipientBeatConfidence: recipientTempo.beatConfidence, donorBeatConfidence: donorTempo.beatConfidence,
+      }) !== 1) return null;
+      const source = currentItem.stems.find((s) => s.stemType === "vocals");
+      const voice = donor.stems.find((s) => s.stemType === "vocals");
+      if (!voice || !source || !deck.hasStemChannels) return null;
+      const clock = () => deck.transport.currentPosition() * 1000;
+      const match = matchUpcomingVocalEntry(currentItem.analysis, donor.analysis, clock(), voice.durationSeconds * 1000);
+      if (!match) return null;
+      const sequence = pendingSwapRequestSequenceRef.current;
+      const choice = vocalChoiceRef.current;
+      // Native vocal replacements use decoded buffers too. Prepare before
+      // committing, then map the moving clock inside the shared vocal rest.
+      try {
+        await deck.preloadStem(source.id, liveStemAssetId(voice.id), 1);
+      } catch {
+        return null;
+      }
+      const wait = match.fromMs - clock();
+      if (wait > 0 && wait <= 2000) await new Promise((resolve) => setTimeout(resolve, wait + 25));
+      const current = decksRef.current[activeDeck];
+      if (choice !== vocalChoiceRef.current || sequence !== pendingSwapRequestSequenceRef.current
+        || activeDeckRef.current !== activeDeck || current?.itemId !== currentItem.id
+        || !current.transport.playing) return null;
+      const now = current.transport.currentPosition() * 1000;
+      return now >= match.fromMs && now < match.untilMs ? Math.round(now + match.offsetMs) : null;
+    };
     const selectedDonor = session.tracks.find((item) => item.track.id === swap?.toTrackId);
     const selectedDonorLibraryTrack = library.find((item) => item.id === swap?.toTrackId);
     const selectedDonorTitle = selectedDonor?.track.title
@@ -5565,7 +5613,7 @@ export default function SessionExperience({
       : pendingSwap
         ? "Preparing live layer…"
         : swap.donorEntryOffsetMs !== null
-          ? `Manual donor start ${formatClock(swap.donorEntryOffsetMs / 1000)} · ${activeTempoStretchRatio !== undefined
+          ? `Donor start ${formatClock(swap.donorEntryOffsetMs / 1000)} · ${activeTempoStretchRatio !== undefined
             ? `tempo ${activeTempoStretchRatio.toFixed(3)}×`
             : "native pace"}${lowTempoConfidence ? " · tempo uncertain" : ""}`
         : lowTempoConfidence
@@ -5638,6 +5686,7 @@ export default function SessionExperience({
         pending={pendingSwap !== undefined}
         busy={savingSwapKeys.has(`${currentItem.id}:${stemType}`)}
         onToggle={() => {
+          vocalChoiceRef.current++;
           if (openSwapStem !== stemType && stemType === "vocals") {
             setRecipientVocalHealth({
               sessionTrackId: currentItem.id,
@@ -5646,7 +5695,10 @@ export default function SessionExperience({
           }
           setOpenSwapStem((current) => current === stemType ? null : stemType);
         }}
-        onClose={() => setOpenSwapStem(null)}
+        onClose={() => {
+          vocalChoiceRef.current++;
+          setOpenSwapStem(null);
+        }}
         onWarm={(donorId) => {
           const tempo = candidates.find((candidate) => candidate.id === donorId);
           const donor = donors.find((item) => item.track.id === donorId);
@@ -5675,9 +5727,11 @@ export default function SessionExperience({
         onResolvePreviewAsset={resolveLiveSwapPreviewAsset}
         onPauseForEntryReview={() => decksRef.current[activeDeck]?.transport.pause()}
         onChoose={async (donorId, donorEntryOffsetMs = null, entryCandidate) => {
+          const choice = ++vocalChoiceRef.current;
           let selectedEntryCandidate = entryCandidate;
           if (stemType === "vocals" && donorEntryOffsetMs === null && selectedEntryCandidate === undefined) {
             const review = await getEntryCandidates(donorId);
+            if (choice !== vocalChoiceRef.current) return false;
             const topCandidate = review.candidates[0];
             selectedEntryCandidate = (topCandidate
               ? liveStemAutomaticEntryChoice(
@@ -5689,6 +5743,10 @@ export default function SessionExperience({
               )
               : null) ?? undefined;
             if (!selectedEntryCandidate) {
+              donorEntryOffsetMs = await upcomingVocalEntry(donorId);
+              if (choice !== vocalChoiceRef.current) return false;
+            }
+            if (!selectedEntryCandidate && donorEntryOffsetMs === null) {
               setStatus("No source-verified vocal entry match is available at this playhead. The current vocal stays active; compare measured windows or choose a manual start.");
               return false;
             }

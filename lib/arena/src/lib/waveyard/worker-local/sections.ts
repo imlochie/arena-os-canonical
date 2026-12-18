@@ -468,6 +468,7 @@ export async function handleSectionAnalysisJob(
         stemActivityProfiles: stemActivity.profiles,
         stemActivityBoundaryChanges: stemActivity.changes,
         vocalActivity: stemActivity.vocalActivity,
+        vocalPcm: stemActivity.vocalPcm,
       }),
     }));
     const sections = normalizeSourceSections(

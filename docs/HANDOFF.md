@@ -1,5 +1,30 @@
 # Arena handoff — read this first
 
+## Live vocal entry — 2026-12-19
+
+Started at `09765f3956e3f8eb8a398e5867c8004bc63d12d0` on
+`agent-a-waveyard-donor-stem-integrity`. The desktop worker **does** produce
+vocal timing. The prior separation harness lacked that queue and its browser
+fixture omitted recipient timing. With both grids and phrases loaded, the new
+pair still fell back because broad section boundaries were uncertain. The
+player now checks the upcoming rest, eight beats of backing rhythm and four
+successive pitch profiles independently, then prepares the vocal before saving.
+This path needs fresh analysis and an unmodified session mix at native speed.
+
+Windows Chrome, disposable PostgreSQL, real local separation and analysis,
+production route handlers dispatched by Playwright. In the dry listening pack,
+play 03 Hicran from 15 s, choose 04 Kimseye under Vocals at 19.05 s and restore
+at 23.9 s. Forced control first, then automatic. The final offsets were +35.615
+and +35.619 s. Kimseye’s 56.272 s phrase mapped 30 ms after Hicran’s 20.623 s
+entry. The recorded mix followed the donor, original vocal gain reached zero,
+backing continued and restore cleared the swap. A late click at 21.1 s abstained.
+Local captures are in `generated-artifacts/vocal-live/{force5,auto5,late5}.*`.
+
+262 focused tests and focused TypeScript passed. Full app typechecking lacks
+`browser-whisper`. Separation A missed the background timer limit (1,078 ms).
+Next check independent backing tracks. These licensed performances share a
+backing and the measurements do not establish perceived musical fit.
+
 ## Live-stem real-audio follow-up — 2026-12-19
 
 Starting revision: `31c1d9cddfd863eb28e3ba41695f786c31610304` on
@@ -24,8 +49,8 @@ drum donors were extremely quiet (Belano −53.3 dBFS; Aimer −62.6 dBFS), and 
 captured drum swap did not change the full-mix mean level (−17.6 dBFS before
 and after). The tested Aimer vocal stem was −71.8 dBFS. Belano had a usable
 vocal level (−21.8 dBFS over 24 seconds), but selecting it staged a manual entry
-review because current vocal phrase analysis is unavailable in the local
-desktop worker. The production model still fails exact-truth bass separation,
+review with insufficient timing evidence in that harness.
+The production model still fails exact-truth bass separation,
 and the current pinned BriefRoute
 corpus is unavailable offline. Stem.fm could not be reached with the available
 browser/search access; no provider parity comparison or listening check was

@@ -57,6 +57,13 @@ export type PassageEvidence<T> =
   | { status: "measured"; value: T; method: string; confidence: number | null }
   | { status: "unavailable"; reason: string };
 
+/** Eight beats of the actual backing (source minus the isolated voice). */
+export type VocalEntryBed = {
+  startBeatIndex: number;
+  energy: number[];
+  chroma: number[];
+};
+
 export type PassageFingerprint = {
   schemaVersion: 3;
   engine: typeof PASSAGE_FINGERPRINT_ENGINE;
@@ -79,6 +86,7 @@ export type PassageFingerprint = {
     stemChecksumSha256: string;
     activityIntervals: PassageVocalRun[];
     pitchContinuityRuns: PassageVocalRun[];
+    entryBeds?: VocalEntryBed[];
   }>;
   instrumentalDensity: PassageEvidence<{ activeCoverage: number; stemTypes: string[]; analysisIds: string[] }>;
   /** Per-stem PCM evidence; this is structural context, not semantic form. */
@@ -263,6 +271,14 @@ export function parsePassageFingerprint(
     };
     const activityIntervals = parseRuns(item.activityIntervals);
     const pitchContinuityRuns = parseRuns(item.pitchContinuityRuns);
+    const vector = (x: unknown, size: number) => Array.isArray(x) && x.length === size
+      && x.every((v) => scalar(v) !== null) && x.some((v) => v > 0);
+    const entryBeds = Array.isArray(item.entryBeds) && item.entryBeds.length <= 256
+      ? item.entryBeds.filter((bed): bed is VocalEntryBed => bed && Number.isSafeInteger(bed.startBeatIndex)
+        && bed.startBeatIndex >= (value.startBeatIndex as number)
+        && bed.startBeatIndex + 8 <= (value.endBeatIndex as number)
+        && vector(bed.energy, 32) && vector(bed.chroma, 48))
+      : [];
     return activityIntervals && pitchContinuityRuns
       && scalar(item.activityCoverage) !== null && scalar(item.meanActivityStrength) !== null
       && scalar(item.pitchCoverage) !== null && scalar(item.meanPitchConfidence) !== null
@@ -277,6 +293,7 @@ export function parsePassageFingerprint(
         stemChecksumSha256: item.stemChecksumSha256,
         activityIntervals,
         pitchContinuityRuns,
+        ...(entryBeds.length ? { entryBeds } : {}),
       }
       : null;
   });

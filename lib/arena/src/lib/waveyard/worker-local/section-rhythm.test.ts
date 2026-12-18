@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ANALYSIS_PCM_RATE } from "./analysis-engine";
+import { matchUpcomingVocalEntry } from "../library/session-logic";
 import {
   applyRepeatedPhraseMatches,
   detectRepeatedPhraseMatches,
@@ -143,6 +144,59 @@ test("different vocal activity keeps the measured rhythm-and-chroma pattern labe
 
   assert.equal(result[0].label, "pattern-repeat-a");
   assert.equal(result[2].label, "pattern-repeat-a");
+});
+
+test("live vocal entry follows an upcoming measured phrase across different song clocks", () => {
+  function track(beat: number, fault?: "harmony" | "rhythm" | "quiet") {
+    const grid = Array.from({ length: 25 }, (_, i) => i * 500);
+    const startMs = grid[beat]! + 20;
+    const sourceChecksumSha256 = (beat === 4 ? "a" : "b").repeat(64);
+    const voicedPhraseIntervals = [{ startMs, endMs: startMs + 3900, confidence: 0.91 }];
+    const vocalPcm = Float32Array.from({ length: ANALYSIS_PCM_RATE * 12 }, (_, i) =>
+      fault === "quiet" ? 0 : 0.25 * Math.sin(2 * Math.PI * (beat === 4 ? 330 : 440) * i / ANALYSIS_PCM_RATE));
+    const pcm = vocalPcm.map((voice, i) => {
+      const t = i / ANALYSIS_PCM_RATE - startMs / 1000;
+      const note = fault === "harmony" && t >= 2 && t < 3 ? 155.56 : 110;
+      const pulse = (t + (fault === "rhythm" ? 0.25 : 0)) % 0.5 < 0.2 ? 0.5 : 0.1;
+      return voice + pulse * Math.sin(2 * Math.PI * note * t);
+    });
+    const fingerprint = buildPassageFingerprint({
+      sourceChecksumSha256, startBeatIndex: 0, endBeatIndex: 24, beatGridMs: grid, beatConfidence: 0.82,
+      envelope: new Float32Array(1200), frameMs, pcm, vocalPcm,
+      vocalActivity: {
+        analysisId: "analysis", stemAssetId: "voice", stemChecksumSha256: "c".repeat(64),
+        activityIntervals: [], pitchContinuityRuns: voicedPhraseIntervals,
+      },
+    });
+    return {
+      beatGridMs: grid, beatConfidence: 0.82, voicedPhraseIntervals,
+      sections: [{ sourceChecksumSha256, sectionIndex: 0, startMs: 0, endMs: 12000,
+        label: "section", labelConfidence: 0, structuralConfidence: 0.4,
+        startBeatIndex: 0, endBeatIndex: 24, passageFingerprint: fingerprint }],
+    };
+  }
+  const a = track(4);
+  const b = track(12);
+  const match = (donor: typeof b) => matchUpcomingVocalEntry(a, donor, 1000, 12000);
+  assert.equal(match(b)?.offsetMs, 4000);
+  assert.equal(matchUpcomingVocalEntry(a, b, 2100, 12000), null, "no mid-phrase entry");
+  assert.equal(matchUpcomingVocalEntry(a, b, 1000, 9000), null, "donor ends inside phrase");
+  for (const fault of ["harmony", "rhythm", "quiet"] as const) assert.equal(match(track(12, fault)), null, fault);
+  assert.equal(match({ ...b, beatConfidence: 0.3 }), null);
+  assert.equal(match({ ...b, beatGridMs: [] }), null);
+  assert.equal(match({ ...b, voicedPhraseIntervals: [] }), null);
+  assert.equal(match({ ...b, beatGridMs: b.beatGridMs.map((t, i) => i === 16 ? t + 180 : t) }), null);
+  const shifted = { ...b.voicedPhraseIntervals[0]!, startMs: 6120 };
+  assert.equal(match({ ...b, voicedPhraseIntervals: [shifted] }), null, "onsets differ despite beat match");
+  const stale = structuredClone(b);
+  stale.sections[0]!.sourceChecksumSha256 = "d".repeat(64);
+  assert.equal(match(stale), null);
+  const vocal = b.sections[0]!.passageFingerprint.vocalActivity;
+  assert.ok(vocal.status === "measured" && vocal.value.entryBeds);
+  vocal.value.entryBeds[0]!.chroma[6] = NaN;
+  assert.equal(match(b), null);
+  delete vocal.value.entryBeds;
+  assert.equal(match(b), null, "old fingerprints without backing measurements abstain");
 });
 
 test("passage fingerprint persists measured source features and marks unsupported claims unavailable", () => {
@@ -332,7 +386,7 @@ test("per-stem PCM adds a boundary only for a sustained activity change, not a o
   const changes = detectStemActivityBoundaryChanges([profile]);
   assert.deepEqual(changes.map((change) => change.beatIndex), [16]);
   assert.equal(changes[0]?.kind, "level");
-  assert.ok(Math.abs(changes[0]!.deltaDb) >= 6);
+  assert.ok(typeof changes[0]!.deltaDb === "number" && Math.abs(changes[0]!.deltaDb) >= 6);
   const simultaneous = detectStemActivityBoundaryChanges([
     profile,
     { ...profile, stemType: "drums", stemAssetId: "stem-drums" },

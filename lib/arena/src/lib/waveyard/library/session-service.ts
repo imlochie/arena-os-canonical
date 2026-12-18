@@ -2414,6 +2414,7 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
   let vocalActivityIntervalData: SessionTrackAnalysis["vocalActivityIntervals"] = null;
   let voicedPhraseStartsMs: SessionTrackAnalysis["voicedPhraseStartsMs"] = null;
   let voicedPhraseIntervalData: SessionTrackAnalysis["voicedPhraseIntervals"] = null;
+  let currentVoice: { analysisId: string; stemId: string; checksum: string | null } | null = null;
   const vocalStem = detail.stems.find((stem) => stem.stemType === "vocals"
     && stem.engine !== "passthrough-unseparated");
   if (vocalStem && sourceTrack.checksumSha256 !== null) {
@@ -2453,6 +2454,7 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
       version: LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION,
     }) : "source_stem_mismatch";
     if (vocalAnalysis && !provenanceReason) {
+      currentVoice = { analysisId: vocalAnalysis.id, stemId: vocalStem.id, checksum: vocalAnalysis.currentStemChecksumSha256 };
       const [activityRows, phraseRows] = await Promise.all([
         db.select({
           startMs: vocalActivityIntervals.startMs,
@@ -2486,6 +2488,15 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
       voicedPhraseIntervalData = validIntervals(phraseRows);
       vocalActivityStartsMs = vocalActivityIntervalData.map(({ startMs, confidence }) => ({ startMs, confidence }));
       voicedPhraseStartsMs = voicedPhraseIntervalData.map(({ startMs, confidence }) => ({ startMs, confidence }));
+    }
+  }
+  // An old fingerprint can still describe the same source while its isolated
+  // vocal has been replaced. Never use that subtraction for a new swap.
+  for (const section of sections ?? []) {
+    const voice = section.passageFingerprint?.vocalActivity;
+    if (voice?.status === "measured" && (!currentVoice || voice.value.analysisId !== currentVoice.analysisId
+      || voice.value.stemAssetId !== currentVoice.stemId || voice.value.stemChecksumSha256 !== currentVoice.checksum)) {
+      delete voice.value.entryBeds;
     }
   }
   return {
