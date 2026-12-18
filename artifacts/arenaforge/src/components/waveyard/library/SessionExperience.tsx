@@ -1270,7 +1270,9 @@ function SessionDeck({
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
           donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
           recipientBeatGridMs: donor !== null ? activeBeatGridMs : null,
-          progressiveLiveDonor: donor !== null,
+          // Streaming skips decode-time donor RMS validation. Keep the current
+          // layer playing until the buffer path has rejected silent stems.
+          progressiveLiveDonor: false,
         },
       ).then((installed) => {
         if (!stale && installed !== false && donor !== null && item !== null) {

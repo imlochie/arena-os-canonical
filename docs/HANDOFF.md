@@ -5,15 +5,19 @@
 Starting revision: `31c1d9cddfd863eb28e3ba41695f786c31610304` on
 `agent-a-waveyard-donor-stem-integrity`. The actual Waveyard `SessionExperience`
 browser was exercised in Chromium with cached, checksum-verified Citizen DJ
-CC0 stems produced by the pinned local separation worker. Forced Aimer les
-fourmis → Belano bass replacement became audible through the progressive media
-path in 206 ms; Belano → Aimer les fourmis drum replacement did so in 316 ms.
-In both runs, the three unreplaced channels advanced, the source role was gated,
-and restore returned the original while playback stayed running. The browser
-acceptance now recognizes both streamed media and buffered donor sources; its
-previous buffer-only check incorrectly failed streamed swaps. The two
-eight-second baseline/swap pairs and per-run manifests are under
-`generated-artifacts/waveyard-quality-lab/runs/post-merge-20261219/real-pair/captures/`.
+CC0 stems produced by the pinned local separation worker. The first forced
+Aimer les fourmis drum stem (−62.6 dBFS) passed through native-tempo progressive
+streaming, exposing a bypass of the buffer-only RMS guard. Live selections now
+use the decoded-buffer path. On that final path, Aimer bass → Belano bass became
+audible in 209 ms and Belano drums → Aimer drums in 365 ms. In both runs, the
+other three channels advanced, the replaced source gate closed, and restore
+returned the original while playback kept running. A repeat of the underfloor
+drum case rejects the donor, removes the failed saved swap, and preserves all
+four playing channels. The browser acceptance recognizes buffered and streamed
+sources and records rejection reasons. Baseline/swap audio and manifests are
+under `generated-artifacts/waveyard-quality-lab/runs/post-merge-20261219/real-pair/captures/`.
+The Vite page and production audio graph ran with fixture-backed session API
+routes; this was not a full database-backed API run or a user's library.
 
 This is technical playback evidence, not a musical-quality pass. The measured
 drum donors were extremely quiet (Belano −53.3 dBFS; Aimer −62.6 dBFS), and the
@@ -27,6 +31,15 @@ corpus is unavailable offline. Stem.fm could not be reached with the available
 browser/search access; no provider parity comparison or listening check was
 performed. Review readiness remains blocked on audible role-quality selection,
 automatic vocal-entry evidence, and fresh corpus-backed musical comparisons.
+
+The remaining Belano drum donor (−53.3 dBFS) clears the current −55 dBFS floor
+but is masked in the measured full mix (mean stayed −17.6 dBFS); per-role
+energy floor alone is not sufficient. The real pair had no trusted beat grids,
+so its reported tempo ratio was 1 and beat offset 0; this does not verify
+musical alignment. The local capture set includes the rejected-donor control.
+The focused live-stem unit suite passed 152/152; the workspace `pnpm` runner
+could not start because lockfile verification attempted unavailable npm
+registry downloads.
 
 ## Merged pre-review quality lab — 2026-12-17
 

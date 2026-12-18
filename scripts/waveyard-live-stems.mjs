@@ -2297,6 +2297,46 @@ try {
             return originals.length > 0 && originals.every(audio => !audio.paused);
           }, lead.browserId, { timeout: 10_000 });
         }
+        if (combination.expectDonorRejection === true) {
+          const rejectionAlert = page.getByRole("alert").filter({ hasText: "nearly silent" });
+          await rejectionAlert.waitFor({ timeout: 15_000 });
+          const rejectionMessage = await rejectionAlert.innerText();
+          const preservedPlayback = await getPlaybackSnapshot();
+          assert.equal(preservedPlayback.length, types.length,
+            "a rejected donor leaves every original stem loaded");
+          assert.ok(preservedPlayback.every(channel => !channel.paused
+            && channel.currentTime > startPositionSeconds + 0.1),
+          `rejecting a quiet donor preserves the advancing original mix: ${JSON.stringify(preservedPlayback)}`);
+          const rollbackDeadline = Date.now() + 5_000;
+          while (Date.now() < rollbackDeadline && session.swaps.some(swap =>
+            swap.sessionTrackId === lead.browserId && swap.stemType === combination.stemType)) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          assert.equal(session.swaps.some(swap => swap.sessionTrackId === lead.browserId
+            && swap.stemType === combination.stemType), false,
+          "the rejected donor is removed from the saved session");
+          await page.waitForTimeout(Math.max(0, captureSeconds * 1000 - (Date.now() - captureStartedAt)));
+          const rejectionBase64 = await page.evaluate(() => window.audioProbe.stopRenderedCapture());
+          const rejectionBytes = Buffer.from(rejectionBase64, "base64");
+          assert.ok(rejectionBytes.length > 12_000, "the rejected-donor capture retains rendered audio");
+          const filename = `${combination.id}-${version}.webm`;
+          writeFileSync(join(outputDirectory, filename), rejectionBytes);
+          return {
+            version,
+            filename,
+            bytes: rejectionBytes.length,
+            sha256: createHash("sha256").update(rejectionBytes).digest("hex"),
+            capturedSeconds: Number(((Date.now() - captureStartedAt) / 1000).toFixed(2)),
+            liveSwap: {
+              donorTrackId: combination.donorTrackId,
+              stemType: combination.stemType,
+              rejected: true,
+              rejectionMessage,
+              preservedPlayback,
+              savedSwapRemoved: true,
+            },
+          };
+        }
         try {
           await page.waitForFunction(({ bufferCount, stemType, donorId }) => {
             const audibleBufferedDonor = window.audioProbe.buffers.slice(bufferCount)
