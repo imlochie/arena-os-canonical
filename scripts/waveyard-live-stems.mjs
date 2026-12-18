@@ -2297,11 +2297,47 @@ try {
             return originals.length > 0 && originals.every(audio => !audio.paused);
           }, lead.browserId, { timeout: 10_000 });
         }
-        await page.waitForFunction(({ bufferCount, stemType }) => {
-          const audibleDonor = window.audioProbe.buffers.slice(bufferCount)
-            .some(node => node.inputNode?.gain?.value > 0.03 && node.buffer?.duration > 0);
-          return audibleDonor && document.querySelector(`[data-testid="restore-live-swap-${stemType}"]`);
-        }, { bufferCount, stemType: combination.stemType }, { timeout: 20_000 });
+        try {
+          await page.waitForFunction(({ bufferCount, stemType, donorId }) => {
+            const audibleBufferedDonor = window.audioProbe.buffers.slice(bufferCount)
+              .some(node => node.inputNode?.gain?.value > 0.03 && node.buffer?.duration > 0);
+            const audibleStreamDonor = window.audioProbe.sources.some(source => {
+              const media = source.mediaElement;
+              const assetId = media ? new URL(media.src).pathname.split("/").at(-1) : null;
+              const gate = source.probeConnections?.find(node => node instanceof GainNode);
+              return assetId === `${donorId}-${stemType}` && media && !media.paused
+                && (gate?.gain.value ?? 0) > 0.03;
+            });
+            return (audibleBufferedDonor || audibleStreamDonor)
+              && document.querySelector(`[data-testid="restore-live-swap-${stemType}"]`);
+          }, { bufferCount, stemType: combination.stemType, donorId: donor.browserId }, { timeout: 20_000 });
+        } catch (error) {
+          const blockedSwapState = await page.evaluate(({ bufferCount, stemType, donorId }) => ({
+            playback: [...document.querySelectorAll('[data-role="current"] audio')].map(audio => ({
+              source: new URL(audio.src).pathname.split("/").at(-1),
+              paused: audio.paused,
+              currentTime: audio.currentTime,
+              playbackRate: audio.playbackRate,
+            })),
+            registeredMediaSources: window.audioProbe.sources.map(source => ({
+              url: source.mediaElement?.src ?? null,
+              paused: source.mediaElement?.paused ?? null,
+              currentTime: source.mediaElement?.currentTime ?? null,
+              gain: source.probeConnections?.find(node => node instanceof GainNode)?.gain.value ?? null,
+            })),
+            liveStemTimings: window.liveStemTimings,
+            donorSources: window.audioProbe.buffers.slice(bufferCount).map(source => ({
+              gain: source.inputNode?.gain?.value ?? null,
+              playbackRate: source.playbackRate?.value ?? null,
+              startedOffset: source.startedOffset ?? null,
+              duration: source.buffer?.duration ?? null,
+              stopped: (source.stopCount ?? 0) > 0,
+            })),
+            restoreButtonVisible: Boolean(document.querySelector(`[data-testid="restore-live-swap-${stemType}"]`)),
+            candidateBusy: document.querySelector(`[data-testid="live-swap-candidate-${stemType}-${donorId}"]`)?.getAttribute("aria-busy") ?? null,
+          }), { bufferCount, stemType: combination.stemType, donorId: donor.browserId });
+          throw new Error(`Live ${combination.stemType} donor did not become audible: ${JSON.stringify(blockedSwapState)}`, { cause: error });
+        }
         await page.waitForTimeout(300);
         const afterSwap = await getPlaybackSnapshot();
         const advancingOriginalClocks = beforeSwap
@@ -2320,7 +2356,7 @@ try {
         assert.ok(advancingOriginalClocks.length > 0, "unreplaced lead stems remain present during the swap");
         assert.ok(advancingOriginalClocks.every(item => !item.paused && item.to > item.from),
           `the live swap preserves advancing lead audio: ${JSON.stringify(advancingOriginalClocks)}`);
-        const layerGains = await page.evaluate(({ leadId, bufferCount }) => ({
+        const layerGains = await page.evaluate(({ leadId, donorId, stemType, bufferCount }) => ({
           original: Object.fromEntries([...document.querySelectorAll('[data-role="current"] audio')]
             .flatMap(element => {
               const assetId = new URL(element.src).pathname.split("/").at(-1) ?? "";
@@ -2368,6 +2404,20 @@ try {
             { paused: element.paused, currentTime: element.currentTime, playbackRate: element.playbackRate },
           ])),
           registeredSources: window.audioProbe.sources.map(source => source.mediaElement?.src ?? null),
+          donorMedia: window.audioProbe.sources.flatMap(source => {
+            const media = source.mediaElement;
+            const assetId = media ? new URL(media.src).pathname.split("/").at(-1) : null;
+            if (assetId !== `${donorId}-${stemType}`) return [];
+            const gate = source.probeConnections?.find(node => node instanceof GainNode);
+            return [{
+              assetId,
+              paused: media.paused,
+              currentTime: media.currentTime,
+              duration: media.duration,
+              inputGain: gate?.gain.value ?? null,
+              playbackRate: media.playbackRate,
+            }];
+          }),
           donor: window.audioProbe.buffers.slice(bufferCount).map(source => ({
             gain: source.inputNode?.gain?.value ?? null,
             recipientRestGain: source.inputNode?.nextNode instanceof GainNode ? source.inputNode.nextNode.gain.value : null,
@@ -2377,7 +2427,10 @@ try {
             duration: source.buffer?.duration ?? null,
             stopped: (source.stopCount ?? 0) > 0,
           })),
-        }), { leadId: lead.browserId, bufferCount });
+        }), { leadId: lead.browserId, donorId: donor.browserId, stemType: combination.stemType, bufferCount });
+        assert.ok(layerGains.donor.some(item => item.gain > 0.03 && item.duration > 0)
+          || layerGains.donorMedia.some(item => !item.paused && (item.inputGain ?? 0) > 0.03),
+        `the selected live donor must be connected through a playing buffer or media source: ${JSON.stringify(layerGains)}`);
         if (combination.verifyLayerIdentity === true) {
           const replacedTypes = new Set([
             combination.stemType,

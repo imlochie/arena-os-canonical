@@ -957,8 +957,6 @@ test("the pinned four-model recipe completes through the production worker on re
       Math.min(22_050, Math.floor(sourceDecoded.frames / 4)),
       sourceDecoded.sampleRate,
     );
-    const correctionPath = getStorage().getLocalPath(correction!.storageKey);
-    assert.ok(correctionPath && existsSync(correctionPath), "mix-correction WAV exists in isolated storage");
     const correctionAudio = decodeWav16(new Uint8Array(await readFile(correctionPath!)));
     assert.ok(correctionAudio, "mix-correction audio decodes for residual analysis");
     const residualBassSiSdrDb = siSdrDb(referencePcm.bass, correctionAudio.samples);
@@ -1793,7 +1791,12 @@ if (realAudioInputPath) {
       const [job] = await f.database.select().from(processingJobs).where(eq(processingJobs.id, f.job.id));
       assert.equal(job.status, "complete");
       const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
-      assert.equal(stems.length, 4, "the recipe persists vocals, drums, bass, and melody");
+      assert.equal(stems.length, 5, "the recipe persists four selectable stems and one hidden mix correction");
+      assert.deepEqual(
+        stems.map(({ stemType }) => stemType).sort(),
+        ["bass", "drums", "mix-correction", "other", "vocals"],
+        "only the four musical roles are exposed as selectable stems",
+      );
 
       const measuredStems: Record<string, ReturnType<typeof audioMetrics>> = {};
       const outputIntegrity: Record<string, { readablePcm16Stereo44100: boolean; correctDuration: boolean; finiteSamples: boolean; inPcmRange: boolean }> = {};
@@ -1812,6 +1815,17 @@ if (realAudioInputPath) {
         const inPcmRange = decoded.samples.every((sample) => sample >= -1 && sample <= 1);
         assert.ok(finiteSamples, `${stem.stemType} contains only finite samples`);
         assert.ok(inPcmRange, `${stem.stemType} stays within the normalized PCM range`);
+        if (stem.stemType === "mix-correction") {
+          assert.equal(stem.engine, "waveyard-source-residual");
+          assert.equal(stem.model, "source-minus-separated-stems");
+          if (auditionDirectory) {
+            await writeFile(
+              join(resolve(auditionDirectory), "mix-correction.wav"),
+              encodeWav16(decoded.samples, decoded.sampleRate),
+            );
+          }
+          continue;
+        }
         measuredStems[stem.stemType] = audioMetrics(decoded.samples);
         assert.ok(
           ["vocals", "drums", "bass", "other"].includes(stem.stemType),

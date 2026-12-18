@@ -1,5 +1,33 @@
 # Arena handoff — read this first
 
+## Live-stem real-audio follow-up — 2026-12-19
+
+Starting revision: `31c1d9cddfd863eb28e3ba41695f786c31610304` on
+`agent-a-waveyard-donor-stem-integrity`. The actual Waveyard `SessionExperience`
+browser was exercised in Chromium with cached, checksum-verified Citizen DJ
+CC0 stems produced by the pinned local separation worker. Forced Aimer les
+fourmis → Belano bass replacement became audible through the progressive media
+path in 206 ms; Belano → Aimer les fourmis drum replacement did so in 316 ms.
+In both runs, the three unreplaced channels advanced, the source role was gated,
+and restore returned the original while playback stayed running. The browser
+acceptance now recognizes both streamed media and buffered donor sources; its
+previous buffer-only check incorrectly failed streamed swaps. The two
+eight-second baseline/swap pairs and per-run manifests are under
+`generated-artifacts/waveyard-quality-lab/runs/post-merge-20261219/real-pair/captures/`.
+
+This is technical playback evidence, not a musical-quality pass. The measured
+drum donors were extremely quiet (Belano −53.3 dBFS; Aimer −62.6 dBFS), and the
+captured drum swap did not change the full-mix mean level (−17.6 dBFS before
+and after). The tested Aimer vocal stem was −71.8 dBFS. Belano had a usable
+vocal level (−21.8 dBFS over 24 seconds), but selecting it staged a manual entry
+review because current vocal phrase analysis is unavailable in the local
+desktop worker. The production model still fails exact-truth bass separation,
+and the current pinned BriefRoute
+corpus is unavailable offline. Stem.fm could not be reached with the available
+browser/search access; no provider parity comparison or listening check was
+performed. Review readiness remains blocked on audible role-quality selection,
+automatic vocal-entry evidence, and fresh corpus-backed musical comparisons.
+
 ## Merged pre-review quality lab — 2026-12-17
 
 The local production-path quality lab and the newer full-readiness runner now
