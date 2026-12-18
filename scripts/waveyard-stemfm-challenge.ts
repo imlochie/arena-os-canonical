@@ -20,9 +20,13 @@
  * Run:
  *   pnpm --filter @workspace/scripts exec node --import tsx \
  *     /home/runner/workspace/scripts/waveyard-stemfm-challenge.ts
+ *
+ * Requires WAVEYARD_STEMFM_REFERENCE_MANIFEST with user-confirmed same-source
+ * Stem.fm WAV stems and SHA-256 values for the uploaded original WAVs.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { timeStretch, type TimeStretchMapPoint } from "../lib/arena/src/lib/waveyard/elastic";
@@ -43,27 +47,90 @@ mkdirSync(comparisonsDir, { recursive: true });
 const WF_ORIGINAL = path.join(workspaceRoot, "attached_assets/1_Radiohead_-_Weird_Fishes_-_Arpeggi_1797221192071.wav");
 const LIH_ORIGINAL = path.join(workspaceRoot, "attached_assets/0_Tame_Impala_-_Let_It_Happen_(Soulwax_Remix)_1797221192069.wav");
 
-const STEMFM_WF_STEMS: Record<StemName, string> = {
-  vocals: path.join(workspaceRoot, "attached_assets/Radiohead_-_Weird_Fishes_-_Arpeggi_-_Vocals_1797221946731.wav"),
-  drums: path.join(workspaceRoot, "attached_assets/Radiohead_-_Weird_Fishes_-_Arpeggi_-_Drums_1797221946731.wav"),
-  bass: path.join(workspaceRoot, "attached_assets/Radiohead_-_Weird_Fishes_-_Arpeggi_-_Bass_1797221946731.wav"),
-  other: path.join(workspaceRoot, "attached_assets/Radiohead_-_Weird_Fishes_-_Arpeggi_-_Melody_1797221946731.wav"),
-};
-const STEMFM_LIH_STEMS: Record<StemName, string> = {
-  vocals: path.join(workspaceRoot, "attached_assets/Tame_Impala_-_Let_It_Happen_(Soulwax_Remix)_-_Vocals_1797222059794.wav"),
-  drums: path.join(workspaceRoot, "attached_assets/Tame_Impala_-_Let_It_Happen_(Soulwax_Remix)_-_Drums_1797222059794.wav"),
-  bass: path.join(workspaceRoot, "attached_assets/Tame_Impala_-_Let_It_Happen_(Soulwax_Remix)_-_Bass_1797222059794.wav"),
-  other: path.join(workspaceRoot, "attached_assets/Tame_Impala_-_Let_It_Happen_(Soulwax_Remix)_-_Melody_1797222059794.wav"),
-};
-
 const WF_START_SEC = 135;
-const STEMFM_WF_START_SEC = 137.65;
 const LIH_START_SEC = 330;
 const EXCERPT_SEC = 30;
 const SAMPLE_RATE = 44_100;
 
 type StemName = "vocals" | "drums" | "bass" | "other";
+type StemfmTrackKey = "weirdFishes" | "letItHappen";
+type StemfmReferenceManifest = {
+  provider: "Stem.fm";
+  sameSourceConfirmedByUser: true;
+  sourceSha256: Record<StemfmTrackKey, string>;
+  stemStartSeconds: Record<StemfmTrackKey, number>;
+  stems: Record<StemfmTrackKey, Record<StemName, string>>;
+};
 const STEM_NAMES: StemName[] = ["vocals", "drums", "bass", "other"];
+
+async function sha256File(filePath: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function loadStemfmReferenceManifest() {
+  const configuredPath = process.env.WAVEYARD_STEMFM_REFERENCE_MANIFEST?.trim();
+  if (!configuredPath) {
+    throw new Error(
+      "Stem.fm parity run blocked: the available Stem.fm files are full-mix M4A recordings, not isolated role stems. " +
+        "The attached role WAVs are Waveyard outputs and cannot serve as Stem.fm references. " +
+        "Provide WAVEYARD_STEMFM_REFERENCE_MANIFEST with four Stem.fm WAV stems per track, " +
+        "their original source SHA-256 values, and same-source confirmation.",
+    );
+  }
+  const manifestPath = path.resolve(configuredPath);
+  if (!existsSync(manifestPath)) throw new Error(`Stem.fm reference manifest does not exist: ${manifestPath}`);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<StemfmReferenceManifest>;
+  if (manifest.provider !== "Stem.fm" || manifest.sameSourceConfirmedByUser !== true) {
+    throw new Error("Stem.fm reference manifest must identify the provider and confirm the same source was used.");
+  }
+
+  const originals: Record<StemfmTrackKey, string> = {
+    weirdFishes: WF_ORIGINAL,
+    letItHappen: LIH_ORIGINAL,
+  };
+  const sourceSha256 = {} as Record<StemfmTrackKey, string>;
+  const stemStartSeconds = {} as Record<StemfmTrackKey, number>;
+  const stems = {} as Record<StemfmTrackKey, Record<StemName, string>>;
+  const stemSha256 = {} as Record<StemfmTrackKey, Record<StemName, string>>;
+  for (const track of ["weirdFishes", "letItHappen"] as const) {
+    const declaredSourceHash = manifest.sourceSha256?.[track];
+    if (!declaredSourceHash || !/^[a-f0-9]{64}$/i.test(declaredSourceHash)) {
+      throw new Error(`Stem.fm manifest is missing a valid source SHA-256 for ${track}.`);
+    }
+    const actualSourceHash = await sha256File(originals[track]);
+    if (actualSourceHash !== declaredSourceHash.toLowerCase()) {
+      throw new Error(`Stem.fm manifest source hash does not match the uploaded ${track} WAV.`);
+    }
+    sourceSha256[track] = actualSourceHash;
+    const stemStart = manifest.stemStartSeconds?.[track];
+    if (!Number.isFinite(stemStart) || stemStart! < 0) {
+      throw new Error(`Stem.fm manifest is missing a valid aligned excerpt start time for ${track}.`);
+    }
+    stemStartSeconds[track] = stemStart!;
+
+    const stemPaths = manifest.stems?.[track];
+    if (!stemPaths) throw new Error(`Stem.fm manifest is missing the four ${track} role stems.`);
+    const resolvedStems = {} as Record<StemName, string>;
+    const stemHashes = {} as Record<StemName, string>;
+    for (const role of STEM_NAMES) {
+      const declaredPath = stemPaths[role];
+      if (typeof declaredPath !== "string" || !declaredPath.trim()) {
+        throw new Error(`Stem.fm manifest is missing the ${track}/${role} WAV path.`);
+      }
+      const resolvedPath = path.resolve(path.dirname(manifestPath), declaredPath);
+      if (!existsSync(resolvedPath) || path.extname(resolvedPath).toLowerCase() !== ".wav") {
+        throw new Error(`Stem.fm ${track}/${role} reference must be an existing WAV file: ${resolvedPath}`);
+      }
+      resolvedStems[role] = resolvedPath;
+      stemHashes[role] = await sha256File(resolvedPath);
+    }
+    stems[track] = resolvedStems;
+    stemSha256[track] = stemHashes;
+  }
+  return { manifestPath, sourceSha256, stemStartSeconds, stems, stemSha256 };
+}
 
 function decodeStereo44100(filePath: string, startSec?: number, durationSec?: number): Float32Array {
   const args = ["-v", "error"];
@@ -753,30 +820,33 @@ function renderCrossTrackSwap(opts: {
   };
 }
 
-function main() {
+async function main() {
   if (!existsSync(path.join(wfStemsDir, "vocals-estimate.wav")) || !existsSync(path.join(lihStemsDir, "vocals-estimate.wav"))) {
     throw new Error("Both Weird Fishes and Let It Happen separated stems must exist before running this challenge script.");
   }
+  const stemfmReference = await loadStemfmReferenceManifest();
+  const STEMFM_WF_STEMS = stemfmReference.stems.weirdFishes;
+  const STEMFM_LIH_STEMS = stemfmReference.stems.letItHappen;
 
   console.log("1. Evaluating Waveyard 4-stem separation & stem-sum-to-source diagnostics...");
   const wf = evaluateTrackSeparation("Waveyard — Radiohead Weird Fishes/Arpeggi", WF_ORIGINAL, WF_START_SEC, wfStemsDir);
   const lih = evaluateTrackSeparation("Waveyard — Tame Impala Let It Happen (Soulwax Remix)", LIH_ORIGINAL, LIH_START_SEC, lihStemsDir);
 
-  console.log("1b. Evaluating Stem.fm 4-stem WAV exports on same-title passages...");
+  console.log("1b. Evaluating user-confirmed Stem.fm 4-stem WAV exports on aligned passages...");
   const sfmLih = evaluateStemSet({
-    label: "Stem.fm — Tame Impala Let It Happen (Soulwax Remix) [same title/timecode; waveform identity unverified]",
+    label: "Stem.fm — Tame Impala Let It Happen (Soulwax Remix) [source hash confirmed by user]",
     originalPath: LIH_ORIGINAL,
     origStartSec: LIH_START_SEC,
     stemPaths: STEMFM_LIH_STEMS,
-    stemStartSec: LIH_START_SEC,
+    stemStartSec: stemfmReference.stemStartSeconds.letItHappen,
     stemDurationSec: EXCERPT_SEC,
   });
   const sfmWf = evaluateStemSet({
-    label: "Stem.fm — Radiohead Weird Fishes/Arpeggi [matched passage 137.65..167.65s; 355.65s export vs 338.13s uploaded WAV]",
+    label: "Stem.fm — Radiohead Weird Fishes/Arpeggi [source hash confirmed by user; excerpt offset declared in manifest]",
     originalPath: null,
     origStartSec: WF_START_SEC,
     stemPaths: STEMFM_WF_STEMS,
-    stemStartSec: STEMFM_WF_START_SEC,
+    stemStartSec: stemfmReference.stemStartSeconds.weirdFishes,
     stemDurationSec: EXCERPT_SEC,
   });
 
@@ -912,7 +982,7 @@ function main() {
     500,
   );
   const directStemComparison: Record<string, unknown> = {
-    reference: "Same title and nominal 330–360 second timecode. StemFM and Waveyard onset envelopes correlate at 0.82, but raw 30-second source-to-Stem.fm-sum correlation is only 0.14; do not treat this as a verified identical input.",
+    reference: "The manifest's source SHA-256 matches the uploaded original and the user confirms Stem.fm used that source. Output waveform similarity still does not establish which stem is closer to independent ground truth.",
     sourceCorrelationAtNamedOffset: lihSourceCorrelation,
     onsetEnvelopeAlignment: lihSourceAlignment,
     stemSumToOriginal: {
@@ -927,7 +997,7 @@ function main() {
     likelyExtraFrequencyLead: {
       role: "other",
       evidence: "Waveyard's same-title/timecode `other` stem is 2.83 dB louder overall, with 3.56 dB more 1–3.5 kHz energy and 3.81 dB more energy above 3.5 kHz than the supplied Stem.fm `Melody` stem. It also contains 8 full-scale samples in this 30-second excerpt.",
-      caveat: "This points to the first role to inspect; it does not prove those frequencies are artifacts because exact input identity is unverified and the stem may contain legitimate guitar/synth content.",
+      caveat: "This points to a band to inspect; it does not prove those frequencies are artifacts because the stem may contain legitimate guitar/synth content.",
     },
     rawSumHeadroom: {
       waveyardPeakDbfs: basicMetrics(waveyardLihSum).peakDbfs,
@@ -956,7 +1026,7 @@ function main() {
         onsetEnvelopeCorrelationWithBacking: sfmLih.isolationDiagnostics.vocalOnsetCorrWithBacking,
       },
     },
-    note: "Neither provider's stems are labeled ground truth. These level, onset, stereo, and band features describe the two outputs; they do not establish which separation is more accurate. The source identity mismatch also makes source-sum SI-SDR unsuitable for provider ranking.",
+    note: "Neither provider's stems are labeled ground truth. These level, onset, stereo, and band features describe the two outputs; they do not establish which separation is more accurate. The source hash is user-confirmed, not independently authenticated by Stem.fm.",
   };
 
   // Strip raw Float32Arrays before serializing
@@ -967,7 +1037,17 @@ function main() {
 
   const fullReport = {
     generatedAt: new Date().toISOString(),
-    evidenceScope: "Real pinned 4-model MDX-Net ONNX separation on Linux CPU + production WSOLA timeStretch + 4x OutputPeakLimiter on user-supplied WAVs. Same-title Stem.fm outputs are compared at nominal matched timecodes, but exact input identity is not verified. Cross-track swaps are offline renders through production DSP, not live-browser/UI acceptance; human listening remains the final verdict on musical quality.",
+    parityStatus: "not-proven",
+    parityLimitations: "This report measures aligned output differences and supplies listening comparisons. It does not contain independent labeled ground truth, a pre-agreed parity threshold, or a completed human listening verdict.",
+    evidenceScope: "Real pinned 4-model MDX-Net ONNX separation on Linux CPU + production WSOLA timeStretch + 4x OutputPeakLimiter. Stem.fm reference WAVs are supplied through a manifest; source SHA-256 values are checked against the uploaded originals and the user attests both systems used those sources. Provider provenance is not independently authenticated. Cross-track swaps are offline renders, not live-browser/UI acceptance; human listening remains necessary.",
+    stemfmReferenceProvenance: {
+      manifestPath: path.relative(workspaceRoot, stemfmReference.manifestPath),
+      provider: "Stem.fm (user-attested; not independently authenticated)",
+      sameSourceConfirmedByUser: true,
+      sourceSha256: stemfmReference.sourceSha256,
+      stemStartSeconds: stemfmReference.stemStartSeconds,
+      stemSha256: stemfmReference.stemSha256,
+    },
     tracks: {
       waveyardWeirdFishes: wfReport,
       stemfmWeirdFishes: sfmWfReport,
@@ -976,7 +1056,7 @@ function main() {
     },
     letItHappenInterSystemStemWaveformSimilarity: {
       metrics: lihStemAgreement,
-      interpretation: "Same title and nominal time range only; exact source identity is unverified. These numbers measure output-waveform differences, not which stem is closer to ground truth.",
+      interpretation: "The user-confirmed manifest points to the exact uploaded source bytes. These numbers measure output-waveform differences, not which stem is closer to ground truth.",
     },
     directStemComparison,
     matchedListeningComparisons: lihAudition,
@@ -989,8 +1069,8 @@ function main() {
     recursiveSeparation: recursiveEval,
     crossTrackSwaps: swaps,
     sourceComparability: {
-      letItHappen: "same title and almost identical full duration (556.940771 s vs 556.939458 s); onset-envelope timing is strong at the 330–360 s excerpt, but raw summed-waveform correlation is 0.14, so exact source identity is not established.",
-      weirdFishes: "not verified: source WAV duration 338.128980 s; Stem.fm exports are 355.647125 s. The source/version/timing difference is too large to claim an apples-to-apples score.",
+      letItHappen: "The manifest confirms the uploaded source WAV hash and records the user's same-source attestation. Output-sum correlation is reported separately; it measures how the two systems' rendered stems differ.",
+      weirdFishes: "The manifest confirms the uploaded source WAV hash and records the user's same-source attestation, but the longer Stem.fm exports require explicit excerpt timing. Do not use whole-track source-sum metrics as a provider ranking.",
     },
     liveRestoreEvidence: "The live restore path returns the original layer gain to unity and retires the donor; restore is not a sum of the four separated files. Existing unit coverage checks the return-to-original gain/ramp behavior. This challenge did not run a real-browser audible-restore acceptance.",
   };
@@ -1001,11 +1081,13 @@ function main() {
   writeFileSync(notesPath, [
     "# Waveyard and Stem.fm listening bundle",
     "",
+    "Stem.fm WAV references came from a user-provided manifest. The manifest's source hashes were checked against the uploaded originals; the user's statement that Stem.fm used those exact source files is not independently authenticated.",
+    "",
     "## Matched-time A/B files",
     "",
     "The five `matched-comparisons/*-ab.mp3` files compare Waveyard first and Stem.fm second, with two seconds of silence between them. They use the same nominal Let It Happen (Soulwax Remix) time range (5:30–6:00) and normalize both examples to a comparable RMS level, with peak protection. This is for separation/timbre listening, not a loudness or mix-balance test.",
     "",
-    "The source and Stem.fm exports have nearly identical full-track durations, and their onset envelopes line up well at this passage. However, their summed waveform has only 0.14 raw correlation with the uploaded source over the 30-second passage. Treat this as a same-title, same-timecode audition, not a verified identical-input benchmark.",
+    "The matched-time audio compares the supplied systems' role outputs at the listed timecodes. Levels are normalized for listening; that does not establish which stem is more accurate or remove differences in source/mastering.",
     "",
     "## Waveyard swap auditions",
     "",
@@ -1015,13 +1097,13 @@ function main() {
     "",
     "Waveyard ran its pinned four-model ONNX CPU recipe on the supplied 30-second excerpts: Weird Fishes/Arpeggi 2:15–2:45 and Let It Happen (Soulwax Remix) 5:30–6:00. The recursive check re-separated 15 seconds of Weird Fishes' `other` output into four child stems.",
     "",
-    "The Stem.fm Weird Fishes exports are 355.65 seconds while the uploaded source is 338.13 seconds; that pair cannot support an apples-to-apples quality score. The Let It Happen lengths match closely, but exact source identity is not established by the available files.",
+    "The Weird Fishes Stem.fm exports are longer than the uploaded source, so only explicitly aligned excerpts may be compared. Read each report's alignment evidence before interpreting any score.",
     "",
     "The reported stem-sum metrics are not Waveyard's Instant Restore. Live restore returns the original track layer to unity and retires the temporary donor; a focused unit test passed that gain/ramp behavior. This run did not capture audible restore in a real browser.",
     "",
     "These measurements do not score lyric leakage, reverb quality, guitar/synth naturalness, drum groove, or subjective mashup quality. Human listening decides those questions.",
     "",
-    "The Waveyard `other` stem is the first frequency-spill lead in this excerpt: its 1–3.5 kHz band is 3.56 dB higher and its >3.5 kHz band is 3.81 dB higher than Stem.fm's `Melody` export. This may be unwanted spill or legitimate guitar/synth detail; the source-identity caveat still applies.",
+    "A higher band level in one stem is a diagnostic lead, not proof of unwanted spill; it may contain legitimate guitar/synth detail.",
     "",
     "A source-residual experiment (`original - sum of all four stems`) reconstructs this passage with zero sample error when added back to the stems. The product now stores this hidden layer for the root four-stem recipe and applies one common headroom gain to source, stems and correction; it is not a clean standalone melody stem. This earlier listening bundle was generated before that product path and remains uncorrected.",
     "",
@@ -1030,4 +1112,7 @@ function main() {
   console.log(`Wrote listening notes to ${notesPath}`);
 }
 
-main();
+void main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

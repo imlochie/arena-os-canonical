@@ -206,7 +206,12 @@ function timeStretchCore(
   const sr = Math.max(1, sampleRate);
   const frame = Math.min(8192, Math.max(64, Math.floor(sr * 0.04) & ~1));
   const hop = frame / 2;
-  const tol = Math.min(2048, Math.max(8, Math.floor(sr * 0.01)));
+  // Low bass cycles can exceed the old 10 ms search radius. At a 30–40 Hz
+  // fundamental that radius cannot reach the phase-aligned overlap, so WSOLA
+  // falls back to its nominal resampling path and audibly bends the bass with
+  // the tempo. Allow at least 20 ms of phase search; coarse search keeps the
+  // wider window bounded for long production renders.
+  const tol = Math.min(4096, Math.max(8, Math.floor(sr * 0.02)));
 
   const window = new Float32Array(frame);
   for (let i = 0; i < frame; i += 1) {

@@ -1,61 +1,83 @@
 {
   "schemaVersion": 2,
-  "purpose": "Pinned public-domain real-audio robustness corpus for Waveyard analysis and planning. Recordings are not musical ground truth and do not certify mashup quality.",
+  "purpose": "Pinned real-audio robustness corpus for Waveyard production analysis and mashup planning. These mixed recordings have no verified stem or musical-quality labels and must not be treated as ground truth.",
   "license": {
     "id": "CC0-1.0",
     "url": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "note": "Each selected recording's Library of Congress Citizen DJ item page states that the creator dedicated that work to the public domain. Per-item rights pages are recorded below."
+    "note": "The upstream repository pins its CC0 license, a catalog, per-track source URLs, and saved FMA license-page evidence. This manifest pins the upstream commit, catalog and license hashes, plus each selected recording and proof-page hash."
   },
   "source": {
-    "repository": "https://citizen-dj.labs.loc.gov/loc-fma/use/",
-    "revision": "Library of Congress Citizen DJ FMA public-domain sample pack; each excerpt pinned by source URL and SHA-256",
-    "retrieved": "2026-12-15"
+    "repository": "https://github.com/Gedion-hub/briefroute-free-audio",
+    "commit": "787da12886e9d48362247a6b84413afcfbcb8f98",
+    "catalogPath": "catalog.json",
+    "catalogSha256": "04d18ecde6fed6a3306ab800de4ce4d99919eab363bd0aab3e1a03113eaf560b",
+    "licensePath": "LICENSE",
+    "licenseSha256": "989a406d23b9d21d9aaacf4c709f157e8cb7448f44dfdd6310e5dcab21fd246a",
+    "retrieved": "2026-12-16"
   },
   "groundTruth": {
     "status": "unverified",
-    "detail": "These are real musical excerpts used to measure robustness only. No BPM, key, phrase, or section metadata is treated as truth; production analysis may abstain.",
-    "fields": ["bpm", "key", "phrase", "sections"]
+    "detail": "The saved pages establish CC0 rights, not stems or musical truth. The tracks are full mixes without verified stem labels; this corpus measures production analysis and planner behavior only, not separation quality or whether a mix sounds good.",
+    "fields": [
+      "bpm",
+      "key",
+      "semanticSections",
+      "stemContent",
+      "separationQuality",
+      "musicalQuality"
+    ]
   },
   "tracks": [
     {
-      "file": "aimer-les-fourmis.mp3",
-      "title": "Aimer les fourmis",
-      "creator": "Monplaisir",
-      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-140809/",
-      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Aimer-les-fourmis_fma-140809_001_00-01-39.mp3",
-      "excerptStart": "00:01:39",
-      "bytes": 380298,
-      "sha256": "1a7cb7e003d4b5f8bced4a105b8c9ef8a51205b884a4a733e217c099d4d1cfe2"
+      "id": "holizna-dangerous-voyage",
+      "title": "Dangerous Voyage",
+      "creator": "HoliznaCC0",
+      "file": "dangerous-voyage.mp3",
+      "path": "music/holizna/holizna-dangerous-voyage.mp3",
+      "bytes": 7193485,
+      "sha256": "858da24c505574b60694f05ef70564555a18a05307cc7671c0efc642bf6036ff",
+      "durationSeconds": 179.8,
+      "tags": "instrumental background cinematic tense adventure",
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://freemusicarchive.org/music/holiznacc0/background-music/dangerous-voyage/",
+      "proofPath": "proof/holizna/holizna-dangerous-voyage.html",
+      "proofSha256": "198a24a227f9d1ddd2666be52639475e6aaa3dcef77cc411f48b392746b83783",
+      "licenseCheckedAt": "2026-12-01"
     },
     {
-      "file": "allegro-can-bro.mp3",
-      "title": "Allegro Can Bro (Beethoven Symphony No.5)",
-      "creator": "Mons J",
-      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-116584/",
-      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Allegro-Can-Bro-Beethoven-Symphony-No5_fma-116584_001_00-00-00.mp3",
-      "excerptStart": "00:00:00",
-      "bytes": 223070,
-      "sha256": "add038454dd00d92a83f19622833c9a906d40d632ecf0b91ba3ac5c55969657f"
+      "id": "holizna-mushrooms",
+      "title": "Mushrooms",
+      "creator": "HoliznaCC0",
+      "file": "mushrooms.mp3",
+      "path": "music/holizna/holizna-mushrooms.mp3",
+      "bytes": 7854925,
+      "sha256": "9c1316ca2f6479c55ca0ceb198b3c63b2c0c0534fb38234c5f1be5391bf59e8d",
+      "durationSeconds": 196.33,
+      "tags": "instrumental background chill relaxed ambient",
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://freemusicarchive.org/music/holiznacc0/chill-out/mushrooms-1/",
+      "proofPath": "proof/holizna/holizna-mushrooms.html",
+      "proofSha256": "dab90106031e8ebb9f5ba850b23a0244445b0940f21b408f2eb17e002d05c546",
+      "licenseCheckedAt": "2026-12-01"
     },
     {
-      "file": "belano.mp3",
-      "title": "Belano",
-      "creator": "Monplaisir",
-      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-151412/",
-      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Belano_fma-151412_001_00-00-45.mp3",
-      "excerptStart": "00:00:45",
-      "bytes": 721279,
-      "sha256": "cb69e4f735ec14d38812d0335a70a7e343f4953826b99fb09a412b0f7d5f6f7d"
-    },
-    {
-      "file": "ancient-heavy-tech-donjon.mp3",
-      "title": "Ancient Heavy Tech Donjon",
-      "creator": "Komiku",
-      "itemUrl": "https://citizen-dj.labs.loc.gov/items/loc-fma/fma-158398/",
-      "url": "https://citizen-dj.labs.loc.gov/audio/samplepacks/loc-fma/Ancient-Heavy-Tech-Donjon_fma-158398_001_00-01-33.mp3",
-      "excerptStart": "00:01:33",
-      "bytes": 104398,
-      "sha256": "5de2e3e985ad122d7c26d49713b63ffa3c5b1907b5d29cda699a1348d8e8c2f4"
+      "id": "holizna-busking-in-the-sunlight",
+      "title": "Busking In the SunLight",
+      "creator": "HoliznaCC0",
+      "file": "busking-in-the-sunlight.mp3",
+      "path": "music/holizna/holizna-busking-in-the-sunlight.mp3",
+      "bytes": 10509325,
+      "sha256": "a11baac282a8858cbaf74a1291b57fc83360af310763b4ed49857d5182808287",
+      "durationSeconds": 262.69,
+      "tags": "instrumental background acoustic happy sunny relaxed",
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://freemusicarchive.org/music/holiznacc0/city-slacker/busking-in-the-sunlight/",
+      "proofPath": "proof/holizna/holizna-busking-in-the-sunlight.html",
+      "proofSha256": "2131394e18770d0eb22efe0aa96eddbd4e04200827811b613551e8ca61240182",
+      "licenseCheckedAt": "2026-12-01"
     }
   ]
 }

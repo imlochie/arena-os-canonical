@@ -39,7 +39,7 @@ local-separation is recorded unavailable and blocks readiness.
 `scripts/waveyard-review-gate.ts` separately validates a bundle and reports
 `ready-for-review` or `blocked`.
 
-Current measured result: `integrated-final-current-20261216` is blocked. On the
+Historical measured result: `integrated-final-current-20261216` is blocked. On the
 seed-659 construction-truth quartet, vocals improved by 23.41 dB, drums by
 12.15 dB, and other by 12.65 dB; bass regressed by 6.47 dB versus the original
 mix. The report pins aligned source and estimate hashes. This prevents a
@@ -179,13 +179,18 @@ complete checksum-current analysis when duplicate rows exist.
 
 ## Current gate status
 
-The full local tier passed generated good/bad controls, realistic-pair
+The full local tier reported passing generated good/bad controls, realistic-pair
 abstention, three-format import and browser playback, local analysis, four
 model separation, all four live swaps and restores, Studio save/reopen/render,
-export, output safety, and performance on 2026-12-16. Its machine-readable gate
-has no failed dimensions or unsupported cases. It remains `blocked` while the
-candidate worktree is dirty; evidence must be regenerated after a clean commit
-before review readiness can pass.
+export, output safety, and performance on 2026-12-16. That bundle predates the
+Replit readiness-runner merge and the 2026-12-19 WSOLA fix, so its revision and
+measurements are stale for the current candidate. The current fast generated
+quality/readiness tests pass 51/51, the elastic suite passes 17/17, and the
+scripts TypeScript check passes. This proves the fixture gates and the added
+32.7 Hz pitch-preservation regression, not current production-model quality.
+The previously observed exact-truth separation bass regression and offline
+harmonic-candidate abstention remain unresolved; rerun those workflows against
+a clean committed revision before review readiness can pass.
 
 The real model tier proves the production worker runs the pinned models,
 persists four role stems and the hidden mix-correction asset, and preserves

@@ -913,6 +913,14 @@ test("the pinned four-model recipe completes through the production worker on re
     const correction = stemsByType.get("mix-correction");
     assert.equal(correction?.engine, "waveyard-source-residual");
     assert.equal(correction?.model, "source-minus-separated-stems");
+    assert.equal(correction?.modelVersion, "1");
+    const correctionPath = correction ? getStorage().getLocalPath(correction.storageKey) : null;
+    assert.ok(correctionPath && existsSync(correctionPath), "the hidden correction audio exists in storage");
+    assert.equal(await checksumFile(correctionPath!), correction!.checksumSha256);
+    const decodedCorrection = decodeWav16(new Uint8Array(await readFile(correctionPath!)));
+    assert.ok(decodedCorrection, "the hidden correction is a readable WAV");
+    assert.equal(decodedCorrection.sampleRate, 44_100);
+    assert.equal(decodedCorrection.frames, source.sampleCount);
     const estimatePcm = {} as FourStemSamples;
     const referencePcm = {} as FourStemSamples;
     const estimatePaths = {} as Record<keyof FourStemSamples, string>;

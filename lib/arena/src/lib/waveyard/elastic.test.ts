@@ -152,6 +152,15 @@ test("timeStretch preserves pitch: a 440 Hz sine stays 440 Hz", () => {
   }
 });
 
+test("timeStretch preserves sub-bass pitch through a modest tempo change", () => {
+  const input = sine(3, 32.7, 0.3);
+  for (const ratio of [0.9259, 1.08]) {
+    const out = timeStretch(input, ratio, FS);
+    const hz = dominantHz(out, FS);
+    assert.ok(Math.abs(hz - 32.7) < 1, `ratio ${ratio}: measured ${hz} Hz`);
+  }
+});
+
 test("fast live timeStretch keeps tone and beat-map frame bounds", () => {
   const input = sine(2, 440, 0.3);
   const outputFrames = Math.round(2.02 * FS);

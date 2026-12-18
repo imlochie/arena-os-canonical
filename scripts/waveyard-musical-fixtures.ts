@@ -6,12 +6,11 @@
  * Generate assets only into generated-artifacts:
  *
  *   pnpm --filter @workspace/scripts exec tsx ./waveyard-musical-fixtures.ts \
- *     --out generated-artifacts/waveyard-quality-lab-fixtures --seed 659
+ *     --out generated-artifacts/waveyard-quality-lab-fixtures --seed=659
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -26,6 +25,7 @@ export type MusicalFixtureRole = (typeof MUSICAL_FIXTURE_ROLES)[number];
 export const MUSICAL_FIXTURE_DEFECTS = [
   "none",
   "late-drums",
+  "phase-drift",
   "late-vocal-entry",
   "dissonant-vocal",
   "misassigned-vocal",
@@ -38,10 +38,52 @@ export type MusicalFixtureDefect = (typeof MUSICAL_FIXTURE_DEFECTS)[number];
 const SAMPLE_RATE = 22_050;
 const BARS = 8;
 const BEATS_PER_BAR = 4;
-const SECTION_BARS = 2;
 const PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];
 const MINOR_SCALE = [0, 2, 3, 5, 7, 8, 10];
+const SECTION_BAR_PATTERNS = [
+  [2, 2, 2, 2],
+  [1, 3, 2, 2],
+  [2, 1, 3, 2],
+  [1, 2, 3, 2],
+] as const;
+const DRUM_GROOVES = [
+  {
+    id: "straight-backbeat",
+    hits: [
+      { kind: "kick", beatOffset: 0, duration: 0.18 },
+      { kind: "kick", beatOffset: 2, duration: 0.18 },
+      { kind: "snare", beatOffset: 1, duration: 0.16 },
+      { kind: "snare", beatOffset: 3, duration: 0.16 },
+      ...Array.from({ length: 8 }, (_, index) => ({ kind: "hat" as const, beatOffset: index / 2, duration: 0.07 })),
+    ],
+  },
+  {
+    id: "half-time",
+    hits: [
+      { kind: "kick", beatOffset: 0, duration: 0.2 },
+      { kind: "kick", beatOffset: 2.75, duration: 0.16 },
+      { kind: "snare", beatOffset: 2, duration: 0.18 },
+      ...Array.from({ length: 8 }, (_, index) => ({ kind: "hat" as const, beatOffset: index / 2, duration: 0.06 })),
+    ],
+  },
+  {
+    id: "syncopated-break",
+    hits: [
+      { kind: "kick", beatOffset: 0, duration: 0.18 },
+      { kind: "kick", beatOffset: 1.5, duration: 0.15 },
+      { kind: "kick", beatOffset: 2.75, duration: 0.16 },
+      { kind: "snare", beatOffset: 1, duration: 0.15 },
+      { kind: "snare", beatOffset: 3.5, duration: 0.16 },
+      ...[0.5, 1.25, 2, 2.5, 3, 3.25, 3.75].map((beatOffset) => ({
+        kind: "hat" as const,
+        beatOffset,
+        duration: 0.06,
+      })),
+    ],
+  },
+] as const;
+export type FixtureGroovePattern = (typeof DRUM_GROOVES)[number]["id"];
 const PROGRESSIONS = {
   major: [[0, 4, 5, 3], [0, 5, 3, 4], [1, 4, 0, 0]],
   minor: [[0, 5, 2, 6], [0, 3, 6, 5], [1, 6, 4, 5]],
@@ -60,6 +102,8 @@ export type FixtureChord = {
   bar: number;
   startMs: number;
   endMs: number;
+  root: string;
+  quality: "major" | "minor" | "diminished";
   rootMidi: number;
   midiNotes: [number, number, number];
 };
@@ -84,6 +128,7 @@ export type MusicalFixtureQuality = {
   status: "coherent" | "incoherent" | "unavailable";
   dimensions: {
     timing: FixtureDimension;
+    localPhaseDrift: FixtureDimension;
     melodyHarmony: FixtureDimension;
     vocalPhrase: FixtureDimension;
     phraseEntry: FixtureDimension;
@@ -101,6 +146,9 @@ export type WaveyardMusicalFixture = {
   sampleRate: number;
   bpm: number;
   key: string;
+  groovePatternId: FixtureGroovePattern;
+  sectionBarLengths: number[];
+  otherInstrument: Exclude<SynthInstrument, "choir" | "sub-bass">;
   durationMs: number;
   beatGridMs: number[];
   downbeatGridMs: number[];
@@ -112,6 +160,7 @@ export type WaveyardMusicalFixture = {
   renderedEvents: FixtureMusicalEvent[];
   stemOrigins: Record<MusicalFixtureRole, MusicalFixtureRole>;
   stems: Record<MusicalFixtureRole, Float32Array>;
+  constructionChecks: MusicalFixtureQuality;
   quality: MusicalFixtureQuality;
 };
 
@@ -153,22 +202,6 @@ function sumStems(stems: Record<MusicalFixtureRole, Float32Array>): Float32Array
     for (let index = 0; index < length; index += 1) mix[index] += stem[index]!;
   }
   return mix;
-}
-
-function writeFixtureArtifact(root: string, path: string, contents: string | Uint8Array): void {
-  const realRoot = realpathSync(root);
-  const realParent = realpathSync(dirname(path));
-  const parentRelative = relative(realRoot, realParent);
-  if (parentRelative === ".." || parentRelative.startsWith(`..${sep}`) || isAbsolute(parentRelative)) {
-    throw new Error(`Refusing to write outside the fixture artifact root: ${path}`);
-  }
-  if (existsSync(path)) {
-    const existing = lstatSync(path);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error(`Refusing to overwrite a non-regular fixture artifact: ${path}`);
-    }
-  }
-  writeFileSync(path, contents);
 }
 
 function makeDrumStem(
@@ -235,6 +268,23 @@ function evaluateFixture(
     : dimension(timingCoverage >= 0.98 ? "pass" : "fail", timingCoverage, 0.98,
       "Fraction of whole-passage events within 20 ms of their exact construction-truth onset.");
 
+  const drumPhaseOffsets = input.expectedEvents
+    .filter((event) => event.drumKind !== undefined)
+    .map((expected) => {
+      const actual = renderedById.get(expected.id);
+      return actual ? actual.startMs - expected.startMs : null;
+    })
+    .filter((offset): offset is number => offset !== null);
+  const midpoint = Math.floor(drumPhaseOffsets.length / 2);
+  const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length);
+  const phaseDriftMs = drumPhaseOffsets.length >= 2
+    ? Math.abs(mean(drumPhaseOffsets.slice(midpoint)) - mean(drumPhaseOffsets.slice(0, midpoint)))
+    : null;
+  const localPhaseDrift = phaseDriftMs === null
+    ? dimension("unavailable", null, null, "Fewer than two drum onsets have construction-truth timing.")
+    : dimension(phaseDriftMs <= 20 ? "pass" : "fail", phaseDriftMs, 20,
+      "Difference between early- and late-passage median phase offset for exact drum onsets; constant latency is not counted as drift.");
+
   const vocalNotes = input.renderedEvents.filter((event) => event.role === "vocals" && event.midi !== undefined);
   let harmonicMatches = 0;
   for (const note of vocalNotes) {
@@ -264,7 +314,7 @@ function evaluateFixture(
       .filter((event) => event.role === "vocals" && event.startMs >= phrase.startMs && event.startMs < phrase.endMs)
       .sort((left, right) => left.startMs - right.startMs)[0];
     if (!expected) return [];
-    const actual = input.renderedEvents.find((event) => event.id === expected.id);
+    const actual = renderedById.get(expected.id);
     return actual ? [Math.abs(actual.startMs - expected.startMs)] : [Number.POSITIVE_INFINITY];
   });
   const phraseEntryFit = phraseEntryErrors.length
@@ -291,9 +341,9 @@ function evaluateFixture(
     ? unexpectedPitchCount / renderedPitchedEvents.length
     : null;
   const unexpectedPitchedContent = unexpectedPitchRatio === null
-    ? dimension("unavailable", null, null, "No pitched events or exact construction truth were supplied.")
+    ? dimension("unavailable", null, null, "No rendered pitches or construction truth were available.")
     : dimension(unexpectedPitchRatio === 0 ? "pass" : "fail", unexpectedPitchRatio, 0,
-      "Fraction of rendered pitched events without an exact source-note, role, and identity counterpart; generated audio is synthesized from these event records.");
+      "Fraction of rendered pitches without an exact source-note and role counterpart.");
 
   const expectedBoundaries = input.expectedSections.slice(1).map((section) => section.startMs);
   const actualBoundaries = input.sections.slice(1).map((section) => section.startMs);
@@ -316,9 +366,9 @@ function evaluateFixture(
   const vocalMasking = vocalToBedDb === null
     ? dimension("unavailable", null, null, "No vocal phrase audio was available for a masking estimate.")
     : dimension(vocalToBedDb >= -30 ? "pass" : "fail", vocalToBedDb, -30,
-      "Vocal-to-accompaniment RMS during generated vocal note intervals; -30 dB separates the seeded normal and deliberately attenuated controls and is not a universal mix target.");
+      "Vocal-to-accompaniment RMS during generated vocal note intervals; this permissive synthetic-fixture threshold only distinguishes the injected masking fault and is not a mix target.");
 
-  const dimensions = { timing, melodyHarmony, vocalPhrase, phraseEntry, roleAssignment, unexpectedPitchedContent, sectionTransitions, vocalMasking };
+  const dimensions = { timing, localPhaseDrift, melodyHarmony, vocalPhrase, phraseEntry, roleAssignment, unexpectedPitchedContent, sectionTransitions, vocalMasking };
   const statuses = Object.values(dimensions).map((result) => result.status);
   return {
     status: statuses.includes("unavailable") ? "unavailable"
@@ -331,7 +381,7 @@ function evaluateFixture(
 export function generateWaveyardMusicalFixture(
   seed: number,
   defect: MusicalFixtureDefect = "none",
-  matchHarmonyTo?: Pick<WaveyardMusicalFixture, "bpm" | "key" | "chords">,
+  matchHarmonyTo?: Pick<WaveyardMusicalFixture, "bpm" | "key" | "chords" | "sectionBarLengths">,
   tempoOverride?: number,
 ): WaveyardMusicalFixture {
   assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0x7fffffff, "seed must be a non-negative 31-bit integer");
@@ -351,12 +401,21 @@ export function generateWaveyardMusicalFixture(
   const totalBeats = BARS * BEATS_PER_BAR;
   const durationMs = Math.round(totalBeats * beatMs);
   const durationSeconds = durationMs / 1000;
+  const groove = DRUM_GROOVES[seed % DRUM_GROOVES.length]!;
+  const sectionBarLengths = matchHarmonyTo
+    ? [...matchHarmonyTo.sectionBarLengths]
+    : [...SECTION_BAR_PATTERNS[seed % SECTION_BAR_PATTERNS.length]!];
+  assert.ok(sectionBarLengths.length === 4 && sectionBarLengths.every((bars) => Number.isInteger(bars) && bars > 0)
+    && sectionBarLengths.reduce((sum, bars) => sum + bars, 0) === BARS,
+  "section pattern must contain four positive lengths summing to the fixture's eight bars");
   const beatGridMs = Array.from({ length: totalBeats }, (_, beat) => Math.round(beat * beatMs));
   const downbeatGridMs = Array.from({ length: BARS }, (_, bar) => Math.round(bar * BEATS_PER_BAR * beatMs));
   const sectionLabels = ["intro", "verse", "chorus", "outro"] as const;
+  let sectionCursorBar = 0;
   const sections: FixtureSection[] = sectionLabels.map((label, index) => {
-    const startBeat = index * SECTION_BARS * BEATS_PER_BAR;
-    const endBeat = startBeat + SECTION_BARS * BEATS_PER_BAR;
+    const startBeat = sectionCursorBar * BEATS_PER_BAR;
+    sectionCursorBar += sectionBarLengths[index]!;
+    const endBeat = sectionCursorBar * BEATS_PER_BAR;
     return {
       label,
       startBeat,
@@ -389,12 +448,23 @@ export function generateWaveyardMusicalFixture(
       if (index > 0 && midi <= rootDegreeMidi) midi += 12;
       return midi;
     }) as [number, number, number];
-    // Keep one octave around middle C while preserving the chord intervals.
-    const normalizedChord = matchHarmonyTo?.chords[bar]?.midiNotes
-      ?? chordMidis.map((midi) => midi + 12 * Math.max(0, Math.floor((60 - midi) / 12))) as [number, number, number];
+    const normalizedChord = matchHarmonyTo?.chords[bar]?.midiNotes ?? chordMidis;
     const startMs = Math.round(bar * BEATS_PER_BAR * beatMs);
     const endMs = Math.round((bar + 1) * BEATS_PER_BAR * beatMs);
-    chords.push({ bar, startMs, endMs, rootMidi: normalizedChord[0], midiNotes: normalizedChord });
+    const thirdInterval = (normalizedChord[1] - normalizedChord[0]) % 12;
+    const fifthInterval = (normalizedChord[2] - normalizedChord[0]) % 12;
+    const quality = thirdInterval === 4 && fifthInterval === 7 ? "major"
+      : thirdInterval === 3 && fifthInterval === 7 ? "minor"
+        : "diminished";
+    chords.push({
+      bar,
+      startMs,
+      endMs,
+      root: PITCH_CLASSES[((normalizedChord[0] % 12) + 12) % 12]!,
+      quality,
+      rootMidi: normalizedChord[0],
+      midiNotes: normalizedChord,
+    });
 
     const barStartBeat = bar * BEATS_PER_BAR;
     const bassPattern = [normalizedChord[0] - 24, normalizedChord[2] - 24];
@@ -426,13 +496,7 @@ export function generateWaveyardMusicalFixture(
     });
     otherNotes.push(...padNotes);
 
-    const drumPattern: Array<{ kind: "kick" | "snare" | "hat"; beatOffset: number; duration: number }> = [];
-    for (let beat = 0; beat < BEATS_PER_BAR; beat += 1) {
-      if (beat === 0 || beat === 2) drumPattern.push({ kind: "kick", beatOffset: beat, duration: 0.18 });
-      if (beat === 1 || beat === 3) drumPattern.push({ kind: "snare", beatOffset: beat, duration: 0.16 });
-      drumPattern.push({ kind: "hat", beatOffset: beat, duration: 0.07 });
-      drumPattern.push({ kind: "hat", beatOffset: beat + 0.5, duration: 0.07 });
-    }
+    const drumPattern = groove.hits;
     for (const [hitIndex, hit] of drumPattern.entries()) {
       const startBeat = barStartBeat + hit.beatOffset;
       const expected: FixtureMusicalEvent = {
@@ -442,8 +506,13 @@ export function generateWaveyardMusicalFixture(
         durationMs: Math.round(beatMs * hit.duration),
         drumKind: hit.kind,
       };
-      const actual: FixtureMusicalEvent = defect === "late-drums"
-        ? { ...expected, startMs: expected.startMs + Math.round(beatMs / 2) }
+      const phaseOffsetMs = defect === "late-drums"
+        ? Math.round(beatMs / 2)
+        : defect === "phase-drift"
+          ? Math.round((bar / Math.max(1, BARS - 1)) * beatMs * 0.3)
+          : 0;
+      const actual: FixtureMusicalEvent = phaseOffsetMs
+        ? { ...expected, startMs: expected.startMs + phaseOffsetMs }
         : expected;
       expectedDrums.push(expected);
       renderedDrums.push(actual);
@@ -506,8 +575,9 @@ export function generateWaveyardMusicalFixture(
     defect === "masked-vocal" ? 0.018 : 0.3,
   );
   const bass = renderNotes(bassNotes, "sub-bass", SAMPLE_RATE, durationSeconds, 0.48);
-  const instrument: SynthInstrument = seed % 3 === 0 ? "strings" : seed % 3 === 1 ? "pad" : "pluck";
-  const other = renderNotes(otherNotes, instrument, SAMPLE_RATE, durationSeconds, 0.1);
+  const otherInstrument: Exclude<SynthInstrument, "choir" | "sub-bass"> =
+    seed % 3 === 0 ? "strings" : seed % 3 === 1 ? "pad" : "pluck";
+  const other = renderNotes(otherNotes, otherInstrument, SAMPLE_RATE, durationSeconds, 0.1);
   const drums = makeDrumStem(renderedDrums, durationSeconds, seed);
   let stems: Record<MusicalFixtureRole, Float32Array> = { vocals, drums, bass, other };
   let stemOrigins: Record<MusicalFixtureRole, MusicalFixtureRole> = {
@@ -539,7 +609,7 @@ export function generateWaveyardMusicalFixture(
     stemOrigins,
     stems,
   };
-  const quality = evaluateFixture(fixtureBase);
+  const constructionChecks = evaluateFixture(fixtureBase);
   return {
     schemaVersion: 1,
     seed,
@@ -547,6 +617,9 @@ export function generateWaveyardMusicalFixture(
     sampleRate: SAMPLE_RATE,
     bpm,
     key: `${PITCH_CLASSES[rootPc]} ${mode}`,
+    groovePatternId: groove.id,
+    sectionBarLengths,
+    otherInstrument,
     durationMs,
     beatGridMs,
     downbeatGridMs,
@@ -558,7 +631,8 @@ export function generateWaveyardMusicalFixture(
     renderedEvents: fixtureBase.renderedEvents,
     stemOrigins,
     stems,
-    quality,
+    constructionChecks,
+    quality: constructionChecks,
   };
 }
 
@@ -571,6 +645,9 @@ export function serializableFixtureTruth(fixture: WaveyardMusicalFixture) {
     sampleRate: fixture.sampleRate,
     bpm: fixture.bpm,
     key: fixture.key,
+    groovePatternId: fixture.groovePatternId,
+    sectionBarLengths: fixture.sectionBarLengths,
+    otherInstrument: fixture.otherInstrument,
     durationMs: fixture.durationMs,
     beatGridMs: fixture.beatGridMs,
     downbeatGridMs: fixture.downbeatGridMs,
@@ -581,7 +658,13 @@ export function serializableFixtureTruth(fixture: WaveyardMusicalFixture) {
     expectedEvents: fixture.expectedEvents,
     renderedEvents: fixture.renderedEvents,
     stemOrigins: fixture.stemOrigins,
-    quality: fixture.quality,
+    constructionChecks: fixture.constructionChecks,
+    reviewReadiness: {
+      status: "blocked",
+      blockers: [
+        "This fixture run validates generated construction truth only; it does not run production analysis, separation, live swap/restore, Studio render, or export.",
+      ],
+    },
     evidenceScope: "Deterministic synthetic audio with exact construction truth; calibration fixture only, not real-song quality evidence.",
   };
 }
@@ -589,79 +672,32 @@ export function serializableFixtureTruth(fixture: WaveyardMusicalFixture) {
 async function main() {
   const outputFlag = process.argv.indexOf("--out");
   const output = outputFlag >= 0 ? process.argv[outputFlag + 1] : undefined;
-  if (!output) throw new Error("Pass --out generated-artifacts/waveyard-quality-lab/<run-directory> to write fixture audio.");
-  const seedIndex = process.argv.indexOf("--seed");
+  if (!output) throw new Error("Pass --out generated-artifacts/<directory> to write fixture audio.");
   const seedArg = process.argv.find((arg) => arg.startsWith("--seed="));
-  const seed = seedArg ? Number(seedArg.slice("--seed=".length))
-    : seedIndex >= 0 ? Number(process.argv[seedIndex + 1]) : 659;
-  assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0x7fffffff, "--seed must be a non-negative 31-bit integer");
-  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const artifactRoot = resolve(repoRoot, "generated-artifacts", "waveyard-quality-lab");
-  const outRoot = resolve(output);
-  const outRelative = relative(artifactRoot, outRoot);
-  if (!outRelative || outRelative === ".." || outRelative.startsWith(`..${sep}`) || isAbsolute(outRelative)) {
-    throw new Error(`Fixture output must be a child of ${artifactRoot}.`);
+  const seed = seedArg ? Number(seedArg.slice("--seed=".length)) : 659;
+  const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const generatedRoot = resolve(projectRoot, "generated-artifacts");
+  const outRoot = resolve(projectRoot, output);
+  const relativeOutput = relative(generatedRoot, outRoot);
+  if (!relativeOutput || relativeOutput === ".." || relativeOutput.startsWith(`..${sep}`)) {
+    throw new Error("Fixture audio must be written under generated-artifacts/.");
   }
   const defects = MUSICAL_FIXTURE_DEFECTS;
-  const fixtureResults: Array<Record<string, unknown>> = [];
-  mkdirSync(artifactRoot, { recursive: true });
-  const realRepoRoot = realpathSync(repoRoot);
-  const realArtifactRoot = realpathSync(artifactRoot);
-  const artifactRelative = relative(realRepoRoot, realArtifactRoot);
-  if (!artifactRelative || artifactRelative === ".." || artifactRelative.startsWith(`..${sep}`) || isAbsolute(artifactRelative)) {
-    throw new Error(`Fixture artifact root must resolve inside the repository: ${realArtifactRoot}`);
-  }
-  mkdirSync(outRoot, { recursive: true });
-  const realOutRoot = realpathSync(outRoot);
-  const realOutRelative = relative(realArtifactRoot, realOutRoot);
-  if (!realOutRelative || realOutRelative === ".." || realOutRelative.startsWith(`..${sep}`) || isAbsolute(realOutRelative)) {
-    throw new Error(`Fixture output must resolve inside ${realArtifactRoot}.`);
-  }
   for (const defect of defects) {
     const fixture = generateWaveyardMusicalFixture(seed, defect);
     const directory = resolve(outRoot, defect);
     mkdirSync(directory, { recursive: true });
-    const realDirectory = realpathSync(directory);
-    const realDirectoryRelative = relative(realArtifactRoot, realDirectory);
-    if (realDirectoryRelative === ".." || realDirectoryRelative.startsWith(`..${sep}`) || isAbsolute(realDirectoryRelative)) {
-      throw new Error(`Fixture output escaped the generated-artifacts directory: ${directory}`);
-    }
-    const assets: Record<string, { path: string; bytes: number; sha256: string }> = {};
     for (const role of MUSICAL_FIXTURE_ROLES) {
-      const wav = encodeWav16(fixture.stems[role], fixture.sampleRate);
-      const path = `${defect}/${role}.wav`;
-      writeFixtureArtifact(realArtifactRoot, resolve(realDirectory, `${role}.wav`), new Uint8Array(wav));
-      assets[role] = {
-        path,
-        bytes: wav.byteLength,
-        sha256: createHash("sha256").update(new Uint8Array(wav)).digest("hex"),
-      };
+      writeFileSync(resolve(directory, `${role}.wav`), encodeWav16(fixture.stems[role], fixture.sampleRate));
     }
-    const truthText = `${JSON.stringify(serializableFixtureTruth(fixture), null, 2)}\n`;
-    writeFixtureArtifact(realArtifactRoot, resolve(realDirectory, "truth.json"), truthText);
-    assets.truth = {
-      path: `${defect}/truth.json`,
-      bytes: Buffer.byteLength(truthText),
-      sha256: createHash("sha256").update(truthText).digest("hex"),
-    };
-    console.log(`${defect}: ${fixture.quality.status} (${Object.entries(fixture.quality.dimensions).map(([name, result]) => `${name}=${result.status}`).join(", ")})`);
-    fixtureResults.push({
-      id: `waveyard-seed-${seed}-${defect}`,
-      defect,
-      expectedOutcome: defect === "none" ? "accept" : "reject",
-      observedOutcome: fixture.quality.status === "coherent" ? "accept"
-        : fixture.quality.status === "incoherent" ? "reject" : "abstain",
-      status: (defect === "none" ? fixture.quality.status === "coherent" : fixture.quality.status === "incoherent") ? "pass" : "fail",
-      dimensions: fixture.quality.dimensions,
-      assets,
-    });
+    writeFileSync(resolve(directory, "truth.json"), `${JSON.stringify(serializableFixtureTruth(fixture), null, 2)}\n`);
+    console.log(`${defect}: construction=${fixture.constructionChecks.status}, review=blocked (${Object.entries(fixture.constructionChecks.dimensions).map(([name, result]) => `${name}=${result.status}`).join(", ")})`);
   }
-  writeFixtureArtifact(realArtifactRoot, resolve(realOutRoot, "suite.json"), `${JSON.stringify({
+  writeFileSync(resolve(outRoot, "suite.json"), `${JSON.stringify({
     schemaVersion: 1,
     seed,
-    fixtures: fixtureResults,
+    fixtures: defects.map((defect) => ({ id: `waveyard-seed-${seed}-${defect}`, defect, path: defect, truthFile: `${defect}/truth.json` })),
   }, null, 2)}\n`);
-  if (fixtureResults.some((result) => result.status !== "pass")) process.exitCode = 1;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {

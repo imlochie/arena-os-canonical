@@ -9,6 +9,7 @@ import test, { after } from "node:test";
 import { truePeakDb } from "../lib/arena/src/lib/waveyard/mixer/meters.ts";
 import { measureUnexplainedPitchedContent } from "../lib/arena/src/lib/waveyard/mixer/pitched-artifacts.ts";
 import { encodeWav16 } from "../lib/arena/src/lib/waveyard/mixer/synth.ts";
+import { donorClipTempoMap } from "../lib/arena/src/lib/waveyard/studio/local-tempo-map.ts";
 import { planMashup, renderMashupWithBus, type MashupPlan, type MashupSourceProfile } from "../lib/arena/src/lib/waveyard/studio/mashup.ts";
 import { generateWaveyardMusicalFixture, serializableFixtureTruth, type WaveyardMusicalFixture } from "./waveyard-musical-fixtures.ts";
 
@@ -338,6 +339,25 @@ function roleSwapPitchTruth(
   const donorRatio = plan.vocalsStretchRatio;
   const donorLeadMs = entry?.vocalsFromMs ?? 0;
   const donorOutputOffsetMs = entry?.mashupStartMs ?? 0;
+  const donorTempoMap = donorClipTempoMap(
+    Math.max(0, donor.durationMs - donorLeadMs),
+    Math.max(0, plan.durationMs - donorOutputOffsetMs),
+    donorRatio,
+    entry?.localTempoMap,
+  );
+  const mapDonorStemTime = (sourceMs: number): number | null => {
+    if (!donorTempoMap) return null;
+    for (let index = 1; index < donorTempoMap.points.length; index += 1) {
+      const left = donorTempoMap.points[index - 1]!;
+      const right = donorTempoMap.points[index]!;
+      if (sourceMs <= right.sourceMs) {
+        const fraction = (sourceMs - left.sourceMs) / Math.max(1, right.sourceMs - left.sourceMs);
+        return donorOutputOffsetMs + left.outputMs + fraction * (right.outputMs - left.outputMs);
+      }
+    }
+    const last = donorTempoMap.points.at(-1)!;
+    return donorOutputOffsetMs + last.outputMs + (sourceMs - last.sourceMs) * donorRatio;
+  };
   const truth = recipient.expectedEvents
     .filter((event) => event.midi !== undefined && event.role !== "vocals" && event.role !== swappedRole)
     .map((event) => ({
@@ -354,7 +374,7 @@ function roleSwapPitchTruth(
       : Math.max(sourceStart, event.startMs + event.durationMs - donorLeadMs);
     const map = (sourceMs: number) => event.role === "vocals"
       ? mapVocalTimeToOutput(plan, sourceMs)
-      : donorOutputOffsetMs + sourceMs * donorRatio;
+      : mapDonorStemTime(sourceMs);
     const startMs = map(sourceStart);
     const endMs = map(sourceEnd);
     if (startMs === null || endMs === null || endMs <= startMs) continue;
@@ -370,7 +390,11 @@ function assertRoleSwapPitchTruth(
   role: string,
 ): ReturnType<typeof measureUnexplainedPitchedContent> {
   const result = measureUnexplainedPitchedContent(pcm, sampleRate, truth);
-  assert.equal(result.status, "pass", `${role} role-swap pitch gate: ${JSON.stringify(result)}`);
+  const nearbyTruth = result.suspiciousSegments.map((segment) => ({
+    segment,
+    notes: truth.filter((event) => event.startMs <= segment.endMs && segment.startMs <= event.endMs),
+  }));
+  assert.equal(result.status, "pass", `${role} role-swap pitch gate: ${JSON.stringify({ ...result, nearbyTruth })}`);
   assert.ok(result.confidence !== null && result.confidence >= 0.8,
     `${role} role-swap pitch gate must carry confident note-level truth`);
   return result;

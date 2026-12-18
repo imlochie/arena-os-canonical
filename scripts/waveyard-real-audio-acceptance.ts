@@ -20,10 +20,10 @@
  * (`tsx scripts/waveyard-real-audio-corpus.ts` first).
  */
 
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { analysePcm } from "../lib/arena/src/lib/waveyard/worker-local/analysis-engine";
@@ -35,31 +35,25 @@ import {
   trustedAnalysisBpm,
   hasReliableMixingConfidence,
 } from "../lib/arena/src/lib/waveyard/types/analysis-confidence";
+import {
+  verifyWaveyardRealAudioCorpusCache,
+  type CorpusManifest,
+} from "./waveyard-real-audio-corpus.ts";
+import { getWaveyardQualityRevision } from "./waveyard-quality-revision.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const corpusDirectory = resolve(here, "..", "generated-artifacts", "waveyard-real-audio");
 const ANALYSIS_RATE = 22_050;
 
-type TrackAnalysis = ReturnType<typeof analysePcm> & {
-  file: string;
-  durationMs: number;
-  sourceSha256: string;
-  title: string;
-  creator: string;
-  itemUrl: string;
-  excerptStart: string;
-};
-
-export function verifyPinnedCorpusBytes(
-  track: { file: string; bytes: number; sha256: string },
-  bytes: Buffer,
-): string {
-  const sourceSha256 = createHash("sha256").update(bytes).digest("hex");
-  if (bytes.byteLength !== track.bytes || sourceSha256 !== track.sha256) {
-    throw new Error(`Corpus input ${track.file} does not match its pinned size and SHA-256.`);
+export function verifyPinnedCorpusBytes(track: { file: string; bytes: number; sha256: string }, bytes: Uint8Array): string {
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (bytes.byteLength !== track.bytes || digest !== track.sha256) {
+    throw new Error(`Pinned corpus input ${track.file} does not match its pinned size and SHA-256.`);
   }
-  return sourceSha256;
+  return digest;
 }
+
+type TrackAnalysis = ReturnType<typeof analysePcm> & { file: string; durationMs: number };
 
 function decode(file: string, ffmpeg: string): Float32Array {
   const stdout = execFileSync(
@@ -93,11 +87,6 @@ export function profileFor(role: "vocals" | "instrumental", analysis: TrackAnaly
 function describeAnalysis(analysis: TrackAnalysis) {
   return {
     file: analysis.file,
-    title: analysis.title,
-    creator: analysis.creator,
-    itemUrl: analysis.itemUrl,
-    sourceSha256: analysis.sourceSha256,
-    excerptStart: analysis.excerptStart,
     durationSeconds: Math.round(analysis.durationMs / 100) / 10,
     bpm: analysis.bpm,
     bpmConfidence: analysis.bpmConfidence,
@@ -119,25 +108,22 @@ function describeAnalysis(analysis: TrackAnalysis) {
 }
 
 async function main(): Promise<void> {
+  const projectRoot = resolve(here, "..");
+  const candidate = getWaveyardQualityRevision(projectRoot);
+  const generatedAt = new Date().toISOString();
   const ffmpeg = process.env.ARENA_FFMPEG_PATH;
   if (!ffmpeg) {
     console.error("ARENA_FFMPEG_PATH must point at an ffmpeg binary.");
     process.exit(1);
   }
   const manifestPath = join(here, "fixtures", "waveyard-real-audio", "corpus.json");
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-    source: { repository: string; revision: string };
-    license: { id: string; url: string };
-    tracks: Array<{
-      file: string;
-      title: string;
-      creator: string;
-      itemUrl: string;
-      excerptStart: string;
-      bytes: number;
-      sha256: string;
-    }>;
-  };
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as CorpusManifest;
+  const corpusVerification = verifyWaveyardRealAudioCorpusCache();
+  if (!corpusVerification.ok) {
+    console.error("Pinned corpus verification failed:");
+    for (const failure of corpusVerification.failures) console.error(`  - ${failure}`);
+    process.exit(1);
+  }
   if (!existsSync(corpusDirectory) || manifest.tracks.some((track) => !existsSync(join(corpusDirectory, track.file)))) {
     console.error("Corpus is not populated. Run: tsx scripts/waveyard-real-audio-corpus.ts");
     process.exit(1);
@@ -145,28 +131,11 @@ async function main(): Promise<void> {
 
   const analyses = new Map<string, TrackAnalysis>();
   for (const track of manifest.tracks) {
-    if (!/^[a-z0-9][a-z0-9._-]*\.mp3$/i.test(track.file)
-      || !/^https:\/\/citizen-dj\.labs\.loc\.gov\/items\/loc-fma\/fma-[0-9]+\/$/.test(track.itemUrl)
-      || !/^[a-f0-9]{64}$/.test(track.sha256)) {
-      throw new Error(`Corpus input ${track.file} has malformed pinned provenance.`);
-    }
-    const audioPath = join(corpusDirectory, track.file);
-    const stat = lstatSync(audioPath);
-    if (!stat.isFile() || stat.isSymbolicLink()) {
-      throw new Error(`Corpus input ${track.file} is not a regular file.`);
-    }
-    const bytes = readFileSync(audioPath);
-    const sourceSha256 = verifyPinnedCorpusBytes(track, bytes);
     const pcm = decode(track.file, ffmpeg);
     const analysis = analysePcm(pcm);
     analyses.set(track.file, {
       ...analysis,
       file: track.file,
-      title: track.title,
-      creator: track.creator,
-      itemUrl: track.itemUrl,
-      sourceSha256,
-      excerptStart: track.excerptStart,
       durationMs: Math.round((pcm.length / ANALYSIS_RATE) * 1000),
     });
   }
@@ -208,14 +177,23 @@ async function main(): Promise<void> {
 
   const planned = pairs.filter((pair) => pair.ok);
   const report = {
-    evidence: "real CC0 audio through the production analysis and planning code; measured behaviour only, NOT a musical-quality claim",
+    candidateRevision: candidate.revision,
+    generatedAt,
+    evidence: "hash- and rights-verified CC0 full mixes through production analysis and planning; robustness evidence only, NOT separation or musical-quality proof",
     listeners: 0,
     synthetic: false,
+    scope: {
+      input: "Full-mix recordings, not verified stems.",
+      plannerSlots: "The planner's vocal/bed inputs are test slots only; the source recordings do not establish those roles.",
+      covers: ["decode", "analysis", "mashup planning"],
+      doesNotCover: ["local separation", "live swap or restore", "Studio render", "export", "musical quality"],
+    },
     corpus: {
-      repository: manifest.source.repository,
-      revision: manifest.source.revision,
-      license: manifest.license.id,
-      licenseUrl: manifest.license.url,
+      ...corpusVerification.source,
+      license: manifest.license,
+      groundTruth: manifest.groundTruth,
+      provenanceVerified: corpusVerification.provenanceVerified,
+      tracks: corpusVerification.tracks,
     },
     analysis: [...analyses.values()].map(describeAnalysis),
     summary: {
@@ -232,11 +210,6 @@ async function main(): Promise<void> {
       distinctReportedKeys: [...new Set([...analyses.values()].map((analysis) => analysis.musicalKey))].length,
       stretchRatios: planned.map((pair) => pair.stretchRatio as number).sort((left, right) => left - right),
     },
-    qualityAssessment: {
-      status: "abstain",
-      measuredQualityPairs: 0,
-      reason: "This corpus has no verified musical construction truth. Planner success is not a musical-quality verdict; all source tempos must be trusted and independent pairing truth is still required.",
-    },
     pairs,
   };
 
@@ -252,7 +225,13 @@ async function main(): Promise<void> {
 
   const outIndex = process.argv.indexOf("--out");
   if (outIndex !== -1 && process.argv[outIndex + 1]) {
-    const destination = resolve(process.argv[outIndex + 1]!);
+    const generatedRoot = resolve(projectRoot, "generated-artifacts");
+    const destination = resolve(projectRoot, process.argv[outIndex + 1]!);
+    const relativeOutput = relative(generatedRoot, destination);
+    if (!relativeOutput || relativeOutput === ".." || relativeOutput.startsWith(`..${sep}`)) {
+      throw new Error("Acceptance reports must be written under generated-artifacts/.");
+    }
+    mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, JSON.stringify(report, null, 2));
     console.log(`\nWrote ${destination}`);
   }
