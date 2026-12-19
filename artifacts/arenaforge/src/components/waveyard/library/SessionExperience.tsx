@@ -5670,10 +5670,10 @@ export default function SessionExperience({
       });
       return { tempo, ratio: tempo.corrected ? null : ratio };
     };
-    const drumWarmupDonor = stemType === "drums" && openSwapStem === stemType
+    const instrumentalWarmupDonor = ["drums", "bass", "other"].includes(stemType) && openSwapStem === stemType
       && fitAvailable && currentItem.analysis?.sections?.length
       ? donors.find((donor) => {
-        const duration = donor.stems.find((stem) => stem.stemType === "drums")?.durationSeconds;
+        const duration = donor.stems.find((stem) => stem.stemType === stemType)?.durationSeconds;
         // Long donors still work on demand; don't speculatively decode them on a phone.
         return donor.track.id !== swap?.toTrackId && donor.analysis?.sections?.length
           && duration !== undefined && duration > 0 && duration <= 180
@@ -5694,26 +5694,41 @@ export default function SessionExperience({
       );
     };
     const noDrumFitStatus = "No four-bar drum fit at this point. Your current drums are still playing.";
-    const prepareDrumFit = (donorId: string) => {
+    const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
+    const prepareInstrumentalFit = (donorId: string) => {
       const deck = decksRef.current[activeDeck];
-      const donor = drumWarmupDonor;
-      if (!donor || donor.track.id !== donorId || deck?.itemId !== currentItem.id
+      const donor = instrumentalWarmupDonor;
+      const host = currentItem.analysis;
+      const guest = donor?.analysis;
+      if (!donor || !host || !guest || donor.track.id !== donorId || deck?.itemId !== currentItem.id
         || !deck.transport.playing || !deck.hasStemChannels) return false;
-      const source = currentItem.stems.find((stem) => stem.stemType === "drums");
-      const incoming = donor.stems.find((stem) => stem.stemType === "drums");
-      const { ratio } = passageTempo(donor);
+      const source = currentItem.stems.find((stem) => stem.stemType === stemType);
+      const incoming = donor.stems.find((stem) => stem.stemType === stemType);
+      const { tempo, ratio } = passageTempo(donor);
       if (!source || !incoming || ratio === null) return false;
       const now = deck.transport.currentPosition() * 1000;
-      // One check per opening; allow a short look-ahead while the picker is open.
-      // An incompatible stretch of music shouldn't trigger a speculative download.
-      if (![0, 4000, 8000].some((ahead) => drumFitAt(donor, now + ahead))) return true;
-      // Join the same bounded cache used by Fit; don't commit this entry or change a route.
-      void deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio).catch(() => undefined);
+      const duration = incoming.durationSeconds * 1000;
+      // Prepare only one donor with a measured fit close to the playhead.
+      // This is not a choice: Fit reevaluates against the real clock on click.
+      let pitch = false;
+      const hasFit = [0, 4000, 8000].some((ahead) => {
+        const at = now + ahead;
+        if (stemType === "drums") return drumFitAt(donor, at) !== undefined;
+        const match = findLivePassages(host, guest, recipientTempo, tempo, stemType, at, ratio, shifts)
+          .find((candidate) => {
+            const entry = Math.round((at + candidate.offsetMs) / ratio);
+            return entry >= 0 && entry < duration;
+          });
+        pitch = match?.shift !== undefined && match.shift !== 0;
+        return match !== undefined;
+      });
+      if (hasFit) {
+        void deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio, undefined, pitch).catch(() => undefined);
+      }
       return true;
     };
     // Fit the incoming role to the parts that will remain audible. Leave the
     // manual picker and deck key controls independent of this per-stem action.
-    const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
     const fitPassage = async (donorId: string, alternative: boolean) => {
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
@@ -6006,7 +6021,9 @@ export default function SessionExperience({
           });
         }}
         onFitPassage={fitAvailable ? fitPassage : undefined}
-        drumFitWarmup={drumWarmupDonor ? { donorId: drumWarmupDonor.track.id, prepare: prepareDrumFit } : undefined}
+        instrumentalFitWarmup={instrumentalWarmupDonor
+          ? { donorId: instrumentalWarmupDonor.track.id, prepare: prepareInstrumentalFit }
+          : undefined}
         passageDonors={donors.filter((d) => d.analysis?.sections?.length).map((d) => d.track.id)}
         onPrefetch={(donorId) => prefetchLiveSwapAsset(stemType, donorId)}
         onGetEntryCandidates={getEntryCandidates}

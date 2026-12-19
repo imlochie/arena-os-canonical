@@ -77,7 +77,7 @@ interface LiveStemSwapPickerProps {
   onToggle: () => void;
   onClose: () => void;
   onFitPassage?: (donorId: string, alternative: boolean) => Promise<boolean>;
-  drumFitWarmup?: { donorId: string; prepare: (donorId: string) => boolean };
+  instrumentalFitWarmup?: { donorId: string; prepare: (donorId: string) => boolean };
   passageDonors?: string[];
   onChoose: (
     donorId: string,
@@ -357,7 +357,7 @@ export default function LiveStemSwapPicker({
   onClose,
   onChoose,
   onFitPassage,
-  drumFitWarmup,
+  instrumentalFitWarmup,
   passageDonors,
   onPauseForEntryReview,
   onGetEntryCandidates,
@@ -405,8 +405,8 @@ export default function LiveStemSwapPicker({
   const [previewing, setPreviewing] = useState(false);
   const [previewMessage, setPreviewMessage] = useState("");
   const pickerId = `live-swap-picker-${stemType}`;
-  const drumFitWarmedOnOpen = useRef<string | null>(null);
-  const prefetchCandidateId = drumFitWarmup ? null : candidates.slice(1).find((candidate) => candidate.id !== selectedDonorId)?.id ?? null;
+  const instrumentalFitWarmedOnOpen = useRef<string | null>(null);
+  const prefetchCandidateId = instrumentalFitWarmup ? null : candidates.slice(1).find((candidate) => candidate.id !== selectedDonorId)?.id ?? null;
   const stopEntryPreview = useCallback(() => {
     previewPlaySequenceRef.current += 1;
     if (previewStopTimerRef.current !== null) clearTimeout(previewStopTimerRef.current);
@@ -780,16 +780,16 @@ export default function LiveStemSwapPicker({
 
   useEffect(() => {
     if (!isOpen) {
-      drumFitWarmedOnOpen.current = null;
+      instrumentalFitWarmedOnOpen.current = null;
       return;
     }
-    if (!currentPlaying || !drumFitWarmup || drumFitWarmedOnOpen.current === currentTrackId) return;
+    if (!currentPlaying || !instrumentalFitWarmup || instrumentalFitWarmedOnOpen.current === currentTrackId) return;
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     if (connection?.saveData) return;
-    if (drumFitWarmup.prepare(drumFitWarmup.donorId)) {
-      drumFitWarmedOnOpen.current = currentTrackId;
+    if (instrumentalFitWarmup.prepare(instrumentalFitWarmup.donorId)) {
+      instrumentalFitWarmedOnOpen.current = currentTrackId;
     }
-  }, [currentPlaying, currentTrackId, drumFitWarmup, isOpen]);
+  }, [currentPlaying, currentTrackId, instrumentalFitWarmup, isOpen]);
 
   useEffect(() => {
     if (!isOpen || prefetchCandidateId === null) return;

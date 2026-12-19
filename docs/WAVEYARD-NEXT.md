@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: fit vocals against the selected rhythm and prepare earlier
+### Latest pass: prepare likely bass and instrumental layers early
+
+- Base: e40b31af. Bass and Other use the same bounded picker preparation as drums. Load one short session donor only when the existing matcher finds a fit in the next eight seconds; nothing is saved or played until selection. Data Saver skips speculative loading. Clicking still rechecks the moving playhead, so a warmed buffer cannot lock in an old phrase.
+- Focused matcher, session and transport tests: 237/237. Both changed UI files transpile; diff check passed.
+- Compact Chrome / real API / disposable PostgreSQL, staged Under My Skin and Set Me Free. Ran local `duet.drum-gate-check-local.mjs` with `WAVEYARD_LIVE_CASES=[["fit-bass-warm","bass",35,43,55],["fit-bass-cold","bass",35,43,55]]`. Data Saver disabled picker preparation in the cold case. Physical click to donor-buffer start: 4.22 s prepared vs 13.15 s cold, both saved and restored. The live clock advanced further in the cold case, so the final pitch and passage differed. This is one A/B of the workflow, not repeated latency or sound-quality evidence. Receipts local only: `generated-artifacts/live-set/1797701554088/{fit-bass-warm,fit-bass-cold}.json`.
+- Next: bass pitch correction uses a combined stretch/pitch buffer, while the warmup still prepares tempo only. Teach Fit and the cache to prepare the same exact combined ratio without changing the chosen musical fit.
+
+### Previous pass: fit vocals against the selected rhythm and prepare earlier
 
 - Base: 2de92545. Ported the scoped engine/UI and regressions from local Codex checkpoint e6483d48 plus its uncommitted pitch preparation. A new vocal fit now evaluates the bass or other layer that will actually play, including its saved timing and pitch. It does not refit an existing vocal on a backing change. Prepare one eligible vocal and its pitch processor early; speculative preparation respects Data Saver, and paused fits only warm pitch when needed. Codex's local checkout and expanded harness were not changed or published.
 - Verified 237 matcher/session/transport tests: `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts`. Focused strict TypeScript, changed UI/transport transpilation and diff checks passed. Codex's earlier browser runs verified its source checkpoint rather than this final shared snapshot. Its recorded Under My Skin / Set Me Free run kept the vocal position when bass restored; a continuous run measured all five donor starts, exclusive stem routing and restore, with one prepared vocal at 1.34 s click-to-audio. A separate tighter vocal attempt did not apply. These are routing/timing results, not a listening verdict.
