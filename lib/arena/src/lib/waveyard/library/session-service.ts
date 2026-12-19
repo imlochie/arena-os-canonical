@@ -1524,7 +1524,10 @@ function deriveSessionStudioTransformPlan(
     donorBeatConfidence: drumAnalysis?.beatConfidence,
   };
   const drumResolution = drumSwap
-    ? resolveLiveDrumTempoMaster(sessionTrack.analysis?.bpm ?? null, drumAnalysis?.bpm ?? null, drumEvidence)
+    ? resolveLiveDrumTempoMaster(
+      sessionTrack.analysis?.bpm ?? null, drumAnalysis?.bpm ?? null, drumEvidence,
+      drumSwap.passageShift === 0 && drumSwap.donorEntryOffsetMs != null,
+    )
     : null;
   const currentTempoIsUsable = confidentAnalysisValue(sessionTrack.analysis?.bpmConfidence)
     && confidentAnalysisValue(sessionTrack.analysis?.beatConfidence)

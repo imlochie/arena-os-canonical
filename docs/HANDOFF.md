@@ -1,15 +1,13 @@
 # Arena handoff — read this first
 
-## Shared Waveyard checkpoint: drum groove fit
+## Shared Waveyard checkpoint: arrange the blend before playback
 
 Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at
 [WAVEYARD-NEXT.md](WAVEYARD-NEXT.md) and the [sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md).
-The live drum picker exposes **Fit drum groove**. The four-bar matcher ranks
-supported passages by strong/weak beat contour without weakening its eligibility
-checks or changing pitched stem behavior. Its regression is runnable without
-private audio. No media, credentials or local authoring work are in this branch.
-
-
+Use **Fit at this cue** to prepare a stem while paused. A fitted drum layer follows
+the lead clock rather than setting the whole mix tempo. Pair drums with one pitched layer;
+fit against a combined pitched backing later, once its harmony can be measured.
+No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19
 

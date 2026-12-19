@@ -530,8 +530,11 @@ function getPersistedSwapSetup(
     recipientBeatConfidence: recipientTempo.beatConfidence,
     donorBeatConfidence: drumDonorTempo?.beatConfidence,
   };
+  // An explicit drum fit was measured against the lead clock. Keep that
+  // clock rather than changing the song tempo after selecting the passage.
+  const keepLeadDrumTempo = drumSwap?.passageShift === 0 && drumSwap.donorEntryOffsetMs != null;
   const tempoMaster = drumSwap && drumDonorTempo
-    ? resolveLiveDrumTempoMaster(recipientTempo.bpm, drumDonorTempo.bpm, tempoEvidence)
+    ? resolveLiveDrumTempoMaster(recipientTempo.bpm, drumDonorTempo.bpm, tempoEvidence, keepLeadDrumTempo)
     : null;
   const proposedMasterRate = tempoMaster?.master === "donor-drums" ? tempoMaster.playbackRate : 1;
   const proposedEffectiveRate = manualPlaybackRate * proposedMasterRate;
@@ -583,7 +586,9 @@ function getPersistedSwapSetup(
   const tempoEvidenceNote = drumSwap && drumDonorTempo
     ? `Timing evidence: receiving side from ${recipientTempo.evidenceSource === "isolated-drums" ? "its current separated drums" : "the full mix"}; donor from ${drumDonorTempo.evidenceSource === "isolated-drums" ? "its current separated drums" : "the full mix"}.`
     : "";
-  const tempoMasterStatus = tempoMaster?.master === "donor-drums" && masterWouldExceedPlaybackBounds
+  const tempoMasterStatus = keepLeadDrumTempo
+    ? "Fitted drums follow the current track's tempo."
+    : tempoMaster?.master === "donor-drums" && masterWouldExceedPlaybackBounds
     ? `${donorTitle} drum tempo cannot safely become the mix master at the current speed setting; reduce the manual speed to stay within the playback engine's rate limits. The current track remains the tempo reference.`
     : tempoMaster?.master === "donor-drums"
     ? `${donorTitle} drums set the mix tempo at ${Math.round(tempoMaster.donorBpm)} BPM. The receiving track and every donor layer follow this clock. ${tempoEvidenceNote} ${tempoMaster.reason}`
@@ -5605,8 +5610,20 @@ export default function SessionExperience({
       const now = current.transport.currentPosition() * 1000;
       return now >= match.fromMs && now < match.untilMs ? Math.round(now + match.offsetMs) : null;
     };
+    const fittingWhilePaused = !decksRef.current[activeDeck]?.transport.playing;
+    const fittedAgainstOriginalBed = Object.keys(activeSwaps).every((role) => role === stemType);
+    const blendRoles = new Set([
+      ...Object.keys(activeSwaps),
+      ...pendingSwaps.filter((pending) => pending.sessionTrackId === currentItem.id).map((pending) => pending.stemType),
+    ]);
+    // Percussion does not change the harmony used to fit a pitched layer.
+    // Two pitched donors need analysis of the combined bed first.
+    const canLayerAtCue = [...blendRoles].every((role) =>
+      role === stemType || role === "drums" || stemType === "drums",
+    );
     const fitAvailable = ["vocals", "bass", "other", "drums"].includes(stemType)
-      && Object.keys(activeSwaps).every((role) => role === stemType)
+      && (fittingWhilePaused ? canLayerAtCue : fittedAgainstOriginalBed)
+      && currentSwapSetup.tempoMasterRate === 1
       && playbackRate === 1 && currentKeyShift === 0 && !recipientTempo.corrected;
     const passageTempo = (donor: SessionTrackItem) => {
       const tempo = tempoForTrack(donor.track.id, donor.analysis, manualTempoCorrections);
@@ -5667,10 +5684,43 @@ export default function SessionExperience({
       const guest = donor?.analysis;
       const incoming = donor?.stems.find((s) => s.stemType === stemType);
       const source = currentItem.stems.find((s) => s.stemType === stemType);
-      if (!donor || !host || !guest || !deck?.transport.playing || !deck.hasStemChannels
-        || !source || !incoming || !fitAvailable) return false;
+      if (!donor || !host || !guest || deck?.itemId !== currentItem.id || !deck.hasStemChannels
+        || !source || !incoming || !fitAvailable
+        || (deck.transport.playing ? !fittedAgainstOriginalBed : !canLayerAtCue)) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
+      const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
+      const priorMs = prior === undefined ? undefined : prior * 1000;
+      const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
+      const fitAt = (now: number) => {
+        if (stemType === "drums") {
+          const fit = drumFitAt(donor, now, priorMs);
+          return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
+        }
+        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts)) {
+          if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
+          if (stemType === "vocals" && match.entryMs - now <= 800) continue;
+          const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
+          const entry = Math.round((anchor + match.offsetMs) / ratio);
+          if (entry >= 0 && entry < incoming.durationSeconds * 1000) return { entry, anchor, shift: match.shift };
+        }
+      };
+      const saveFit = ({ entry, shift, anchor }: NonNullable<ReturnType<typeof fitAt>>) =>
+        requestSwap(stemType, {
+          id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,
+          bpm: guest.bpm, bpmConfidence: guest.bpmConfidence, beatConfidence: guest.beatConfidence,
+        }, entry, shift, anchor / 1000, clickedAt);
+
+      if (!deck.transport.playing) {
+        const fit = fitAt(deck.transport.currentPosition() * 1000);
+        if (!fit) {
+          setStatus("No four-bar fit at this cue. Try another cue or source.");
+          return false;
+        }
+        // Save the arrangement at its cue without starting playback.
+        void saveFit(fit);
+        return true;
+      }
       // Prefer the existing high-confidence, native accompaniment match.
       if (stemType === "vocals" && !alternative && ratio === 1) {
         const choice = ++vocalChoiceRef.current;
@@ -5686,8 +5736,6 @@ export default function SessionExperience({
       }
       const sequence = pendingSwapRequestSequenceRef.current;
       const choice = ++vocalChoiceRef.current;
-      const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
-      const priorMs = prior === undefined ? undefined : prior * 1000;
       if (stemType === "drums" && !drumFitAt(donor, deck.transport.currentPosition() * 1000, priorMs)) {
         setStatus(noDrumFitStatus);
         return false;
@@ -5705,13 +5753,8 @@ export default function SessionExperience({
         || !current.transport.playing) return false;
       const now = current.transport.currentPosition() * 1000;
       // The lead kept playing while the buffer prepared; never apply the old entry.
-      const drumFit = stemType === "drums" ? drumFitAt(donor, now, priorMs) : undefined;
-      const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
-      const match = stemType === "drums" ? drumFit?.match
-        : findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts)
-          .find((m) => (priorMs === undefined || Math.abs(m.offsetMs - priorMs) > 1000)
-            && (stemType !== "vocals" || m.entryMs - now > 800));
-      if (!match) {
+      const fit = fitAt(now);
+      if (!fit) {
         // A vocal onset alone isn't a recommendation. Look ahead with the
         // very same checks before suggesting where to try again.
         if (stemType === "vocals" && recipientTempo.bpm) {
@@ -5727,13 +5770,7 @@ export default function SessionExperience({
         setStatus(stemType === "drums" ? noDrumFitStatus : "No four-bar fit here. Try a different source or choose the entry yourself.");
         return false;
       }
-      const anchor = stemType === "vocals" ? Math.max(match.fromMs + 15, match.entryMs - 200) : now;
-      const entry = drumFit?.entryMs ?? Math.round((anchor + match.offsetMs) / ratio);
-      if (entry < 0 || entry >= incoming.durationSeconds * 1000) return false;
-      void requestSwap(stemType, {
-        id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,
-        bpm: guest.bpm, bpmConfidence: guest.bpmConfidence, beatConfidence: guest.beatConfidence,
-      }, entry, match.shift, anchor / 1000, clickedAt);
+      void saveFit(fit);
       return true;
     };
     const selectedDonor = session.tracks.find((item) => item.track.id === swap?.toTrackId);

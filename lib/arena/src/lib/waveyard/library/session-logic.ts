@@ -404,7 +404,16 @@ export function resolveLiveDrumTempoMaster(
   recipientBpm: number | null,
   donorBpm: number | null,
   evidence: LiveStemTempoEvidence,
+  keepRecipientTempo = false,
 ): LiveDrumTempoMasterResolution {
+  if (keepRecipientTempo) {
+    return {
+      master: "current-track",
+      playbackRate: 1,
+      donorBpm,
+      reason: "The fitted drum passage follows the current track's tempo.",
+    };
+  }
   if (
     recipientBpm === null || donorBpm === null
     || !Number.isFinite(recipientBpm) || recipientBpm <= 0

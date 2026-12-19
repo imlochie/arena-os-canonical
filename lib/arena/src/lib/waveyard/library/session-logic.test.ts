@@ -1463,6 +1463,9 @@ test("a drum donor becomes the live tempo master only with reliable paired tempo
     recipientBeatConfidence: 0.75,
     donorBeatConfidence: 0.75,
   };
+  const fitted = resolveLiveDrumTempoMaster(126, 110, confidentPair, true);
+  assert.equal(fitted.master, "current-track");
+  assert.equal(fitted.playbackRate, 1);
   const matched = resolveLiveDrumTempoMaster(126, 110, confidentPair);
   assert.equal(matched.master, "donor-drums");
   assert.equal(matched.playbackRate, 110 / 126);

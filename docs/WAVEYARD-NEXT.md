@@ -6,7 +6,7 @@ Fetch **`origin/waveyard/shared-handoff`**. Bring it into a clean task branch or
 
 ## Product target
 
-Make live smart stem swapping the main experience: audition, swap and restore stems from different songs without breaking playback. Waveyard should pick a musical entry and handle alignment. Studio is for adding layers, sounds and effects, not for making the basic swap work. Controlled originals are a regression baseline, not proof of real-library quality or Stem.fm parity.
+Build the blend before playback: pick the track that carries the groove, fit independent stems to that backing, then audition and tweak. A remix can use new vocals or a new drum-and-bass bed, with the original before, between, or after remix sections. Live swapping is useful for auditioning, not a requirement for arranging. Studio is for added layers, sounds and effects. Preserve musical timing and groove before working on live latency.
 
 ## Current checkpoint (2026-12-20 AEST)
 
@@ -18,7 +18,13 @@ Make live smart stem swapping the main experience: audition, swap and restore st
 
 
 
-### Latest pass: match bass movement to the live section
+### Latest pass: fit two layers before playback
+
+- Base: 1d5eeb07. **Fit at this cue** saves aligned parts while paused. Fitted drums keep the lead clock in the player and Studio handoff; ordinary manual drum selection still uses its existing tempo rules. You can layer drums with one pitched part. Fitting two pitched donors against a changed bed needs combined harmony analysis first.
+- Quick checks: 75 session-logic tests passed (`node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/session-logic.test.ts`); TSX transpile and diff check passed. Local Chrome / Express / disposable PostgreSQL, staged Under My Skin / Set Me Free: `duet.paused-blend-local.mjs` at 43.2 s saved both drum and bass fits, did not start playback, then started both donors on Play. Local receipt `generated-artifacts/live-set/1797697987349/fit-paused-blend.json`.
+- Next: plan against the resulting pitched backing, so vocals can fit a newly layered bass and rhythm without relying on the original harmony.
+
+### Previous pass: match bass movement to the live section
 
 - Base: 383e07c5. The live Bass Fit action still checks timing, activity and dissonance against the backing that stays audible. When equally consonant candidates pass those gates, it prefers the donor whose measured bass pitches best follow the original local progression, after evaluating the candidate's pitch shift. It does not infer a full-song key or require copying the original bass. Flat, ambiguous or thin note measurements are neutral. Manual swaps and other roles are unchanged.
 - Deterministic regression: two donor phrases are equally consonant against C accompaniment. The winner changes from the 14.4 s donor entry at the fixture's first section to the 2.4 s entry at its second section. Before the change, the first section incorrectly chose 2.4 s. Ambiguous original bass preserves the eligible results with no movement preference. Focused matcher and transport tests passed 160/160; focused strict TypeScript and diff check passed.

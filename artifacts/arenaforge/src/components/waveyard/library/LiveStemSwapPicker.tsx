@@ -945,13 +945,13 @@ export default function LiveStemSwapPicker({
         </button>
         {onFitPassage && passageDonors?.includes(candidate.id) && (
           <button type="button" className="wy-vocal-entry-compare"
-            disabled={tempoMatchUnavailable || busy || pending || !currentPlaying}
+            disabled={tempoMatchUnavailable || busy || pending}
             data-testid={`fit-passage-${stemType}-${candidate.id}`}
             onClick={async () => {
               stopEntryPreview();
               if (await onFitPassage(candidate.id, selected)) closeAndReturnFocus();
             }}>
-            {selected ? "Try another passage" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
+            {selected ? "Try another passage" : !currentPlaying ? "Fit at this cue" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
           </button>
         )}
         {stemType === "vocals" && (
