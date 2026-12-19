@@ -77,6 +77,7 @@ interface LiveStemSwapPickerProps {
   onToggle: () => void;
   onClose: () => void;
   onFitPassage?: (donorId: string, alternative: boolean) => Promise<boolean>;
+  drumFitWarmup?: { donorId: string; prepare: (donorId: string) => boolean };
   passageDonors?: string[];
   onChoose: (
     donorId: string,
@@ -356,6 +357,7 @@ export default function LiveStemSwapPicker({
   onClose,
   onChoose,
   onFitPassage,
+  drumFitWarmup,
   passageDonors,
   onPauseForEntryReview,
   onGetEntryCandidates,
@@ -403,7 +405,8 @@ export default function LiveStemSwapPicker({
   const [previewing, setPreviewing] = useState(false);
   const [previewMessage, setPreviewMessage] = useState("");
   const pickerId = `live-swap-picker-${stemType}`;
-  const prefetchCandidateId = candidates.slice(1).find((candidate) => candidate.id !== selectedDonorId)?.id ?? null;
+  const drumFitWarmedOnOpen = useRef<string | null>(null);
+  const prefetchCandidateId = drumFitWarmup ? null : candidates.slice(1).find((candidate) => candidate.id !== selectedDonorId)?.id ?? null;
   const stopEntryPreview = useCallback(() => {
     previewPlaySequenceRef.current += 1;
     if (previewStopTimerRef.current !== null) clearTimeout(previewStopTimerRef.current);
@@ -774,6 +777,19 @@ export default function LiveStemSwapPicker({
       window.removeEventListener("resize", updateViewportBounds);
     };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      drumFitWarmedOnOpen.current = null;
+      return;
+    }
+    if (!currentPlaying || !drumFitWarmup || drumFitWarmedOnOpen.current === currentTrackId) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (connection?.saveData) return;
+    if (drumFitWarmup.prepare(drumFitWarmup.donorId)) {
+      drumFitWarmedOnOpen.current = currentTrackId;
+    }
+  }, [currentPlaying, currentTrackId, drumFitWarmup, isOpen]);
 
   useEffect(() => {
     if (!isOpen || prefetchCandidateId === null) return;
