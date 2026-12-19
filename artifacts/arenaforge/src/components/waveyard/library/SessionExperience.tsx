@@ -74,6 +74,7 @@ import {
   liveStemCandidateDonorEntryMs,
   liveStemAutomaticEntryChoice,
   matchUpcomingVocalEntry,
+  findLivePassages,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
   normalizeManualTempoBpm,
@@ -235,6 +236,7 @@ interface SessionDetail {
     toStemAssetId: string | null;
     atSeconds: number;
     donorEntryOffsetMs: number | null;
+    passageShift?: number | null;
     grooveAnchorTrackId?: string | null;
     grooveAnchorStemAssetId?: string | null;
     grooveCorrection?: {
@@ -357,6 +359,8 @@ interface PendingLiveSwap {
     beatConfidence?: number | null;
     analysis?: TempoAnalysis;
     donorEntryOffsetMs?: number | null;
+    passageShift?: number | null;
+    atSeconds?: number;
   };
   previousSwap?: SessionDetail["swaps"][number];
   failed?: boolean;
@@ -642,7 +646,10 @@ function getPersistedSwapSetup(
     }) && rhythmClockBeatGridMs !== null;
     const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, pairTempoEvidence);
     if (ratio !== null) tempoStretchRatios[swap.stemType] = ratio;
-    if (ratio !== null && reliableBeatEvidence && donorTempo.beatGridMs && donorTempo.beatGridMs.length >= 4) {
+    // A fitted passage already verifies a constant stretch at the chosen offset.
+    // Warping donor beat N onto recipient beat N would move that phrase and
+    // invalidate the buffer we just prepared for the audible handoff.
+    if (swap.passageShift == null && ratio !== null && reliableBeatEvidence && donorTempo.beatGridMs && donorTempo.beatGridMs.length >= 4) {
       donorBeatGrids[swap.stemType] = donorTempo.beatGridMs;
     }
     const alignmentRecipientKey = fullBedDonorTrackId !== null
@@ -755,6 +762,12 @@ function getPersistedSwapSetup(
         )
         : null;
     if (correction !== null) keyCorrections[swap.stemType] = correction;
+    if (swap.passageShift != null && swap.stemType !== "drums") {
+      const shift = keyMode === "preserve" ? 0 : swap.passageShift;
+      keyCorrections[swap.stemType] = shift;
+      keyMatchStatuses[swap.stemType] = `Four-bar entry · ${shift > 0 ? "+" : ""}${shift} st`;
+      continue;
+    }
     const matchedMode = match.targetKey?.split(" ")[1];
     const leadMode = leadKey?.split(" ")[1];
     const modeDiffers = keyMode === "match" && matchedMode !== undefined && leadMode !== undefined
@@ -931,6 +944,7 @@ function SessionDeck({
   startAt,
   swaps,
   swapSelectionTimes,
+  passageStarts,
   tempoStretchRatios,
   beatOffsets,
   donorBeatGrids,
@@ -994,6 +1008,7 @@ function SessionDeck({
   startAt: number;
   swaps: Record<string, string>;
   swapSelectionTimes: Record<string, number>;
+  passageStarts: Record<string, number>;
   tempoStretchRatios: Record<string, number>;
   beatOffsets: Record<string, number>;
   donorBeatGrids?: Record<string, number[]>;
@@ -1233,11 +1248,11 @@ function SessionDeck({
     const stemType = stemTypeByAsset.get(id) ?? "source";
     const donor = swaps[stemType] ?? null;
     const selectedAt = donor === null ? null : swapSelectionTimes[stemType] ?? null;
-    return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0];
+    return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0, selectedAt != null || stemType === "bass" ? passageStarts[stemType] ?? null : null];
   }));
   useEffect(() => {
     let stale = false;
-    const layers = JSON.parse(swapKey) as Array<[string, string | null, number, number | null, number, number]>;
+    const layers = JSON.parse(swapKey) as Array<[string, string | null, number, number | null, number, number, number | null]>;
     const snapRequested = active && transport.playing && performanceSettings.snap !== "off";
     const resolveActivationTime = snapRequested
       ? () => planLiveStemSwapBoundary({
@@ -1256,7 +1271,7 @@ function SessionDeck({
       }).activationTime
       : undefined;
     setLoadingLayers(layers.some(([, donor]) => donor !== null));
-    const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection]) => {
+    const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection, passageStart]) => {
       const stemType = stemTypeByAsset.get(id) ?? "source";
       return transport.replaceStem(
         id,
@@ -1266,8 +1281,15 @@ function SessionDeck({
         beatOffset,
         keyCorrection,
         {
-          snapRequested,
-          resolveActivationTime,
+          snapRequested: (stemType === "vocals" && passageStart != null) || snapRequested,
+          resolveActivationTime: stemType === "vocals" && passageStart != null
+            ? () => {
+              const target = transport.contextTimeAtPosition(passageStart);
+              if (target === null) throw new Error("This entry passed while preparing. Try the next phrase.");
+              return target;
+            }
+            : resolveActivationTime,
+          fitBassPitch: stemType === "bass" && passageStart != null,
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
           donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
           recipientBeatGridMs: donor !== null ? activeBeatGridMs : null,
@@ -3443,8 +3465,13 @@ export default function SessionExperience({
         setStatus(body?.error ?? "The session change was rejected.");
         return null;
       }
-      const detail = (await response.json()).session as SessionDetail;
-      if (sessionRef.current !== null && sessionRef.current.id !== detail.id) return null;
+      const body = await response.json() as {
+        session?: SessionDetail; sessionId?: string; selection?: SessionDetail["swaps"][number];
+      };
+      const detail = body.session ?? (body.selection && swapScope && sessionRef.current
+        && body.sessionId === sessionRef.current.id
+        ? { ...sessionRef.current, swaps: [body.selection] } : null);
+      if (!detail || (sessionRef.current !== null && sessionRef.current.id !== detail.id)) return null;
       // A slower response for an earlier choice must not replace the session's
       // current donor or trigger another audio-graph swap.
       if (!isCurrentSwapMutation()) return detail;
@@ -4072,7 +4099,7 @@ export default function SessionExperience({
       bpmConfidence?: number | null;
       beatConfidence?: number | null;
       analysis?: TempoAnalysis;
-    }, donorEntryOffsetMs: number | null = null) => {
+    }, donorEntryOffsetMs: number | null = null, passageShift: number | null = null, atSeconds?: number) => {
       if (session === null || currentItem === null) return;
       const validation = donor.stems ? validateStemSwap(currentItem.stems, donor.stems, stemType) : null;
       if (validation && !validation.ok) {
@@ -4115,6 +4142,8 @@ export default function SessionExperience({
           beatConfidence: donor.beatConfidence,
           analysis: donor.analysis,
           donorEntryOffsetMs,
+          passageShift,
+          atSeconds,
         },
         previousSwap,
         savePending: true,
@@ -4134,7 +4163,9 @@ export default function SessionExperience({
             sessionTrackId: currentItem.id,
             stemType,
             toTrackId: donor.id,
-            atSeconds: decksRef.current[activeDeck]?.transport.currentPosition()
+            passageShift,
+            selectionOnly: donorEntryOffsetMs != null && session.tracks.some((item) => item.track.id === donor.id),
+            atSeconds: atSeconds ?? decksRef.current[activeDeck]?.transport.currentPosition()
               ?? decksRef.current[activeDeck]?.transport.position
               ?? 0,
             donorEntryOffsetMs,
@@ -4316,6 +4347,8 @@ export default function SessionExperience({
               toTrackId: previousSwap.toTrackId,
               toStemAssetId: previousSwap.toStemAssetId,
               atSeconds: previousSwap.atSeconds,
+              passageShift: previousSwap.passageShift,
+              donorEntryOffsetMs: previousSwap.donorEntryOffsetMs,
               expectedSwapId: persistedSwapId,
               grooveAnchorTrackId: previousSwap.grooveAnchorTrackId,
               grooveAnchorStemAssetId: previousSwap.grooveAnchorStemAssetId,
@@ -4410,7 +4443,7 @@ export default function SessionExperience({
   const retryFailedLiveSwaps = useCallback(async (sessionTrackId: string) => {
     const failures = failedLiveSwaps.filter((failed) => failed.sessionTrackId === sessionTrackId);
     for (const failure of failures) {
-      await requestSwap(failure.stemType, failure.donor, failure.donor.donorEntryOffsetMs ?? null);
+      await requestSwap(failure.stemType, failure.donor, failure.donor.donorEntryOffsetMs ?? null, failure.donor.passageShift ?? null, failure.donor.atSeconds);
     }
   }, [failedLiveSwaps, requestSwap]);
 
@@ -5571,6 +5604,81 @@ export default function SessionExperience({
       const now = current.transport.currentPosition() * 1000;
       return now >= match.fromMs && now < match.untilMs ? Math.round(now + match.offsetMs) : null;
     };
+    // Fit the incoming role to the parts that will remain audible. Leave the
+    // manual picker and deck key controls independent of this per-stem action.
+    const fitPassage = async (donorId: string, alternative: boolean) => {
+      const donor = donors.find((item) => item.track.id === donorId);
+      const deck = decksRef.current[activeDeck];
+      const host = currentItem.analysis;
+      const guest = donor?.analysis;
+      const incoming = donor?.stems.find((s) => s.stemType === stemType);
+      const source = currentItem.stems.find((s) => s.stemType === stemType);
+      if (!donor || !host || !guest || !deck?.transport.playing || !deck.hasStemChannels
+        || !source || !incoming || recipientTempo.corrected || playbackRate !== 1 || currentKeyShift !== 0
+        || Object.keys(activeSwaps).some((r) => r !== stemType)) return false;
+      const donorTempo = tempoForTrack(donorId, guest, manualTempoCorrections);
+      const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, {
+        recipientBpmConfidence: recipientTempo.confidence, donorBpmConfidence: donorTempo.confidence,
+        recipientBeatConfidence: recipientTempo.beatConfidence, donorBeatConfidence: donorTempo.beatConfidence,
+      });
+      if (donorTempo.corrected || !ratio) return false;
+      // Prefer the existing high-confidence, native accompaniment match.
+      if (stemType === "vocals" && !alternative && ratio === 1) {
+        const choice = ++vocalChoiceRef.current;
+        const entry = await upcomingVocalEntry(donorId);
+        if (choice !== vocalChoiceRef.current) return false;
+        if (entry != null) {
+          void requestSwap(stemType, {
+            id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,
+            bpm: guest.bpm, bpmConfidence: guest.bpmConfidence, beatConfidence: guest.beatConfidence,
+          }, entry);
+          return true;
+        }
+      }
+      const sequence = pendingSwapRequestSequenceRef.current;
+      const choice = ++vocalChoiceRef.current;
+      setStatus("Preparing the donor and checking the next four bars…");
+      try {
+        await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio);
+      } catch {
+        setStatus("Couldn't prepare this stem. The current layer is still playing.");
+        return false;
+      }
+      const current = decksRef.current[activeDeck];
+      if (choice !== vocalChoiceRef.current || sequence !== pendingSwapRequestSequenceRef.current
+        || activeDeckRef.current !== activeDeck || current?.itemId !== currentItem.id
+        || !current.transport.playing) return false;
+      const now = current.transport.currentPosition() * 1000;
+      const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
+      const options = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts);
+      const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
+      const match = options.find((m) => (prior === undefined || Math.abs(m.offsetMs - prior * 1000) > 1000)
+        && (stemType !== "vocals" || m.entryMs - now > 800));
+      if (!match) {
+        // A vocal onset alone isn't a recommendation. Look ahead with the
+        // very same checks before suggesting where to try again.
+        if (stemType === "vocals" && recipientTempo.bpm) {
+          const step = 12000 * 60 / recipientTempo.bpm;
+          for (let cursor = now + step; cursor < now + 60000; cursor += step) {
+            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio, shifts)
+              .find((m) => m.entryMs - cursor > 800 && (prior === undefined || Math.abs(m.offsetMs - prior * 1000) > 1000));
+            if (!next) continue;
+            setStatus(`Keep playing. Try Fit at ${formatClock(cursor / 1000)} for the phrase at ${formatClock(next.entryMs / 1000)}.`);
+            return false;
+          }
+        }
+        setStatus("No four-bar fit here. Try a different source or choose the entry yourself.");
+        return false;
+      }
+      const anchor = stemType === "vocals" ? Math.max(match.fromMs + 15, match.entryMs - 200) : now;
+      const entry = Math.round((anchor + match.offsetMs) / ratio);
+      if (entry < 0 || entry >= incoming.durationSeconds * 1000) return false;
+      void requestSwap(stemType, {
+        id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,
+        bpm: guest.bpm, bpmConfidence: guest.bpmConfidence, beatConfidence: guest.beatConfidence,
+      }, entry, match.shift, anchor / 1000);
+      return true;
+    };
     const selectedDonor = session.tracks.find((item) => item.track.id === swap?.toTrackId);
     const selectedDonorLibraryTrack = library.find((item) => item.id === swap?.toTrackId);
     const selectedDonorTitle = selectedDonor?.track.title
@@ -5722,6 +5830,9 @@ export default function SessionExperience({
             analysis: source.analysis,
           });
         }}
+        onFitPassage={["vocals", "bass", "other", "drums"].includes(stemType) && Object.keys(activeSwaps).every((r) => r === stemType)
+          && playbackRate === 1 && currentKeyShift === 0 && !recipientTempo.corrected ? fitPassage : undefined}
+        passageDonors={donors.filter((d) => d.analysis?.sections?.length).map((d) => d.track.id)}
         onPrefetch={(donorId) => prefetchLiveSwapAsset(stemType, donorId)}
         onGetEntryCandidates={getEntryCandidates}
         onResolvePreviewAsset={resolveLiveSwapPreviewAsset}
@@ -5849,6 +5960,9 @@ export default function SessionExperience({
       active: isActive,
       startAt: startAtFor(deckIndex),
       swaps: swapSetup.swaps,
+      passageStarts: Object.fromEntries((session?.swaps ?? [])
+        .filter((s) => s.sessionTrackId === item?.id && s.passageShift != null && (s.stemType === "vocals" || s.stemType === "bass"))
+        .map((s) => [s.stemType, s.atSeconds])),
       swapSelectionTimes: item !== null && session !== null
         ? Object.fromEntries(item.stems.flatMap((stem) => {
           const pending = pendingLiveSwapRef.current.get(swapMutationKey({

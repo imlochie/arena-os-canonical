@@ -1,0 +1,30 @@
+# Waveyard: resume here
+
+## Product target
+
+Make live smart stem swapping the main experience: audition, swap and restore stems from different songs without breaking playback. Waveyard should pick a musical entry and handle alignment. Studio is for adding layers, sounds and effects, not for making the basic swap work. Controlled originals are a regression baseline, not proof of real-library quality or Stem.fm parity.
+
+## Current checkpoint (2026-12-20 AEST)
+
+- Source: isolated Windows `waveyard-b9` worktree of `arena-os-canonical`, detached at `6538ee92` on top of `b9d09a13`. The shared branch contains the resulting source snapshot of those five local Waveyard commits plus this pass; their local history remains intact. Keep the main checkout and unrelated changes intact.
+- Exposed **Fit drum groove** in the live Drum picker and added a ranking change in `live-passage.ts`: when there is clear accent evidence on both halves of the four-bar phrase, prefer a matching strong/weak beat contour over an inverted accent pattern. A steady overall level difference does not affect the contour. Missing/flat measurements are neutral; no eligibility or vocal/bass/instrument checks changed. The regression previously picked donor 7.2 s; it now picks 16.8 s, which follows the backing accents despite being 3 dB lower.
+- Verified: `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts` 4/4; focused strict TypeScript passed with bundler resolution and the scripts Node type roots; scoped `git diff --check` and reverse apply check passed. The scoped recovery patch is `.local/patches/waveyard-live-drum-accent-fit.patch` against `6538ee92`.
+- Browser tests on staged OnAir Under My Skin / Set Me Free, Chrome, Express and disposable PostgreSQL using local staged stems. Manual drums case `generated-artifacts/live-set/1797691361621`: donor played, restore succeeded, 4.62 s cold click-to-audio; this did **not** exercise the new ranking. The first rerun exposed a service 409: a drum fit needs a saved donor entry, but the service only accepted pitchable roles. The final run `1797691813769`, with `WAVEYARD_LIVE_CASES=[["fit-drums","drums",37,41,49]]`, passed through the production picker and API. It saved the donor at 20.257 s with zero pitch shift; the graph applied the layer at 41.259 s on the lead clock and Restore deleted the swap. The prepared buffer was reused; telemetry reports 211 ms from save selection to audible, not total click/prep time. The service now explicitly accepts zero-shift drum fits with a valid donor entry and still rejects pitched drums. Staged audio is not distributed.
+- Shared checkpoint packaging: local branch `waveyard/shared-handoff` and incremental Git bundle `.local/patches/waveyard-shared-handoff.bundle`, based on the existing published b9 commit. This includes the Waveyard source snapshot, the current regression, these docs, and benchmark analysis scripts. The original checkout/index stay untouched. Dirty authoring/runner work (AGENTS, duet acceptance edits, separation experiment, verifier, OnAir fixture tooling) is outside this checkpoint; so are media, captures and credentials. Shared destination: the approved public GitHub branch [waveyard/shared-handoff](https://github.com/imlochie/arena-os-canonical/tree/waveyard/shared-handoff). Agents should start here and use the same ref in both tools, not assume main has this work.
+- Next: compare Fit with a pre-prepared donor at the same click/restore moments. Inspect preparation vs scheduled vs audible timing separately; keep the existing gates. For baseline guidance, see [the sound-quality map](WAVEYARD-SOUND-QUALITY-MAP.md) and [the repeatable benchmark](WAVEYARD-STEM-BENCHMARK.md).
+
+
+
+## Definition of done for every pass
+
+Replace the checkpoint above, don't append a running diary. Record:
+1. Exact worktree/environment and base/HEAD; identify dirty or untracked files and what's already published.
+2. The actual change and how to recover it. Save a scoped local checkpoint commit when appropriate, or a verified patch/bundle against a named base. Include required new files and document inputs/dependencies separately. Never sweep in unrelated changes, secrets, or private audio. A machine-local path alone is insufficient for a cross-machine handoff: provide a portable artifact via an approved route or explicitly state that transfer is still blocked. Do not push, merge, rewrite history, or deploy without approval.
+3. The exact run command and inputs, what passed/failed/not run, and where the evidence lives. Distinguish authored stems, real separation, fixture APIs, full app runs, and actual listening. Verify paths and that the checkpoint can be read or applied before reporting readiness.
+4. One next action, its expected result, and any real blocker. Save the checkpoint before starting a long run or when approaching a limit, as well as at the end. Keep the chat summary short.
+
+Use [HANDOFF.md](HANDOFF.md) for the wider repo history and keep existing repo rules in force.
+
+For the matched reference run, see [Waveyard: repeatable Stem.fm benchmark](WAVEYARD-STEM-BENCHMARK.md).
+
+See [the sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md) for the measured behavior, source links, existing Waveyard code and ordered acceptance tests.

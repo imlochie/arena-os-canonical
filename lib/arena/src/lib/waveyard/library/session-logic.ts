@@ -298,7 +298,13 @@ export function selectLiveTempoAnalysis(input: LiveTempoAnalysisInput): LiveTemp
 
   if (mixedBpm !== null) {
     const disagreement = Math.abs(isolated.bpm - mixedBpm) / mixedBpm;
-    if (disagreement > 0.04) return mixed;
+    // A weak half-time reading can describe the same pulse. Only accept
+    // the faster grid when the isolate independently resolves both halves.
+    const halfTime = typeof input.bpmConfidence === "number" && input.bpmConfidence >= 0
+      && input.bpmConfidence < LIVE_STEM_MIN_TEMPO_CONFIDENCE
+      && isolated.beatConfidence >= 0.85 && isolatedGrid.length >= 48
+      && Math.abs(isolated.bpm / (2 * mixedBpm) - 1) <= 0.015;
+    if (disagreement > 0.04 && !halfTime) return mixed;
     if (
       typeof input.bpmConfidence === "number"
       && Number.isFinite(input.bpmConfidence)
@@ -1655,6 +1661,28 @@ function centeredSimilarity(left: number[], right: number[]) {
   return norm > 1e-6 ? a.reduce((sum, n, i) => sum + n * b[i]!, 0) / norm : 0;
 }
 
+/** Sustained chords and bass change mean power even when attacks line up.
+ * Compare the positive energy changes across every subdivision, excluding
+ * the first (we don't know its previous level). Require agreement globally
+ * and in each harmonic cell, plus a matching local accent contour. */
+function vocalBedRhythm(left: number[], right: number[]) {
+  const power = centeredSimilarity(left, right);
+  if (power >= PASSAGE_MATCH_SIMILARITY_THRESHOLD) return power;
+  const rises = (energy: number[]) => energy.slice(1).map((value, i) => Math.max(0, value - energy[i]!));
+  const a = rises(left);
+  const b = rises(right);
+  const localPower = (energy: number[]) => [0, 8, 16, 24].flatMap((start) => {
+    const cell = energy.slice(start, start + 8);
+    const peak = Math.max(...cell);
+    return cell.map((value) => peak > 0 ? value / peak : 0);
+  });
+  const cells = [0, 8, 16, 24].map((start) => {
+    const from = Math.max(0, start - 1);
+    return centeredSimilarity(a.slice(from, start + 7), b.slice(from, start + 7));
+  });
+  return Math.min(centeredSimilarity(localPower(left), localPower(right)), centeredSimilarity(a, b), ...cells);
+}
+
 /** Independent native-speed path for a measured rest followed by a complete
  * eight-beat vocal. No inferred section labels or global BPM/key guesses.
  * The existing section matcher remains authoritative for all other swaps. */
@@ -1679,7 +1707,7 @@ export function matchUpcomingVocalEntry(
     // Leave a beat for the save and the existing graph's crossfade.
     const untilMs = Math.min(target.run.startMs, source.run.startMs - offsetMs) - target.period;
     if (fromMs >= untilMs || positionMs >= untilMs) return [];
-    const rhythm = centeredSimilarity(target.bed.energy, source.bed.energy);
+    const rhythm = vocalBedRhythm(target.bed.energy, source.bed.energy);
     const harmony = [0, 12, 24, 36].map((i) => centeredSimilarity(
       target.bed.chroma.slice(i, i + 12), source.bed.chroma.slice(i, i + 12),
     ));
@@ -1758,6 +1786,8 @@ export function nearestEntryEvidenceMs(
   }
   return nearest;
 }
+
+export { findLivePassages, type LivePassage } from "./live-passage";
 
 /** Maps a persisted donor-clock source start to the transport's playback offset.
  * A null tempo ratio means native pace; the user's chosen source entry still applies. */

@@ -1,5 +1,32 @@
 # Arena handoff — read this first
 
+## Shared Waveyard checkpoint: drum groove fit
+
+Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at
+[WAVEYARD-NEXT.md](WAVEYARD-NEXT.md) and the [sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md).
+The live drum picker exposes **Fit drum groove**. The four-bar matcher ranks
+supported passages by strong/weak beat contour without weakening its eligibility
+checks or changing pitched stem behavior. Its regression is runnable without
+private audio. No media, credentials or local authoring work are in this branch.
+
+
+
+## Live duet on different backings — 2026-12-19
+
+Base `b9d09a13` on `agent-a-waveyard-donor-stem-integrity`, isolated in `waveyard-b9`.
+Applied Replit’s long-beat and vocal-entry patch once. Preserved decoded song
+lengths so rounded library durations no longer discard valid sections. For
+different dynamics, the native matcher can now verify attack timing globally
+and in every two-beat cell plus the local accent contour at the same 0.92 gate.
+
+Run `./scripts/waveyard-duet/run.ps1` (see [setup](../scripts/waveyard-duet/README.md)).
+The Chrome/API/PostgreSQL baseline fell back. Two measured runs placed River
+Glass at Paper Lanterns’ 19.2 s phrase within 6 ms for all eight beats, silenced
+the original, kept the backing running and restored. See `generated-artifacts/waveyard-duet`
+for songs A/B, baseline `1797661370998` and passing captures `1797661749307` and
+`1797661930782`. Next check is replacing the authored clean stems with actual
+local separation. Synthesized singing and recorded PCM checks only, no listening.
+
 ## Live vocal entry — 2026-12-19
 
 Started at `09765f3956e3f8eb8a398e5867c8004bc63d12d0` on

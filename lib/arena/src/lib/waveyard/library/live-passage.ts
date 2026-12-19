@@ -1,0 +1,269 @@
+import type { SourceSection } from "../types/source-sections";
+
+type Run = { startMs: number; endMs: number; confidence: number };
+type Part = {
+  beatGridMs: number[] | null;
+  sections: SourceSection[] | null;
+  voicedPhraseIntervals: Run[] | null;
+};
+type Clock = {
+  bpm: number | null;
+  beatGridMs: number[] | null;
+  beatConfidence?: number | null;
+  confidence?: number | null;
+};
+type Point = { level: number; pitch: number[] };
+type Beat = Partial<Record<string, Point>>;
+export type LivePassage = {
+  fromMs: number;
+  entryMs: number;
+  donorMs: number;
+  offsetMs: number;
+  stretch: number;
+  shift: number;
+  maxDriftMs: number;
+  activeBeats: number;
+  consonance: number;
+  clash: number;
+  rhythm: number;
+  drumAccentFit: number | null;
+};
+
+function validClock(clock: Clock) {
+  return (
+    clock.bpm &&
+    clock.bpm >= 40 &&
+    clock.bpm <= 300 &&
+    clock.beatGridMs &&
+    clock.beatGridMs.length > 16 &&
+    clock.beatGridMs.every((v, i, grid) => Number.isFinite(v) && v >= 0 && (!i || v > grid[i - 1]!)) &&
+    [clock.confidence, clock.beatConfidence].every((v) => typeof v === "number" && v >= 0.5 && v <= 1)
+  );
+}
+
+// Project the measured source intervals onto the actual selected playback clock.
+// An isolated percussion pulse can have a different beat count from the source.
+function project(part: Part, grid: number[]) {
+  const timeline: Beat[] = Array.from({ length: grid.length }, () => ({}));
+  const source = part.beatGridMs;
+  if (!source) return timeline;
+  let i = 0;
+  for (const s of part.sections ?? []) {
+    const f = s.passageFingerprint;
+    if (
+      !f ||
+      !s.sourceChecksumSha256 ||
+      f.sourceChecksumSha256 !== s.sourceChecksumSha256 ||
+      f.startBeatIndex !== s.startBeatIndex ||
+      f.endBeatIndex !== s.endBeatIndex ||
+      f.stemActivity.status !== "measured"
+    )
+      continue;
+    for (let j = s.startBeatIndex; j < s.endBeatIndex; j++) {
+      const end = source[j + 1];
+      if (end === undefined) continue;
+      while (i + 1 < grid.length && (grid[i]! + grid[i + 1]!) / 2 < end) {
+        if ((grid[i]! + grid[i + 1]!) / 2 >= source[j]!) {
+          for (const stem of f.stemActivity.value) {
+            const row = stem.beatTones?.[j - s.startBeatIndex];
+            if (!row || row[0]! < -50) continue;
+            timeline[i]![stem.stemType] = { level: row[0]!, pitch: row.slice(1) };
+          }
+        }
+        i++;
+      }
+    }
+  }
+  return timeline;
+}
+
+function nearest(grid: number[], t: number) {
+  let lo = 0,
+    hi = grid.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (grid[mid]! < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo && t - grid[lo - 1]! < grid[lo]! - t ? lo - 1 : lo;
+}
+
+function phrases(part: Part, grid: number[], period: number) {
+  const runs = part.voicedPhraseIntervals ?? [];
+  return runs.flatMap((run, i) => {
+    if (!(
+      run.confidence >= 0.8 &&
+      run.confidence <= 1 &&
+      run.endMs - run.startMs >= period * 3 &&
+      run.startMs - (runs[i - 1]?.endMs ?? 0) >= period / 2
+    ))
+      return [];
+    const at = nearest(grid, run.startMs);
+    const pickup = run.startMs - grid[at]!;
+    return Math.abs(pickup) <= period / 4 ? [{ at, pickup, rest: runs[i - 1]?.endMs ?? 0 }] : [];
+  });
+}
+
+// Count clean unisons, thirds, fourths, fifths and sixths separately from
+// semitones and tritones. A passing tone cannot compensate for a held clash.
+function harmonicFit(voice: Point, bed: Point[], shift: number) {
+  if (!bed.length || Math.max(...voice.pitch) < 64) return null;
+  let good = 0,
+    bad = 0,
+    total = 0;
+  for (const part of bed) {
+    for (let a = 0; a < 12; a++) {
+      if (voice.pitch[a]! < 32) continue;
+      for (let b = 0; b < 12; b++) {
+        if (part.pitch[b]! < 32) continue;
+        const w = voice.pitch[a]! * part.pitch[b]!;
+        const interval = (a + shift - b + 24) % 12;
+        if ([0, 3, 4, 5, 7, 8, 9].includes(interval)) good += w;
+        if ([1, 6, 11].includes(interval)) bad += w;
+        total += w;
+      }
+    }
+  }
+  return total ? { good: good / total, bad: bad / total } : null;
+}
+
+// Compare the strong/weak beat contour independently of average loudness.
+// Flat or thin measurements do not provide accent evidence.
+function drumAccentFit(beats: ReadonlyArray<{ beat: number; host: number; donor: number }>) {
+  if (beats.length < 12 || beats.filter((x) => x.beat < 8).length < 5
+    || beats.filter((x) => x.beat >= 8).length < 5) return null;
+  const mean = (role: "host" | "donor") => beats.reduce((sum, x) => sum + x[role], 0) / beats.length;
+  const hostMean = mean("host"), donorMean = mean("donor");
+  let hostPower = 0, donorPower = 0, overlap = 0;
+  for (const beat of beats) {
+    const host = beat.host - hostMean, donor = beat.donor - donorMean;
+    hostPower += host * host;
+    donorPower += donor * donor;
+    overlap += host * donor;
+  }
+  if (Math.min(hostPower, donorPower) < 4 * beats.length) return null;
+  return Math.max(-1, Math.min(1, overlap / Math.sqrt(hostPower * donorPower)));
+}
+
+/** Compare actual roles over four bars. No song titles, section labels or key guesses. */
+export function findLivePassages(
+  recipient: Part,
+  donor: Part,
+  host: Clock,
+  guest: Clock,
+  role: string,
+  now: number,
+  stretch: number,
+  shifts: readonly number[] = [0],
+): LivePassage[] {
+  if (
+    !validClock(host) ||
+    !validClock(guest) ||
+    !Number.isFinite(now) ||
+    now < 0 ||
+    !(stretch >= 0.8 && stretch <= 1.25) ||
+    Math.abs(guest.bpm! / host.bpm! - stretch) > 0.002 ||
+    !["vocals", "bass", "other", "drums"].includes(role)
+  )
+    return [];
+  if (!recipient.beatGridMs?.length || !donor.beatGridMs?.length) return [];
+  const a = host.beatGridMs!,
+    b = guest.beatGridMs!;
+  const A = project(recipient, a),
+    B = project(donor, b);
+  const period = 60000 / host.bpm!;
+  const voice = role === "vocals";
+  const targets = voice
+    ? phrases(recipient, a, period).filter(
+        (t) => a[t.at]! + t.pickup >= now + period && a[t.at]! < now + period * 16,
+      )
+    : [{ at: nearest(a, now), pickup: 0, rest: 0 }];
+  const sources = voice
+    ? phrases(donor, b, 60000 / guest.bpm!)
+    : b.map((_, at) => ({ at, pickup: 0, rest: 0 }));
+  const results: LivePassage[] = [];
+  for (const t of targets) {
+    const u = t.at;
+    if (u + 16 >= a.length) continue;
+    for (const s of sources) {
+      const v = s.at;
+      if (v + 16 >= b.length || Math.abs(t.pickup - s.pickup * stretch) > period / 6) continue;
+      const diffs = Array.from({ length: 17 }, (_, i) => b[v + i]! * stretch - a[u + i]!);
+      const offsetMs = diffs.sort((l, r) => l - r)[8]!;
+      const maxDriftMs = Math.max(...diffs.map((n) => Math.abs(n - offsetMs)));
+      if (maxDriftMs > Math.min(65, period / 8) || now + offsetMs < 0) continue;
+      const entryMs = a[u]! + t.pickup,
+        donorMs = b[v]! + s.pickup;
+      const fromMs = voice ? Math.max(t.rest, s.rest * stretch - offsetMs) : now;
+      if (voice && Math.min(entryMs, donorMs * stretch - offsetMs) - fromMs < period / 2) continue;
+      for (const shift of role === "drums" ? [0] : shifts) {
+        if (!Number.isInteger(shift) || Math.abs(shift) > 4) continue;
+        let activeBeats = 0,
+          good = 0,
+          bad = 0,
+          conflicts = 0,
+          levels = 0,
+          common = 0,
+          checked = 0;
+        let held = false;
+        const halves = [0, 0];
+        const drumLevels: { beat: number; host: number; donor: number }[] = [];
+        for (let k = 0; k < 16; k++) {
+          const own = A[u + k]!,
+            incoming = B[v + k]![role],
+            original = own[role];
+          if (!incoming) continue;
+          activeBeats++;
+          if (original) {
+            common++;
+            levels += Math.abs(incoming.level - original.level);
+            if (role === "drums") drumLevels.push({ beat: k, host: original.level, donor: incoming.level });
+          }
+          if (role === "drums") continue;
+          const bed = ["bass", "other", "vocals"]
+            .filter((r) => r !== role)
+            .flatMap((r) => (own[r] ? [own[r]!] : []));
+          const score = harmonicFit(incoming, bed, shift);
+          if (!score) continue;
+          halves[k >> 3]!++;
+          checked++;
+          good += score.good;
+          bad += score.bad;
+          conflicts = score.bad >= 0.5 ? conflicts + 1 : 0;
+          if (conflicts >= 2) held = true;
+        }
+        if (activeBeats < 8 || common < 6 || levels / common > 12) continue;
+        const consonance = checked ? good / checked : 0,
+          clash = checked ? bad / checked : 0;
+        if (
+          role !== "drums" &&
+          (held || checked < 8 || halves.some((h) => h < 3) || consonance < 0.7 || clash > 0.15)
+        )
+          continue;
+        results.push({
+          fromMs,
+          entryMs,
+          donorMs,
+          offsetMs,
+          stretch,
+          shift,
+          maxDriftMs,
+          activeBeats,
+          consonance,
+          clash,
+          rhythm: common / 16,
+          drumAccentFit: role === "drums" ? drumAccentFit(drumLevels) : null,
+        });
+      }
+    }
+  }
+  return results.sort(
+    (a, b) =>
+      a.entryMs - b.entryMs ||
+      b.consonance - b.clash - (a.consonance - a.clash) ||
+      (b.drumAccentFit ?? 0) - (a.drumAccentFit ?? 0) ||
+      b.rhythm - a.rhythm ||
+      Math.abs(a.shift) - Math.abs(b.shift) ||
+      a.maxDriftMs - b.maxDriftMs,
+  );
+}

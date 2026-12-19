@@ -13,9 +13,11 @@ import {
   detectStemActivityBoundaryChanges,
   detectVocalActivityBoundaryChanges,
   desktopSectionCandidates,
+  measureVocalEntryBed,
   sectionEnergyChangeDb,
 } from "./section-rhythm";
 import type { StemActivityProfile } from "./section-rhythm";
+import { normalizeSourceSections, sessionSectionDurationMs, sourceSectionsAreValid } from "../types/source-sections";
 import { parsePassageFingerprint } from "../types/passage-compatibility";
 
 const beatGridMs = Array.from({ length: 33 }, (_, index) => index * 500);
@@ -33,6 +35,56 @@ function candidates() {
     { startBeatIndex: 16, endBeatIndex: 24, label: "section", labelConfidence: 0, structuralConfidence: 0.8 },
   ];
 }
+
+test("vocal entry backing measurement handles 77.1 BPM and retains 120 BPM support", () => {
+  const measureAtBpm = (bpm: number) => {
+    const grid = Array.from({ length: 9 }, (_, beat) => beat * 60_000 / bpm);
+    const sampleCount = Math.ceil(grid[8]! * ANALYSIS_PCM_RATE / 1000);
+    const voice = new Float32Array(sampleCount);
+    const source = new Float32Array(sampleCount);
+    for (let sample = 0; sample < sampleCount; sample++) {
+      const time = sample / ANALYSIS_PCM_RATE;
+      voice[sample] = 0.2 * Math.sin(2 * Math.PI * 440 * time);
+      source[sample] = voice[sample]! + 0.16 * Math.sin(2 * Math.PI * 110 * time);
+    }
+    return measureVocalEntryBed(source, voice, grid, 0);
+  };
+
+  for (const bpm of [77.1, 120]) {
+    const bed = measureAtBpm(bpm);
+    assert.ok(bed, `${bpm} BPM backing is measured`);
+    assert.equal(bed.energy.length, 32);
+    assert.ok(bed.energy.every((value) => Number.isFinite(value) && value >= 0 && value <= 1));
+    assert.equal(bed.chroma.length, 48);
+    assert.ok(bed.chroma.every(Number.isFinite));
+  }
+});
+
+test("session uses measured PCM extent without rounding or trusting inconsistent boundaries", () => {
+  const grid = Array.from({ length: 16 }, (_, i) => i * 600);
+  const provenance = { sourceChecksumSha256: "a".repeat(64), analysisEngine: "test", analysisEngineVersion: "1" };
+  for (const duration of [9400, 9600]) {
+    const pcm = new Float32Array(ANALYSIS_PCM_RATE * duration / 1000);
+    const sections = normalizeSourceSections([0, 8].map((startBeatIndex) => ({
+      startBeatIndex, endBeatIndex: startBeatIndex + 8, label: "part", labelConfidence: 0, structuralConfidence: 0.7,
+      passageFingerprint: buildPassageFingerprint({
+        ...provenance, startBeatIndex, endBeatIndex: startBeatIndex + 8, beatGridMs: grid,
+        beatConfidence: 0.8, envelope: new Float32Array(1000), frameMs, pcm,
+      }),
+    })), grid, provenance, ({ sectionIndex }) => String(sectionIndex), duration);
+    const seconds = Math.round(duration / 1000);
+    assert.equal(sections.length, 2);
+    assert.equal(sessionSectionDurationMs(sections, seconds), duration);
+    assert.equal(sourceSectionsAreValid(sections, grid, sessionSectionDurationMs(sections, seconds)), true);
+    assert.equal(sessionSectionDurationMs(sections, seconds + 1), (seconds + 1) * 1000);
+    sections[1]!.endMs--;
+    assert.equal(sourceSectionsAreValid(sections, grid, sessionSectionDurationMs(sections, seconds)), false);
+    sections[1]!.passageFingerprint!.decodedDurationMs = duration - 1;
+    assert.equal(sessionSectionDurationMs(sections, seconds), seconds * 1000);
+    delete sections[1]!.passageFingerprint!.decodedDurationMs;
+    assert.equal(sessionSectionDurationMs(sections, seconds), seconds * 1000);
+  }
+});
 
 function chordTrack() {
   const pcm = new Float32Array(ANALYSIS_PCM_RATE * 12);
@@ -150,7 +202,7 @@ test("live vocal entry follows an upcoming measured phrase across different song
   function track(beat: number, fault?: "harmony" | "rhythm" | "quiet") {
     const grid = Array.from({ length: 25 }, (_, i) => i * 500);
     const startMs = grid[beat]! + 20;
-    const sourceChecksumSha256 = (beat === 4 ? "a" : "b").repeat(64);
+    const sourceChecksumSha256 = (beat < 10 ? "a" : "b").repeat(64);
     const voicedPhraseIntervals = [{ startMs, endMs: startMs + 3900, confidence: 0.91 }];
     const vocalPcm = Float32Array.from({ length: ANALYSIS_PCM_RATE * 12 }, (_, i) =>
       fault === "quiet" ? 0 : 0.25 * Math.sin(2 * Math.PI * (beat === 4 ? 330 : 440) * i / ANALYSIS_PCM_RATE));
@@ -179,6 +231,27 @@ test("live vocal entry follows an upcoming measured phrase across different song
   const b = track(12);
   const match = (donor: typeof b) => matchUpcomingVocalEntry(a, donor, 1000, 12000);
   assert.equal(match(b)?.offsetMs, 4000);
+
+  // Different two-beat dynamics with the same attacks. Raw power similarity
+  // is 0.884. Moving just one backbeat must still reject the entire entry.
+  function accents(source: typeof a, gains: number[]) {
+    const copy = structuredClone(source);
+    const activity = copy.sections[0]!.passageFingerprint.vocalActivity;
+    assert.ok(activity.status === "measured" && activity.value.entryBeds?.length);
+    const bed = activity.value.entryBeds[0]!;
+    bed.energy = gains.flatMap((gain) =>
+      [1, 0.35, 0.21, 0.12, 0.45, 0.25, 0.19, 0.12].map((v) => v * gain));
+    return { copy, bed };
+  }
+  const steady = accents(a, [1, 1, 1, 1]);
+  const varied = accents(b, [0.5, 1, 0.5, 1]);
+  const compare = () => matchUpcomingVocalEntry(steady.copy, varied.copy, 1000, 12000);
+  assert.equal(compare()?.offsetMs, 4000);
+  varied.bed.energy.splice(12, 2, 0.25, 0.45);
+  assert.equal(compare(), null, "a misplaced backbeat cannot be averaged away");
+  varied.bed.energy.fill(0.2);
+  assert.equal(compare(), null, "no measured pulse");
+
   assert.equal(matchUpcomingVocalEntry(a, b, 2100, 12000), null, "no mid-phrase entry");
   assert.equal(matchUpcomingVocalEntry(a, b, 1000, 9000), null, "donor ends inside phrase");
   for (const fault of ["harmony", "rhythm", "quiet"] as const) assert.equal(match(track(12, fault)), null, fault);
@@ -197,6 +270,19 @@ test("live vocal entry follows an upcoming measured phrase across different song
   assert.equal(match(b), null);
   delete vocal.value.entryBeds;
   assert.equal(match(b), null, "old fingerprints without backing measurements abstain");
+  const offCadenceRecipient = track(6);
+  const offCadenceDonor = track(14);
+  const offCadenceFingerprint = offCadenceRecipient.sections[0]!.passageFingerprint;
+  assert.ok(offCadenceFingerprint.rollingWindows?.status === "measured");
+  if (offCadenceFingerprint.rollingWindows?.status === "measured") {
+    assert.ok(!offCadenceFingerprint.rollingWindows.value.some((window) => window.startBeatIndex === 6));
+  }
+  const offCadenceVocal = offCadenceFingerprint.vocalActivity;
+  assert.ok(offCadenceVocal.status === "measured" && offCadenceVocal.value.entryBeds);
+  if (offCadenceVocal.status === "measured") {
+    assert.ok(offCadenceVocal.value.entryBeds?.some((bed) => bed.startBeatIndex === 6));
+  }
+  assert.equal(matchUpcomingVocalEntry(offCadenceRecipient, offCadenceDonor, 1100, 12000)?.offsetMs, 4000);
 });
 
 test("passage fingerprint persists measured source features and marks unsupported claims unavailable", () => {

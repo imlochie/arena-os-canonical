@@ -59,7 +59,7 @@ import { getStorage, privateObjectKey } from "../storage";
 import { sourceObjectLockQuery } from "../source-object-lock";
 import { desktopAnalysisIdempotencyKey, DESKTOP_ANALYSIS_ENGINE, DESKTOP_ANALYSIS_ENGINE_VERSION } from "../types/analysis-provenance";
 import { enqueueSourceAnalysis, enqueueWaveform } from "../queue";
-import { sourceSectionsAreValid, type SourceSection } from "../types/source-sections";
+import { sessionSectionDurationMs, sourceSectionsAreValid, type SourceSection } from "../types/source-sections";
 import { parsePassageFingerprint } from "../types/passage-compatibility";
 import { hasReliableSessionDownbeatEvidence } from "../session-dj-controls";
 import {
@@ -247,6 +247,7 @@ export interface SessionSwapPayload {
   toStemAssetId: string | null;
   atSeconds: number;
   donorEntryOffsetMs: number | null;
+  passageShift?: number | null;
   grooveAnchorTrackId: string | null;
   grooveAnchorStemAssetId: string | null;
   /** Same-role persisted onset comparison for small live phase corrections. */
@@ -547,6 +548,10 @@ async function sessionPayload(sessionId: string): Promise<SessionDetailPayload> 
     sourceAvailability.set(source.id, await getStorage().exists(source.storageKey));
   }
   const donorAnalyses = new Map<string, Promise<SessionTrackAnalysis | null>>();
+  // Reuse the exact analysis already loaded for an in-session donor.
+  for (const track of trackRows) {
+    donorAnalyses.set(track.trackId, Promise.resolve(analyses.get(track.id) ?? null));
+  }
   const analysisForDonor = (trackId: string) => {
     let analysis = donorAnalyses.get(trackId);
     if (!analysis) {
@@ -606,9 +611,11 @@ async function sessionPayload(sessionId: string): Promise<SessionDetailPayload> 
         toStemAssetId: row.toStemAssetId,
         atSeconds: row.atSeconds,
         donorEntryOffsetMs: row.donorEntryOffsetMs,
+        passageShift: row.passageShift,
         grooveAnchorTrackId: row.grooveAnchorTrackId,
         grooveAnchorStemAssetId: row.grooveAnchorStemAssetId,
-        grooveCorrection: await liveSwapGrooveCorrection({
+        // Beat-zero groove evidence does not apply at a fitted source offset.
+        grooveCorrection: row.passageShift != null ? null : await liveSwapGrooveCorrection({
           stemType: row.stemType,
           recipient: grooveAnchorDetail ?? recipientDetail,
           recipientStemAssetId: grooveAnchorStemAssetId,
@@ -1293,7 +1300,7 @@ export async function saveSessionState(
 
 // ----------------------------------------------------------------- swaps
 
-export async function recordStemSwap(input: {
+type RecordSwapInput = {
   ownerId: string;
   sessionId: string;
   sessionTrackId: string;
@@ -1301,12 +1308,23 @@ export async function recordStemSwap(input: {
   toTrackId: string;
   atSeconds: number;
   donorEntryOffsetMs?: number | null;
+  passageShift?: number | null;
   expectedSwapId?: string;
   toStemAssetId?: string | null;
   /** Restored only when a failed pending swap returns to the prior audible donor. */
   grooveAnchorTrackId?: string | null;
   grooveAnchorStemAssetId?: string | null;
-}): Promise<SessionDetailPayload> {
+};
+
+export async function recordStemSwap(input: RecordSwapInput): Promise<SessionDetailPayload> {
+  await saveStemSelection(input);
+  return sessionPayload(input.sessionId);
+}
+
+// In-session explicit entries have both sets of assets in memory. Return the
+// committed selection without rebuilding the queue or reanalysing every song
+// between the user's click and the next musical boundary.
+export async function saveStemSelection(input: RecordSwapInput): Promise<SessionSwapPayload | null> {
   await ownedSession(input.ownerId, input.sessionId);
 
   const [sessionTrack] = await db
@@ -1339,8 +1357,16 @@ export async function recordStemSwap(input: {
   if (currentStem === undefined || donorStem === undefined) {
     throw new StemSwapRefusedError("The exact audio for this stem swap is no longer available.");
   }
+  // A zero shift marks a fitted drum entry, not a request to transpose drums.
+  // Retain the entry bounds and all existing source/ownership guards.
+  const isDrumFit = input.stemType === "drums" && input.passageShift === 0;
+  if (input.passageShift != null && (
+    !Number.isInteger(input.passageShift) || Math.abs(input.passageShift) > 4
+    || (!isDrumFit && !["vocals", "other", "bass"].includes(input.stemType))
+    || input.donorEntryOffsetMs == null
+  )) throw new StemSwapRefusedError("A fitted passage requires a valid entry; drums must keep their original pitch.");
   if (input.donorEntryOffsetMs != null) {
-    if (input.stemType !== "vocals") {
+    if (input.stemType !== "vocals" && input.passageShift == null) {
       throw new StemSwapRefusedError("A donor entry point can only be set for a vocal swap.");
     }
     if (!Number.isSafeInteger(input.donorEntryOffsetMs)
@@ -1366,7 +1392,7 @@ export async function recordStemSwap(input: {
     restoredGrooveAnchor = { trackId: anchorTrack!.id, stemAssetId: anchorStem.id };
   }
 
-  await db.transaction(async (tx) => {
+  const saved = await db.transaction(async (tx) => {
     // All selections for a session serialize here, including guarded restores.
     // A failed B must never restore A over a newer explicit selection C.
     await tx.select({ id: listenSessions.id }).from(listenSessions)
@@ -1393,7 +1419,7 @@ export async function recordStemSwap(input: {
       eq(listenSessionSwaps.sessionTrackId, input.sessionTrackId),
       eq(listenSessionSwaps.stemType, input.stemType),
     ));
-    await tx.insert(listenSessionSwaps).values({
+    const [selected] = await tx.insert(listenSessionSwaps).values({
       sessionId: input.sessionId,
       sessionTrackId: input.sessionTrackId,
       stemType: input.stemType,
@@ -1403,12 +1429,22 @@ export async function recordStemSwap(input: {
       toStemAssetId: donorStem.id,
       atSeconds: Number.isFinite(input.atSeconds) && input.atSeconds > 0 ? input.atSeconds : 0,
       donorEntryOffsetMs: input.donorEntryOffsetMs ?? null,
+      passageShift: input.passageShift ?? null,
       grooveAnchorTrackId,
       grooveAnchorStemAssetId,
-    });
+    }).returning();
+    return selected;
   });
   await touchSession(input.sessionId);
-  return sessionPayload(input.sessionId);
+  if (!saved) return null;
+  return {
+    id: saved.id, sessionTrackId: saved.sessionTrackId, stemType: saved.stemType,
+    fromTrackId: saved.fromTrackId, toTrackId: saved.toTrackId,
+    fromStemAssetId: saved.fromStemAssetId, toStemAssetId: saved.toStemAssetId,
+    atSeconds: saved.atSeconds, donorEntryOffsetMs: saved.donorEntryOffsetMs, passageShift: saved.passageShift,
+    grooveAnchorTrackId: saved.grooveAnchorTrackId, grooveAnchorStemAssetId: saved.grooveAnchorStemAssetId,
+    createdAt: saved.createdAt.toISOString(), donorTrack: null, grooveCorrection: null,
+  };
 }
 
 export async function removeStemSwap(ownerId: string, sessionId: string, swapId: string): Promise<SessionDetailPayload> {
@@ -2406,7 +2442,8 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
             endBeatIndex: record.endBeatIndex,
           }),
         }));
-        if (sourceSectionsAreValid(candidates, beatGridMs, detail.durationSeconds * 1000)) sections = candidates;
+        const durationMs = sessionSectionDurationMs(candidates, detail.durationSeconds);
+        if (sourceSectionsAreValid(candidates, beatGridMs, durationMs)) sections = candidates;
       }
     }
   }
@@ -2493,6 +2530,14 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
   // An old fingerprint can still describe the same source while its isolated
   // vocal has been replaced. Never use that subtraction for a new swap.
   for (const section of sections ?? []) {
+    const roles = section.passageFingerprint?.stemActivity;
+    if (roles?.status === "measured") {
+      for (const role of roles.value) {
+        if (!detail.stems.some(s => s.id === role.stemAssetId && s.stemType === role.stemType)) {
+          delete role.beatTones;
+        }
+      }
+    }
     const voice = section.passageFingerprint?.vocalActivity;
     if (voice?.status === "measured" && (!currentVoice || voice.value.analysisId !== currentVoice.analysisId
       || voice.value.stemAssetId !== currentVoice.stemId || voice.value.stemChecksumSha256 !== currentVoice.checksum)) {

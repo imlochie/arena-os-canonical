@@ -1070,6 +1070,7 @@ export const listenSessionSwaps = pgTable("wy_listen_session_swaps", {
   atSeconds: real("at_seconds").notNull().default(0),
   /** Optional donor-clock vocal entry chosen from measured activity/phrase evidence. */
   donorEntryOffsetMs: integer("donor_entry_offset_ms"),
+  passageShift: integer("passage_shift"),
   /**
    * Exact currently-audible same-role layer used as the live groove reference.
    * The original fromTrackId/fromStemAssetId remain the restore baseline.

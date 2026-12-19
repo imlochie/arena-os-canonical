@@ -150,6 +150,16 @@ export function normalizeSourceSections(
   return normalized;
 }
 
+/** A library track has integer seconds. Use the worker's precise clamp only
+ * when it agrees across the entire source and rounds to this track length. */
+export function sessionSectionDurationMs(sections: readonly SourceSection[], seconds: number) {
+  const decoded = sections[0]?.passageFingerprint?.decodedDurationMs;
+  return decoded !== undefined && Number.isSafeInteger(decoded) && decoded > 0
+    && Math.round(decoded / 1000) === seconds
+    && sections.every((s) => s.passageFingerprint?.decodedDurationMs === decoded)
+    ? decoded : seconds * 1000;
+}
+
 /** Validates durable records independently of transport or database shape. */
 export function sourceSectionsAreValid(
   sections: readonly SourceSection[],

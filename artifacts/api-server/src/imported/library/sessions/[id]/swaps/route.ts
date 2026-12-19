@@ -9,6 +9,7 @@ import {
   TrackNotInLibraryError,
   getSession,
   recordStemSwap,
+  saveStemSelection,
   removeStemSwap,
 } from "@workspace/arena/lib/waveyard/library/session-service";
 
@@ -35,6 +36,8 @@ const swapSchema = z.object({
   toTrackId: z.string().uuid(),
   atSeconds: z.number().min(0).optional(),
   donorEntryOffsetMs: z.number().int().min(0).max(86_400_000).nullable().optional(),
+  passageShift: z.number().int().min(-4).max(4).nullable().optional(),
+  selectionOnly: z.boolean().optional(),
   expectedSwapId: z.string().uuid().optional(),
   toStemAssetId: z.string().uuid().nullable().optional(),
   grooveAnchorTrackId: z.string().uuid().nullable().optional(),
@@ -50,7 +53,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!isUuid(id)) return Response.json({ error: "Invalid id parameter." }, { status: 400 });
     const parsed = swapSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return Response.json({ error: "A session track, stem type, and donor track are required." }, { status: 400 });
-    const session = await recordStemSwap({ ownerId: user.id, sessionId: id, ...parsed.data, atSeconds: parsed.data.atSeconds ?? 0 });
+    const input = { ownerId: user.id, sessionId: id, ...parsed.data, atSeconds: parsed.data.atSeconds ?? 0 };
+    if (input.selectionOnly && input.donorEntryOffsetMs != null && !input.expectedSwapId) {
+      const selection = await saveStemSelection(input);
+      return Response.json({ sessionId: id, selection }, { status: 201 });
+    }
+    const session = await recordStemSwap(input);
     return Response.json({ session }, { status: 201 });
   } catch (error) {
     if (error instanceof SessionNotFoundError) return Response.json({ error: "Session not found." }, { status: 404 });

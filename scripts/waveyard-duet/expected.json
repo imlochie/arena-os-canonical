@@ -1,0 +1,27 @@
+{
+  "original": "Paper Lanterns",
+  "replacement": "River Glass",
+  "trackBLine": "Roll me home on a wave of blue",
+  "trackALine": "Light the way lay your gold on the sea",
+  "tempo": 100,
+  "signature": "4/4",
+  "aEntrySeconds": 19.2,
+  "bEntrySeconds": 28.8,
+  "offsetSeconds": 9.6,
+  "swapBeats": 8,
+  "tempoStretchRatio": 1,
+  "transposition": 0,
+  "chords": [
+    "Am7",
+    "Fmaj7",
+    "C",
+    "G"
+  ],
+  "chordBeats": 2,
+  "maxEntryErrorMs": 60,
+  "maxBeatDriftMs": 60,
+  "minVoiceCorrelation": 0.8,
+  "maxOriginalGain": 0.02,
+  "minimumAfterRestore": 0.98,
+  "rule": "Require the whole donor phrase on the recipient clock, A vocal gated off, steady accompaniment, no reset or interruption, and original voice back after restore. Compare to clean sources offline. Do not use this file for analysis or playback."
+}

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
-import { startMediaWithin, type MediaStartOutcome } from "./media-play-start";
+import { awaitStemPreroll, startMediaWithin, type MediaStartOutcome } from "./media-play-start";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import {
@@ -965,7 +965,17 @@ export function useStemTransport(
       const start = duration > 0 && positionRef.current >= duration - 0.01 ? 0 : positionRef.current;
       positionRef.current = start;
       setPosition(start);
-      for (const element of elements) element.currentTime = start;
+      for (const element of elements) {
+        if (sessionOutput.current && elements.length > 1 && element.paused) element.preload = "auto";
+        element.currentTime = start;
+      }
+      if (sessionOutput.current && elements.length > 1) {
+        await awaitStemPreroll(elements);
+        if (request !== playRequest.current || playbackIds.some((id) => !currentPlaybackIds.current.includes(id))) {
+          settleSupersededRequest(elements);
+          return;
+        }
+      }
       // Start every stem through a bounded helper. WebKit is allowed to leave
       // element.play() pending forever even though the media started: the
       // promise never settles, never rejects, and the audio is already

@@ -44,6 +44,7 @@ import {
   normaliseVocalPitchFrames, segmentVocalPhrases, vocalAnalysisProvenanceReason,
 } from "@workspace/arena/lib/waveyard/types/vocal-analysis";
 import { usableBeatGrid } from "@workspace/arena/lib/waveyard/types/beat-grid";
+import { regularDrumPulse } from "./drum-pulse";
 import { provisionDesktopSectionAnalysis } from "./analysis";
 import {
   ANALYSIS_PCM_RATE,
@@ -135,13 +136,23 @@ export async function handleDrumAnalysisJob(payloadInput: Record<string, unknown
       const drumBeatGrid = drumTempo.bpm === null
         ? null
         : estimateBeatGrid(drumOnsets.envelope, drumOnsets.frameMs, drumTempo.bpm);
-      const drumTempoEvidence = normaliseIsolatedDrumTempoEvidence({
+      // The track and stem store whole seconds. Never let a terminal partial
+      // beat past that playable bound invalidate every earlier observation.
+      const durationMs = Math.min(Math.floor(pcm.length * 1000 / ANALYSIS_PCM_RATE),
+        Math.round(Math.min(source.durationSeconds, stem.durationSeconds) * 1000));
+      const measured = normaliseIsolatedDrumTempoEvidence({
         bpm: drumTempo.bpm,
         bpmConfidence: drumTempo.confidence,
-        beatGrid: drumBeatGrid?.beatGridMs,
+        beatGrid: drumBeatGrid?.beatGridMs?.filter((t) => t < durationMs),
         beatConfidence: drumBeatGrid?.confidence,
-        durationMs: Math.round(Math.min(source.durationSeconds, stem.durationSeconds) * 1000),
+        durationMs,
       });
+      const pulse = regularDrumPulse(raw, drumTempo.bpm, durationMs);
+      const recovered = pulse && normaliseIsolatedDrumTempoEvidence({
+        ...pulse, beatGrid: pulse.beatGridMs, durationMs,
+      });
+      const drumTempoEvidence = recovered && (!measured || recovered.bpmConfidence > measured.bpmConfidence)
+        ? recovered : measured;
       const [sourceTempo] = await database.select({ beatGrid: sourceAnalyses.beatGrid }).from(sourceAnalyses)
         .where(and(eq(sourceAnalyses.sourceAssetId, source.id), eq(sourceAnalyses.status, "complete"))).limit(1);
       const beatGrid = parseBeatGrid(sourceTempo?.beatGrid ?? null);

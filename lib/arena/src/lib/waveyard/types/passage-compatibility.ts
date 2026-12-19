@@ -14,6 +14,8 @@ export type PassageVocalRun = { startMs: number; endMs: number; confidence: numb
 export type StemBoundaryEvidenceKind = "level" | "spectrum" | "spectral-flux";
 
 export type PassageStemActivity = {
+  /** Per beat: RMS dB, then 12 normalized pitch-class powers (drums have level only). */
+  beatTones?: (number[] | null)[];
   stemType: string;
   stemAssetId: string;
   separationJobId: string;
@@ -65,6 +67,8 @@ export type VocalEntryBed = {
 };
 
 export type PassageFingerprint = {
+  /** Exact analysis PCM extent, before library duration rounding. */
+  decodedDurationMs?: number;
   schemaVersion: 3;
   engine: typeof PASSAGE_FINGERPRINT_ENGINE;
   engineVersion: typeof PASSAGE_FINGERPRINT_ENGINE_VERSION;
@@ -365,6 +369,15 @@ export function parsePassageFingerprint(
         separationJobId: item.separationJobId,
         stemChecksumSha256: item.stemChecksumSha256,
         sectionRmsDb: item.sectionRmsDb,
+        ...(Array.isArray(item.beatTones)
+          && item.beatTones.length === Number(value.endBeatIndex) - Number(value.startBeatIndex)
+          && item.beatTones.length <= 4096
+          && item.beatTones.every((row) => row === null || (Array.isArray(row)
+            && row.length === (item.stemType === "drums" || item.stemType === "percussion" ? 1 : 13)
+            && Number.isInteger(row[0]) && row[0] >= -60 && row[0] <= 6
+            && row.slice(1).every((power) => Number.isInteger(power) && power >= 0 && power <= 255)
+            && (row.length === 1 || Math.abs(255 - row.slice(1).reduce((a,b) => a+b,0)) <= 6)))
+          ? { beatTones: item.beatTones } : {}),
         ...(spectralShape ? { spectralShape } : {}),
         ...(sampledSpectralFlux !== undefined ? { sampledSpectralFlux } : {}),
         boundaryChanges,
@@ -380,6 +393,8 @@ export function parsePassageFingerprint(
     engine: PASSAGE_FINGERPRINT_ENGINE,
     engineVersion: PASSAGE_FINGERPRINT_ENGINE_VERSION,
     sourceChecksumSha256: value.sourceChecksumSha256,
+    ...(Number.isSafeInteger(value.decodedDurationMs) && Number(value.decodedDurationMs) > 0
+      ? { decodedDurationMs: Number(value.decodedDurationMs) } : {}),
     startBeatIndex: value.startBeatIndex as number,
     endBeatIndex: value.endBeatIndex as number,
     rhythm, chroma, beatPhase, energy, downbeatConfidence, vocalActivity, instrumentalDensity, stemActivity,

@@ -9,8 +9,9 @@ export const DESKTOP_HARMONY_ANALYSIS_ENGINE_VERSION = "1.1.0";
 /** Versioned separately because vocal activity is persisted independently from pitch runs. */
 export const DESKTOP_VOCAL_ANALYSIS_ENGINE_VERSION = "1.2.0";
 export const DESKTOP_SECTION_ENGINE = "arena-js-structure";
-// 1.16 adds sustained isolated-stem spectral-shape and sampled-flux evidence.
-export const DESKTOP_SECTION_ENGINE_VERSION = "1.17.0";
+// 1.18 preserves decoded boundaries and measures phrase-local vocal beds on long beats.
+// 1.19 measures the level and pitch content of each separated role per beat.
+export const DESKTOP_SECTION_ENGINE_VERSION = "1.19.0";
 
 export function isStaleDesktopAnalysis(analysis: {
   analysisEngine: string | null;

@@ -76,6 +76,8 @@ interface LiveStemSwapPickerProps {
   busy: boolean;
   onToggle: () => void;
   onClose: () => void;
+  onFitPassage?: (donorId: string, alternative: boolean) => Promise<boolean>;
+  passageDonors?: string[];
   onChoose: (
     donorId: string,
     donorEntryOffsetMs?: number | null,
@@ -353,6 +355,8 @@ export default function LiveStemSwapPicker({
   onToggle,
   onClose,
   onChoose,
+  onFitPassage,
+  passageDonors,
   onPauseForEntryReview,
   onGetEntryCandidates,
   onResolvePreviewAsset,
@@ -923,6 +927,17 @@ export default function LiveStemSwapPicker({
             {isWarming && <span className="wy-swap-fit-chip unknown" role="status">{warmStatus}</span>}
           </span>
         </button>
+        {onFitPassage && passageDonors?.includes(candidate.id) && (
+          <button type="button" className="wy-vocal-entry-compare"
+            disabled={tempoMatchUnavailable || busy || pending || !currentPlaying}
+            data-testid={`fit-passage-${stemType}-${candidate.id}`}
+            onClick={async () => {
+              stopEntryPreview();
+              if (await onFitPassage(candidate.id, selected)) closeAndReturnFocus();
+            }}>
+            {selected ? "Try another passage" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
+          </button>
+        )}
         {stemType === "vocals" && (
           <button
             type="button"

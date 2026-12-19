@@ -11,7 +11,7 @@ export const DRUM_ANALYSIS_ENGINE = "waveyard-numpy-drum-transients";
 export const DRUM_ANALYSIS_ENGINE_VERSION = "1.0.0";
 export { DESKTOP_STEM_ANALYSIS_ENGINE as LOCAL_DRUM_ANALYSIS_ENGINE } from "./analysis-provenance";
 /** Tempo/phase evidence is a versioned extension of the original transient analysis. */
-export const LOCAL_DRUM_ANALYSIS_ENGINE_VERSION = "1.1.0";
+export const LOCAL_DRUM_ANALYSIS_ENGINE_VERSION = "1.2.0";
 
 export function drumAnalysisIdempotencyKey(stemAssetId: string, engine = DRUM_ANALYSIS_ENGINE, version = DRUM_ANALYSIS_ENGINE_VERSION) {
   return `drums:${stemAssetId}:${engine}:${version}`;

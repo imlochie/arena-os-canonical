@@ -1,7 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { MEDIA_START_TIMEOUT_MS, startMediaWithin } from "./media-play-start";
+import { awaitStemPreroll, MEDIA_START_TIMEOUT_MS, startMediaWithin } from "./media-play-start";
+
+test("preroll waits for the last seek, releases on timeout and never stalls active media", async () => {
+  const stem = (seeking: boolean) => Object.assign(new EventTarget(), {
+    error: null, paused: true, readyState: 4, seeking,
+  }) as unknown as HTMLMediaElement;
+  const last = stem(true);
+  let released = false;
+  const waiting = awaitStemPreroll([stem(false), last], 500).then(() => { released = true; });
+  last.dispatchEvent(new Event("canplay"));
+  await Promise.resolve();
+  assert.equal(released, false);
+  Object.assign(last, { seeking: false });
+  last.dispatchEvent(new Event("seeked"));
+  await waiting;
+  assert.equal(released, true);
+  await awaitStemPreroll([stem(false), stem(true)], 5);
+  const running = Object.assign(stem(true), { paused: false });
+  let immediate = false;
+  void awaitStemPreroll([running, last]).then(() => { immediate = true; });
+  await Promise.resolve();
+  assert.equal(immediate, true);
+});
 
 // Regression test for the WebKit live-stem session-control failure.
 //

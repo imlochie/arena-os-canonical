@@ -24,6 +24,8 @@ const PERSISTENT_STEM_BAR_CHANGE_DB = 3;
 const MAXIMUM_STABLE_WINDOW_VARIATION_DB = 3;
 const STEM_TEXTURE_FFT_SIZE = 512;
 const STEM_TEXTURE_WINDOWS_PER_BAR = 24;
+const VOCAL_ENTRY_BED_FFT_BASE_SIZE = 16_384;
+const VOCAL_ENTRY_BED_MAX_BEAT_SAMPLES = 131_072;
 const STEM_TEXTURE_WINDOW = Float64Array.from({ length: STEM_TEXTURE_FFT_SIZE }, (_, index) =>
   0.5 - 0.5 * Math.cos((2 * Math.PI * index) / (STEM_TEXTURE_FFT_SIZE - 1)),
 );
@@ -42,6 +44,7 @@ export type StemActivityProfile = Pick<
   PassageStemActivity,
   "stemType" | "stemAssetId" | "separationJobId" | "stemChecksumSha256"
 > & {
+  beatTones?: PassageStemActivity["beatTones"];
   /** One measured RMS value per beat interval; absent on legacy in-memory fixtures. */
   rmsDbByBeat?: (number | null)[];
   rmsDbByBar: (number | null)[];
@@ -398,6 +401,43 @@ export function buildStemActivityLevelProfile(
 }
 
 /** Adds immutable source provenance when per-stem analysis is persisted. */
+/** Relative pitch-class power on the isolated stem, one measurement per
+ * complete source beat. Keep level separate, so a quiet tail is not treated
+ * as a full-strength note. Never interpret a drum resonance as a key. */
+function stemBeatTones(pcm: Float32Array, grid: number[], role: string, levels: (number | null)[]) {
+  const size = 8192;
+  const real = new Float64Array(size);
+  const imag = new Float64Array(size);
+  return levels.map((db, i) => {
+    if (db === null || db < -60) return null;
+    const level = Math.round(db);
+    if (role === "drums" || role === "percussion") return [level];
+    const first = Math.round(grid[i]! * ANALYSIS_PCM_RATE / 1000);
+    const end = Math.round(grid[i+1]! * ANALYSIS_PCM_RATE / 1000);
+    const length = Math.min(size, end - first);
+    if (length < 4096 || end > pcm.length) return null;
+    const start = first + Math.floor((end - first - length) / 2);
+    real.fill(0);
+    imag.fill(0);
+    for (let j = 0; j < length; j++) {
+      real[j] = pcm[start + j]! * (0.5 - 0.5 * Math.cos(2 * Math.PI * j / (length - 1)));
+    }
+    fftInPlace(real, imag);
+    const power = (bin: number) => real[bin]! ** 2 + imag[bin]! ** 2;
+    const bins = Array<number>(12).fill(0);
+    for (let j = Math.ceil(36 * size / ANALYSIS_PCM_RATE); j < 1600 * size / ANALYSIS_PCM_RATE; j++) {
+      const peak = power(j);
+      if (peak <= power(j - 1) || peak < power(j + 1)) continue;
+      const delta = 0.5 * (power(j+1) - power(j-1)) / (2 * peak - power(j-1) - power(j+1));
+      const hz = (j + delta) * ANALYSIS_PCM_RATE / size;
+      const pc = Math.round(69 + 12 * Math.log2(hz / 440)) % 12;
+      bins[pc]! += peak;
+    }
+    const sum = bins.reduce((a, b) => a + b, 0);
+    return sum > 0 ? [level, ...bins.map(p => Math.round(255 * p / sum))] : null;
+  });
+}
+
 export function buildStemActivityProfile(
   pcm: Float32Array,
   beatGridMs: number[],
@@ -407,6 +447,7 @@ export function buildStemActivityProfile(
   return levels ? {
     ...metadata,
     rmsDbByBeat: levels.rmsDbByBeat,
+    beatTones: stemBeatTones(pcm, beatGridMs, metadata.stemType, levels.rmsDbByBeat ?? []),
     rmsDbByBar: levels.rmsDbByBar,
     spectralShapeByBar: levels.spectralShapeByBar,
     sampledSpectralFluxByBar: levels.sampledSpectralFluxByBar,
@@ -540,6 +581,7 @@ export function passageStemActivityEvidence(
       separationJobId: profile.separationJobId,
       stemChecksumSha256: profile.stemChecksumSha256,
       sectionRmsDb: Number(sectionRmsDb.toFixed(2)),
+      ...(profile.beatTones ? { beatTones: profile.beatTones.slice(startBeatIndex, endBeatIndex) } : {}),
       ...(spectralShape ? { spectralShape: spectralShape.map((value) => Number(value.toFixed(4))) as StemSpectralShape } : {}),
       ...(sampledSpectralFlux === undefined ? {} : { sampledSpectralFlux: Number(sampledSpectralFlux.toFixed(6)) }),
       boundaryChanges: boundaryChanges
@@ -876,11 +918,8 @@ export function measureVocalEntryBed(
 ): VocalEntryBed | null {
   const energy = new Array<number>(32).fill(0);
   const chroma = new Array<number>(48).fill(0);
-  const size = 16384;
-  const real = new Float64Array(size);
-  const imag = new Float64Array(size);
-  let voicePower = 0;
-  let samples = 0;
+  const beatRanges: Array<{ from: number; length: number }> = [];
+  let fftSize = VOCAL_ENTRY_BED_FFT_BASE_SIZE;
   for (let beat = 0; beat < 8; beat++) {
     const start = grid[startBeatIndex + beat];
     const end = beatBoundaryMs(startBeatIndex + beat + 1, grid);
@@ -888,7 +927,16 @@ export function measureVocalEntryBed(
     const from = Math.round(start * ANALYSIS_PCM_RATE / 1000);
     const to = Math.round(end * ANALYSIS_PCM_RATE / 1000);
     const length = to - from;
-    if (length < 4096 || length > size || to > Math.min(source.length, voice.length)) return null;
+    if (length < 4096 || length > VOCAL_ENTRY_BED_MAX_BEAT_SAMPLES
+      || to > Math.min(source.length, voice.length)) return null;
+    beatRanges.push({ from, length });
+    while (fftSize < length) fftSize *= 2;
+  }
+  const real = new Float64Array(fftSize);
+  const imag = new Float64Array(fftSize);
+  let voicePower = 0;
+  let samples = 0;
+  for (const [beat, { from, length }] of beatRanges.entries()) {
     real.fill(0);
     imag.fill(0);
     for (let i = 0; i < length; i++) {
@@ -900,8 +948,8 @@ export function measureVocalEntryBed(
     }
     samples += length;
     fftInPlace(real, imag);
-    for (let bin = 1; bin < size / 2; bin++) {
-      const hz = bin * ANALYSIS_PCM_RATE / size;
+    for (let bin = 1; bin < fftSize / 2; bin++) {
+      const hz = bin * ANALYSIS_PCM_RATE / fftSize;
       if (hz < 40 || hz > 2000) continue;
       const pitch = Math.round(69 + 12 * Math.log2(hz / 440)) % 12;
       chroma[Math.floor(beat / 2) * 12 + pitch]! += real[bin]! ** 2 + imag[bin]! ** 2;
@@ -953,7 +1001,25 @@ export function buildPassageFingerprint(input: {
   const voice = input.vocalPcm;
   if (voice && vocalActivity.status === "measured" && (input.beatConfidence ?? 0) >= 0.6) {
     const runs = vocalActivity.value.pitchContinuityRuns;
-    const beds = rollingWindows.flatMap(({ startBeatIndex: index }) => {
+    const candidateStarts = new Set(rollingWindows.map(({ startBeatIndex: index }) => index));
+    for (const run of runs) {
+      if (run.confidence < 0.8) continue;
+      let closestBeatIndex: number | null = null;
+      let closestOffsetMs = Number.POSITIVE_INFINITY;
+      for (let index = startBeatIndex; index + 8 <= endBeatIndex; index += 1) {
+        const beat = beatGridMs[index];
+        const nextBeat = beatGridMs[index + 1];
+        if (!Number.isFinite(beat) || !Number.isFinite(nextBeat) || nextBeat! <= beat!) continue;
+        const period = nextBeat! - beat!;
+        const offsetMs = Math.abs(run.startMs - beat!);
+        if (offsetMs <= period / 4 && run.endMs - run.startMs >= period * 4 && offsetMs < closestOffsetMs) {
+          closestBeatIndex = index;
+          closestOffsetMs = offsetMs;
+        }
+      }
+      if (closestBeatIndex !== null) candidateStarts.add(closestBeatIndex);
+    }
+    const beds = [...candidateStarts].flatMap((index) => {
       const beat = beatGridMs[index]!;
       const period = beatGridMs[index + 1]! - beat;
       if (!runs.some((r) => r.confidence >= 0.8 && Math.abs(r.startMs - beat) <= period / 4
@@ -991,6 +1057,7 @@ export function buildPassageFingerprint(input: {
   const unavailable = "Not measured by this source-only structural pass.";
   return {
     schemaVersion: 3,
+    decodedDurationMs: Math.floor(pcm.length * 1000 / ANALYSIS_PCM_RATE),
     engine: PASSAGE_FINGERPRINT_ENGINE,
     engineVersion: PASSAGE_FINGERPRINT_ENGINE_VERSION,
     sourceChecksumSha256: input.sourceChecksumSha256,

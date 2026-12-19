@@ -193,6 +193,7 @@ type Layer = {
   beatOffsetSeconds: number;
   keyShiftSemitones: number;
   keyShiftNode: AudioWorkletNode | null;
+  renderedPitch: boolean;
   buffer: AudioBuffer | null;
   pcmBytes: number;
   duration: number;
@@ -272,6 +273,8 @@ export type LiveStemSwapOptions = {
   recipientBeatGridMs?: readonly number[] | null;
   /** Explicitly opt into HTML media streaming for exact native-tempo, uncorrected donors. */
   progressiveLiveDonor?: boolean;
+  /** Render a stable low fundamental instead of cycling short delay taps. */
+  fitBassPitch?: boolean;
 };
 
 /**
@@ -1300,6 +1303,8 @@ export class LiveStemLayers {
   }
 
   private rememberRecent(layer: Layer) {
+    // A rendered bass is specific to the requested pitch, never cache it as dry audio.
+    if (layer.renderedPitch) return;
     const key = this.preparedKey(layer.url, layer.tempoStretchRatio);
     this.discardRecent(key);
     if (!layer.buffer) return;
@@ -1707,20 +1712,43 @@ export class LiveStemLayers {
           streamCandidate = null;
         }
       }
-      const retainedBuffer = previous?.url === url
+      const renderBass = options.fitBassPitch === true && keyShiftSemitones !== 0;
+      const pitchFactor = renderBass ? 2 ** (keyShiftSemitones / 12) : 1;
+      const preparedRatio = tempoStretchRatio * pitchFactor;
+      const retainedBuffer = !renderBass && !previous?.renderedPitch && previous?.url === url
         && previous.tempoStretchRatio === tempoStretchRatio ? previous.buffer : null;
       let prepared: PreparedAudio | null = streamCandidate ? null : await Promise.race([
         retainedBuffer ? Promise.resolve({
           buffer: retainedBuffer, selectedAt, downloadMs: 0, decodeMs: 0,
           tempoMatchMs: 0, transferBytes: 0, reusedPreparedBuffer: true,
-        }) : this.getPreparedBuffer(url, tempoStretchRatio, operation.controller.signal, selectedAt, {
+        }) : this.getPreparedBuffer(url, preparedRatio, operation.controller.signal, selectedAt, {
           donorBeatGridMs: options.donorBeatGridMs,
           recipientBeatGridMs: options.recipientBeatGridMs,
         }),
         deadline,
       ]);
       if (operation.controller.signal.aborted || this.pending.get(id) !== operation) return false;
-      if (keyShiftSemitones !== 0) {
+      if (renderBass && prepared) {
+        // Use the existing WSOLA pass for the combined ratio. Resample back
+        // to the requested duration once, with no moving delay-line modulation.
+        const input = prepared.buffer;
+        // The preparer bypasses WSOLA inside ±0.1%. Preserve the
+        // original frame mapping even inside that bypass band.
+        const rate = Math.abs(preparedRatio - 1) < 0.001 ? 1 / tempoStretchRatio : pitchFactor;
+        const frames = Math.round(input.length / rate);
+        if (frames * input.numberOfChannels * 4 > LIVE_STEM_MAX_DOWNLOAD_BYTES) {
+          throw new Error("This bass passage exceeds the live pitch render budget.");
+        }
+        const render = new OfflineAudioContext(input.numberOfChannels, frames, input.sampleRate);
+        const reader = render.createBufferSource();
+        reader.buffer = input;
+        reader.playbackRate.value = rate;
+        reader.connect(render.destination);
+        reader.start();
+        const started = performance.now();
+        const buffer = await Promise.race([render.startRendering(), deadline]);
+        prepared = { ...prepared, buffer, tempoMatchMs: prepared.tempoMatchMs + performance.now() - started };
+      } else if (keyShiftSemitones !== 0) {
         replacementKeyNode = await this.createKeyShiftNode(keyShiftSemitones, operation.controller.signal);
       }
       if (operation.controller.signal.aborted || this.pending.get(id) !== operation || this.disposed) {
@@ -1756,7 +1784,7 @@ export class LiveStemLayers {
         // createMediaElementSource can be unavailable even after media readiness;
         // fall back before touching the currently audible layer.
         const fallback = await Promise.race([
-          this.getPreparedBuffer(url, tempoStretchRatio, operation.controller.signal, selectedAt, {
+          this.getPreparedBuffer(url, preparedRatio, operation.controller.signal, selectedAt, {
             donorBeatGridMs: options.donorBeatGridMs,
             recipientBeatGridMs: options.recipientBeatGridMs,
           }),
@@ -1771,6 +1799,7 @@ export class LiveStemLayers {
         beatOffsetSeconds,
         keyShiftSemitones,
         keyShiftNode: replacementKeyNode,
+        renderedPitch: renderBass,
         buffer: prepared?.buffer ?? null,
         pcmBytes: prepared ? audioBufferPcmBytes(prepared.buffer) : 0,
         duration: streamCandidate?.duration ?? prepared!.buffer.duration,

@@ -36,6 +36,31 @@ function isAudiblyRunning(element: HTMLMediaElement): boolean {
   return !element.paused && element.error === null && element.readyState >= HAVE_CURRENT_DATA;
 }
 
+// Starting five paused HTML media elements before their independent seeks
+// complete can leave a permanent offset. Wait once at startup, never on swap.
+// Some mobile browsers won't buffer before play(), so retain a bounded fallback.
+export function awaitStemPreroll(elements: HTMLMediaElement[], timeoutMs = 1200): Promise<void> {
+  const ready = () => elements.every(element =>
+    element.error || (!element.seeking && element.readyState >= 3));
+  if (elements.length < 2 || ready() || elements.some(element => !element.paused)) return Promise.resolve();
+  return new Promise(resolve => {
+    const events = ["seeked", "canplay", "error"];
+    const finish = () => {
+      clearTimeout(timer);
+      for (const element of elements) {
+        for (const event of events) element.removeEventListener(event, check);
+      }
+      resolve();
+    };
+    const check = () => { if (ready()) finish(); };
+    const timer = setTimeout(finish, timeoutMs);
+    for (const element of elements) {
+      for (const event of events) element.addEventListener(event, check);
+    }
+    check();
+  });
+}
+
 export function startMediaWithin(
   element: HTMLMediaElement,
   timeoutMs: number = MEDIA_START_TIMEOUT_MS,
