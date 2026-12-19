@@ -206,12 +206,23 @@ export function findLivePassages(
           common = 0,
           checked = 0;
         let held = false;
+        let missingDrumBeats = 0;
+        let drumDropout = false;
         const halves = [0, 0];
         const drumLevels: { beat: number; host: number; donor: number }[] = [];
         for (let k = 0; k < 16; k++) {
           const own = A[u + k]!,
             incoming = B[v + k]![role],
             original = own[role];
+          if (role === "drums") {
+            // Do not trade an active lead groove for a full bar with no
+            // measured donor drums. A shared break is not a dropout.
+            missingDrumBeats = original && !incoming ? missingDrumBeats + 1 : 0;
+            if (missingDrumBeats >= 4) {
+              drumDropout = true;
+              break;
+            }
+          }
           if (!incoming) continue;
           activeBeats++;
           if (original) {
@@ -232,7 +243,7 @@ export function findLivePassages(
           conflicts = score.bad >= 0.5 ? conflicts + 1 : 0;
           if (conflicts >= 2) held = true;
         }
-        if (activeBeats < 8 || common < 6 || levels / common > 12) continue;
+        if (drumDropout || activeBeats < 8 || common < 6 || levels / common > 12) continue;
         const consonance = checked ? good / checked : 0,
           clash = checked ? bad / checked : 0;
         if (

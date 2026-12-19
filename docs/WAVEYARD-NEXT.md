@@ -18,7 +18,14 @@ Make live smart stem swapping the main experience: audition, swap and restore st
 
 
 
-### Latest pass: reject unusable drum passages before preparing audio
+### Latest pass: keep the drum groove from dropping out
+
+- Base: 12c98519. Fit drum groove now rejects a donor passage with no measured drum activity for four consecutive beats where the original drums are active. Shared rests still pass. This applies to automatic Fit and its precheck, not manual swaps or any other stem role.
+- Regression: the same 16-beat fixture allowed a 4-beat donor dropout before the fix. It now accepts a 3-beat gap, rejects a 4-beat gap, and accepts the 4 beats when both tracks rest. Ran `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts` (159/159), focused strict TypeScript, and `git diff --check`.
+- Browser smoke: compact Chrome on staged Under My Skin / Set Me Free stems, Express and disposable PostgreSQL. Ran the local staged `duet.drum-gate-check-local.mjs` harness with `WAVEYARD_LIVE_CASES=[["fit-drums-warm","drums",35,43,55]]`. Fit saved at 43.133 s, the donor buffer started 445 ms after click, and Restore deleted the swap. This checks that a working swap still plays. The new dropout rejection itself is verified by the deterministic regression. Receipt: `generated-artifacts/live-set/1797696248964/fit-drums-warm.json`, local only.
+- Next: compare a live bass fit on a verse and a chorus with different chord movement. Look for one decision where the backing changes which donor phrase should win, without changing vocal or drum policy.
+
+### Previous pass: reject unusable drum passages before preparing audio
 
 - Starting commit `23643cf4`. Fit now uses analysis before downloading a donor, skips invalid source entries in rank order, and checks again after preparation against the moving lead clock. Automatic preparation requires a plausible local window in the next eight seconds. No timing or compatibility gate was lowered.
 - Compact Chrome (600 px), real player/API with disposable PostgreSQL, staged Under My Skin / Set Me Free stems: at 164 s, Fit declined where fewer than four bars remained. The player clock reached 164.743 s with zero donor starts and no swap saved. One ordinary page-load request occurred before opening the picker; there were **zero donor preparation requests** during picker open / Fit for this rejected attempt. On the usable passage at 43 s, Fit started the prepared donor in **229 ms** and Restore succeeded. Receipts: `generated-artifacts/live-set/1797693824892/{fit-drums-probe-tail,fit-drums-warm}.json`, local only.

@@ -117,3 +117,25 @@ test("drum selection skips an out-of-range entry and the already-playing passage
   assert.equal(chooseLiveDrumPassage([fit, nearby, beyond, alternative], 4000, 24000, fit.offsetMs)?.match, alternative);
   assert.equal(chooseLiveDrumPassage([beyond], 4000, 24000), undefined);
 });
+
+test("drum fit rejects an unplanned bar of silence but preserves a shared break", () => {
+  const a = song(500, 8);
+  const b = song(600, 16);
+  const drumBeats = (part: ReturnType<typeof song>) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    assert.equal(activity.status, "measured");
+    if (activity.status !== "measured") throw new Error("Missing test measurements.");
+    return activity.value.find((stem) => stem.stemType === "drums")!.beatTones!;
+  };
+  const guestDrums = drumBeats(b);
+  const hostDrums = drumBeats(a);
+  const fit = () => findLivePassages(a, b, host, guest, "drums", 4000, 5 / 6)
+    .find((match) => match.donorMs === 9600);
+  assert.equal(fit()?.activeBeats, 16);
+  for (let beat = 5; beat < 8; beat++) guestDrums[16 + beat] = null;
+  assert.equal(fit()?.activeBeats, 13, "insufficient evidence of a full-bar dropout");
+  guestDrums[24] = null;
+  assert.equal(fit(), undefined, "four consecutive missing beats must not replace the active groove");
+  for (let beat = 5; beat < 9; beat++) hostDrums[8 + beat] = null;
+  assert.equal(fit()?.activeBeats, 12, "a deliberate rest in both tracks is not a dropout");
+});
