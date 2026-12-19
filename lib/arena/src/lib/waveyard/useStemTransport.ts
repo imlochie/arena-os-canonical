@@ -517,9 +517,15 @@ export function useStemTransport(
       },
     );
   }, [ensureGraph]);
-  const preloadStem = useCallback((id: string, url: string, tempoStretchRatio = 1, selectedAt?: number) => {
+  const preloadStem = useCallback((id: string, url: string, tempoStretchRatio = 1, selectedAt?: number, warmPitch = false) => {
     return transportClosed.current!.run(Promise.resolve(), () => {
       if (!ensureGraph(id)) throw new Error("A stem audio channel could not be prepared.");
+      // Load the pitch processor alongside the time-stretched buffer. Waiting
+      // until after the save can miss the remaining vocal rest on a cold tab.
+      // Only cache the module here. Installation still checks key readiness.
+      if (warmPitch && context.current && liveStemWorkletUrl) {
+        void ensureLiveStemWorklet(context.current, liveStemWorkletUrl).catch(() => undefined);
+      }
       return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt);
     });
   }, [ensureGraph]);

@@ -14,6 +14,17 @@ type Clock = {
 };
 type Point = { level: number; pitch: number[] };
 type Beat = Partial<Record<string, Point>>;
+
+/** The exact saved route that will play underneath a new vocal. */
+export type FittedBacking = {
+  role: "bass" | "other";
+  stemAssetId: string;
+  part: Part;
+  clock: Clock;
+  offsetMs: number;
+  stretch: number;
+  shift: number;
+};
 export type LivePassage = {
   fromMs: number;
   entryMs: number;
@@ -30,6 +41,37 @@ export type LivePassage = {
   bassMovementFit: number | null;
 };
 
+// Quantized BPM estimates can fall in adjacent bins even at the same
+// speed. Verify each complete pulse train independently of beat zero.
+function stablePulseMs(grid: readonly number[], bpm: number): number | null {
+  if (grid.length < 33) return null;
+  const center = (grid.length - 1) / 2;
+  let numerator = 0, denominator = 0;
+  for (const [i, beat] of grid.entries()) {
+    if (!Number.isFinite(beat) || beat < 0 || (i && beat <= grid[i - 1]!)) return null;
+    numerator += (i - center) * beat;
+    denominator += (i - center) ** 2;
+  }
+  const period = numerator / denominator;
+  if (!Number.isFinite(period) || Math.abs(period * bpm / 60_000 - 1) > 0.015) return null;
+  let min = Infinity, max = -Infinity;
+  for (const [i, beat] of grid.entries()) {
+    const residual = beat - period * i;
+    min = Math.min(min, residual);
+    max = Math.max(max, residual);
+  }
+  return max - min <= Math.min(30, period / 16) ? period : null;
+}
+
+// Require less than 20 ms of accumulated drift across the shorter song.
+// This resolves speed only. Phrase and phase checks still have to pass.
+export function shareStablePulse(lead: readonly number[], donor: readonly number[], leadBpm: number, donorBpm: number) {
+  if (Math.abs(donorBpm / leadBpm - 1) > 0.015) return false;
+  const a = stablePulseMs(lead, leadBpm);
+  const b = stablePulseMs(donor, donorBpm);
+  return a !== null && b !== null && Math.abs(a - b) * (Math.min(lead.length, donor.length) - 1) < 20;
+}
+
 function validClock(clock: Clock) {
   return (
     clock.bpm &&
@@ -44,7 +86,7 @@ function validClock(clock: Clock) {
 
 // Project the measured source intervals onto the actual selected playback clock.
 // An isolated percussion pulse can have a different beat count from the source.
-function project(part: Part, grid: number[]) {
+function project(part: Part, grid: number[], selectedAsset?: string) {
   const timeline: Beat[] = Array.from({ length: grid.length }, () => ({}));
   const source = part.beatGridMs;
   if (!source) return timeline;
@@ -66,6 +108,7 @@ function project(part: Part, grid: number[]) {
       while (i + 1 < grid.length && (grid[i]! + grid[i + 1]!) / 2 < end) {
         if ((grid[i]! + grid[i + 1]!) / 2 >= source[j]!) {
           for (const stem of f.stemActivity.value) {
+            if (selectedAsset && selectedAsset !== stem.stemAssetId) continue;
             const row = stem.beatTones?.[j - s.startBeatIndex];
             if (!row || row[0]! < -50) continue;
             timeline[i]![stem.stemType] = { level: row[0]!, pitch: row.slice(1) };
@@ -182,6 +225,39 @@ function bassMovementFit(host: Beat[], donor: Beat[], u: number, v: number, shif
   return matches / 16;
 }
 
+// Map the audible backing to lead beats, preserving the actual donor offset
+// and pitch. Never fill holes in a replacement with notes from the muted stem.
+function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBacking[]) {
+  const grid = host.beatGridMs!;
+  const seen = new Set<string>();
+  const valid = grid.map(() => true);
+  for (const layer of layers) {
+    const { role, clock, stretch, offsetMs, shift, stemAssetId } = layer;
+    if (seen.has(role) || !stemAssetId || !validClock(clock) || !Number.isFinite(offsetMs)
+      || !Number.isInteger(shift) || Math.abs(shift) > 4 || !(stretch >= .8 && stretch <= 1.25)
+      || Math.abs(clock.bpm! / host.bpm! - stretch) > .002) return null;
+    seen.add(role);
+    const sourceTimes = grid.map(ms => (ms + offsetMs) / stretch);
+    const notes = project(layer.part, sourceTimes, stemAssetId);
+    const donor = clock.beatGridMs!;
+    const tolerance = Math.min(65, 60000 / host.bpm! / 8);
+    for (let i = 0; i < grid.length; i++) {
+      const time = sourceTimes[i]!;
+      const index = nearest(donor, time);
+      if (time < 0 || Math.abs(donor[index]! - time) * stretch > tolerance) valid[i] = false;
+      const note = notes[i]![role];
+      delete timeline[i]![role];
+      if (note && note.pitch.length === 12) {
+        timeline[i]![role] = {
+          level: note.level,
+          pitch: note.pitch.map((_, p) => note.pitch[(p - shift + 12) % 12]!),
+        };
+      }
+    }
+  }
+  return valid;
+}
+
 /** Compare actual roles over four bars. No song titles, section labels or key guesses. */
 export function findLivePassages(
   recipient: Part,
@@ -192,6 +268,7 @@ export function findLivePassages(
   now: number,
   stretch: number,
   shifts: readonly number[] = [0],
+  backing: readonly FittedBacking[] = [],
 ): LivePassage[] {
   if (
     !validClock(host) ||
@@ -199,7 +276,9 @@ export function findLivePassages(
     !Number.isFinite(now) ||
     now < 0 ||
     !(stretch >= 0.8 && stretch <= 1.25) ||
-    Math.abs(guest.bpm! / host.bpm! - stretch) > 0.002 ||
+    (Math.abs(guest.bpm! / host.bpm! - stretch) > 0.002
+      && !(role === "vocals" && stretch === 1
+        && shareStablePulse(host.beatGridMs!, guest.beatGridMs!, host.bpm!, guest.bpm!))) ||
     !["vocals", "bass", "other", "drums"].includes(role)
   )
     return [];
@@ -218,10 +297,13 @@ export function findLivePassages(
     : b.map((_, at) => ({ at, pickup: 0, rest: 0 }));
   if (!targets.some((t) => t.at + 16 < a.length) || !sources.some((s) => s.at + 16 < b.length)) return [];
   const A = project(recipient, a), B = project(donor, b);
+  if (backing.length && role !== "vocals") return [];
+  const aligned = fitBacking(A, host, backing);
+  if (!aligned) return [];
   const results: LivePassage[] = [];
   for (const t of targets) {
     const u = t.at;
-    if (u + 16 >= a.length) continue;
+    if (u + 16 >= a.length || !aligned.slice(u, u + 17).every(Boolean)) continue;
     for (const s of sources) {
       const v = s.at;
       if (v + 16 >= b.length || Math.abs(t.pickup - s.pickup * stretch) > period / 6) continue;
@@ -246,6 +328,7 @@ export function findLivePassages(
         let missingDrumBeats = 0;
         let drumDropout = false;
         const halves = [0, 0];
+        const support = backing.map(() => ({ halves: [0, 0], conflicts: 0, clash: 0 }));
         const drumLevels: { beat: number; host: number; donor: number }[] = [];
         for (let k = 0; k < 16; k++) {
           const own = A[u + k]!,
@@ -271,6 +354,16 @@ export function findLivePassages(
           const bed = ["bass", "other", "vocals"]
             .filter((r) => r !== role)
             .flatMap((r) => (own[r] ? [own[r]!] : []));
+          for (const [i, layer] of backing.entries()) {
+            const part = own[layer.role];
+            const score = part && harmonicFit(incoming, [part], shift);
+            if (!score) continue;
+            const stats = support[i]!;
+            stats.halves[k >> 3]!++;
+            stats.clash += score.bad;
+            stats.conflicts = score.bad >= .5 ? stats.conflicts + 1 : 0;
+            if (stats.conflicts >= 2) held = true;
+          }
           const score = harmonicFit(incoming, bed, shift);
           if (!score) continue;
           halves[k >> 3]!++;
@@ -280,6 +373,10 @@ export function findLivePassages(
           conflicts = score.bad >= 0.5 ? conflicts + 1 : 0;
           if (conflicts >= 2) held = true;
         }
+        if (support.some(({ halves, clash }) => {
+          const count = halves[0]! + halves[1]!;
+          return halves.some(n => n < 3) || count < 8 || clash / count > .15;
+        })) continue;
         if (drumDropout || activeBeats < 8 || common < 6 || levels / common > 12) continue;
         const consonance = checked ? good / checked : 0,
           clash = checked ? bad / checked : 0;
@@ -331,4 +428,5 @@ export function chooseLiveDrumPassage(
     const entryMs = Math.round((nowMs + match.offsetMs) / match.stretch);
     if (Number.isSafeInteger(entryMs) && entryMs >= 0 && entryMs < donorDurationMs) return { match, entryMs };
   }
+  return undefined;
 }

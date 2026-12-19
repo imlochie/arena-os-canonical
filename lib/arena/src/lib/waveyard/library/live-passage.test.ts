@@ -79,6 +79,35 @@ test("pitched stems require supporting notes, percussion has no pitch shift", ()
   }
 });
 
+test("vocal fit hears the saved bass at its own offset and transposition, never the muted original", () => {
+  const a = song(500, 8);
+  const b = song(600, 16);
+  const bass = song(600, 16);
+  const activity = bass.sections[0]!.passageFingerprint!.stemActivity;
+  assert.equal(activity.status, "measured");
+  if (activity.status !== "measured") return;
+  const stem = activity.value.find(s => s.stemType === "bass")!;
+  stem.stemAssetId = "replacement";
+  const layer = {
+    role: "bass" as const, part: bass, clock: clock(600), stemAssetId: stem.stemAssetId,
+    stretch: 5/6, shift: 0, offsetMs: 4000,
+  };
+  const fit = (change: Partial<typeof layer> = {}) =>
+    findLivePassages(a, b, clock(500), clock(600), "vocals", 2300, 5/6, [0], [{...layer, ...change}]);
+  assert.equal(fit()[0]?.donorMs, 9600);
+  // An E against the new Eb bass is a held semitone despite the unchanged C pad.
+  assert.deepEqual(fit({ shift: 3 }), []);
+  assert.deepEqual(fit({ offsetMs: 4200 }), []);
+  assert.deepEqual(fit({ stemAssetId: "stale" }), []);
+  assert.deepEqual(fit({ clock: {...clock(600), confidence: .2} }), []);
+  assert.deepEqual(fit({ offsetMs: 0 }), [], "no backing support during the first half");
+  // A late change of bass must still be audible to the matcher.
+  for (const row of stem.beatTones!.slice(24,32)) {
+    if (row) row.splice(1, 12, ...row.slice(-3), ...row.slice(1,-3));
+  }
+  assert.deepEqual(fit(), []);
+});
+
 test("drum fit prefers the same accent pattern over a phase-inverted candidate at the same level", () => {
   const a = song(500, 8);
   const b = song(600, 16);

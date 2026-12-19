@@ -76,6 +76,7 @@ import {
   matchUpcomingVocalEntry,
   chooseLiveDrumPassage,
   findLivePassages,
+  type FittedBacking,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
   normalizeManualTempoBpm,
@@ -312,6 +313,12 @@ function tempoForTrack(
     automaticBpm: selected.bpm,
     corrected,
   };
+}
+
+function vocalPulseGrids(role: string, lead: ReturnType<typeof tempoForTrack>, donor: ReturnType<typeof tempoForTrack>) {
+  if (role !== "vocals" || lead.evidenceSource !== "isolated-drums" || donor.evidenceSource !== "isolated-drums"
+    || !lead.beatGridMs || !donor.beatGridMs) return undefined;
+  return [lead.beatGridMs, donor.beatGridMs] as const;
 }
 
 function savedKeyShiftFor(item: SessionTrackItem | null, shifts: SessionKeyShifts): number {
@@ -641,6 +648,7 @@ function getPersistedSwapSetup(
     const donorAnalysis = donor?.analysis ?? swap.donorTrack?.analysis ?? null;
     const donorTempo = tempoForTrack(donorTrackId, donorAnalysis ?? libraryDonorAnalysis, tempoCorrections);
     const pairTempoEvidence = {
+      vocalPulseGrids: vocalPulseGrids(swap.stemType, recipientTempo, donorTempo),
       recipientBpmConfidence: recipientTempo.confidence,
       donorBpmConfidence: donorTempo.confidence,
       recipientBeatConfidence: recipientTempo.beatConfidence,
@@ -909,7 +917,7 @@ type DeckApi = {
   tempoMasterRate: number;
   hasStemChannels: boolean;
   applyStemVolumes: (volumes: Record<string, number>) => void;
-  preloadStem: (recipientStemId: string, donorStemId: string, tempoStretchRatio: number, selectedAt?: number) => Promise<void>;
+  preloadStem: (recipientStemId: string, donorStemId: string, tempoStretchRatio: number, selectedAt?: number, warmPitch?: boolean) => Promise<void>;
   preloadStemAsset: (url: string) => Promise<void>;
   prepareHandoff: (
     target: SessionTrackItem,
@@ -1279,6 +1287,12 @@ function SessionDeck({
     setLoadingLayers(layers.some(([, donor]) => donor !== null));
     const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection, passageStart]) => {
       const stemType = stemTypeByAsset.get(id) ?? "source";
+      if (donor && stemType === "vocals" && passageStart != null && !transport.playing) {
+        // A paused cue has no running context clock. Prepare silently here.
+        // Play re-enters this effect and schedules the actual handoff.
+        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined)
+          .catch(() => undefined);
+      }
       return transport.replaceStem(
         id,
         donor ? liveStemAssetUrl(donor) : null,
@@ -1501,8 +1515,8 @@ function SessionDeck({
       transport,
       tempoMasterRate,
       applyStemVolumes,
-      preloadStem: (recipientStemId, donorStemId, ratio, selectedAt) =>
-        transport.preloadStem(recipientStemId, `/api/assets/${donorStemId}`, ratio, selectedAt),
+      preloadStem: (recipientStemId, donorStemId, ratio, selectedAt, warmPitch) =>
+        transport.preloadStem(recipientStemId, `/api/assets/${donorStemId}`, ratio, selectedAt, warmPitch),
       preloadStemAsset: (url) => transport.preloadStemAsset(url),
       hasStemChannels: item?.playback?.kind === "stems" && (item?.stems ?? []).some((stem) => assetIds.includes(stem.id)),
       prepareHandoff,
@@ -3968,6 +3982,7 @@ export default function SessionExperience({
         recipientTempo.bpm,
         donorTempo.bpm,
         {
+          vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, donorTempo),
           recipientBpmConfidence: recipientTempo.confidence,
           donorBpmConfidence: donorTempo.confidence,
           recipientBeatConfidence: recipientTempo.beatConfidence,
@@ -4010,6 +4025,7 @@ export default function SessionExperience({
           recipientTempo.bpm,
           selectedDonorTempo.bpm,
           {
+            vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, selectedDonorTempo),
             recipientBpmConfidence: recipientTempo.confidence,
             donorBpmConfidence: selectedDonorTempo.confidence,
             recipientBeatConfidence: recipientTempo.beatConfidence,
@@ -4060,6 +4076,7 @@ export default function SessionExperience({
         recipientTempo.bpm,
         donorTempo.bpm,
         {
+          vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, donorTempo),
           recipientBpmConfidence: recipientTempo.confidence,
           donorBpmConfidence: donorTempo.confidence,
           recipientBeatConfidence: recipientTempo.beatConfidence,
@@ -5511,6 +5528,7 @@ export default function SessionExperience({
           ? null
           : currentItem.analysis.keyConfidence;
       const candidateTempoEvidence = {
+        vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, donorTempo),
         recipientBpmConfidence: recipientTempo.confidence,
         donorBpmConfidence: donorTempo.confidence,
         recipientBeatConfidence: currentSwapSetup.sectionClock.beatConfidence,
@@ -5583,6 +5601,7 @@ export default function SessionExperience({
       })) return null;
       const donorTempo = tempoForTrack(donorId, donor.analysis, manualTempoCorrections);
       if (donorTempo.corrected || liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, {
+        vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, donorTempo),
         recipientBpmConfidence: recipientTempo.confidence, donorBpmConfidence: donorTempo.confidence,
         recipientBeatConfidence: recipientTempo.beatConfidence, donorBeatConfidence: donorTempo.beatConfidence,
       }) !== 1) return null;
@@ -5616,18 +5635,36 @@ export default function SessionExperience({
       ...Object.keys(activeSwaps),
       ...pendingSwaps.filter((pending) => pending.sessionTrackId === currentItem.id).map((pending) => pending.stemType),
     ]);
-    // Percussion does not change the harmony used to fit a pitched layer.
-    // Two pitched donors need analysis of the combined bed first.
-    const canLayerAtCue = [...blendRoles].every((role) =>
-      role === stemType || role === "drums" || stemType === "drums",
-    );
+    // Reconstruct only fitted routes whose current asset and playback
+    // transform can be verified. A manual entry isn't harmonic evidence.
+    const backing: FittedBacking[] = [];
+    const canLayerAtCue = [...blendRoles].every((role) => {
+      if (role === stemType || role === "drums" || stemType === "drums") return true;
+      if (stemType !== "vocals" || (role !== "bass" && role !== "other")) return false;
+      const saved = session.swaps.find((s) => s.sessionTrackId === currentItem.id
+        && s.stemType === role && !cancelledSwapIds.has(s.id));
+      const source = session.tracks.find((s) => s.track.id === saved?.toTrackId);
+      const stemAssetId = activeSwaps[role];
+      const offset = currentSwapSetup.beatOffsets[role];
+      const stretch = currentSwapSetup.tempoStretchRatios[role];
+      const shift = currentSwapSetup.keyCorrections[role];
+      if (!source?.analysis || !stemAssetId || !saved || saved.toStemAssetId !== stemAssetId
+        || saved.passageShift == null || saved.donorEntryOffsetMs == null
+        || offset == null || stretch == null || shift == null || currentAudioMix[role] === 0) return false;
+      const clock = tempoForTrack(source.track.id, source.analysis, manualTempoCorrections);
+      if (clock.corrected) return false;
+      backing.push({role, part: source.analysis, clock, stemAssetId, offsetMs: offset * 1000, stretch, shift});
+      return true;
+    });
+    const canFitPlaying = fittedAgainstOriginalBed || (stemType === "vocals" && canLayerAtCue);
     const fitAvailable = ["vocals", "bass", "other", "drums"].includes(stemType)
-      && (fittingWhilePaused ? canLayerAtCue : fittedAgainstOriginalBed)
+      && (fittingWhilePaused ? canLayerAtCue : canFitPlaying)
       && currentSwapSetup.tempoMasterRate === 1
       && playbackRate === 1 && currentKeyShift === 0 && !recipientTempo.corrected;
     const passageTempo = (donor: SessionTrackItem) => {
       const tempo = tempoForTrack(donor.track.id, donor.analysis, manualTempoCorrections);
       const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, tempo.bpm, {
+        vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, tempo),
         recipientBpmConfidence: recipientTempo.confidence, donorBpmConfidence: tempo.confidence,
         recipientBeatConfidence: recipientTempo.beatConfidence, donorBeatConfidence: tempo.beatConfidence,
       });
@@ -5676,6 +5713,7 @@ export default function SessionExperience({
     };
     // Fit the incoming role to the parts that will remain audible. Leave the
     // manual picker and deck key controls independent of this per-stem action.
+    const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
     const fitPassage = async (donorId: string, alternative: boolean) => {
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
@@ -5686,24 +5724,25 @@ export default function SessionExperience({
       const source = currentItem.stems.find((s) => s.stemType === stemType);
       if (!donor || !host || !guest || deck?.itemId !== currentItem.id || !deck.hasStemChannels
         || !source || !incoming || !fitAvailable
-        || (deck.transport.playing ? !fittedAgainstOriginalBed : !canLayerAtCue)) return false;
+        || (deck.transport.playing ? !canFitPlaying : !canLayerAtCue)) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
       const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
       const priorMs = prior === undefined ? undefined : prior * 1000;
-      const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
+
       const fitAt = (now: number) => {
         if (stemType === "drums") {
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts)) {
+        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing)) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
           const entry = Math.round((anchor + match.offsetMs) / ratio);
           if (entry >= 0 && entry < incoming.durationSeconds * 1000) return { entry, anchor, shift: match.shift };
         }
+        return undefined;
       };
       const saveFit = ({ entry, shift, anchor }: NonNullable<ReturnType<typeof fitAt>>) =>
         requestSwap(stemType, {
@@ -5717,12 +5756,29 @@ export default function SessionExperience({
           setStatus("No four-bar fit at this cue. Try another cue or source.");
           return false;
         }
-        // Save the arrangement at its cue without starting playback.
+        // A cold decode can outlast the rest before the first vocal. Finish
+        // preparing before confirming a paused fit, without starting playback.
+        if (stemType === "vocals") {
+          const choice = ++vocalChoiceRef.current;
+          const sequence = pendingSwapRequestSequenceRef.current;
+          const cue = deck.transport.currentPosition();
+          setStatus("Preparing the vocal at this cue…");
+          try {
+            await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio, undefined, fit.shift !== 0);
+          } catch {
+            setStatus("Couldn't prepare this vocal. Your current vocal is unchanged.");
+            return false;
+          }
+          const current = decksRef.current[activeDeck];
+          if (choice !== vocalChoiceRef.current || sequence !== pendingSwapRequestSequenceRef.current
+            || activeDeckRef.current !== activeDeck || current?.itemId !== currentItem.id
+            || current.transport.playing || Math.abs(current.transport.currentPosition() - cue) > 0.001) return false;
+        }
         void saveFit(fit);
         return true;
       }
       // Prefer the existing high-confidence, native accompaniment match.
-      if (stemType === "vocals" && !alternative && ratio === 1) {
+      if (stemType === "vocals" && !alternative && ratio === 1 && backing.length === 0) {
         const choice = ++vocalChoiceRef.current;
         const entry = await upcomingVocalEntry(donorId);
         if (choice !== vocalChoiceRef.current) return false;
@@ -5742,7 +5798,7 @@ export default function SessionExperience({
       }
       setStatus("Preparing the donor and checking the next four bars…");
       try {
-        await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio);
+        await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio, undefined, stemType === "vocals" && shifts.length > 1);
       } catch {
         setStatus("Couldn't prepare this stem. The current layer is still playing.");
         return false;
@@ -5760,7 +5816,7 @@ export default function SessionExperience({
         if (stemType === "vocals" && recipientTempo.bpm) {
           const step = 12000 * 60 / recipientTempo.bpm;
           for (let cursor = now + step; cursor < now + 60000; cursor += step) {
-            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio, shifts)
+            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio, shifts, backing)
               .find((m) => m.entryMs - cursor > 800 && (prior === undefined || Math.abs(m.offsetMs - prior * 1000) > 1000));
             if (!next) continue;
             setStatus(`Keep playing. Try Fit at ${formatClock(cursor / 1000)} for the phrase at ${formatClock(next.entryMs / 1000)}.`);
@@ -5890,6 +5946,31 @@ export default function SessionExperience({
         onToggle={() => {
           vocalChoiceRef.current++;
           if (openSwapStem !== stemType && stemType === "vocals") {
+            // A shared rest can be shorter than decode + time stretching.
+            // Warm at most one measured, short session vocal. Recheck the
+            // current clock and all matching evidence at selection time.
+            const deck = decksRef.current[activeDeck];
+            const source = currentItem.stems.find((s) => s.stemType === "vocals");
+            const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+            if (!saveData && deck?.itemId === currentItem.id && deck.transport.playing && source && currentItem.analysis
+              && !activeVocalSwap && fitAvailable) {
+              const now = deck.transport.currentPosition() * 1000;
+              const host = currentItem.analysis;
+              for (const donor of donors) {
+                const voice = donor.stems.find((s) => s.stemType === "vocals");
+                const guest = donor.analysis;
+                if (!voice || !guest || !voice.durationSeconds || voice.durationSeconds > 180) continue;
+                const { tempo, ratio } = passageTempo(donor);
+                if (ratio === null) continue;
+                const native = ratio === 1 && !currentSwapSetup.hasInstrumentalSwap && donor.mixCorrectionAssetId
+                  && [0, 1500, 3000, 4500, 6000].some((ahead) =>
+                    matchUpcomingVocalEntry(host, guest, now + ahead, voice.durationSeconds * 1000));
+                if (!native && !findLivePassages(host, guest, recipientTempo, tempo, "vocals", now, ratio, shifts, backing)
+                  .some((m) => m.entryMs - now > 800)) continue;
+                void deck.preloadStem(source.id, liveStemAssetId(voice.id), ratio, undefined, !native && shifts.length > 1).catch(() => undefined);
+                break;
+              }
+            }
             setRecipientVocalHealth({
               sessionTrackId: currentItem.id,
               check: checkRecipientVocalLayer(currentItem, activeDeck),
@@ -5967,6 +6048,7 @@ export default function SessionExperience({
               } : null);
             const selectedDonorTempo = tempoForTrack(donorId, donorAnalysis, manualTempoCorrections);
             const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, selectedDonorTempo.bpm, {
+              vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, selectedDonorTempo),
               recipientBpmConfidence: recipientTempo.confidence,
               donorBpmConfidence: selectedDonorTempo.confidence,
               recipientBeatConfidence: currentSwapSetup.sectionClock.beatConfidence,

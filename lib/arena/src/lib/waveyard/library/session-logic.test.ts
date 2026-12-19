@@ -52,6 +52,22 @@ const testEvidence = <T>(value: T) => ({
 });
 const testUnavailable = (reason: string) => ({ status: "unavailable" as const, reason });
 
+test("native vocal speed needs stable matching measured pulses despite BPM quantization", () => {
+  const grid = (step: number) => Array.from({ length: 65 }, (_, i) => 127 + step * i + 4 * (i % 2));
+  const ratio = (donor: number[], confidence = 0.9) => liveStemTempoStretchRatio(99.5, 100.5, {
+    recipientBpmConfidence: 0.85, donorBpmConfidence: 0.85,
+    recipientBeatConfidence: 0.9, donorBeatConfidence: confidence,
+    vocalPulseGrids: [grid(600), donor],
+  });
+  const normal = 100.5 / 99.5;
+  assert.equal(ratio(grid(600).map(t => t + 480)), 1);
+  assert.equal(ratio(grid(598)), normal);
+  assert.equal(ratio(grid(600).map((t, i) => i === 30 ? t + 60 : t)), normal);
+  assert.equal(ratio(grid(600).slice(0, 16)), normal);
+  assert.equal(ratio(grid(600), 0.25), normal);
+  assert.equal(liveStemTempoStretchRatio(99.5, 100.5), normal);
+});
+
 test("hidden mix correction stays out of solo and fully muted playback", () => {
   const base = {
     hasCorrectionAsset: true,

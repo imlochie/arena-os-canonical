@@ -18,7 +18,13 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: fit two layers before playback
+### Latest pass: fit vocals against the selected rhythm and prepare earlier
+
+- Base: 2de92545. Ported the scoped engine/UI and regressions from local Codex checkpoint e6483d48 plus its uncommitted pitch preparation. A new vocal fit now evaluates the bass or other layer that will actually play, including its saved timing and pitch. It does not refit an existing vocal on a backing change. Prepare one eligible vocal and its pitch processor early; speculative preparation respects Data Saver, and paused fits only warm pitch when needed. Codex's local checkout and expanded harness were not changed or published.
+- Verified 237 matcher/session/transport tests: `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts`. Focused strict TypeScript, changed UI/transport transpilation and diff checks passed. Codex's earlier browser runs verified its source checkpoint rather than this final shared snapshot. Its recorded Under My Skin / Set Me Free run kept the vocal position when bass restored; a continuous run measured all five donor starts, exclusive stem routing and restore, with one prepared vocal at 1.34 s click-to-audio. A separate tighter vocal attempt did not apply. These are routing/timing results, not a listening verdict.
+- Next: measure and reduce cold decode/stretch time without changing the chosen groove. Use the local Codex harness if available; no recordings or third-party audio belong in Git. Keep the Stem.fm-style player direction: clear lead order and compact, independently editable stem controls.
+
+### Previous pass: fit two layers before playback
 
 - Base: 1d5eeb07. **Fit at this cue** saves aligned parts while paused. Fitted drums keep the lead clock in the player and Studio handoff; ordinary manual drum selection still uses its existing tempo rules. You can layer drums with one pitched part. Fitting two pitched donors against a changed bed needs combined harmony analysis first.
 - Quick checks: 75 session-logic tests passed (`node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/session-logic.test.ts`); TSX transpile and diff check passed. Local Chrome / Express / disposable PostgreSQL, staged Under My Skin / Set Me Free: `duet.paused-blend-local.mjs` at 43.2 s saved both drum and bass fits, did not start playback, then started both donors on Play. Local receipt `generated-artifacts/live-set/1797697987349/fit-paused-blend.json`.

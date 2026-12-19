@@ -18,6 +18,7 @@ import {
   tempoRatioForBpm,
   usableBeatGrid,
 } from "@workspace/arena/lib/waveyard/types/beat-grid";
+import { shareStablePulse } from "./live-passage";
 import { normaliseMusicalKey, semitoneShift } from "@workspace/arena/lib/waveyard/types/musical-key";
 import {
   comparePassageWindowSimilarity,
@@ -216,6 +217,7 @@ export function isHalfDoubleTempoPair(
 }
 
 export interface LiveStemTempoEvidence {
+  vocalPulseGrids?: readonly [readonly number[], readonly number[]];
   recipientBpmConfidence: number | null | undefined;
   donorBpmConfidence: number | null | undefined;
   recipientBeatConfidence: number | null | undefined;
@@ -375,6 +377,8 @@ export function liveStemTempoStretchRatio(
   if (ratio === null) return null;
   if (evidence !== undefined && !hasReliableLiveStemTempoEvidence(evidence)) return 1;
   if (isHalfDoubleTempoPair(recipientBpm, donorBpm)) return 1;
+  if (evidence?.vocalPulseGrids && hasReliableLiveStemBeatEvidence(evidence)
+    && shareStablePulse(...evidence.vocalPulseGrids, recipientBpm, donorBpm)) return 1;
   return ratio >= LIVE_STEM_AUTO_STRETCH_MIN_RATIO && ratio <= LIVE_STEM_AUTO_STRETCH_MAX_RATIO
     ? ratio
     : null;
@@ -1796,7 +1800,7 @@ export function nearestEntryEvidenceMs(
   return nearest;
 }
 
-export { chooseLiveDrumPassage, findLivePassages, type LivePassage } from "./live-passage";
+export { chooseLiveDrumPassage, findLivePassages, type FittedBacking, type LivePassage } from "./live-passage";
 
 /** Maps a persisted donor-clock source start to the transport's playback offset.
  * A null tempo ratio means native pace; the user's chosen source entry still applies. */
