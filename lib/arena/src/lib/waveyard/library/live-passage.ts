@@ -27,6 +27,7 @@ export type LivePassage = {
   clash: number;
   rhythm: number;
   drumAccentFit: number | null;
+  bassMovementFit: number | null;
 };
 
 function validClock(clock: Clock) {
@@ -143,6 +144,42 @@ function drumAccentFit(beats: ReadonlyArray<{ beat: number; host: number; donor:
   }
   if (Math.min(hostPower, donorPower) < 4 * beats.length) return null;
   return Math.max(-1, Math.min(1, overlap / Math.sqrt(hostPower * donorPower)));
+}
+
+function dominantBassPitch(point: Point | undefined) {
+  if (point?.pitch.length !== 12) return null;
+  let index = -1, peak = 0, runnerUp = 0;
+  for (const [i, value] of point.pitch.entries()) {
+    if (value > peak) {
+      runnerUp = peak;
+      peak = value;
+      index = i;
+    } else {
+      runnerUp = Math.max(runnerUp, value);
+    }
+  }
+  return peak >= 64 && runnerUp <= peak * 0.65 ? index : null;
+}
+
+// Use the original bass as evidence of the local progression, not a
+// requirement to copy it. Rank already-consonant donor options only.
+function bassMovementFit(host: Beat[], donor: Beat[], u: number, v: number, shift: number) {
+  const halves = [0, 0];
+  const hostPitches = Array<number>(12).fill(0);
+  let matches = 0;
+  for (let k = 0; k < 16; k++) {
+    const original = dominantBassPitch(host[u + k]?.bass);
+    const incoming = dominantBassPitch(donor[v + k]?.bass);
+    if (original === null || incoming === null) continue;
+    halves[k >> 3]!++;
+    hostPitches[original]!++;
+    if ((incoming + shift + 12) % 12 === original) matches++;
+  }
+  if (halves.some((half) => half < 3) || halves[0]! + halves[1]! < 8
+    || hostPitches.filter((count) => count >= 2).length < 2) return null;
+  // Normalize against the whole passage so thin evidence cannot outrank
+  // an otherwise equal candidate with more matching notes.
+  return matches / 16;
 }
 
 /** Compare actual roles over four bars. No song titles, section labels or key guesses. */
@@ -264,6 +301,7 @@ export function findLivePassages(
           clash,
           rhythm: common / 16,
           drumAccentFit: role === "drums" ? drumAccentFit(drumLevels) : null,
+          bassMovementFit: role === "bass" ? bassMovementFit(A, B, u, v, shift) : null,
         });
       }
     }
@@ -273,6 +311,7 @@ export function findLivePassages(
       a.entryMs - b.entryMs ||
       b.consonance - b.clash - (a.consonance - a.clash) ||
       (b.drumAccentFit ?? 0) - (a.drumAccentFit ?? 0) ||
+      (b.bassMovementFit ?? 0) - (a.bassMovementFit ?? 0) ||
       b.rhythm - a.rhythm ||
       Math.abs(a.shift) - Math.abs(b.shift) ||
       a.maxDriftMs - b.maxDriftMs,

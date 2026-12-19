@@ -139,3 +139,43 @@ test("drum fit rejects an unplanned bar of silence but preserves a shared break"
   for (let beat = 5; beat < 9; beat++) hostDrums[8 + beat] = null;
   assert.equal(fit()?.activeBeats, 12, "a deliberate rest in both tracks is not a dropout");
 });
+
+test("bass fit follows the local bass movement when both donor passages are consonant", () => {
+  const a = song(500, 8);
+  const b = song(600, 4);
+  const tones = (part: ReturnType<typeof song>, stemType: string) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing test measurements.");
+    return activity.value.find((stem) => stem.stemType === stemType)!.beatTones!;
+  };
+  const note = (pitch: number, runnerUp = -1) =>
+    [-20, ...Array.from({ length: 12 }, (_, n) => n === pitch ? 255 : n === runnerUp ? 220 : 0)];
+  const hostBass = tones(a, "bass");
+  const donorBass = tones(b, "bass");
+  const verse = [0, 7, 0, 7], chorus = [7, 0, 7, 0];
+  for (let i = 0; i < 16; i++) {
+    const bar = i >> 2;
+    hostBass[8 + i] = note(verse[bar]!);
+    hostBass[24 + i] = note(chorus[bar]!);
+    donorBass[4 + i] = note(chorus[bar]!);
+    donorBass[24 + i] = note(verse[bar]!);
+    // C and G are both consonant against the unchanged accompaniment.
+    for (const role of ["other", "vocals"]) {
+      tones(a, role)[8 + i] = note(0);
+      tones(a, role)[24 + i] = note(0);
+    }
+  }
+  const fit = (at: number) => findLivePassages(a, b, host, guest, "bass", at, 5 / 6);
+  for (const [at, expected] of [[4000, 14400], [12000, 2400]] as const) {
+    const matches = fit(at);
+    const rivals = [2400, 14400].map((ms) => matches.find((m) => m.donorMs === ms));
+    assert.ok(rivals.every((m) => m?.consonance === 1 && m.clash === 0), "both donor phrases pass harmony");
+    assert.equal(matches[0]?.donorMs, expected);
+  }
+  for (let i = 0; i < 16; i++) {
+    const pick = verse[i >> 2]!;
+    hostBass[8 + i] = note(pick, pick === 0 ? 7 : 0);
+  }
+  assert.ok(fit(4000).length > 0, "ambiguous original bass is not a veto");
+  assert.ok(fit(4000).every((m) => m.bassMovementFit === null), "ambiguous notes are not movement evidence");
+});

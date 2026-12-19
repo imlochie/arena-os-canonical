@@ -18,7 +18,16 @@ Make live smart stem swapping the main experience: audition, swap and restore st
 
 
 
-### Latest pass: keep the drum groove from dropping out
+### Latest pass: match bass movement to the live section
+
+- Base: 383e07c5. The live Bass Fit action still checks timing, activity and dissonance against the backing that stays audible. When equally consonant candidates pass those gates, it prefers the donor whose measured bass pitches best follow the original local progression, after evaluating the candidate's pitch shift. It does not infer a full-song key or require copying the original bass. Flat, ambiguous or thin note measurements are neutral. Manual swaps and other roles are unchanged.
+- Deterministic regression: two donor phrases are equally consonant against C accompaniment. The winner changes from the 14.4 s donor entry at the fixture's first section to the 2.4 s entry at its second section. Before the change, the first section incorrectly chose 2.4 s. Ambiguous original bass preserves the eligible results with no movement preference. Focused matcher and transport tests passed 160/160; focused strict TypeScript and diff check passed.
+- Reproduce: `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts`.
+
+- Browser: compact Chrome with staged Under My Skin / Set Me Free stems, Express and disposable PostgreSQL. Local `duet.drum-gate-check-local.mjs` with `WAVEYARD_LIVE_CASES=[["fit-bass-verse","bass",35,43,55],["fit-bass-chorus","bass",74,81,93]]`. Both real player cases passed: the fit used +3 semitones at the first position and +1 at the second, with original backing retained and successful Restore in both. Click to buffer start: 3.956 s and 4.707 s cold. The browser test exercises the product path; the fixture isolates the effect of the new tie-break. No subjective sound preference was measured. Local receipts: `generated-artifacts/live-set/1797696920237/{fit-bass-verse,fit-bass-chorus}.json`.
+- Next: time the cold bass path through final pitch and tempo preparation separately; target the redundant work in the wait, preserving the same entry and harmonic checks.
+
+### Previous pass: keep the drum groove from dropping out
 
 - Base: 12c98519. Fit drum groove now rejects a donor passage with no measured drum activity for four consecutive beats where the original drums are active. Shared rests still pass. This applies to automatic Fit and its precheck, not manual swaps or any other stem role.
 - Regression: the same 16-beat fixture allowed a 4-beat donor dropout before the fix. It now accepts a 3-beat gap, rejects a 4-beat gap, and accepts the 4 beats when both tracks rest. Ran `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts` (159/159), focused strict TypeScript, and `git diff --check`.
