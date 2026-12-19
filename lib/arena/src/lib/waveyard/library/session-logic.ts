@@ -1787,7 +1787,7 @@ export function nearestEntryEvidenceMs(
   return nearest;
 }
 
-export { findLivePassages, type LivePassage } from "./live-passage";
+export { chooseLiveDrumPassage, findLivePassages, type LivePassage } from "./live-passage";
 
 /** Maps a persisted donor-clock source start to the transport's playback offset.
  * A null tempo ratio means native pace; the user's chosen source entry still applies. */

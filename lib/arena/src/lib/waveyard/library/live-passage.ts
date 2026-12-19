@@ -169,8 +169,6 @@ export function findLivePassages(
   if (!recipient.beatGridMs?.length || !donor.beatGridMs?.length) return [];
   const a = host.beatGridMs!,
     b = guest.beatGridMs!;
-  const A = project(recipient, a),
-    B = project(donor, b);
   const period = 60000 / host.bpm!;
   const voice = role === "vocals";
   const targets = voice
@@ -181,6 +179,8 @@ export function findLivePassages(
   const sources = voice
     ? phrases(donor, b, 60000 / guest.bpm!)
     : b.map((_, at) => ({ at, pickup: 0, rest: 0 }));
+  if (!targets.some((t) => t.at + 16 < a.length) || !sources.some((s) => s.at + 16 < b.length)) return [];
+  const A = project(recipient, a), B = project(donor, b);
   const results: LivePassage[] = [];
   for (const t of targets) {
     const u = t.at;
@@ -266,4 +266,19 @@ export function findLivePassages(
       Math.abs(a.shift) - Math.abs(b.shift) ||
       a.maxDriftMs - b.maxDriftMs,
   );
+}
+
+/** Keep ranked drum choices only if they can start inside the decoded donor. */
+export function chooseLiveDrumPassage(
+  passages: readonly LivePassage[],
+  nowMs: number,
+  donorDurationMs: number,
+  priorOffsetMs?: number,
+): { match: LivePassage; entryMs: number } | undefined {
+  if (!Number.isFinite(nowMs) || nowMs < 0 || !Number.isFinite(donorDurationMs) || donorDurationMs <= 0) return;
+  for (const match of passages) {
+    if (priorOffsetMs !== undefined && Math.abs(match.offsetMs - priorOffsetMs) <= 1000) continue;
+    const entryMs = Math.round((nowMs + match.offsetMs) / match.stretch);
+    if (Number.isSafeInteger(entryMs) && entryMs >= 0 && entryMs < donorDurationMs) return { match, entryMs };
+  }
 }

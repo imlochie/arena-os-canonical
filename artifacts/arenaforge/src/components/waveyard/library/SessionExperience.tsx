@@ -74,6 +74,7 @@ import {
   liveStemCandidateDonorEntryMs,
   liveStemAutomaticEntryChoice,
   matchUpcomingVocalEntry,
+  chooseLiveDrumPassage,
   findLivePassages,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
@@ -5625,6 +5626,20 @@ export default function SessionExperience({
           && passageTempo(donor).ratio !== null;
       })
       : undefined;
+    const drumFitAt = (donor: SessionTrackItem, nowMs: number, priorOffsetMs?: number) => {
+      const host = currentItem.analysis;
+      const guest = donor.analysis;
+      const duration = donor.stems.find((stem) => stem.stemType === "drums")?.durationSeconds;
+      const { tempo, ratio } = passageTempo(donor);
+      if (!host || !guest || duration === undefined || ratio === null) return undefined;
+      return chooseLiveDrumPassage(
+        findLivePassages(host, guest, recipientTempo, tempo, "drums", nowMs, ratio),
+        nowMs,
+        duration * 1000,
+        priorOffsetMs,
+      );
+    };
+    const noDrumFitStatus = "No four-bar drum fit at this point. Your current drums are still playing.";
     const prepareDrumFit = (donorId: string) => {
       const deck = decksRef.current[activeDeck];
       const donor = drumWarmupDonor;
@@ -5634,7 +5649,11 @@ export default function SessionExperience({
       const incoming = donor.stems.find((stem) => stem.stemType === "drums");
       const { ratio } = passageTempo(donor);
       if (!source || !incoming || ratio === null) return false;
-      // Join the same bounded prepare/cache used by Fit; do not change a route or pick an entry yet.
+      const now = deck.transport.currentPosition() * 1000;
+      // One check per opening; allow a short look-ahead while the picker is open.
+      // An incompatible stretch of music shouldn't trigger a speculative download.
+      if (![0, 4000, 8000].some((ahead) => drumFitAt(donor, now + ahead))) return true;
+      // Join the same bounded cache used by Fit; don't commit this entry or change a route.
       void deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio).catch(() => undefined);
       return true;
     };
@@ -5667,6 +5686,12 @@ export default function SessionExperience({
       }
       const sequence = pendingSwapRequestSequenceRef.current;
       const choice = ++vocalChoiceRef.current;
+      const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
+      const priorMs = prior === undefined ? undefined : prior * 1000;
+      if (stemType === "drums" && !drumFitAt(donor, deck.transport.currentPosition() * 1000, priorMs)) {
+        setStatus(noDrumFitStatus);
+        return false;
+      }
       setStatus("Preparing the donor and checking the next four bars…");
       try {
         await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio);
@@ -5679,11 +5704,13 @@ export default function SessionExperience({
         || activeDeckRef.current !== activeDeck || current?.itemId !== currentItem.id
         || !current.transport.playing) return false;
       const now = current.transport.currentPosition() * 1000;
+      // The lead kept playing while the buffer prepared; never apply the old entry.
+      const drumFit = stemType === "drums" ? drumFitAt(donor, now, priorMs) : undefined;
       const shifts = liveKeyMatchingAvailable && keyMode !== "preserve" ? [0, -1, 1, -2, 2, -3, 3, -4, 4] : [0];
-      const options = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts);
-      const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
-      const match = options.find((m) => (prior === undefined || Math.abs(m.offsetMs - prior * 1000) > 1000)
-        && (stemType !== "vocals" || m.entryMs - now > 800));
+      const match = stemType === "drums" ? drumFit?.match
+        : findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts)
+          .find((m) => (priorMs === undefined || Math.abs(m.offsetMs - priorMs) > 1000)
+            && (stemType !== "vocals" || m.entryMs - now > 800));
       if (!match) {
         // A vocal onset alone isn't a recommendation. Look ahead with the
         // very same checks before suggesting where to try again.
@@ -5697,11 +5724,11 @@ export default function SessionExperience({
             return false;
           }
         }
-        setStatus("No four-bar fit here. Try a different source or choose the entry yourself.");
+        setStatus(stemType === "drums" ? noDrumFitStatus : "No four-bar fit here. Try a different source or choose the entry yourself.");
         return false;
       }
       const anchor = stemType === "vocals" ? Math.max(match.fromMs + 15, match.entryMs - 200) : now;
-      const entry = Math.round((anchor + match.offsetMs) / ratio);
+      const entry = drumFit?.entryMs ?? Math.round((anchor + match.offsetMs) / ratio);
       if (entry < 0 || entry >= incoming.durationSeconds * 1000) return false;
       void requestSwap(stemType, {
         id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,

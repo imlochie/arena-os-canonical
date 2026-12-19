@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findLivePassages } from "./live-passage";
+import { chooseLiveDrumPassage, findLivePassages } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number) => ({
@@ -101,4 +101,19 @@ test("drum fit prefers the same accent pattern over a phase-inverted candidate a
   assert.ok((rival.drumAccentFit ?? 0) < -0.5);
   assert.equal(matches[0]?.donorMs, 28 * 600);
   assert.ok((matches[0]?.drumAccentFit ?? 0) > 0.99, "uniform gain difference does not change the contour");
+});
+
+test("a late host cannot fit four bars; keep the original drums", () => {
+  assert.deepEqual(findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 20000, 5 / 6), []);
+  assert.equal(chooseLiveDrumPassage([], 20000, 24000), undefined);
+});
+
+test("drum selection skips an out-of-range entry and the already-playing passage", () => {
+  const fit = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5 / 6)[0]!;
+  const beyond = { ...fit, offsetMs: 32000 };
+  const nearby = { ...fit, offsetMs: fit.offsetMs + 300 };
+  const alternative = { ...fit, offsetMs: fit.offsetMs + 1700 };
+  assert.equal(chooseLiveDrumPassage([beyond, fit], 4000, 24000)?.match, fit);
+  assert.equal(chooseLiveDrumPassage([fit, nearby, beyond, alternative], 4000, 24000, fit.offsetMs)?.match, alternative);
+  assert.equal(chooseLiveDrumPassage([beyond], 4000, 24000), undefined);
 });

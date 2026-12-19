@@ -18,7 +18,16 @@ Make live smart stem swapping the main experience: audition, swap and restore st
 
 
 
-### Latest pass: prepare drums while the picker is open
+### Latest pass: reject unusable drum passages before preparing audio
+
+- Starting commit `23643cf4`. Fit now uses analysis before downloading a donor, skips invalid source entries in rank order, and checks again after preparation against the moving lead clock. Automatic preparation requires a plausible local window in the next eight seconds. No timing or compatibility gate was lowered.
+- Compact Chrome (600 px), real player/API with disposable PostgreSQL, staged Under My Skin / Set Me Free stems: at 164 s, Fit declined where fewer than four bars remained. The player clock reached 164.743 s with zero donor starts and no swap saved. One ordinary page-load request occurred before opening the picker; there were **zero donor preparation requests** during picker open / Fit for this rejected attempt. On the usable passage at 43 s, Fit started the prepared donor in **229 ms** and Restore succeeded. Receipts: `generated-artifacts/live-set/1797693824892/{fit-drums-probe-tail,fit-drums-warm}.json`, local only.
+- Regression tests: `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts` passed 158/158. The focused matcher TypeScript check and diff check passed. The browser harness passed both cases.
+- Next: test a truly cold compatible donor and separate the cost of asset delivery, decoding and stretch. Try reducing the expensive stage without loosening the fit gate or making the backing move.
+
+
+
+### Previous pass: prepare drums while the picker is open
 
 - Starting commit `0c726de3`. The live drum picker now prepares one eligible, already-analyzed session donor when playing. It skips the current donor, unavailable tempo fits, donors longer than 180 s, and automatic preparation on Data Saver. Existing bounded buffer caching is used; no route changes until the click. Actual Fit telemetry includes preparation from the button press rather than starting after the wait.
 - Laptop Chrome, 600 px compact viewport, real player/API and disposable PostgreSQL, staged OnAir Under My Skin / Set Me Free stems. In both runs playback began at 35 s, Fit was clicked at 43 s and Original at 55 s. Data Saver toggled early warmup only. Tap to donor-buffer start: **1,579.5 ms cold, 181.0 ms prepared**. Both runs verified no swap or sound from prep alone, then recorded a successful donor and restore. The cold and prepared runs picked entries at different playhead positions because the cold playback clock kept going during prep. This measures responsiveness on one pair, not separation or musical preference.
