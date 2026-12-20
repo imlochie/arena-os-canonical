@@ -29,6 +29,59 @@ function toneConfidence(samples: Float32Array, start: number, end: number) {
   return peak;
 }
 
+type Biquad = { b: number; a1: number; a2: number };
+
+function lowPassCoefficients(rate: number): Biquad {
+  const omega = 2 * Math.PI * LOW_FREQUENCY / rate;
+  const alpha = Math.sin(omega) / Math.SQRT2;
+  const cos = Math.cos(omega), a0 = 1 + alpha;
+  return { b: (1 - cos) / (2 * a0), a1: -2 * cos / a0, a2: (1 - alpha) / a0 };
+}
+
+function smoothLowBand(samples: Float32Array, { b, a1, a2 }: Biquad) {
+  // Forward and backward passes preserve the timing of the measured band.
+  const n = samples.length;
+  for (const direction of [1, -1]) {
+    let z1 = 0, z2 = 0;
+    for (let k = 0; k < n; k++) {
+      const i = direction === 1 ? k : n - k - 1;
+      const x = samples[i]!, y = b * x + z1;
+      z1 = 2 * b * x - a1 * y + z2;
+      z2 = b * x - a2 * y;
+      samples[i] = y;
+    }
+  }
+}
+
+function decimatedLowBand(stem: Stem, frames: number) {
+  const samples = new Float32Array(Math.floor(frames / STRIDE));
+  const l = stem.channels[0]!, r = stem.channels[1]!;
+  for (let j = 0; j < samples.length; j++) {
+    let mid = 0;
+    for (let i = j * STRIDE; i < (j + 1) * STRIDE; i++) mid += l[i]! + r[i]!;
+    samples[j] = mid / (2 * STRIDE);
+  }
+  smoothLowBand(samples, lowPassCoefficients(FRAME_RATE / STRIDE));
+  return samples;
+}
+
+function alreadyInAnotherStem(mid: Float32Array, competitors: readonly Float32Array[], start: number, end: number) {
+  const lo = Math.ceil(start / STRIDE), hi = Math.min(Math.floor(end / STRIDE), competitors[0]!.length);
+  return competitors.some(stem => {
+    let residualPower = 0, stemPower = 0, dot = 0;
+    for (let j = lo; j < hi; j++) {
+      const residual = mid[j * STRIDE + (STRIDE >> 1)]!, part = stem[j]!;
+      residualPower += residual * residual;
+      stemPower += part * part;
+      dot += residual * part;
+    }
+    // Coherent residual can be an under- or over-estimate of a kick,
+    // low synth or voice already owned by another stem, not new bass.
+    return residualPower > 0 && stemPower >= .0324 * residualPower
+      && Math.abs(dot) >= .7 * Math.sqrt(residualPower * stemPower);
+  });
+}
+
 /**
  * Experimental post-processing for the local four-model recipe only. Move
  * a small portion of a sustained, tonal sub-band out of the reconstruction
@@ -53,10 +106,7 @@ export function recoverWeakMdxBass(source: Float32Array, stems: readonly Stem[])
   // existing stem validator, which owns the publication error.
   if (!(sourcePower > 0 && bassPower < sourcePower * .032)) return 0;
   const lows = [new Float32Array(frames), new Float32Array(frames)];
-  const omega = 2 * Math.PI * LOW_FREQUENCY / FRAME_RATE;
-  const alpha = Math.sin(omega) / Math.SQRT2;
-  const cos = Math.cos(omega), a0 = 1 + alpha;
-  const b = (1 - cos) / (2 * a0), a1 = -2 * cos / a0, a2 = (1 - alpha) / a0;
+  const coeffs = lowPassCoefficients(FRAME_RATE);
   for (let c = 0; c < 2; c++) {
     const low = lows[c]!;
     for (let i = 0; i < frames; i++) {
@@ -64,20 +114,11 @@ export function recoverWeakMdxBass(source: Float32Array, stems: readonly Stem[])
       for (const stem of stems) residual -= stem.channels[c]![i]!;
       low[i] = residual;
     }
-    // Forward and backward passes preserve low-end timing.
-    for (const direction of [1, -1]) {
-      let z1 = 0, z2 = 0;
-      for (let k = 0; k < frames; k++) {
-        const i = direction === 1 ? k : frames - k - 1;
-        const x = low[i]!, y = b * x + z1;
-        z1 = 2 * b * x - a1 * y + z2;
-        z2 = b * x - a2 * y;
-        low[i] = y;
-      }
-    }
+    smoothLowBand(low, coeffs);
   }
   const windows = Math.floor(frames / WINDOW);
   const keep = new Float32Array(windows);
+  const competitors = stems.filter(stem => stem !== bass).map(stem => decimatedLowBand(stem, frames));
   const mid = new Float32Array(frames);
   for (let i = 0; i < frames; i++) mid[i] = (lows[0]![i]! + lows[1]![i]!) * .5;
   for (let w = 0; w < windows; w++) {
@@ -88,6 +129,7 @@ export function recoverWeakMdxBass(source: Float32Array, stems: readonly Stem[])
       estimatePower += (bass.channels[0]![i]! ** 2 + bass.channels[1]![i]! ** 2) * .5;
     }
     if (lowPower > .000016 * Math.ceil(WINDOW / STRIDE) && estimatePower < lowPower * .063
+      && !alreadyInAnotherStem(mid, competitors, start, end)
       && toneConfidence(mid, start, end) >= .72) keep[w] = 1;
   }
   let recovered = 0;
@@ -101,10 +143,10 @@ export function recoverWeakMdxBass(source: Float32Array, stems: readonly Stem[])
     for (let k = 0; k < WINDOW; k++) {
       const scale = MAX_TRANSFER * Math.min(1, keep[w-1] ? 1 : k / edge,
         keep[w+1] ? 1 : (WINDOW - k - 1) / edge);
-      for (let c = 0; c < 2; c++) {
-        const output = bass.channels[c]!;
-        output[start+k] = output[start+k]! + lows[c]![start+k]! * scale;
-      }
+      // Confidence was measured on the common signal. Never transfer
+      // unverified stereo-side material based on a center-only decision.
+      const addition = mid[start+k]! * scale;
+      for (const output of bass.channels) output[start+k] = output[start+k]! + addition;
     }
   }
   return recovered;

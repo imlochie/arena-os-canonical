@@ -42,3 +42,29 @@ test("silence, an isolated kick, normal bass, and a mismatched timeline are not 
   f.stems[1]!.sampleCount--;
   assert.equal(recoverWeakMdxBass(f.source, f.stems), 0);
 });
+
+
+test("a sustained low note already owned by another isolated role is not recast as bass", () => {
+  for (const role of ["drums", "other", "vocals"]) {
+    const f = fixture("sub");
+    const competitor = f.stems.find(stem => stem.stemType === role)!;
+    for (let i = 0; i < competitor.sampleCount; i++) {
+      competitor.channels[0]![i] = f.source[2*i]! * .4;
+      competitor.channels[1]![i] = f.source[2*i+1]! * .4;
+    }
+    assert.equal(recoverWeakMdxBass(f.source, f.stems), 0, role);
+    assert.ok(f.stems[0]!.channels.every(samples => !samples.some(Boolean)));
+  }
+});
+
+
+test("center evidence does not authorize transferring unrelated stereo side material", () => {
+  const f = fixture("sub");
+  for (let i = 0; i < rate; i++) {
+    const side = .045 * Math.sin(i * Math.PI * 2 * 80 / rate);
+    f.source[2*i] += side;
+    f.source[2*i+1] -= side;
+  }
+  assert.ok(recoverWeakMdxBass(f.source, f.stems) > 0);
+  assert.deepEqual(f.stems[0]!.channels[0], f.stems[0]!.channels[1]);
+});

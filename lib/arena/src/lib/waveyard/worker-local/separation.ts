@@ -806,7 +806,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
     if (shouldBuildMixCorrection && process.env.WAVEYARD_EXPERIMENTAL_BASS_RECOVERY === "1"
       && recoverWeakMdxBass(decoded.pcm, stemOutputs) > 0) {
       const bass = stemOutputs.find(stem => stem.stemType === "bass")!;
-      bass.modelVersion = (bass.modelVersion ?? bass.model) + "+tonal-sub-recovery-v1";
+      bass.modelVersion = (bass.modelVersion ?? bass.model) + "+tonal-sub-recovery-v2";
     }
     const mixCorrectionGain = shouldBuildMixCorrection
       ? mixCorrectionHeadroomGain(decoded.pcm, stemOutputs)

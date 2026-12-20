@@ -12,7 +12,8 @@ A new fit never overwrites the already selected stems. Pitched Fit prefers
 a phrase that avoids a verified held clash in the following four bars.
 Fitted donors receive a small measured level trim when supported by the saved
 passage, separate from stem faders. Restore keeps the original at unity.
-The experimental MDX bass recovery is opt-in; see WAVEYARD-NEXT before testing.
+Experimental MDX bass recovery remains opt-in and checks other roles before
+reassigning low tones; see WAVEYARD-NEXT for the bass-free controls.
 No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19
