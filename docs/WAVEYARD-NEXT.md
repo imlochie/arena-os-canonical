@@ -14,9 +14,16 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 Use the current shared branch for all three agents. It includes the better drum passage from the review branch and the scheduled-vocal handoff fix. The review branch is now historical; don't use it as a base. Start at [the three-agent plan](WAVEYARD-PARITY-PLAN.md) for ownership and release gates.
 
-- **Mote:** extend the two-direction test to another held-out same-master pair, with the now-verified independent Instruments replacement and the three layered roles.
+- **Mote:** repeat the four-role phrase gate on another pairing (Under My Skin with the authorized Tame Impala Soulwax excerpt is available locally). Check perceptual quality separately; the four-role case below now catches a real missing fill.
 - **Codex:** isolate the bass defect at the boundary between separation and rendering. Compare raw Bass and Instruments, rendered solo bass, then bass in the mix at the exact same placement. Use this passing two-direction signal test as the transport control.
 - **Replit Free:** focus on the lead A/B, save/reopen and the selected-span export. Inspect the existing Codex lead preview before rewriting it; keep the shared playback code intact while the patch is reconciled. A polished ending isn't a release gate.
+
+### Four fitted stems: preserve the accents inside a drum break
+
+- Full authorized Under My Skin and Set Me Free, independently Waveyard Deep separated, through the production browser picker/API and a disposable database. Before Play, explicitly fit drums, bass, Instruments, then vocal. At Under My Skin lead 77 s and Set Me Free lead 58.5 s, all four routes played and restoring just Bass preserved the other exact saved choices. This checks sustained phrases, not whole-song listening parity or the Studio bridge.
+- With Set Me Free leading, the original 88.121 s donor drum passage lost a short lead fill near 70.7 s even though average drums over the vocal phrase passed. Lead analysis measured recurring isolated accents, not a four-beat dropout. Fit now prefers an already-qualified alternative only when the selected donor is measured quiet at a recurring accent and the alternative has positive measurements at every detected accent. Unknown measurements, a one-off hit and a real rest do not trigger replacement. Nothing changes an existing saved swap, stretch limits, the renderer or the exporter.
+- Refit in Chrome at the same 58.5 s cue now selects donor drums at 81.500 s. The measured 70.640?70.990 s fill improved from -75.8 to -28.5 dBFS, and the 69.500?70.050 s break stayed silent. Bass (48.395 s, -4 semitones), Instruments (54.602 s, -1), vocal source (85.886 s, -1), and the 65.680 s lead vocal handoff were unchanged. The four isolated lanes passed from 66.180?71.880 s, and Bass Restore preserved the other routes. Both directions' Instruments-only control also saved, started within 35 ms of Play once prepared, and restored independently.
+- The capture checker now accepts an explicit 11-lane format (the existing nine channels plus original and routed Instruments), uses the native recorder clock, and does not count an aggregate backing lane as proof of Instruments. It checks exact surviving route fields after Restore. Focused checks: 101 TypeScript tests, five Python tests, the browser replay above, and diff check. Private audio and the run artifacts stay out of Git. Listening and the separate player-to-Studio export still need verification.
 
 ### Standard separation: corrected Bass and Drums geometry
 

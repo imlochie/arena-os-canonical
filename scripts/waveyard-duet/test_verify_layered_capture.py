@@ -13,7 +13,8 @@ spec.loader.exec_module(checker)
 
 
 class CaptureChecks(unittest.TestCase):
-    def fixture(self, *, empty_fill=False, second_voice=False, restored=True, clipped=False, brief_voice=False):
+    def fixture(self, *, empty_fill=False, second_voice=False, restored=True, clipped=False, brief_voice=False,
+                instruments=False, missing_instruments=False, doubled_instruments=False, moved_instruments=False):
         rate = 8000
         capture = {
             "start": 0,
@@ -27,9 +28,17 @@ class CaptureChecks(unittest.TestCase):
                 {"stemType": "bass", "id": "b"},
                 {"stemType": "vocals", "atSeconds": 1, "id": "v"},
             ],
-            "after": [{"stemType": "drums", "id": "d"}, {"stemType": "vocals", "id": "v"}],
+            "after": [{"stemType": "drums", "id": "d"}, {"stemType": "vocals", "id": "v", "atSeconds": 1}],
             "changes": [{"method": "DELETE", "status": 200 if restored else 500}],
         }
+        if instruments:
+            capture["lanes"] = 11
+            capture["obs"]["frames"] = [800, 1600, 2400]
+            capture["obs"]["donors"].insert(0, {"time": 0, "when": 0, "context": 0})
+            capture["obs"]["traces"].append(["i", 3, True])
+            other = {"stemType": "other", "id": "i", "donorEntryOffsetMs": 2100}
+            capture["before"].append(other)
+            capture["after"].append({**other, "donorEntryOffsetMs": 2700 if moved_instruments else 2100})
         data = array("f")
         for i in range(6 * rate):
             sound = .07 if i % 24 < 12 else -.07
@@ -37,6 +46,8 @@ class CaptureChecks(unittest.TestCase):
             mix = 1 if clipped and 1.25 <= i / rate < 2.5 else sound
             voice = sound if not brief_voice or 1.25 <= i / rate < 1.45 else 0
             data.extend([mix, mix, 0, 0, sound if second_voice else 0, drums, sound, voice, sound])
+            if instruments:
+                data.extend([sound if doubled_instruments else 0, 0 if missing_instruments else sound])
         return checker.verify(capture, data, (1.25, 5.75), [(1.25, 1.5)], [(1.5, 2.25)], True)
 
     def test_reference_clock_uses_frame_stamps_and_the_immediate_donor_not_the_vocal(self):
@@ -56,6 +67,18 @@ class CaptureChecks(unittest.TestCase):
         result = self.fixture()
         self.assertTrue(result["technical_pass"], result["errors"])
         self.assertEqual(result["listening_verdict"], "not measured")
+
+    def test_a_four_role_pass_requires_isolated_instruments_and_preserved_placement(self):
+        self.assertTrue(self.fixture(instruments=True)["technical_pass"])
+        for options, expected in (
+            ({"missing_instruments": True}, "Routed Instruments were not sustained"),
+            ({"doubled_instruments": True}, "Original Instruments were not at least"),
+            ({"moved_instruments": True}, "Bass Restore did not persist"),
+        ):
+            with self.subTest(options=options):
+                result = self.fixture(instruments=True, **options)
+                self.assertFalse(result["technical_pass"])
+                self.assertTrue(any(error.startswith(expected) for error in result["errors"]), result["errors"])
 
     def test_a_brief_vocal_tick_is_not_a_sustained_phrase(self):
         result = self.fixture(brief_voice=True)

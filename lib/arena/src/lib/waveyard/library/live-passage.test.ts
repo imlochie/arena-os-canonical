@@ -519,6 +519,34 @@ test("drum Fit chooses an already-qualified route that can support a later vocal
     "preserve ordinary Fit if there is no verified better option");
 });
 
+test("drum Fit preserves recurring fills separated by quiet beats", () => {
+  const lead = song(500, 8, "", 85), donor = song(600, 16, "", 85);
+  function levels(part: typeof lead, id: string, db: number) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    return stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(db);
+  }
+  const leadLevels = levels(lead,"lead",-60), donorLevels = levels(donor,"donor",-24);
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  const routes = [12_000, 600].map(offset => ({ ...base, offsetMs: offset * base.stretch - 1000 }));
+  const runway = { recipient: lead, donor, clock: clock(500,85), recipientAssetId: "lead", donorAssetId: "donor" };
+  // Lead hits at beats 21 and 25. The first route drops the second.
+  leadLevels[21] = leadLevels[25] = -32;
+  donorLevels[43] = -56;
+  const fit = () => chooseLiveDrumPassage(routes,1000,50_400,undefined,runway)?.entryMs;
+  assert.equal(fit(),600);
+  donorLevels[24] = null;
+  assert.equal(fit(),12_000, "no verified replacement for both accents");
+  donorLevels[24] = -24;
+  donorLevels[43] = null;
+  assert.equal(fit(),12_000, "missing evidence is not a dropped hit");
+  donorLevels[43] = -56;
+  leadLevels[25] = -60;
+  assert.equal(fit(),12_000, "a single hit is not a repeating sparse pattern");
+});
+
 test("instrument Fit favors evidence through the next phrase without calling unknown notes silence", () => {
   const a = song(500, 8, "", 100), b = song(600, 16, "", 100);
   const notes = (part: typeof a, role: string) => {

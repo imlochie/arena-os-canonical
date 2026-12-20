@@ -707,8 +707,28 @@ function leadVocalDrumWindows(nowMs: number, runway: DrumRunway) {
     });
 }
 
+// Sparse breaks may have one structural drum hit every few beats. A
+// four-consecutive-beat rule does not catch those hits disappearing.
+function sparseLeadDrumAccents(nowMs: number, runway: DrumRunway) {
+  if (!validClock(runway.clock)) return [];
+  const grid = runway.clock.beatGridMs!;
+  const read = drumLevelReader(runway.recipient, runway.recipientAssetId);
+  if (!read) return [];
+  const cue = nearest(grid, nowMs);
+  const mid = (i: number) => (grid[i]! + grid[i + 1]!) / 2;
+  const accents: number[] = [];
+  for (let i = cue + 16; i < cue + 32 && i + 3 < grid.length; i++) {
+    const levels = [-2, -1, 0, 1, 2].map(delta => read(mid(i + delta)));
+    if (levels.some(level => level === undefined)) continue;
+    const [p2, p1, hit, n1, n2] = levels as number[];
+    if (p2! <= hit! - 12 && p1! <= hit! - 12
+      && hit! >= ACTIVE_LEAD_DRUM_DB && Math.min(n1!, n2!) <= hit! - 12) accents.push(mid(i));
+  }
+  return accents.length >= 2 ? accents : [];
+}
+
 /** Only replace the normal top pick when it has a measured future dropout
- * and another already-qualified drum performance has positive evidence.
+ * or absent isolated fills, and an already-qualified route has positive evidence.
  * Unknown measurements, intentional breaks and the rest of the mix are
  * left alone. This never chooses a vocal or rewrites an existing route. */
 export function chooseLiveDrumPassage(
@@ -728,7 +748,7 @@ export function chooseLiveDrumPassage(
   if (!first || !runway || fits.length < 2) return first;
   const windows = leadVocalDrumWindows(nowMs, runway);
   const donor = drumLevelReader(runway.donor, runway.donorAssetId);
-  if (!windows.length || !donor) return first;
+  if (!donor) return first;
   const evidence = ({ match, entryMs }: NonNullable<typeof first>) => windows.map(beats => {
     let active = 0, supported = 0, consecutive = 0, dropout = false;
     for (const beat of beats) {
@@ -742,10 +762,22 @@ export function chooseLiveDrumPassage(
     return { dropout, supported: !dropout && supported >= 8 && supported >= active * .75 };
   });
   const original = evidence(first);
-  if (!original.some(window => window.dropout)) return first;
+  if (original.some(window => window.dropout)) {
+    return fits.slice(1).find(fit => {
+      if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
+      return evidence(fit).every((window, i) => !window.dropout
+        && (!original[i]!.dropout || window.supported));
+    }) ?? first;
+  }
+  const accents = sparseLeadDrumAccents(nowMs, runway);
+  if (!accents.length) return first;
+  const accentLevels = ({ match, entryMs }: NonNullable<typeof first>) =>
+    accents.map(mid => donor(entryMs + (mid - nowMs) / match.stretch));
+  const oldLevels = accentLevels(first);
+  if (!oldLevels.some(db => db !== undefined && db <= QUIET_DONOR_DRUM_DB)) return first;
   return fits.slice(1).find(fit => {
     if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
-    return evidence(fit).every((window, i) => !window.dropout
-      && (!original[i]!.dropout || window.supported));
+    return accentLevels(fit).every(db => db !== undefined && db >= ACTIVE_LEAD_DRUM_DB)
+      && evidence(fit).every(window => !window.dropout);
   }) ?? first;
 }
