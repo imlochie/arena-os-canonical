@@ -148,7 +148,7 @@ function phrases(part: Part, grid: number[], period: number) {
       return [];
     const at = nearest(grid, run.startMs);
     const pickup = run.startMs - grid[at]!;
-    return Math.abs(pickup) <= period / 4 ? [{ at, pickup, rest: runs[i - 1]?.endMs ?? 0 }] : [];
+    return Math.abs(pickup) <= period * 3 / 8 ? [{ at, pickup, rest: runs[i - 1]?.endMs ?? 0 }] : [];
   });
 }
 
@@ -341,7 +341,11 @@ export function findLivePassages(
     });
     for (const s of sources) {
       const v = s.at;
-      if (v + 16 >= b.length || Math.abs(t.pickup - s.pickup * stretch) > period / 6) continue;
+      const donorPickup = s.pickup * stretch;
+      // An offbeat pickup can be intentional. Keep a narrower tolerance
+      // than a beat-centered entry, then verify it against the actual warp.
+      const offbeat = Math.max(Math.abs(t.pickup), Math.abs(donorPickup)) > period / 4;
+      if (v + 16 >= b.length || Math.abs(t.pickup - donorPickup) > period / (offbeat ? 12 : 6)) continue;
       const diffs = Array.from({ length: 17 }, (_, i) => b[v + i]! * stretch - a[u + i]!);
       const offsetMs = diffs.sort((l, r) => l - r)[8]!;
       const maxDriftMs = Math.max(...diffs.map((n) => Math.abs(n - offsetMs)));
@@ -349,6 +353,7 @@ export function findLivePassages(
       if (maxDriftMs > Math.min(65, period / 8) || (!voice && now + offsetMs < 0)) continue;
       const entryMs = a[u]! + t.pickup,
         donorMs = b[v]! + s.pickup;
+      if (offbeat && Math.abs(donorMs * stretch - offsetMs - entryMs) > Math.min(45, period / 12)) continue;
       const fromMs = voice ? Math.max(t.rest, s.rest * stretch - offsetMs) : now;
       if (voice && Math.min(entryMs, donorMs * stretch - offsetMs) - fromMs < period / 2) continue;
       for (const shift of role === "drums" ? [0] : shifts) {

@@ -81,6 +81,22 @@ test("abstains on local drift, out of phase, quiet, partial, stale and low confi
   );
   assert.deepEqual(fit("", [0], clock(625)), []);
 });
+test("paired syncopated vocal pickups keep their signed position against the lead beat", () => {
+  const a = song(500, 8);
+  const b = song(600, 16);
+  a.voicedPhraseIntervals[0]!.startMs += 150;
+  b.voicedPhraseIntervals[0]!.startMs += 180;
+  const fit = (clock = guest) => findLivePassages(a, b, host, clock, "vocals", 2300, 5/6);
+  const match = fit()[0]!;
+  assert.equal(match.entryMs, 4150);
+  assert.equal(match.donorMs, 9780);
+  assert.equal(match.offsetMs, 4000);
+  const warped = { ...guest, beatGridMs: guest.beatGridMs.map((ms,i) => i === 16 ? ms + 55 : ms) };
+  assert.deepEqual(fit(warped), [], "mapped onsets still have to agree after local beat drift");
+  b.voicedPhraseIntervals[0]!.startMs -= 360;
+  assert.deepEqual(fit(), [], "opposite sides of the beat are not the same pickup");
+});
+
 test("pitched stems require supporting notes, percussion has no pitch shift", () => {
   const a = song(500, 8),
     b = song(600, 16);

@@ -18,7 +18,15 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: paused vocal fit can search farther than the current phrase
+### Latest pass: keep matching syncopated vocal pickups
+
+- Base: 18c6fad7. Beat-centered swaps still use the old tolerance. For vocal starts a little farther from the beat (up to 3/8 of a beat), require the donor and lead to land on the same side at nearly the same point, within 1/12 of a beat, and verify the actual mapped onset within that bound (capped at 45 ms). Existing four-bar beat drift, pre-entry rest, level, and harmony gates are unchanged. No playhead, stem routing, or pitch policy changes.
+- Offline sweep of eight available measured tracks, 56 ordered pair directions. Several short excerpts failed before the harmony stage: low-confidence clocks, absent eligible vocal entry, or insufficient analyzed tail. This patch does not claim to fix those. Under My Skin / Set Me Free local Fit improved from 28 to 57 and 30 to 47 starting positions (out of 90 per direction); no previously usable position in this pair was lost. The wider search also gained eligible alternatives; the sweep is not a listening test.
+- Verified 242 focused tests using tsx --test on library/live-passage.test.ts, library/session-logic.test.ts and live-stem-layers.test.ts; focused strict TypeScript and git diff --check. The fixture accepts two matched offbeat pickups while rejecting a displaced actual onset or opposite pickup.
+- Chrome / Express / disposable PostgreSQL, Set Me Free leading Under My Skin at a paused 5 s cue. Baseline matcher declined this cue; the patched real picker saved only vocals with a handoff at 10.456 s (-1 semitone) and did not start playback. Capture: original vocal only at 7-10 s, donor vocal only at 11-14 s, original vocal back after Restore (17.8-19 s); backing present in all three. Local test duet.paired-pickup-local.mjs, WAVEYARD_LIVE_CASES=[["fit-paused-voice-reverse","vocals",5,5,17]], receipt 1797740214792. No media in Git.
+- Next: get reliable full-song analyses for contrasting pairs before tuning the harmony thresholds. Do not infer a whole-track failure from excerpts with missing tails.
+
+### Previous pass: paused vocal fit can search farther than the current phrase
 
 - Base: 21d014a2. [Stem.fm Full Tracks](https://help.stem.fm/articles/choosing-a-transition-mode) keeps longer portions of the songs available, and its [stem controls](https://help.stem.fm/articles/swapping-stems-between-two-songs) let a user choose vocals before Play. These public behaviors inspire this workflow; they do not reveal Stem.fm's matching algorithm. Waveyard's standard Fit inspected only a 16-beat neighborhood even when preparing a blend while paused.
 - A new **Fit vocal within next minute** action runs the same four-bar musical checks at a wider set of lead entries. It saves the first eligible handoff without moving the playhead or the backing and reports the scheduled time. Normal nearby Fit and live scheduling retain the short search. A future vocal needs valid donor audio at the handoff, not at the earlier search cursor. Manual selection remains unchanged.
