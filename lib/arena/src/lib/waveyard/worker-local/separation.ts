@@ -811,7 +811,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
     if (shouldBuildMixCorrection && process.env.WAVEYARD_EXPERIMENTAL_BASS_CLEANUP === "1"
       && trimBassMidrangeBleed(decoded.pcm, stemOutputs) > 0) {
       const bass = stemOutputs.find(stem => stem.stemType === "bass")!;
-      bass.modelVersion += "+sparse-bass-cleanup-v1";
+      bass.modelVersion += "+sparse-bass-cleanup-v2";
     }
     const mixCorrectionGain = shouldBuildMixCorrection
       ? mixCorrectionHeadroomGain(decoded.pcm, stemOutputs)

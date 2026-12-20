@@ -152,6 +152,41 @@ export function recoverWeakMdxBass(source: Float32Array, stems: readonly Stem[])
   return recovered;
 }
 
+// Some vocal bleed appears as an almost identical upper-bass tone in the
+// estimate. Measure that shared band without assuming every high bass note
+// belongs to the singer. Keep stereo channels separate through measurement.
+function upperBassForOwnership(stem: Stem, channel: number, count: number) {
+  const upper = new Float32Array(count);
+  const audio = stem.channels[channel]!;
+  for (let j = 0; j < count; j++) {
+    let sum = 0;
+    for (let i = j * STRIDE; i < (j + 1) * STRIDE; i++) sum += audio[i]!;
+    upper[j] = sum / STRIDE;
+  }
+  const low = upper.slice();
+  smoothLowBand(upper, lowPassCoefficients(FRAME_RATE / STRIDE, 295));
+  smoothLowBand(low, lowPassCoefficients(FRAME_RATE / STRIDE, 155));
+  for (let j = 0; j < count; j++) upper[j] -= low[j]!;
+  return upper;
+}
+
+function vocalOwnsBassSpill(bass: Float32Array[], voice: Float32Array[], lo: number, hi: number) {
+  const evidence = bass.map((channel, c) => {
+    let energy = 0, voiceEnergy = 0, dot = 0;
+    for (let j = lo; j < hi; j++) {
+      const a = channel[j]!, b = voice[c]![j]!;
+      energy += a * a;
+      voiceEnergy += b * b;
+      dot += a * b;
+    }
+    return { energy, voiceEnergy, dot };
+  });
+  const total = evidence[0]!.energy + evidence[1]!.energy;
+  return total > 0 && evidence.every(({ energy, voiceEnergy, dot }) =>
+    energy < total * .15 || (voiceEnergy >= .25 * energy
+      && dot >= .90 * Math.sqrt(energy * voiceEnergy)));
+}
+
 /**
  * Experimental companion to bass recovery: attenuate an isolated bass
  * estimate dominated by midrange in a section with little evidence of bass
@@ -183,6 +218,10 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
     smoothLowBand(bassLows[c]!, lowPassCoefficients(FRAME_RATE / STRIDE, 155));
   }
   const wanted = new Uint8Array(Math.floor(frames / WINDOW));
+  const vocalSpill = new Uint8Array(wanted.length);
+  const vocal = stems.find(stem => stem.stemType === "vocals");
+  // Compute the ownership band only when a sparse window actually needs it.
+  let upper: { bass: Float32Array[]; vocal: Float32Array[] } | undefined;
   for (let w = 0; w < wanted.length; w++) {
     const start = w * WINDOW, end = start + WINDOW;
     let src = 0, est = 0, count = 0;
@@ -200,11 +239,24 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
     srcLow /= hi - lo; estLow /= hi - lo;
     src /= count; est /= count;
     if (est > 4e-7 && srcLow < .000012 && srcLow < src * .0025
-      && estLow < .000012 && estLow < est * .02) wanted[w] = 1;
+      && estLow < .000012 && estLow < est * .02) {
+      wanted[w] = 1;
+      if (vocal?.sampleCount === frames && vocal.channels.length === 2
+        && vocal.channels.every(c => c.length === frames)) {
+        const n = sourceLows[0]!.length;
+        upper ??= {
+          bass: [0, 1].map(c => upperBassForOwnership(bass, c, n)),
+          vocal: [0, 1].map(c => upperBassForOwnership(vocal, c, n)),
+        };
+        if (vocalOwnsBassSpill(upper.bass, upper.vocal, lo, hi)) vocalSpill[w] = 1;
+      }
+    }
   }
   // Use a neighboring clear window on each side of the boundary: the
   // cleanup can fade out before a real bass entry rather than through it.
   const keep = wanted.map((flag, w) => flag && (wanted[w-1] || wanted[w+1]) ? 1 : 0);
+  const owned = vocalSpill.map((flag, w) => flag && (vocalSpill[w-1] || vocalSpill[w+1]) ? 1 : 0);
+  const minimum = 10 ** (-15 / 20);
   let trimmed = 0;
   for (let w = 0; w < keep.length; w++) {
     if (!keep[w]) continue;
@@ -213,7 +265,9 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
     for (let k = 0; k < WINDOW; k++) {
       const depth = Math.min(1, keep[w-1] ? 1 : k / edge, keep[w+1] ? 1 : (WINDOW-k-1) / edge);
       const i = w * WINDOW + k;
-      const gain = 1 - (1 - 10 ** (-15 / 20)) * depth;
+      const ownedDepth = owned[w] ? Math.min(1, owned[w-1] ? 1 : k / edge,
+        owned[w+1] ? 1 : (WINDOW-k-1) / edge) : 0;
+      const gain = (1 - (1 - minimum) * depth) * (1 - (1 - minimum) * ownedDepth);
       for (const output of bass.channels) output[i] = output[i]! * gain;
     }
   }

@@ -103,3 +103,26 @@ test("cleanup does not turn down a bass cue, even when it is only present on one
     assert.deepEqual(f.stems[0]!.channels[0],before);
   }
 });
+
+test("matching vocal spill gets a deeper fade, unlike unrelated or opposite-side notes", () => {
+  const at = rate / 2 + 19;
+  for (const match of ["both", "brief", "unrelated", "left-only"]) {
+    const f = fixture("quiet");
+    for (let i = 0; i < rate; i++) {
+      const leak = .035 * Math.sin(i * Math.PI * 2 * 260 / rate);
+      const unrelated = .07 * Math.sin(i * Math.PI * 2 * 315 / rate);
+      const bed = .19 * Math.sin(i * Math.PI * 2 * 510 / rate);
+      for (let c = 0; c < 2; c++) {
+        const vocal = match === "both" || (match === "left-only" && !c)
+          || (match === "brief" && i >= rate / 2 && i < .75 * rate) ? leak * 2 : unrelated;
+        f.source[i * 2 + c] = bed + vocal;
+        f.stems[0]!.channels[c]![i] = leak;
+        f.stems[1]!.channels[c]![i] = vocal;
+      }
+    }
+    const before = f.stems[0]!.channels[0]![at]!;
+    assert.ok(trimBassMidrangeBleed(f.source, f.stems) >= 3, match);
+    const ratio = f.stems[0]!.channels[0]![at]! / before;
+    assert.ok(Math.abs(ratio - 10 ** ((match === "both" ? -30 : -15) / 20)) < 1e-6, match);
+  }
+});
