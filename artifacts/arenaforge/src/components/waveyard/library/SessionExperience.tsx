@@ -1673,7 +1673,10 @@ function SessionDeck({
       ) : (
         <>
           <div className="sess-deck-head">
-            <span className="eyebrow">{`Deck ${deckIndex === 0 ? "A" : "B"} · ${active ? "current" : "next"}`}</span>
+            <span className="eyebrow wy-deck-role" data-testid={active ? "waveyard-mix-lead" : "waveyard-queued-next"}>
+              {active ? "Lead track" : "Queued next"}
+            </span>
+            <span className="eyebrow wy-deck-letter">{`Deck ${deckIndex === 0 ? "A" : "B"} · ${active ? "current" : "next"}`}</span>
             <h3>{item.track.title}</h3>
             <p className="sess-deck-sub">
               {item.track.artist || "Unknown artist"}
@@ -5965,6 +5968,7 @@ export default function SessionExperience({
         preparingTrackIds={preparingSeparationTrackIds}
         selectedDonorId={swap?.toTrackId ?? null}
         selectedDonorTitle={selectedDonorTitle}
+        pendingDonorTitle={pendingSwap?.donorTitle ?? null}
         warmingDonorId={warmingLiveSwap?.sessionTrackId === currentItem.id && warmingLiveSwap.stemType === stemType
           ? warmingLiveSwap.donorId
           : null}

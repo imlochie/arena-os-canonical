@@ -18,7 +18,13 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: reuse the fitted bass buffer
+### Latest pass: show the lead and each stem source
+
+- Base: 94f3f5a2. The deck headers distinguish Lead track from Queued next. Each source control names the actual selected song and distinguishes Original stem, Donor stem and a donor still saving or preparing. Existing controls and playback behavior are unchanged.
+- Both changed TSX files transpiled. Compact Chrome on the real app/API with the staged Under My Skin / Set Me Free pair: verified both deck roles, fitted bass at 43 s, saw only the bass source label change, and restored its original source. Local smoke: duet.source-labels-local.mjs, WAVEYARD_LIVE_CASES=[["fit-bass-warm","bass",35,43,55]], receipt 1797732086501.
+- Next: make choosing which song leads easier without overwriting the stem choices.
+
+### Previous pass: reuse the fitted bass buffer
 
 - Base: 6bc5791c. Bass Fit now prepares the same combined tempo/pitch ratio used by the playback renderer. A pitched fit no longer kicks off an extra tempo-only preparation at save. The click still reevaluates the moving playhead and the final resample still preserves the requested duration. Manual swaps and beat-mapped preparation are unchanged; explicit fitted passages do not install a beat map.
 - 238 focused tests passed, including one fetch, one decode, one stretch, correct output length and unchanged cue with fitted bass. Run the preceding match/session/transport command. The same compact Chrome player/API harness on Under My Skin / Set Me Free at 43 s installed the prepared +3 bass in 1.63 s with picker warm-up and 1.11 s with Data Saver; both reused the buffer and restored. Previous runs were 4.22 s and 13.15 s, respectively, but chose different passages and are not controlled latency averages. Local receipts: generated-artifacts/live-set/1797731734913.

@@ -1373,7 +1373,10 @@
 .wy-swap-trigger-icon{display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border:1px solid rgba(214,251,84,.35);border-radius:50%;color:var(--wy-a);font-size:18px}
 .wy-swap-trigger.active .wy-swap-trigger-icon{border-color:rgba(122,229,231,.45);color:var(--wy-b)}
 .wy-swap-trigger-copy{display:grid;gap:3px;min-width:0}
-.wy-swap-trigger-copy strong{font-size:11px;font-weight:900;color:var(--ink);line-height:1.2}
+.wy-swap-trigger-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:900;color:var(--ink);line-height:1.2}
+.wy-deck-role{display:inline-flex;align-items:center;padding:3px 7px;border:1px solid var(--line);border-radius:12px;line-height:1.25}
+.sess-deck-active .wy-deck-role{color:var(--wy-a);border-color:color-mix(in srgb,var(--wy-a) 48%,var(--line))}
+.wy-deck-letter{margin-left:7px}
 .wy-swap-trigger-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:10px}
 .wy-swap-trigger-chevron{margin-left:auto;color:var(--wy-a);font-size:18px;font-weight:700}
 .wy-swap-original{flex:0 0 auto;min-height:48px;padding:0 12px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:10px;font-weight:800}

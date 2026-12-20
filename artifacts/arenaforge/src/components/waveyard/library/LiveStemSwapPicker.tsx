@@ -68,6 +68,7 @@ interface LiveStemSwapPickerProps {
   preparingTrackIds: ReadonlySet<string>;
   selectedDonorId: string | null;
   selectedDonorTitle: string | null;
+  pendingDonorTitle: string | null;
   warmingDonorId: string | null;
   swapStatus: string | null;
   vocalHealthMessage: string | null;
@@ -347,6 +348,7 @@ export default function LiveStemSwapPicker({
   preparingTrackIds,
   selectedDonorId,
   selectedDonorTitle,
+  pendingDonorTitle,
   warmingDonorId,
   swapStatus,
   vocalHealthMessage,
@@ -978,9 +980,14 @@ export default function LiveStemSwapPicker({
     );
   };
 
+  const sourceTitle = pendingDonorTitle ?? (selectedDonorId ? selectedDonorTitle ?? "Donor track" : currentTrackTitle);
+  const sourceState = pending
+    ? busy ? "Saving donor" : currentPlaying ? "Preparing donor" : "Selected for Play"
+    : selectedDonorId ? "Donor stem" : "Original stem";
+
   return (
     <div className="wy-stem-source-control">
-      <span className="wy-swap-label">Live swap</span>
+      <span className="wy-swap-label">Source</span>
       <div className="wy-swap-actions">
         <button
           ref={triggerRef}
@@ -988,16 +995,15 @@ export default function LiveStemSwapPicker({
           className={`wy-swap-trigger${selectedDonorId ? " active" : ""}`}
           aria-label={`Swap ${stemType}`}
           aria-expanded={isOpen}
+          aria-describedby={pickerId + "-source"}
           aria-controls={pickerId}
           data-testid={`open-live-swap-${stemType}`}
           onClick={onToggle}
         >
           <span className="wy-swap-trigger-icon" aria-hidden="true">⇄</span>
-          <span className="wy-swap-trigger-copy">
-            <strong>{pending ? "Preparing layer…" : selectedDonorId
-              ? stemType === "vocals" ? "Donor vocal selected" : "Layer swapped"
-              : "Choose a source"}</strong>
-            <small>{selectedDonorTitle ?? `Replace only the ${stemType} layer`}</small>
+          <span className="wy-swap-trigger-copy" id={pickerId + "-source"}>
+            <strong title={sourceTitle}>{sourceTitle}</strong>
+            <small>{sourceState}</small>
           </span>
           <span className="wy-swap-trigger-chevron" aria-hidden="true">{isOpen ? "−" : "+"}</span>
         </button>
