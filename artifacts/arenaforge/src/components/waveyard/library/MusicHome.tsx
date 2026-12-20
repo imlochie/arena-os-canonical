@@ -26,7 +26,9 @@ import {
 import {
   formatPlayClock,
   isMultiPassSeparationPhase,
+  type LibraryStemRefresh,
 } from "@workspace/arena/lib/waveyard/library/model";
+import { DEEP_MODEL_ID } from "@workspace/arena/lib/waveyard/separation/modes";
 import type { LibraryTrackSeparationStartResponse } from "@workspace/api-client-react";
 import {
   SMART_RULE_FIELDS,
@@ -63,6 +65,8 @@ interface TrackSummary {
     cancelJobId?: string;
     stage?: string;
     progress?: { percent: number; phase?: string };
+    deepReady?: boolean;
+    refresh?: LibraryStemRefresh;
   };
   studioProjectId: string;
 }
@@ -154,7 +158,7 @@ function StemBadge({ availability }: { availability: TrackSummary["stemAvailabil
   const label = progress
     ? `${finishing ? "FINISHING" : "SEPARATING"} · ${progressDetail}`
     :
-    availability.status === "separated" ? `${availability.stemCount} STEMS`
+    availability.status === "separated" ? `${availability.stemCount} STEMS${availability.deepReady ? " ? DEEP" : ""}`
     : availability.status === "source-only" ? "SOURCE"
     : availability.status === "processing" ? stageLabel
     : availability.status === "rejected" ? "SEPARATION REJECTED"
@@ -165,9 +169,14 @@ function StemBadge({ availability }: { availability: TrackSummary["stemAvailabil
     <span
       className={`stem-badge ${availability.status}`}
       title={availability.reason ?? "Separated stems are ready."}
-      aria-label={progress ? `Stem separation ${progressDetail}` : label}
+      aria-label={availability.refresh ? undefined : progress ? `Stem separation ${progressDetail}` : label}
     >
       {label}
+      {availability.refresh?.status === "processing" && (
+        <span> ? {availability.refresh.deep ? "DEEP" : "NEW PASS"} {availability.refresh.progress?.percent !== undefined
+          ? `${availability.refresh.progress.percent}%` : "IN PROGRESS"}</span>
+      )}
+      {availability.refresh?.status === "failed" && <span> ? DEEP DID NOT FINISH</span>}
     </span>
   );
 }
@@ -198,7 +207,7 @@ function TrackRow({
   onAddToPlaylist: (playlistId: string, track: TrackSummary) => void;
   onRate: (track: TrackSummary, rating: number) => void;
   onLabels: (track: TrackSummary, labels: string[]) => void;
-  onStartSeparation: (track: TrackSummary) => void;
+  onStartSeparation: (track: TrackSummary, deep?: boolean) => void;
   onRetrySeparation: (track: TrackSummary) => void;
   onCancelSeparation: (track: TrackSummary) => void;
   audioBackupSelected: boolean;
@@ -312,6 +321,20 @@ function TrackRow({
             onClick={() => onStartSeparation(track)}
           >
             {starting ? "Starting…" : "Start separation"}
+          </button>
+        )}
+        {track.stemAvailability.status === "separated" && !track.stemAvailability.deepReady &&
+          track.stemAvailability.refresh?.status !== "processing" && (
+          <button
+            type="button"
+            className="button secondary"
+            aria-label={`Separate ${track.title} with Deep`}
+            data-testid={`button-deep-separation-${track.id}`}
+            title="Separate the original with the six-stem engine. Current stems stay playable until the new set is ready."
+            disabled={starting}
+            onClick={() => onStartSeparation(track, true)}
+          >
+            {starting ? "Starting?" : track.stemAvailability.refresh?.status === "failed" ? "Retry Deep" : "Separate with Deep"}
           </button>
         )}
         {(track.stemAvailability.status === "rejected" || track.stemAvailability.status === "failed") && (
@@ -804,7 +827,8 @@ export function MusicHome() {
   );
 
   // Keep stem badges honest while separation runs in the background.
-  const anyProcessing = tracks.some((track) => track.stemAvailability.status === "processing");
+  const anyProcessing = tracks.some((track) => track.stemAvailability.status === "processing"
+    || track.stemAvailability.refresh?.status === "processing");
   useEffect(() => {
     if (!anyProcessing) return;
     const interval = window.setInterval(() => void refreshTracks(search), 3000);
@@ -887,13 +911,33 @@ export function MusicHome() {
     }
   }, []);
 
-  const startSeparation = useCallback(async (track: TrackSummary) => {
+  const startSeparation = useCallback(async (track: TrackSummary, deep = false) => {
     if (busySeparationTrackIds.has(track.id)) return;
     setBusySeparationTrackIds((previous) => new Set(previous).add(track.id));
     setMessage(null);
     try {
-      const response = await fetch(`/api/library/tracks/${track.id}/separation`, { method: "POST" });
+      const selection = deep ? `?model=${DEEP_MODEL_ID}` : "";
+      const response = await fetch(`/api/library/tracks/${track.id}/separation${selection}`, { method: "POST" });
       const body = await response.json().catch(() => ({})) as Partial<LibraryTrackSeparationStartResponse> & { error?: string };
+      if (deep) {
+        if (body.state === "queued" || body.state === "processing") {
+          setTracks((previous) => previous.map((existing) => existing.id === track.id
+            ? { ...existing, stemAvailability: { ...existing.stemAvailability, refresh: {
+                status: "processing", deep: body.state === "queued",
+              } } }
+            : existing));
+          setMessage(body.state === "queued"
+            ? `${track.title}: Deep started. Your current stems stay playable.`
+            : `${track.title}: a separation pass is already running.`);
+        } else {
+          setMessage(body.state === "separated"
+            ? `${track.title}: Deep stems are already available.`
+            : `${track.title}: ${body.error ?? "Deep could not be started."}`);
+        }
+        await refreshTracks(search);
+        publishWaveyardLibraryTrackChange([track.id]);
+        return;
+      }
       if (body.state === "queued" || body.state === "processing") {
         setTracks((previous) => previous.map((existing) => existing.id === track.id
           ? {
@@ -949,7 +993,7 @@ export function MusicHome() {
         return next;
       });
     }
-  }, [busySeparationTrackIds, refresh, search]);
+  }, [busySeparationTrackIds, refresh, refreshTracks, search]);
 
   const retrySeparation = useCallback(async (track: TrackSummary) => {
     const jobId = track.stemAvailability.retryJobId;
@@ -1976,7 +2020,7 @@ export function MusicHome() {
                 onCancelSeparation={cancelSeparation}
                 audioBackupSelected={selectedAudioBackupIds.has(track.id)}
                 onToggleAudioBackup={toggleAudioBackupTrack}
-                starting={busySeparationTrackIds.has(track.id) && track.stemAvailability.status === "not-started"}
+                starting={busySeparationTrackIds.has(track.id)}
                 retrying={busySeparationTrackIds.has(track.id) && (track.stemAvailability.status === "rejected" || track.stemAvailability.status === "failed")}
                 cancelling={busySeparationTrackIds.has(track.id)}
               />

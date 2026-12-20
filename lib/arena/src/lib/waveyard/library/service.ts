@@ -32,6 +32,7 @@ import {
   playlistItems,
   playlists,
   PROCESSING_JOB_TERMINAL_STATUSES,
+  processingJobIsActive,
   processingJobs,
   projects,
   drumAnalyses,
@@ -61,6 +62,8 @@ import {
 } from "./collections";
 import { ingestSourceFile } from "@workspace/arena/lib/waveyard/source-ingest"
 import { defaultSeparationModel } from "@workspace/arena/lib/waveyard/separation/selection";
+import { DEEP_MODEL_ID, DEEP_STEM_TYPES } from "../separation/modes";
+import { deepEngineStatusForThisRuntime } from "../separation/deep";
 import { startSeparationJob, type ProcessingJobRow, type StartSeparationDeps } from "../separation/claim";
 import {
   deriveTrackMetadata,
@@ -138,6 +141,8 @@ export interface TrackDetail extends TrackSummary {
 
 export type StartTrackSeparationResult =
   | { outcome: "not-found" }
+  | { outcome: "deep-unavailable"; reason: string }
+  | { outcome: "deep-needs-stems"; reason: string }
   | { outcome: "already-separated"; stemCount: number }
   | { outcome: "already-active"; job: ProcessingJobRow | null }
   | { outcome: "previous-attempt"; job: ProcessingJobRow }
@@ -194,12 +199,15 @@ async function availabilityBySource(
   ]);
   const pendingBySource = new Set(
     jobRows
-      .filter((row) => ["queued", "preparing", "running", "processing", "finalizing"].includes(row.status))
+      .filter((row) => isActiveSeparation(row.status))
       .map((row) => row.sourceAssetId),
   );
   const latestJobBySource = new Map<string, (typeof jobRows)[number]>();
   for (const job of jobRows) {
-    if (!latestJobBySource.has(job.sourceAssetId)) latestJobBySource.set(job.sourceAssetId, job);
+    const selected = latestJobBySource.get(job.sourceAssetId);
+    if (!selected || (isActiveSeparation(job.status) && !isActiveSeparation(selected.status))) {
+      latestJobBySource.set(job.sourceAssetId, job);
+    }
   }
   const rowsBySource = new Map<string, typeof stemRows>();
   for (const row of stemRows) {
@@ -709,11 +717,11 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     })
     .from(processingJobs)
     .where(and(eq(processingJobs.sourceAssetId, row.sourceAssetId), eq(processingJobs.type, "separation")))
-    .orderBy(desc(processingJobs.updatedAt), desc(processingJobs.createdAt))
+    .orderBy(desc(processingJobIsActive(processingJobs.status)), desc(processingJobs.updatedAt), desc(processingJobs.createdAt))
     .limit(1);
   const availability = resolveStemAvailability({
-    stems: visibleStemRows,
-    separationPending: latestJob !== undefined && ["queued", "preparing", "running", "processing", "finalizing"].includes(latestJob.status),
+    stems: stemBank,
+    separationPending: latestJob !== undefined && isActiveSeparation(latestJob.status),
     separationJob: latestJob,
   });
   const realStems = visibleStemRows.filter((stem) => stem.engine !== "passthrough-unseparated");
@@ -751,16 +759,17 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
   };
 }
 
-/**
- * Start the normal separation pipeline for a library track that has never
- * had a separation job. The claim helper makes duplicate clicks idempotent
- * and records queue refusal as a retryable failure instead of leaving a
- * queued row with no worker.
- */
+function isActiveSeparation(status: string): boolean {
+  return !(PROCESSING_JOB_TERMINAL_STATUSES as readonly string[]).includes(status);
+}
+
+/** Start the standard separation, or explicitly run Deep on an existing
+ * stem bank without deleting it. The claim helper handles duplicate clicks. */
 export async function startSeparationForTrack(
   ownerId: string,
   trackId: string,
-  deps?: StartSeparationDeps,
+  deps?: StartSeparationDeps & { deepStatus?: () => { prepared: true } | { prepared: false; reason: string } },
+  requestedModel?: typeof DEEP_MODEL_ID,
 ): Promise<StartTrackSeparationResult> {
   const [track] = await db
     .select({ projectId: tracks.projectId, sourceAssetId: tracks.sourceAssetId })
@@ -784,24 +793,36 @@ export async function startSeparationForTrack(
         eq(processingJobs.sourceAssetId, track.sourceAssetId),
         eq(processingJobs.type, "separation"),
       ))
-      .orderBy(desc(processingJobs.updatedAt), desc(processingJobs.createdAt))
+      .orderBy(desc(processingJobIsActive(processingJobs.status)), desc(processingJobs.updatedAt), desc(processingJobs.createdAt))
       .limit(1),
   ]);
 
-  const realStemCount = selectPlaybackStemBank(stemRows).filter((stem) =>
+  const realStems = selectPlaybackStemBank(stemRows).filter((stem) =>
     stem.engine !== "passthrough-unseparated" && stem.stemType !== "mix-correction",
-  ).length;
-  if (realStemCount > 0) return { outcome: "already-separated", stemCount: realStemCount };
+  );
+  const deep = requestedModel === DEEP_MODEL_ID;
+  if (deep && realStems.length === 0) {
+    return { outcome: "deep-needs-stems", reason: "Start standard separation before running a Deep pass." };
+  }
+  if (realStems.length > 0 && (!deep || DEEP_STEM_TYPES.every(type =>
+    realStems.some(stem => stem.model === DEEP_MODEL_ID && stem.stemType === type),
+  ))) {
+    return { outcome: "already-separated", stemCount: realStems.length };
+  }
 
   const previousJob = previousJobs[0];
-  if (previousJob && !PROCESSING_JOB_TERMINAL_STATUSES.includes(previousJob.status as typeof PROCESSING_JOB_TERMINAL_STATUSES[number])) {
+  if (previousJob && isActiveSeparation(previousJob.status)) {
     return { outcome: "already-active", job: previousJob };
   }
-  if (previousJob && previousJob.status !== "cancelled") {
+  if (!deep && previousJob && previousJob.status !== "cancelled") {
     return { outcome: "previous-attempt", job: previousJob };
   }
 
-  const model = defaultSeparationModel();
+  if (deep) {
+    const status = (deps?.deepStatus ?? deepEngineStatusForThisRuntime)();
+    if (!status.prepared) return { outcome: "deep-unavailable", reason: status.reason };
+  }
+  const model = requestedModel ?? defaultSeparationModel();
   const started = await startSeparationJob(
     db,
     {
@@ -810,10 +831,12 @@ export async function startSeparationForTrack(
       type: "separation",
       status: "queued",
       stage: "queued",
-      idempotencyKey: `separation:${track.sourceAssetId}:${model}`,
+      idempotencyKey: deep
+        ? `separation-deep:${track.sourceAssetId}`
+        : `separation:${track.sourceAssetId}:${model}`,
       model,
       requestedDevice: "auto",
-      metadata: JSON.stringify({ intake: "waveyard-library", trigger: "direct-start" }),
+      metadata: JSON.stringify({ intake: "waveyard-library", trigger: deep ? "library-deep" : "direct-start" }),
     },
     (job) => ({
       processingJobId: job.id,

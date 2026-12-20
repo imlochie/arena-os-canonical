@@ -1401,19 +1401,69 @@ test("library and session play one complete top-level stem bank, not stacked sep
   const before = (await service.getTrack(bankOwner, track.id))!;
   assert.equal(before.stems.length, 4);
   assert.equal(before.mixCorrectionAssetId, mdx.find(row => row.stemType === "mix-correction")!.id);
+  // The existing bank remains usable during a Deep attempt and on refusal.
+  // Close out the original intake row in the fixture before requesting a new job.
+  await db.db.update(schema.processingJobs).set({ status: "complete" })
+    .where(eq(schema.processingJobs.sourceAssetId, sourceId));
+  const { DEEP_MODEL_ID } = await import("../separation/modes");
+  const unavailable = await service.startSeparationForTrack(bankOwner, track.id, {
+    deepStatus: () => ({ prepared: false, reason: "Prepare Deep first." }),
+    enqueue: async () => assert.fail("an unavailable engine must not enqueue"),
+  }, DEEP_MODEL_ID);
+  assert.deepEqual(unavailable, { outcome: "deep-unavailable", reason: "Prepare Deep first." });
+  assert.deepEqual(await service.startSeparationForTrack(OTHER, track.id, {
+    deepStatus: () => assert.fail("must scope access before checking engine status"),
+  }, DEEP_MODEL_ID), { outcome: "not-found" });
+
+  const refused = await service.startSeparationForTrack(bankOwner, track.id, {
+    deepStatus: () => ({ prepared: true }),
+    enqueue: async () => { throw new Error("Test queue refused Deep"); },
+  }, DEEP_MODEL_ID);
+  assert.equal(refused.outcome, "not-queued");
+  const failed = (await service.getTrack(bankOwner, track.id))!;
+  assert.deepEqual(failed.playback, before.playback);
+  assert.ok(failed.stemAvailability.status === "separated");
+  assert.equal(failed.stemAvailability.refresh?.status, "failed");
+
+  let enqueueCount = 0;
+  const start = () => service.startSeparationForTrack(bankOwner, track.id, {
+    deepStatus: () => ({ prepared: true }),
+    enqueue: async (payload) => {
+      assert.equal(payload.model, DEEP_MODEL_ID);
+      assert.equal(payload.sourceAssetId, sourceId, "use the original without re-uploading");
+      assert.equal(payload.parentStemAssetId, undefined);
+      enqueueCount += 1;
+    },
+  }, DEEP_MODEL_ID);
+  const attempts = await Promise.all([start(), start()]);
+  assert.deepEqual(attempts.map(result => result.outcome).sort(), ["already-active", "queued"]);
+  assert.equal(enqueueCount, 1);
+  const queued = attempts.find(result => result.outcome === "queued")!;
+  const processing = (await service.getTrack(bankOwner, track.id))!;
+  assert.deepEqual(processing.playback, before.playback);
+  assert.ok(processing.stemAvailability.status === "separated");
+  assert.equal(processing.stemAvailability.refresh?.status, "processing");
+  assert.equal(processing.stemAvailability.refresh?.deep, true);
+  assert.deepEqual((await service.listTracks({ ownerId: bankOwner })).find(row => row.id === track.id)?.stemAvailability,
+    processing.stemAvailability);
+  await db.db.update(schema.processingJobs).set({ status: "complete", stage: "complete" })
+    .where(eq(schema.processingJobs.id, queued.job.id));
   const deep = await bank("deep_6s", [...primary, "guitar", "piano"], now - 2000);
   await bank("deep_6s", ["other/vocals", "other/bass", "other/guitar"], now - 1000);
 
   const detail = (await service.getTrack(bankOwner, track.id))!;
   assert.deepEqual(new Set(detail.playback.assetIds), new Set(deep.map(stem => stem.id)));
   assert.deepEqual(detail.stemAvailability, {
-    status: "separated", stemCount: 6, stemTypes: ["bass", "drums", "guitar", "other", "piano", "vocals"],
+    status: "separated", stemCount: 6, stemTypes: ["bass", "drums", "guitar", "other", "piano", "vocals"], deepReady: true,
   });
   assert.equal(detail.mixCorrectionAssetId, null, "the older MDX correction must not carry over");
   assert.deepEqual((await service.listTracks({ ownerId: bankOwner })).find(row => row.id === track.id)?.stemAvailability,
     detail.stemAvailability);
   assert.deepEqual(await service.startSeparationForTrack(bankOwner, track.id),
     { outcome: "already-separated", stemCount: 6 });
+
+  assert.deepEqual(await start(), { outcome: "already-separated", stemCount: 6 });
+  assert.equal(enqueueCount, 1);
 
   const session = await sessions.createSession(bankOwner, "Bank selection");
   try {

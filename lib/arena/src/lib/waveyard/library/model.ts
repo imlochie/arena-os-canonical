@@ -12,6 +12,7 @@
  * session, and API layers share ONE definition of these rules.
  */
 
+import { DEEP_MODEL_ID, DEEP_STEM_TYPES } from "../separation/modes";
 import { isDeepStemModel, stemDisplayName } from "../separation/stem-display";
 
 /** The canonical default stem channels, in player order. `other` is the
@@ -63,8 +64,15 @@ export interface SeparationProgress {
   phase?: string;
 }
 
+export type LibraryStemRefresh = {
+  status: "processing" | "failed";
+  deep: boolean;
+  stage?: string;
+  progress?: SeparationProgress;
+};
+
 export type StemAvailability =
-  | { status: "separated"; stemCount: number; stemTypes: string[] }
+  | { status: "separated"; stemCount: number; stemTypes: string[]; deepReady?: boolean; refresh?: LibraryStemRefresh }
   | { status: "source-only"; reason: string }
   | { status: "processing"; reason: string; stage?: string; progress?: SeparationProgress; cancelJobId?: string }
   | { status: "rejected"; reason: string; retryJobId: string }
@@ -74,7 +82,7 @@ export type StemAvailability =
 
 export interface StemAvailabilityInput {
   /** Real stem_assets rows for the track's source (any engine). */
-  stems: Array<{ stemType: string; engine: string }>;
+  stems: Array<{ stemType: string; engine: string; model?: string | null }>;
   /** A separation job for the source exists and has not finished/failed. */
   separationPending?: boolean;
   /** The newest separation attempt, when one exists. */
@@ -166,10 +174,21 @@ export function resolveStemAvailability(input: StemAvailabilityInput): StemAvail
     stem.engine !== PASSTHROUGH_ENGINE && stem.stemType !== "mix-correction",
   );
   if (real.length > 0) {
+    const job = input.separationJob;
+    const deepReady = DEEP_STEM_TYPES.every(type =>
+      real.some(stem => stem.stemType === type && stem.model === DEEP_MODEL_ID),
+    );
+    const active = input.separationPending === true;
+    const deep = job?.model === DEEP_MODEL_ID;
+    const refresh: LibraryStemRefresh | undefined = active
+      ? { status: "processing", deep, stage: job?.stage ?? undefined, progress: parseSeparationProgress(job?.metadata) }
+      : deep && job?.status === "failed" && !deepReady ? { status: "failed", deep } : undefined;
     return {
       status: "separated",
       stemCount: real.length,
       stemTypes: [...new Set(real.map((stem) => stem.stemType))].sort(),
+      ...(deepReady ? { deepReady } : {}),
+      ...(refresh ? { refresh } : {}),
     };
   }
   if (input.stems.some((stem) => stem.engine === PASSTHROUGH_ENGINE)) {

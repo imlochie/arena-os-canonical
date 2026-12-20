@@ -11,7 +11,7 @@ const browser = await chromium.launch({
   args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required"],
 });
 
-const tracks = ["a", "b", "c"].map((id, index) => ({
+const tracks = ["a", "b", "c", "d"].map((id, index) => ({
   id: `separation-sync-${id}`,
   title: `Sync track ${id.toUpperCase()}`,
   artist: "Cross-tab fixture",
@@ -23,7 +23,8 @@ const tracks = ["a", "b", "c"].map((id, index) => ({
   lastPlayedAt: null,
   addedAt: new Date().toISOString(),
   sourceAssetId: `source-${id}`,
-  stemAvailability: { status: "not-started", reason: "Stem separation has not started." },
+  stemAvailability: id === "d" ? { status: "separated", stemCount: 4 }
+    : { status: "not-started", reason: "Stem separation has not started." },
   studioProjectId: `00000000-0000-4000-8000-00000000000${index + 1}`,
 }));
 const jobs = new Map();
@@ -43,6 +44,12 @@ try {
       const trackId = url.pathname.split("/").at(-2);
       const track = tracks.find((candidate) => candidate.id === trackId);
       if (!track) return route.fulfill({ status: 404, json: { error: "Track not found." } });
+      if (trackId === "separation-sync-d") {
+        assert.equal(url.searchParams.get("model"), "deep_6s");
+        track.stemAvailability = { status: "separated", stemCount: 4,
+          refresh: { status: "processing", deep: true } };
+        return route.fulfill({ status: 202, json: { state: "queued", jobId: "deep-test", stemCount: null } });
+      }
       requestsByTrack.set(trackId, (requestsByTrack.get(trackId) ?? 0) + 1);
       let job = jobs.get(trackId);
       const newlyQueued = !job;
@@ -93,7 +100,7 @@ try {
       return addEventListener.call(this, type, listener, options);
     };
   });
-  await Promise.all([activePage, currentMirror, staleMirror].map((page) => page.goto("http://localhost:80/waveyard")));
+  await Promise.all([activePage, currentMirror, staleMirror].map((page) => page.goto(new URL("/waveyard", process.env.WAVEYARD_TEST_BASE_URL ?? "http://localhost:80").href)));
   const startButton = (page, id) => page.getByTestId(`button-start-separation-separation-sync-${id}`);
   const stopButton = (page, id) => page.getByTestId(`button-cancel-separation-separation-sync-${id}`);
 
@@ -137,9 +144,17 @@ try {
   await stopButton(staleMirror, "c").waitFor({ state: "visible" });
   await startButton(staleMirror, "c").waitFor({ state: "detached" });
   assert.equal(createdJobsByTrack.get("separation-sync-c"), 1, "focus recovery reads the latest library status");
+  const deepButton = activePage.getByTestId("button-deep-separation-separation-sync-d");
+  await deepButton.click();
+  await activePage.getByText(/4 STEMS.*DEEP IN PROGRESS/).waitFor({ state: "visible" });
+  await currentMirror.getByText(/4 STEMS.*DEEP IN PROGRESS/).waitFor({ state: "visible" });
+  assert.equal(await deepButton.count(), 0, "a Deep job cannot be started twice from the row");
+  tracks.at(-1).stemAvailability = { status: "separated", stemCount: 6, deepReady: true };
+  await activePage.getByText(/6 STEMS.*DEEP/).waitFor({ state: "visible" });
+  assert.equal(await deepButton.count(), 0, "the ready Deep bank is not re-queued");
   assert.deepEqual(pageErrors, [], `the library pages stay free of runtime errors: ${pageErrors.join("; ")}`);
 
-  console.log("PASS: separation start updates a live library tab, stale clicks reuse the active job, and focus recovery refreshes missed status");
+  console.log("PASS: separation start updates a live library tab, stale clicks reuse the active job, focus recovery refreshes missed status, and Deep keeps the old bank ready until completion");
   await context.close();
 } finally {
   await browser.close();

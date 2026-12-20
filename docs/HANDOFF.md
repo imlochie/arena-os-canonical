@@ -22,6 +22,9 @@ preparation pins a WAV backend and its worker watches ownership without a
 blocking stdin read. Deep is not an automatic fallback for high bass.
 The library and session load one complete separation at a time, with
 its own correction. Saved exact donors remain playable by asset ID.
+**Separate with Deep** is an explicit Library action on an already-separated
+song. Current stems stay playable during processing and after a failed retry.
+No automatic model switch or reimport is required.
 No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19
