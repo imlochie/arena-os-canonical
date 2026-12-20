@@ -15,7 +15,7 @@ Reopening a saved blend uses its stored vocal handoff. Full-source analysis now 
 under the cue and distinguishes a measured dropout from a musical rest or
 missing evidence. Pitched Fit prefers
 a phrase that avoids a verified held clash in the following four bars.
-A held-out Tame Impala excerpt recovered its source pulse from a weak accent alias. Its layered audition with Set Me Free now tests later vocal entries without treating the scheduled wait as a load timeout. Technical capture checks and perceptual listening remain separate.
+A held-out Tame Impala excerpt recovered its source pulse from a weak accent alias. Its layered audition with Set Me Free now tests later vocal entries without treating the scheduled wait as a load timeout. Technical capture checks and perceptual listening remain separate. The Tame-led capture still fails the drum-presence requirement over the later vocal phrase.
 Fitted donors receive a small measured level trim when supported by the saved
 passage, separate from stem faders. Restore keeps the original at unity.
 Experimental MDX bass recovery remains opt-in and checks other roles before

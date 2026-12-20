@@ -53,7 +53,8 @@ class CaptureChecks(unittest.TestCase):
         result = self.fixture(empty_fill=True, second_voice=True, restored=False, clipped=True)
         self.assertEqual(result["handoff_error_ms"], 0)
         self.assertFalse(result["technical_pass"])
-        self.assertEqual(len(result["errors"]), 4)
+        self.assertEqual(len(result["errors"]), 5)
+        self.assertIn("Routed drums were missing over a phrase not annotated as a drum rest", result["errors"])
 
 
 if __name__ == "__main__":

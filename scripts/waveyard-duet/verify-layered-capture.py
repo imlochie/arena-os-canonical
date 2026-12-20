@@ -105,6 +105,10 @@ def verify(capture, samples, phrase, fills, rests, restore_required):
         errors.append("Original vocal was not at least 20 dB below the routed vocal")
     if measured["routed_bass_dbfs"] < -45 or measured["routed_bass_active_fraction"] < .20:
         errors.append("Routed bass was not sustained through the chosen phrase")
+    if measured["routed_drums_dbfs"] < -45 and not any(
+        start <= phrase[0] and end >= phrase[1] for start, end in rests
+    ):
+        errors.append("Routed drums were missing over a phrase not annotated as a drum rest")
     filled = [{"interval": w, "dbfs": dbfs(w, 5)} for w in fills]
     quiet = [{"interval": w, "dbfs": dbfs(w, 5)} for w in rests]
     if any(w["dbfs"] < -40 for w in filled):
