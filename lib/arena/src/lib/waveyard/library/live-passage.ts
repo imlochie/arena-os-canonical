@@ -384,29 +384,39 @@ function pitchedBedLevel(beat: Beat, faders: Readonly<Record<string, number>>) {
   return power > 0 && Number.isFinite(power) ? 10 * Math.log10(power) : null;
 }
 
-/** Mark only beats where verified lead activity would be replaced by verified
- * quiet in the saved drum performance. Sample the mapped source beat, not
- * the vocal donor's timeline or the cue where drums were first fitted. */
-function fittedDrumDropouts(recipient: Part, grid: number[], layer: FittedDrumBacking) {
-  const leadGrid = recipient.beatGridMs, donorGrid = layer.part.beatGridMs;
-  if (!leadGrid?.length || !donorGrid?.length || !Number.isFinite(layer.offsetMs)
-    || !(layer.stretch >= .8 && layer.stretch <= 1.25)
-    || !Number.isFinite(layer.startsAtMs) || layer.startsAtMs < 0) return [];
-  const lead = measuredDrumBeatLevels(leadGrid, recipient.sections, layer.originalAssetId);
-  const donor = measuredDrumBeatLevels(donorGrid, layer.part.sections, layer.stemAssetId);
-  if (!lead.size || !donor.size) return [];
-  const levelAt = (times: number[], levels: ReadonlyMap<number, number>, ms: number) => {
+function drumLevelReader(part: Part, assetId: string) {
+  const times = part.beatGridMs;
+  if (!times?.length) return null;
+  const levels = measuredDrumBeatLevels(times, part.sections, assetId);
+  if (!levels.size) return null;
+  return (ms: number) => {
     if (ms < times[0]! || ms >= times[times.length - 1]!) return undefined;
     const n = nearest(times, ms);
     return levels.get(times[n]! > ms ? n - 1 : n);
   };
+}
+
+// Leave a margin between real lead activity and the measured-rest floor.
+const ACTIVE_LEAD_DRUM_DB = -42;
+const QUIET_DONOR_DRUM_DB = -48;
+const DRUM_DROPOUT_BEATS = 4;
+
+/** Mark only beats where verified lead activity would be replaced by verified
+ * quiet in the saved drum performance. Sample the mapped source beat, not
+ * the vocal donor's timeline or the cue where drums were first fitted. */
+function fittedDrumDropouts(recipient: Part, grid: number[], layer: FittedDrumBacking) {
+  if (!Number.isFinite(layer.offsetMs) || !(layer.stretch >= .8 && layer.stretch <= 1.25)
+    || !Number.isFinite(layer.startsAtMs) || layer.startsAtMs < 0) return [];
+  const lead = drumLevelReader(recipient, layer.originalAssetId);
+  const donor = drumLevelReader(layer.part, layer.stemAssetId);
+  if (!lead || !donor) return [];
   return grid.slice(0, -1).map((start, i) => {
     if (start < layer.startsAtMs) return false;
     const mid = (start + grid[i + 1]!) / 2;
-    const before = levelAt(leadGrid, lead, mid);
-    const after = levelAt(donorGrid, donor, (mid + layer.offsetMs) / layer.stretch);
-    // Leave a margin between real lead activity and the measured-rest floor.
-    return before !== undefined && before >= -42 && after !== undefined && after <= -48;
+    const before = lead(mid);
+    const after = donor((mid + layer.offsetMs) / layer.stretch);
+    return before !== undefined && before >= ACTIVE_LEAD_DRUM_DB
+      && after !== undefined && after <= QUIET_DONOR_DRUM_DB;
   });
 }
 
@@ -591,9 +601,9 @@ export function findLivePassages(
           let consecutive = 0;
           for (let i = u; i < drumDropouts.length && a[i + 1]! <= until; i++) {
             consecutive = drumDropouts[i] ? consecutive + 1 : 0;
-            if (consecutive >= 4) break;
+            if (consecutive >= DRUM_DROPOUT_BEATS) break;
           }
-          if (consecutive >= 4) {
+          if (consecutive >= DRUM_DROPOUT_BEATS) {
             // Another legitimate phrase may still work with these exact drums.
             onDrumDropout?.();
             break;
@@ -641,18 +651,76 @@ export function findLivePassages(
   );
 }
 
-/** Keep ranked drum choices only if they can start inside the decoded donor. */
+type DrumRunway = {
+  recipient: Part;
+  donor: Part;
+  clock: Clock;
+  recipientAssetId: string;
+  donorAssetId: string;
+};
+
+function leadVocalDrumWindows(nowMs: number, runway: DrumRunway) {
+  if (!validClock(runway.clock)) return [];
+  const grid = runway.clock.beatGridMs!, period = 60_000 / runway.clock.bpm!;
+  const lead = drumLevelReader(runway.recipient, runway.recipientAssetId);
+  if (!lead) return [];
+  return phrases(runway.recipient, grid, period)
+    // Keep the original four-bar Fit authoritative at the cue. Look farther
+    // only where the lead actually has a supported vocal phrase to protect.
+    .filter(p => grid[p.at]! >= nowMs + 16 * period && grid[p.at]! <= nowMs + 60_000
+      && p.at + 16 < grid.length)
+    .slice(0, 2)
+    .map(({ at, endMs }) => {
+      const until = Math.max(grid[at + 16]!, endMs);
+      const beats: { mid: number; active: boolean }[] = [];
+      for (let i = at; i + 1 < grid.length && grid[i + 1]! <= until; i++) {
+        const mid = (grid[i]! + grid[i + 1]!) / 2;
+        const db = lead(mid);
+        beats.push({ mid, active: db !== undefined && db >= ACTIVE_LEAD_DRUM_DB });
+      }
+      return beats;
+    });
+}
+
+/** Only replace the normal top pick when it has a measured future dropout
+ * and another already-qualified drum performance has positive evidence.
+ * Unknown measurements, intentional breaks and the rest of the mix are
+ * left alone. This never chooses a vocal or rewrites an existing route. */
 export function chooseLiveDrumPassage(
   passages: readonly LivePassage[],
   nowMs: number,
   donorDurationMs: number,
   priorOffsetMs?: number,
+  runway?: DrumRunway,
 ): { match: LivePassage; entryMs: number } | undefined {
   if (!Number.isFinite(nowMs) || nowMs < 0 || !Number.isFinite(donorDurationMs) || donorDurationMs <= 0) return;
-  for (const match of passages) {
-    if (priorOffsetMs !== undefined && Math.abs(match.offsetMs - priorOffsetMs) <= 1000) continue;
+  const fits = passages.flatMap(match => {
+    if (priorOffsetMs !== undefined && Math.abs(match.offsetMs - priorOffsetMs) <= 1000) return [];
     const entryMs = Math.round((nowMs + match.offsetMs) / match.stretch);
-    if (Number.isSafeInteger(entryMs) && entryMs >= 0 && entryMs < donorDurationMs) return { match, entryMs };
-  }
-  return undefined;
+    return Number.isSafeInteger(entryMs) && entryMs >= 0 && entryMs < donorDurationMs ? [{ match, entryMs }] : [];
+  });
+  const first = fits[0];
+  if (!first || !runway || fits.length < 2) return first;
+  const windows = leadVocalDrumWindows(nowMs, runway);
+  const donor = drumLevelReader(runway.donor, runway.donorAssetId);
+  if (!windows.length || !donor) return first;
+  const evidence = ({ match, entryMs }: NonNullable<typeof first>) => windows.map(beats => {
+    let active = 0, supported = 0, consecutive = 0, dropout = false;
+    for (const beat of beats) {
+      if (!beat.active) { consecutive = 0; continue; }
+      active++;
+      const db = donor(entryMs + (beat.mid - nowMs) / match.stretch);
+      if (db !== undefined && db > QUIET_DONOR_DRUM_DB) supported++;
+      consecutive = db !== undefined && db <= QUIET_DONOR_DRUM_DB ? consecutive + 1 : 0;
+      if (consecutive >= DRUM_DROPOUT_BEATS) dropout = true;
+    }
+    return { dropout, supported: !dropout && supported >= 8 && supported >= active * .75 };
+  });
+  const original = evidence(first);
+  if (!original.some(window => window.dropout)) return first;
+  return fits.slice(1).find(fit => {
+    if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
+    return evidence(fit).every((window, i) => !window.dropout
+      && (!original[i]!.dropout || window.supported));
+  }) ?? first;
 }

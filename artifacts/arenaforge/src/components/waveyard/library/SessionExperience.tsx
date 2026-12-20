@@ -5761,14 +5761,19 @@ export default function SessionExperience({
     const drumFitAt = (donor: SessionTrackItem, nowMs: number, priorOffsetMs?: number) => {
       const host = currentItem.analysis;
       const guest = donor.analysis;
-      const duration = donor.stems.find((stem) => stem.stemType === "drums")?.durationSeconds;
+      const donorDrums = donor.stems.find((stem) => stem.stemType === "drums");
+      const leadDrums = currentItem.stems.find((stem) => stem.stemType === "drums");
       const { tempo, ratio } = passageTempo(donor);
-      if (!host || !guest || duration === undefined || ratio === null) return undefined;
+      if (!host || !guest || !donorDrums || ratio === null) return undefined;
       return chooseLiveDrumPassage(
         findLivePassages(host, guest, recipientTempo, tempo, "drums", nowMs, ratio),
         nowMs,
-        duration * 1000,
+        donorDrums.durationSeconds * 1000,
         priorOffsetMs,
+        leadDrums ? {
+          recipient: host, donor: guest, clock: recipientTempo,
+          recipientAssetId: leadDrums.id, donorAssetId: donorDrums.id,
+        } : undefined,
       );
     };
     const noDrumFitStatus = "No four-bar drum fit at this point. Your current drums are still playing.";

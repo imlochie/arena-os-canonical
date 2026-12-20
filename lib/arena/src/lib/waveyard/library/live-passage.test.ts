@@ -492,3 +492,29 @@ test("vocal Fit catches a verified future drum dropout on the selected route onl
   assert.equal(fit()[0]?.entryMs, 16000, "another qualifying phrase can keep the selected drums");
   assert.equal(route.offsetMs, 2000, "drum routing is not changed by vocal Fit");
 });
+
+test("drum Fit chooses an already-qualified route that can support a later vocal", () => {
+  const a = song(500, 24, "", 85), b = song(600, 16, "", 85);
+  function levels(part: typeof a, id: string) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    return stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(-22);
+  }
+  const leadRms = levels(a,"lead"), donorRms = levels(b,"guest");
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  assert.ok(base);
+  const routes = [24_000, 11_400, 1_200].map(ms => ({ ...base, offsetMs: ms * base.stretch - 1000 }));
+  const runway = { recipient: a, donor: b, clock: clock(500,85), recipientAssetId: "lead", donorAssetId: "guest" };
+  donorRms.fill(-83,62,67);
+  donorRms.fill(null,41,60);
+  const fit = (r = runway) => chooseLiveDrumPassage(routes,1000,50_400,undefined,r)?.entryMs;
+  assert.equal(fit(),1200, "positive runway beats a dropout and an unmeasured alternate");
+  assert.equal(fit({ ...runway, donorAssetId: "stale" }),24000, "no evidence cannot change the choice");
+  leadRms.fill(-80,24,40);
+  assert.equal(fit(),24000, "do not fix a shared or deliberate musical break");
+  leadRms.fill(-22,24,40);
+  assert.equal(chooseLiveDrumPassage(routes.slice(0,2),1000,50_400,undefined,runway)?.entryMs,24000,
+    "preserve ordinary Fit if there is no verified better option");
+});
