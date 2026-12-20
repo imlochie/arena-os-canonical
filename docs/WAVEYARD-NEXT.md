@@ -18,7 +18,16 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: choose a vocal that sits over the fitted backing
+### Latest pass: paused vocal fit can search farther than the current phrase
+
+- Base: 21d014a2. [Stem.fm Full Tracks](https://help.stem.fm/articles/choosing-a-transition-mode) keeps longer portions of the songs available, and its [stem controls](https://help.stem.fm/articles/swapping-stems-between-two-songs) let a user choose vocals before Play. These public behaviors inspire this workflow; they do not reveal Stem.fm's matching algorithm. Waveyard's standard Fit inspected only a 16-beat neighborhood even when preparing a blend while paused.
+- A new **Fit vocal within next minute** action runs the same four-bar musical checks at a wider set of lead entries. It saves the first eligible handoff without moving the playhead or the backing and reports the scheduled time. Normal nearby Fit and live scheduling retain the short search. A future vocal needs valid donor audio at the handoff, not at the earlier search cursor. Manual selection remains unchanged.
+- Verified 241 focused tests using tsx --test on library/live-passage.test.ts, library/session-logic.test.ts, live-stem-layers.test.ts. The wider search finds a measured fit outside the ordinary window, respects the one-minute limit and keeps the existing activity and harmonic checks. Focused strict TypeScript, both edited TSX transpile checks and git diff --check passed.
+- Offline coverage on the staged Under My Skin / Set Me Free analysis (90 single-second starting positions per lead, same allowed shifts and analysis in each trial): nearby vs extended fit went from 28 to 90 in one direction and 30 to 89 in the other. Counts are starting positions with a candidate, not unique matches or independent listening passes; several positions can queue the same later phrase.
+- Chrome / Express / disposable PostgreSQL with the same staged pair: normal Fit declined at 26 s with no write; the next-minute action saved the selected vocal handoff at 34.641 s without moving the paused 26 s playhead. The capture contained only original vocal at 29-33 s, only donor vocal at 35-39 s, and continuous backing in both intervals; Restore removed the swap. Local test duet.next-vocal-local.mjs, WAVEYARD_LIVE_CASES=[["fit-paused-voice","vocals",26,26,41]], receipt 1797739669553. No media in Git.
+- Next: compare whose local harmony check rules out a usable fit across more distinct song pairs, without weakening the timing test or silently replacing the user's source.
+
+### Previous pass: choose a vocal that sits over the fitted backing
 
 - Base: 29d3c63b. For a new Vocal Fit over fitted bass or Other, rank equally consonant donor phrases at the same entry by how closely the measured vocal-to-bass/Other balance follows the original. This compares raw stem levels (not a listening or intelligibility score), needs measurements across both halves of the phrase, and is neutral if that evidence is missing. It does not apply gain, change the user faders, change any eligibility threshold or move an existing vocal. Drums are independent of this tonal-bed calculation.
 - Verified 240 focused tests: tsx --test on library/live-passage.test.ts, library/session-logic.test.ts and live-stem-layers.test.ts. Strict focused TypeScript and git diff --check passed. The regression prefers a stronger vocal if a new bass raises the backing level; with the original bass the first choice stays unchanged.

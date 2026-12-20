@@ -4249,7 +4249,12 @@ export default function SessionExperience({
                 setStatus(`The ${stemType} switch is stopped locally, but its saved choice could not be removed. Retry removing it before leaving.`);
               }
             } else if (isLatestChoice) {
-              setStatus(`${stemType} source saved: “${donor.title}”. Playback continues while the layer loads.`);
+              const transport = decksRef.current[activeDeck]?.transport;
+              const staged = stemType === "vocals" && passageShift != null && atSeconds != null
+                && transport && !transport.playing && atSeconds > transport.currentPosition() + 0.2;
+              setStatus(staged
+                ? `Vocal fit saved from "${donor.title}". It switches near ${formatClock(atSeconds)} when you play.`
+                : `${stemType} source saved: “${donor.title}”. Playback continues while the layer loads.`);
             }
           } else if (isLatestChoice) {
             pendingLiveSwapRef.current.delete(swapMutationKey(scope));
@@ -5739,7 +5744,7 @@ export default function SessionExperience({
     };
     // Fit the incoming role to the parts that will remain audible. Leave the
     // manual picker and deck key controls independent of this per-stem action.
-    const fitPassage = async (donorId: string, alternative: boolean) => {
+    const fitPassage = async (donorId: string, alternative: boolean, searchLater = false) => {
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
       const deck = decksRef.current[activeDeck];
@@ -5749,6 +5754,7 @@ export default function SessionExperience({
       const source = currentItem.stems.find((s) => s.stemType === stemType);
       if (!donor || !host || !guest || deck?.itemId !== currentItem.id || !deck.hasStemChannels
         || !source || !incoming || !fitAvailable
+        || (searchLater && (stemType !== "vocals" || deck.transport.playing))
         || (deck.transport.playing ? !canFitPlaying : !canLayerAtCue)) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
@@ -5760,7 +5766,7 @@ export default function SessionExperience({
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing)) {
+        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing, searchLater)) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
@@ -5783,7 +5789,9 @@ export default function SessionExperience({
       if (!deck.transport.playing) {
         const fit = fitAt(deck.transport.currentPosition() * 1000);
         if (!fit) {
-          setStatus("No four-bar fit at this cue. Try another cue or source.");
+          setStatus(searchLater ? "No verified vocal fit in the next minute. Your blend is unchanged."
+            : stemType === "vocals" ? "No vocal fit at this cue. Try the next-minute fit or another source."
+            : "No four-bar fit at this cue. Try another cue or source.");
           return false;
         }
         // A cold decode can outlast the rest before the first vocal. Finish

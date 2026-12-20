@@ -59,6 +59,18 @@ test("matches a later donor phrase to the upcoming vocal over 16 beats at playba
   assert.equal(m.maxDriftMs, 0);
   assert.equal(fit("transpose", [-1])[0]?.shift, -1);
 });
+test("an explicit longer vocal search finds later phrases without relaxing the fit", () => {
+  const lead = clock(500, 165), donor = clock(600, 165);
+  const b = song(600, 16, "", 165);
+  const search = (at: number, wide: boolean, defect = "") =>
+    findLivePassages(song(500, at, defect, 165), b, lead, donor, "vocals", 1000, 5/6, [0], [], wide);
+  assert.deepEqual(search(12, false), search(12, true));
+  assert.deepEqual(search(32, false), []);
+  assert.equal(search(32, true)[0]?.entryMs, 16000);
+  assert.deepEqual(search(32, true, "quiet"), []);
+  assert.deepEqual(search(124, true), [], "the 60-second horizon is a hard bound");
+});
+
 test("abstains on local drift, out of phase, quiet, partial, stale and low confidence passages", () => {
   for (const defect of ["clash", "late", "missing", "quiet", "weak", "stale"])
     assert.deepEqual(fit(defect), [], defect);

@@ -295,6 +295,7 @@ export function findLivePassages(
   stretch: number,
   shifts: readonly number[] = [0],
   backing: readonly FittedBacking[] = [],
+  searchLaterVocals = false,
 ): LivePassage[] {
   if (
     !validClock(host) ||
@@ -315,7 +316,9 @@ export function findLivePassages(
   const voice = role === "vocals";
   const targets = voice
     ? phrases(recipient, a, period).filter(
-        (t) => a[t.at]! + t.pickup >= now + period && a[t.at]! < now + period * 16,
+        (t) => a[t.at]! + t.pickup >= now + period && (searchLaterVocals
+          ? a[t.at]! + t.pickup <= now + 60_000
+          : a[t.at]! < now + period * 16),
       )
     : [{ at: nearest(a, now), pickup: 0, rest: 0 }];
   const sources = voice
@@ -342,7 +345,8 @@ export function findLivePassages(
       const diffs = Array.from({ length: 17 }, (_, i) => b[v + i]! * stretch - a[u + i]!);
       const offsetMs = diffs.sort((l, r) => l - r)[8]!;
       const maxDriftMs = Math.max(...diffs.map((n) => Math.abs(n - offsetMs)));
-      if (maxDriftMs > Math.min(65, period / 8) || now + offsetMs < 0) continue;
+      // Vocals begin at a verified future rest, not at the search cursor.
+      if (maxDriftMs > Math.min(65, period / 8) || (!voice && now + offsetMs < 0)) continue;
       const entryMs = a[u]! + t.pickup,
         donorMs = b[v]! + s.pickup;
       const fromMs = voice ? Math.max(t.rest, s.rest * stretch - offsetMs) : now;
