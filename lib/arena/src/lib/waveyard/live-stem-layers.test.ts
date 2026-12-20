@@ -5,6 +5,7 @@ import {
   buildLiveStemBeatTimeMap,
   createStemTransportClosedGate,
   estimateDecodedWavPcmBytes,
+  fittedBassPreparationRatio,
   LIVE_STEM_MIN_DONOR_RMS_DBFS,
   LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES,
   LIVE_STEM_SWITCH_TIMEOUT_MS,
@@ -2755,5 +2756,47 @@ test("LiveStemLayers.replace forwards a beat-locked timeMap to the tempo stretch
     assert.ok(receivedTimeMap && receivedTimeMap.length >= 10, "beat-mapped timeMap is passed into stretchBuffer");
   } finally {
     f.layers.dispose();
+  }
+});
+
+test("fitted bass reuses the combined pitch and tempo preparation without shifting its playback cue", async () => {
+  const ratios: number[] = [];
+  const timings: Array<{ reusedPreparedBuffer: boolean }> = [];
+  const tempo = 0.92, shift = 3, sampleRate = 48_000, frames = 144_000;
+  const f = fixture(async (_ctx, input, ratio) => {
+    ratios.push(ratio);
+    const length = Math.round(input.length * ratio);
+    return { ...input, length, duration: length / sampleRate } as AudioBuffer;
+  }, timing => timings.push(timing), {
+    duration: frames / sampleRate, length: frames, sampleRate, numberOfChannels: 2,
+  });
+  const original = Object.getOwnPropertyDescriptor(globalThis, "OfflineAudioContext");
+  class FakeOfflineContext {
+    readonly destination = {};
+    constructor(readonly numberOfChannels: number, readonly length: number, readonly sampleRate: number) {}
+    createBufferSource() { return { buffer: null, playbackRate: { value: 1 }, connect() {}, start() {} }; }
+    async startRendering() {
+      return { length: this.length, duration: this.length / this.sampleRate, numberOfChannels: this.numberOfChannels, sampleRate: this.sampleRate };
+    }
+  }
+  Object.defineProperty(globalThis, "OfflineAudioContext", { configurable: true, value: FakeOfflineContext });
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return response(); };
+  try {
+    const expectedRatio = tempo * 2 ** (shift / 12);
+    await f.layers.preload("/bass", fittedBassPreparationRatio(tempo, shift));
+    assert.equal(f.sources.length, 0, "preload stays silent");
+    await f.layers.replace("vocals", "/bass", tempo, undefined, 0.25, shift, { fitBassPitch: true });
+    assert.equal(requests, 1);
+    assert.equal(f.decodeCount, 1);
+    assert.deepEqual(ratios, [expectedRatio]);
+    assert.equal(timings[0]?.reusedPreparedBuffer, true);
+    assert.ok(Math.abs(f.sources[0]!.buffer!.length - frames * tempo) <= 1);
+    const outputDuration = f.sources[0]!.buffer!.duration;
+    assert.ok(Math.abs(f.sources[0]!.offset - ((f.media.currentTime + 0.25) % outputDuration)) < 1e-9);
+  } finally {
+    f.layers.dispose();
+    if (original) Object.defineProperty(globalThis, "OfflineAudioContext", original);
+    else Reflect.deleteProperty(globalThis, "OfflineAudioContext");
   }
 });

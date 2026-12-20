@@ -17,6 +17,7 @@ import {
 } from "@workspace/arena/lib/waveyard/useStemTransport";
 import {
   assessRecipientVocalLayerEnergy,
+  fittedBassPreparationRatio,
   recipientVocalLayerEnergyMessage,
   type LiveStemSwapResult,
   type RecipientVocalLayerEnergyCheck,
@@ -4144,7 +4145,11 @@ export default function SessionExperience({
       ));
       // Reuse any source warmed while the picker was open; swaps stay silent
       // until the persisted choice is committed and the audio graph replaces it.
-      void warmLiveSwap(stemType, donor);
+      // A pitched Fit prepares the combined bass transform, not the plain
+      // tempo-only buffer used by manual selection.
+      if (stemType !== "bass" || !passageShift || donorEntryOffsetMs == null) {
+        void warmLiveSwap(stemType, donor);
+      }
       const previousSwap = session.swaps.filter((swap) =>
         swap.sessionTrackId === currentItem.id && swap.stemType === stemType && !cancelledSwapIds.has(swap.id),
       ).at(-1);
@@ -5710,7 +5715,7 @@ export default function SessionExperience({
       const duration = incoming.durationSeconds * 1000;
       // Prepare only one donor with a measured fit close to the playhead.
       // This is not a choice: Fit reevaluates against the real clock on click.
-      let pitch = false;
+      let shift = 0;
       const hasFit = [0, 4000, 8000].some((ahead) => {
         const at = now + ahead;
         if (stemType === "drums") return drumFitAt(donor, at) !== undefined;
@@ -5719,11 +5724,13 @@ export default function SessionExperience({
             const entry = Math.round((at + candidate.offsetMs) / ratio);
             return entry >= 0 && entry < duration;
           });
-        pitch = match?.shift !== undefined && match.shift !== 0;
+        shift = match?.shift ?? 0;
         return match !== undefined;
       });
       if (hasFit) {
-        void deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio, undefined, pitch).catch(() => undefined);
+        const preparedRatio = stemType === "bass" ? fittedBassPreparationRatio(ratio, shift) : ratio;
+        void deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined,
+          stemType !== "bass" && shift !== 0).catch(() => undefined);
       }
       return true;
     };
@@ -5759,11 +5766,16 @@ export default function SessionExperience({
         }
         return undefined;
       };
-      const saveFit = ({ entry, shift, anchor }: NonNullable<ReturnType<typeof fitAt>>) =>
-        requestSwap(stemType, {
+      const saveFit = ({ entry, shift, anchor }: NonNullable<ReturnType<typeof fitAt>>) => {
+        if (stemType === "bass" && shift !== 0) {
+          void deck.preloadStem(source.id, liveStemAssetId(incoming.id), fittedBassPreparationRatio(ratio, shift))
+            .catch(() => undefined);
+        }
+        return requestSwap(stemType, {
           id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,
           bpm: guest.bpm, bpmConfidence: guest.bpmConfidence, beatConfidence: guest.beatConfidence,
         }, entry, shift, anchor / 1000, clickedAt);
+      };
 
       if (!deck.transport.playing) {
         const fit = fitAt(deck.transport.currentPosition() * 1000);
@@ -5813,7 +5825,10 @@ export default function SessionExperience({
       }
       setStatus("Preparing the donor and checking the next four bars…");
       try {
-        await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio, undefined, stemType === "vocals" && shifts.length > 1);
+        const bassFit = stemType === "bass" ? fitAt(deck.transport.currentPosition() * 1000) : undefined;
+        const preparedRatio = bassFit ? fittedBassPreparationRatio(ratio, bassFit.shift) : ratio;
+        await deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined,
+          stemType === "vocals" && shifts.length > 1);
       } catch {
         setStatus("Couldn't prepare this stem. The current layer is still playing.");
         return false;

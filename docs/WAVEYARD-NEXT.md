@@ -18,7 +18,13 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: prepare likely bass and instrumental layers early
+### Latest pass: reuse the fitted bass buffer
+
+- Base: 6bc5791c. Bass Fit now prepares the same combined tempo/pitch ratio used by the playback renderer. A pitched fit no longer kicks off an extra tempo-only preparation at save. The click still reevaluates the moving playhead and the final resample still preserves the requested duration. Manual swaps and beat-mapped preparation are unchanged; explicit fitted passages do not install a beat map.
+- 238 focused tests passed, including one fetch, one decode, one stretch, correct output length and unchanged cue with fitted bass. Run the preceding match/session/transport command. The same compact Chrome player/API harness on Under My Skin / Set Me Free at 43 s installed the prepared +3 bass in 1.63 s with picker warm-up and 1.11 s with Data Saver; both reused the buffer and restored. Previous runs were 4.22 s and 13.15 s, respectively, but chose different passages and are not controlled latency averages. Local receipts: generated-artifacts/live-set/1797731734913.
+- Next: check that the chosen blend stays musical over longer sections, and show which song leads without burying independent stem controls.
+
+### Previous pass: prepare likely bass and instrumental layers early
 
 - Base: e40b31af. Bass and Other use the same bounded picker preparation as drums. Load one short session donor only when the existing matcher finds a fit in the next eight seconds; nothing is saved or played until selection. Data Saver skips speculative loading. Clicking still rechecks the moving playhead, so a warmed buffer cannot lock in an old phrase.
 - Focused matcher, session and transport tests: 237/237. Both changed UI files transpile; diff check passed.

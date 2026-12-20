@@ -392,6 +392,11 @@ type BufferStretcher = (
 ) => Promise<AudioBuffer>;
 
 const PREPARED_STEM_TTL_MS = 30_000;
+
+/** The fitted bass render stretches once, then resamples back to the requested duration. */
+export function fittedBassPreparationRatio(tempoRatio: number, semitones: number): number {
+  return tempoRatio * 2 ** (semitones / 12);
+}
 const MAX_PREPARED_STEMS = 2;
 const RECENT_STEM_TTL_MS = 30_000;
 const MAX_RECENT_STEMS = 2;
@@ -1714,7 +1719,9 @@ export class LiveStemLayers {
       }
       const renderBass = options.fitBassPitch === true && keyShiftSemitones !== 0;
       const pitchFactor = renderBass ? 2 ** (keyShiftSemitones / 12) : 1;
-      const preparedRatio = tempoStretchRatio * pitchFactor;
+      const preparedRatio = renderBass
+        ? fittedBassPreparationRatio(tempoStretchRatio, keyShiftSemitones)
+        : tempoStretchRatio;
       const retainedBuffer = !renderBass && !previous?.renderedPitch && previous?.url === url
         && previous.tempoStretchRatio === tempoStretchRatio ? previous.buffer : null;
       let prepared: PreparedAudio | null = streamCandidate ? null : await Promise.race([
