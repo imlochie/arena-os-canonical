@@ -2826,3 +2826,29 @@ test("fitted bass reuses the combined pitch and tempo preparation without shifti
     else Reflect.deleteProperty(globalThis, "OfflineAudioContext");
   }
 });
+
+test("measured drum rests follow the lead playhead without hiding quieter active beats", async () => {
+  const f = fixture(undefined, undefined, undefined, ["vocals", "drums"]);
+  globalThis.fetch = mock.fn(async () => response()) as unknown as typeof fetch;
+  const drumMedia = f.channels.get("drums")!.source.mediaElement;
+  await f.layers.replace("drums", "/donor-drums", 1, undefined, 0, 0, {
+    preserveRecipientDrumRests: true,
+    recipientDrumRests: [{ startMs: 8000, endMs: 9500 }],
+  });
+  const gate = f.gains.at(-1)!;
+  drumMedia.currentTime = 8.4;
+  f.layers.updateRecipientDrumRests();
+  assert.equal(gate.gain.value, 0);
+  drumMedia.currentTime = 9.5;
+  f.layers.updateRecipientDrumRests();
+  assert.equal(gate.gain.value, 1, "a measured rest ends at its own boundary, not an amplitude threshold");
+  drumMedia.currentTime = 8.9;
+  f.layers.updateRecipientDrumRests();
+  assert.equal(gate.gain.value, 0, "seeking reevaluates the exact lead timeline");
+  await f.layers.replace("drums", "/donor-drums", 1, undefined, 0, 0, {
+    preserveRecipientDrumRests: true, recipientDrumRests: [],
+  });
+  f.layers.updateRecipientDrumRests();
+  assert.equal(gate.gain.value, 1, "refreshed evidence updates the gate without swapping the stem again");
+  f.layers.dispose();
+});

@@ -1,3 +1,4 @@
+import { isInRecipientDrumRest, type RecipientDrumRest } from "./library/recipient-drum-rests";
 import type { TimeStretchMapPoint } from "./elastic";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
 import { openPcm16WavRangeReader } from "./pcm16-wav-range-reader";
@@ -203,6 +204,7 @@ type Layer = {
   activityGate: GainNode | null;
   activityGateTarget: 0 | 1;
   preserveRecipientDrumRests: boolean;
+  recipientDrumRests: readonly RecipientDrumRest[] | null;
   quietSince: number | null;
   referenceRms: number;
   lastActivityTime: number | null;
@@ -269,6 +271,7 @@ export type LiveStemSwapOptions = {
   resolveActivationTime?: () => number | null;
   /** Follow sustained breaks in the exact receiving drum stem when it is replaced. */
   preserveRecipientDrumRests?: boolean;
+  recipientDrumRests?: readonly RecipientDrumRest[] | null;
   /** Measured donor beat grid (ms) for beat-locked local WSOLA when paired with recipientBeatGridMs. */
   donorBeatGridMs?: readonly number[] | null;
   /** Measured active rhythm-clock beat grid (ms) for beat-locked local WSOLA. */
@@ -612,11 +615,20 @@ export class LiveStemLayers {
       const channel = this.channel(id);
       const media = channel?.source.mediaElement;
       const analyser = channel?.sourceAnalyser;
-      if (!media || !analyser || media.paused || media.ended) {
+      if (!media || media.paused || media.ended) {
         layer.quietSince = null;
         layer.lastActivityTime = null;
         layer.lastRecipientPosition = null;
         layer.referenceRms = 0;
+        this.setActivityGate(layer, 1);
+        continue;
+      }
+
+      if (layer.recipientDrumRests !== null) {
+        this.setActivityGate(layer, isInRecipientDrumRest(layer.recipientDrumRests, media.currentTime * 1000) ? 0 : 1);
+        continue;
+      }
+      if (!analyser) {
         this.setActivityGate(layer, 1);
         continue;
       }
@@ -641,9 +653,9 @@ export class LiveStemLayers {
       if (rms < quietThreshold) {
         layer.quietSince ??= now;
         if (now - layer.quietSince >= LIVE_DRUM_REST_HOLD_SECONDS) this.setActivityGate(layer, 0);
-      } else if (rms >= quietThreshold * 1.5) {
+      } else {
         layer.quietSince = null;
-        this.setActivityGate(layer, 1);
+        if (rms >= quietThreshold * 1.5) this.setActivityGate(layer, 1);
       }
     }
   }
@@ -1669,6 +1681,7 @@ export class LiveStemLayers {
     }
     if (previous?.url === url && Math.abs(previous.tempoStretchRatio - tempoStretchRatio) < 0.001
       && previous.beatOffsetSeconds === beatOffsetSeconds && previous.keyShiftSemitones === keyShiftSemitones) {
+      previous.recipientDrumRests = options.recipientDrumRests ?? null;
       if (previous.fittedGain !== fittedGain) {
         previous.fittedGain = fittedGain;
         this.ramp(previous.input, fittedGain);
@@ -1851,6 +1864,7 @@ export class LiveStemLayers {
         activityGate,
         activityGateTarget: 1,
         preserveRecipientDrumRests: options.preserveRecipientDrumRests === true,
+        recipientDrumRests: options.recipientDrumRests ?? null,
         quietSince: null,
         referenceRms: 0,
         lastActivityTime: null,

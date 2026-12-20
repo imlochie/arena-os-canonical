@@ -16,6 +16,8 @@ export type StemBoundaryEvidenceKind = "level" | "spectrum" | "spectral-flux";
 export type PassageStemActivity = {
   /** Independent level evidence: a missing tone does not necessarily mean silence. */
   bassBeatRmsDb?: Array<number | null>;
+  /** Isolated drum level, including quiet beats below the tone detector. */
+  drumBeatRmsDb?: Array<number | null>;
   /** Per beat: RMS dB, then 12 normalized pitch-class powers (drums have level only). */
   beatTones?: (number[] | null)[];
   stemType: string;
@@ -385,6 +387,11 @@ export function parsePassageFingerprint(
           && item.bassBeatRmsDb.length <= 4096
           && item.bassBeatRmsDb.every((db) => db === null || (typeof db === "number" && Number.isFinite(db) && db >= -120 && db <= 6))
           ? { bassBeatRmsDb: item.bassBeatRmsDb } : {}),
+        ...((item.stemType === "drums" || item.stemType === "percussion") && Array.isArray(item.drumBeatRmsDb)
+          && item.drumBeatRmsDb.length === Number(value.endBeatIndex) - Number(value.startBeatIndex)
+          && item.drumBeatRmsDb.length <= 4096
+          && item.drumBeatRmsDb.every((db) => db === null || (typeof db === "number" && Number.isFinite(db) && db >= -120 && db <= 6))
+          ? { drumBeatRmsDb: item.drumBeatRmsDb } : {}),
         ...(spectralShape ? { spectralShape } : {}),
         ...(sampledSpectralFlux !== undefined ? { sampledSpectralFlux } : {}),
         boundaryChanges,

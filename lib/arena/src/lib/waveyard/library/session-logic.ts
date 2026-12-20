@@ -2101,3 +2101,5 @@ export function validateStemSwap(
   }
   return { ok: true };
 }
+
+export { planRecipientDrumRests } from "./recipient-drum-rests";

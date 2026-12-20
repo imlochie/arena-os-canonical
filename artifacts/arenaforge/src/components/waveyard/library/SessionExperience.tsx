@@ -78,6 +78,7 @@ import {
   chooseLiveDrumPassage,
   findLivePassages,
   fittedLevelGain,
+  planRecipientDrumRests,
   type FittedBacking,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
@@ -1108,6 +1109,11 @@ function SessionDeck({
 }) {
   const assetIds = useMemo(() => item?.playback?.assetIds ?? [], [item?.playback]);
   const duration = item?.track.durationSeconds ?? 0;
+  // Six progressive media streams can take every HTTP/1 connection and stall
+  // save/restore requests. Use the existing blob pool for one or two lanes on
+  // bounded full banks; their audio and common clock are unchanged.
+  const reservedMediaIds = useMemo(() => duration > 0 && duration <= 240 && assetIds.length >= 6 && assetIds.length <= 7
+    ? assetIds.slice(5) : [], [assetIds, duration]);
   const quickPadLayout = item?.stems.length === 4
     && ["vocals", "drums", "bass", "other"].every((stemType) =>
       item.stems.some((stem) => stem.stemType === stemType),
@@ -1204,6 +1210,7 @@ function SessionDeck({
   };
   const mediaElements = useRef<Record<string, HTMLAudioElement | null>>({});
   const mediaAssetLeases = useRef(new Map<string, SessionAudioMediaLease>());
+  const reservedMediaStreamingFallbacks = useRef(new Set<string>());
   const [, setMediaAssetSourceRevision] = useState(0);
   const pendingHandoff = useRef<{
     target: SessionTrackItem;
@@ -1229,10 +1236,10 @@ function SessionDeck({
     const controller = new AbortController();
     let stale = false;
     const shouldShare = activeRef.current
-      ? stagedIds
+      ? [...new Set([...stagedIds, ...reservedMediaIds])]
       : transportIds;
     const acquire = (id: string, replace = false) => {
-      if (!replace && mediaAssetLeases.current.has(id)) return;
+      if (!replace && (mediaAssetLeases.current.has(id) || reservedMediaStreamingFallbacks.current.has(id))) return;
       void audioAssetPool.acquireMediaUrl(`/api/assets/${id}`, controller.signal).then((lease) => {
         if (stale || !wantedIds.has(id)) {
           lease.release();
@@ -1249,6 +1256,13 @@ function SessionDeck({
         setMediaAssetSourceRevision((revision) => revision + 1);
       }).catch((error: unknown) => {
         if (stale || (error instanceof DOMException && error.name === "AbortError")) return;
+        if (activeRef.current && reservedMediaIds.includes(id)) {
+          // Keep playback available if buffering a bounded lane failed. Never
+          // swap an already playing URL out from under the transport.
+          reservedMediaStreamingFallbacks.current.add(id);
+          setMediaAssetSourceRevision((revision) => revision + 1);
+          return;
+        }
         setMediaError(error instanceof Error
           ? error.message
           : "Session audio could not be prepared.");
@@ -1265,7 +1279,7 @@ function SessionDeck({
       unsubscribe();
       controller.abort();
     };
-  }, [audioAssetPool, stagedIds, transportIds]);
+  }, [audioAssetPool, reservedMediaIds, stagedIds, transportIds]);
   useEffect(() => () => {
     for (const lease of mediaAssetLeases.current.values()) lease.release();
     mediaAssetLeases.current.clear();
@@ -1279,6 +1293,11 @@ function SessionDeck({
     if (stagingTarget?.mixCorrectionAssetId) map.set(stagingTarget.mixCorrectionAssetId, "mix-correction");
     return map;
   }, [item?.stems, item?.mixCorrectionAssetId, stagingTarget?.stems, stagingTarget?.mixCorrectionAssetId]);
+
+  const recipientRestPlans = useMemo(() => new Map((item?.stems ?? [])
+    .filter(stem => stem.stemType === "drums" || stem.stemType === "percussion")
+    .map(stem => [stem.id, planRecipientDrumRests(item?.analysis?.beatGridMs, item?.analysis?.sections, stem.id)] as const)),
+  [item?.stems, item?.analysis?.beatGridMs, item?.analysis?.sections]);
 
   const swapKey = JSON.stringify(assetIds.filter((id) => id !== item?.mixCorrectionAssetId).map((id) => {
     const stemType = stemTypeByAsset.get(id) ?? "source";
@@ -1337,6 +1356,7 @@ function SessionDeck({
           fittedGain,
           fitBassPitch: stemType === "bass" && passageStart != null,
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
+          recipientDrumRests: donor !== null ? recipientRestPlans.get(id) ?? null : null,
           donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
           recipientBeatGridMs: donor !== null ? activeBeatGridMs : null,
           // Streaming skips decode-time donor RMS validation. Keep the current
@@ -1375,6 +1395,7 @@ function SessionDeck({
     return () => { stale = true; };
   }, [
     swapKey,
+    recipientRestPlans,
     stemTypeByAsset,
     tempoStretchRatios,
     transport.replaceStem,
@@ -1627,7 +1648,8 @@ function SessionDeck({
         const donorAssetId = swaps[stemType];
         const isStaged = stagedIds.includes(assetId);
         const mediaLease = mediaAssetLeases.current.get(assetId);
-        const src = mediaLease?.src ?? (active && !isStaged ? `/api/assets/${assetId}` : undefined);
+        const streamAllowed = !reservedMediaIds.includes(assetId) || reservedMediaStreamingFallbacks.current.has(assetId);
+        const src = mediaLease?.src ?? (active && !isStaged && streamAllowed ? `/api/assets/${assetId}` : undefined);
         return (
           <audio
             key={assetId}

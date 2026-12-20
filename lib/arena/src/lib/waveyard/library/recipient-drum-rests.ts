@@ -1,0 +1,64 @@
+import type { SourceSection } from "../types/source-sections";
+
+export type RecipientDrumRest = { startMs: number; endMs: number };
+
+const QUIET_DRUM_DB = -48;
+const MIN_REST_MS = 900;
+
+/** Null means no usable evidence. An empty plan means an inspected lane with
+ * no verified rests. Missing measurements never become silence.
+ */
+export function planRecipientDrumRests(
+  grid: readonly number[] | null | undefined,
+  sections: readonly SourceSection[] | null | undefined,
+  stemAssetId: string,
+): RecipientDrumRest[] | null {
+  if (!grid || !sections || !stemAssetId) return null;
+  const points = new Map<number, number>();
+  for (const section of sections) {
+    const f = section.passageFingerprint;
+    if (!section.sourceChecksumSha256 || !f || f.sourceChecksumSha256 !== section.sourceChecksumSha256
+      || f.startBeatIndex !== section.startBeatIndex || f.endBeatIndex !== section.endBeatIndex
+      || f.stemActivity.status !== "measured") continue;
+    const levels = f.stemActivity.value.find(role => role.stemAssetId === stemAssetId
+      && (role.stemType === "drums" || role.stemType === "percussion"))?.drumBeatRmsDb;
+    if (!levels || levels.length !== section.endBeatIndex - section.startBeatIndex) continue;
+    for (const [i, level] of levels.entries()) {
+      const k = section.startBeatIndex + i;
+      const start = grid[k], end = grid[k + 1];
+      if (level == null || !Number.isFinite(level) || level < -120 || level > 6
+        || start == null || end == null || !Number.isFinite(start) || !Number.isFinite(end)
+        || start < 0 || end <= start) continue;
+      // If two overlapping analyses disagree, preserve the stronger activity.
+      points.set(k, Math.max(level, points.get(k) ?? -120));
+    }
+  }
+  if (points.size < 8) return null;
+  const rests: RecipientDrumRest[] = [];
+  let run: { first: number; last: number } | null = null;
+  const flush = () => {
+    if (run && run.last > run.first && grid[run.last + 1]! - grid[run.first]! >= MIN_REST_MS) {
+      rests.push({ startMs: grid[run.first]!, endMs: grid[run.last + 1]! });
+    }
+    run = null;
+  };
+  for (const [i, level] of [...points].sort(([a], [b]) => a - b)) {
+    if (level > QUIET_DRUM_DB) { flush(); continue; }
+    if (run && i !== run.last + 1) flush();
+    if (run) run.last = i;
+    else run = { first: i, last: i };
+  }
+  flush();
+  return rests;
+}
+
+export function isInRecipientDrumRest(rests: readonly RecipientDrumRest[], positionMs: number): boolean {
+  let lo = 0, hi = rests.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rests[mid]!.endMs <= positionMs) lo = mid + 1;
+    else hi = mid;
+  }
+  const candidate = rests[lo];
+  return candidate !== undefined && positionMs >= candidate.startMs && positionMs < candidate.endMs;
+}
