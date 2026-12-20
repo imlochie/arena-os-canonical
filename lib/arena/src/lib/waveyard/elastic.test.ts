@@ -13,6 +13,31 @@ import type { StereoBuffer } from "./mixer/dsp";
 
 const FS = 48000;
 
+test("fitted bass preserves note centres through compression and expansion", () => {
+  // Eight identical low notes with symmetric attacks and decays. Changing
+  // duration should scale each energy centroid by exactly the stretch ratio.
+  const bass = Float32Array.from({ length: 4 * FS }, (_, i) => {
+    const t = i / FS;
+    const offset = t % 0.5 - 0.25;
+    return Math.exp(-0.5 * (offset / 0.045) ** 2) * Math.sin(2 * Math.PI * 55 * t);
+  });
+  for (const ratio of [0.67, 0.8, 1.25, 1.45]) {
+    const [audio] = timeStretchPlanar(bass, null, ratio, FS, undefined, "bass");
+    const step = FS * ratio / 2;
+    for (let note = 0; note < 8; note++) {
+      let energy = 0;
+      let moment = 0;
+      for (let i = Math.round(note * step); i < Math.round((note + 1) * step); i++) {
+        const power = audio[i]! ** 2;
+        energy += power;
+        moment += power * i;
+      }
+      const errorMs = 1000 * (moment / energy - (note + 0.5) * step) / FS;
+      assert.ok(Math.abs(errorMs) < 5, `ratio ${ratio}, note ${note}, shift ${errorMs} ms`);
+    }
+  }
+});
+
 for (const [sourceBpm, targetBpm] of [[101, 126], [126, 101]]) {
 test(`a ${sourceBpm} BPM drum donor is stretched onto ${targetBpm} BPM without pitching its tone`, () => {
   const sourceBeatSeconds = 60 / sourceBpm;

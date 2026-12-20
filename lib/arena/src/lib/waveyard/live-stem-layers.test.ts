@@ -2782,7 +2782,8 @@ test("fitted bass reuses the combined pitch and tempo preparation without shifti
   const ratios: number[] = [];
   const timings: Array<{ reusedPreparedBuffer: boolean }> = [];
   const tempo = 0.92, shift = 3, sampleRate = 48_000, frames = 144_000;
-  const f = fixture(async (_ctx, input, ratio) => {
+  const f = fixture(async (_ctx, input, ratio, _signal, _map, fittedBass) => {
+    assert.equal(fittedBass, true);
     ratios.push(ratio);
     const length = Math.round(input.length * ratio);
     return { ...input, length, duration: length / sampleRate } as AudioBuffer;
@@ -2803,7 +2804,7 @@ test("fitted bass reuses the combined pitch and tempo preparation without shifti
   globalThis.fetch = async () => { requests++; return response(); };
   try {
     const expectedRatio = tempo * 2 ** (shift / 12);
-    await f.layers.preload("/bass", fittedBassPreparationRatio(tempo, shift));
+    await f.layers.preload("/bass", fittedBassPreparationRatio(tempo, shift), undefined, true);
     assert.equal(f.sources.length, 0, "preload stays silent");
     await f.layers.replace("vocals", "/bass", tempo, undefined, 0.25, shift, { fitBassPitch: true });
     assert.equal(requests, 1);
@@ -2813,6 +2814,12 @@ test("fitted bass reuses the combined pitch and tempo preparation without shifti
     assert.ok(Math.abs(f.sources[0]!.buffer!.length - frames * tempo) <= 1);
     const outputDuration = f.sources[0]!.buffer!.duration;
     assert.ok(Math.abs(f.sources[0]!.offset - ((f.media.currentTime + 0.25) % outputDuration)) < 1e-9);
+    f.context.currentTime = 20;
+    await f.layers.replace("vocals", null);
+    assert.deepEqual(f.channel.inputGain.automation.slice(-2), [
+      { type: "set", time: 20, value: 0 },
+      { type: "ramp", time: 20.04, value: 1 },
+    ], "Restore starts at zero after a long hold");
   } finally {
     f.layers.dispose();
     if (original) Object.defineProperty(globalThis, "OfflineAudioContext", original);

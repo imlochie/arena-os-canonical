@@ -937,7 +937,7 @@ type DeckApi = {
   tempoMasterRate: number;
   hasStemChannels: boolean;
   applyStemVolumes: (volumes: Record<string, number>) => void;
-  preloadStem: (recipientStemId: string, donorStemId: string, tempoStretchRatio: number, selectedAt?: number, warmPitch?: boolean) => Promise<void>;
+  preloadStem: (recipientStemId: string, donorStemId: string, tempoStretchRatio: number, selectedAt?: number, warmPitch?: boolean, fittedBass?: boolean) => Promise<void>;
   preloadStemAsset: (url: string) => Promise<void>;
   prepareHandoff: (
     target: SessionTrackItem,
@@ -1538,8 +1538,8 @@ function SessionDeck({
       transport,
       tempoMasterRate,
       applyStemVolumes,
-      preloadStem: (recipientStemId, donorStemId, ratio, selectedAt, warmPitch) =>
-        transport.preloadStem(recipientStemId, `/api/assets/${donorStemId}`, ratio, selectedAt, warmPitch),
+      preloadStem: (recipientStemId, donorStemId, ratio, selectedAt, warmPitch, fittedBass) =>
+        transport.preloadStem(recipientStemId, `/api/assets/${donorStemId}`, ratio, selectedAt, warmPitch, fittedBass),
       preloadStemAsset: (url) => transport.preloadStemAsset(url),
       hasStemChannels: item?.playback?.kind === "stems" && (item?.stems ?? []).some((stem) => assetIds.includes(stem.id)),
       prepareHandoff,
@@ -5761,7 +5761,7 @@ export default function SessionExperience({
       if (hasFit) {
         const preparedRatio = stemType === "bass" ? fittedBassPreparationRatio(ratio, shift) : ratio;
         void deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined,
-          stemType !== "bass" && shift !== 0).catch(() => undefined);
+          stemType !== "bass" && shift !== 0, stemType === "bass" && shift !== 0).catch(() => undefined);
       }
       return true;
     };
@@ -5799,7 +5799,7 @@ export default function SessionExperience({
       };
       const saveFit = ({ entry, shift, anchor }: NonNullable<ReturnType<typeof fitAt>>) => {
         if (stemType === "bass" && shift !== 0) {
-          void deck.preloadStem(source.id, liveStemAssetId(incoming.id), fittedBassPreparationRatio(ratio, shift))
+          void deck.preloadStem(source.id, liveStemAssetId(incoming.id), fittedBassPreparationRatio(ratio, shift), undefined, false, true)
             .catch(() => undefined);
         }
         return requestSwap(stemType, {
@@ -5861,7 +5861,7 @@ export default function SessionExperience({
         const bassFit = stemType === "bass" ? fitAt(deck.transport.currentPosition() * 1000) : undefined;
         const preparedRatio = bassFit ? fittedBassPreparationRatio(ratio, bassFit.shift) : ratio;
         await deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined,
-          stemType === "vocals" && shifts.length > 1);
+          stemType === "vocals" && shifts.length > 1, !!bassFit && bassFit.shift !== 0);
       } catch {
         setStatus("Couldn't prepare this stem. The current layer is still playing.");
         return false;

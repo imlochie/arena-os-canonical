@@ -17,7 +17,7 @@
 import type { StereoBuffer } from "./mixer/dsp";
 
 export type TimeStretchMapPoint = { outputFrame: number; inputFrame: number };
-export type TimeStretchSearchMode = "quality" | "fast";
+export type TimeStretchSearchMode = "quality" | "fast" | "bass";
 
 const MAX_RATIO = 10;
 const MIN_RATIO = 0.1;
@@ -248,6 +248,10 @@ function timeStretchCore(
     return xy / Math.sqrt(yy * Math.max(1, samples));
   };
   const nominalInputFrameAt = (outputFrame: number): number => {
+    // A pitched bass is resampled after WSOLA. The centre of the Hann
+    // window carries the most energy. Align that point to the source clock
+    // or every attack acquires a ratio-dependent delay of up to a hop.
+    if (!mapping && searchMode === "bass") return Math.round((outputFrame + hop) / r) - hop;
     if (!mapping) return Math.round(outputFrame / r);
     let low = 0;
     let high = mapping.length - 1;
@@ -288,10 +292,10 @@ function timeStretchCore(
   // Live swaps trade excess search density for latency; the selected candidate
   // is still refined at full sample resolution. Offline/Studio renders retain
   // the original denser search by default.
-  const coarseStep = searchMode === "fast"
+  const coarseStep = searchMode !== "quality"
     ? Math.max(16, Math.round(sr / 6_000 / 2) * 2)
     : Math.max(8, Math.round(sr / 12_000 / 2) * 2);
-  const coarseStride = searchMode === "fast"
+  const coarseStride = searchMode !== "quality"
     ? Math.max(8, Math.round(sr / 6_000 / 2) * 2)
     : Math.max(4, Math.round(sr / 12_000 / 2) * 2);
   let prevIn = 0;
@@ -313,13 +317,22 @@ function timeStretchCore(
         const hi = nominal + tol;
         let best = Math.max(nominal, 0);
         let bestS = -Infinity;
+        // Bass cycles often have several nearly identical phase matches.
+        // Prefer the nearest one while retaining the full low-note search
+        // radius for overlaps that genuinely need it.
+        const similarity = (p: number, stride?: number) => {
+          const s = score(p, natural, stride);
+          if (searchMode !== "bass") return s;
+          const distance = (p - nominal) / tol;
+          return s - Math.abs(s) * 0.15 * distance * distance;
+        };
         // A full-resolution WSOLA search for every hop is prohibitively costly
         // on multi-minute vocal stems. Search a coarse grid with a decimated
         // guide first, then recover sample-level precision around its best
         // candidate. The final local search preserves the old alignment
         // resolution while reducing the expensive wide search by several times.
         for (let p = lo; p <= hi; p += coarseStep) {
-          const s = score(p, natural, coarseStride);
+          const s = similarity(p, coarseStride);
           if (s > bestS) {
             bestS = s;
             best = p;
@@ -328,7 +341,7 @@ function timeStretchCore(
         const rlo = Math.max(best - coarseStep, lo);
         const rhi = Math.min(best + coarseStep, hi);
         for (let p = rlo; p <= rhi; p += 1) {
-          const s = score(p, natural);
+          const s = similarity(p);
           if (s > bestS) {
             bestS = s;
             best = p;

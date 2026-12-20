@@ -6,6 +6,7 @@ type StretchRequest = {
   ratio: number;
   sampleRate: number;
   timeMap?: TimeStretchMapPoint[];
+  fittedBass?: boolean;
 };
 
 type StretchResponse =
@@ -30,7 +31,7 @@ workerScope.onmessage = ({ data }) => {
       data.ratio,
       data.sampleRate,
       data.timeMap,
-      "fast",
+      data.fittedBass ? "bass" : "fast",
     );
     workerScope.postMessage(
       { left: outputLeft.buffer as ArrayBuffer, right: outputRight.buffer as ArrayBuffer },

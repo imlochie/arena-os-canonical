@@ -517,7 +517,7 @@ export function useStemTransport(
       },
     );
   }, [ensureGraph]);
-  const preloadStem = useCallback((id: string, url: string, tempoStretchRatio = 1, selectedAt?: number, warmPitch = false) => {
+  const preloadStem = useCallback((id: string, url: string, tempoStretchRatio = 1, selectedAt?: number, warmPitch = false, fittedBass = false) => {
     return transportClosed.current!.run(Promise.resolve(), () => {
       if (!ensureGraph(id)) throw new Error("A stem audio channel could not be prepared.");
       // Load the pitch processor alongside the time-stretched buffer. Waiting
@@ -526,7 +526,7 @@ export function useStemTransport(
       if (warmPitch && context.current && liveStemWorkletUrl) {
         void ensureLiveStemWorklet(context.current, liveStemWorkletUrl).catch(() => undefined);
       }
-      return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt);
+      return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt, fittedBass);
     });
   }, [ensureGraph]);
   const preloadStemAsset = useCallback((url: string) => {

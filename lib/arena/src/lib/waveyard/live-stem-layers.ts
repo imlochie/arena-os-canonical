@@ -393,6 +393,7 @@ type BufferStretcher = (
   ratio: number,
   signal: AbortSignal,
   timeMap?: readonly TimeStretchMapPoint[],
+  fittedBass?: boolean,
 ) => Promise<AudioBuffer>;
 
 const PREPARED_STEM_TTL_MS = 30_000;
@@ -470,7 +471,7 @@ export function ensureLiveStemWorklet(context: AudioContext, workletUrl: string)
   return loading;
 }
 
-const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal, timeMap) => {
+const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal, timeMap, fittedBass) => {
   if (typeof Worker === "undefined") {
     return Promise.reject(new Error("This browser cannot prepare a tempo-matched live stem."));
   }
@@ -522,6 +523,7 @@ const stretchBufferInWorker: BufferStretcher = (context, buffer, ratio, signal, 
           ratio,
           sampleRate: buffer.sampleRate,
           ...(timeMap ? { timeMap } : {}),
+          ...(fittedBass ? { fittedBass } : {}),
         },
         right ? [left.buffer, right.buffer] : [left.buffer],
       );
@@ -817,6 +819,8 @@ export class LiveStemLayers {
     this.pitchBudgetContext = null;
   }
 
+  private readonly fadeEnds = new WeakMap<GainNode, number>();
+
   private ramp(gain: GainNode, value: number) {
     this.rampAt(gain, value, gain.context.currentTime);
   }
@@ -825,15 +829,27 @@ export class LiveStemLayers {
     const now = gain.context.currentTime;
     const startAt = Math.max(now, time);
     if (typeof gain.gain.cancelAndHoldAtTime === "function") {
+      const current = gain.gain.value;
       gain.gain.cancelAndHoldAtTime(startAt);
+      // On a settled AudioParam, cancelAndHold can leave the previous ramp
+      // endpoint as the last event. Anchor an immediate fade here or a long
+      // hold can turn the first render quantum of Restore into a gain step.
+      // Leave new inputs and in-flight crossfades alone. An interrupted
+      // ramp needs the interpolated value held by the browser.
+      const previousEnd = this.fadeEnds.get(gain);
+      if (previousEnd !== undefined && previousEnd <= now && startAt === now) {
+        gain.gain.setValueAtTime(current, startAt);
+      }
     } else {
       gain.gain.cancelScheduledValues(startAt);
       gain.gain.setValueAtTime(gain.gain.value, startAt);
     }
     gain.gain.linearRampToValueAtTime(value, startAt + 0.04);
+    this.fadeEnds.set(gain, startAt + 0.04);
   }
 
   private cancelFutureRamp(gain: GainNode, time: number, value?: number) {
+    this.fadeEnds.delete(gain);
     if (typeof gain.gain.cancelAndHoldAtTime === "function") {
       gain.gain.cancelAndHoldAtTime(time);
     } else {
@@ -1168,8 +1184,8 @@ export class LiveStemLayers {
     layer.timing = null;
   }
 
-  private preparedKey(url: string, tempoStretchRatio: number) {
-    return `${url}\u0000${tempoStretchRatio.toFixed(4)}`;
+  private preparedKey(url: string, tempoStretchRatio: number, fittedBass = false) {
+    return `${url}\u0000${tempoStretchRatio.toFixed(4)}${fittedBass ? ":bass" : ""}`;
   }
 
   private discardRecent(key: string) {
@@ -1379,6 +1395,7 @@ export class LiveStemLayers {
     signal: AbortSignal,
     selectedAt: number,
     beatGrids?: {
+      fittedBass?: boolean;
       donorBeatGridMs?: readonly number[] | null;
       recipientBeatGridMs?: readonly number[] | null;
     },
@@ -1432,7 +1449,7 @@ export class LiveStemLayers {
         sampleRate: decoded.sampleRate,
         nominalRatio: tempoStretchRatio,
       }) ?? undefined;
-      buffer = await this.stretchBuffer(ctx, decoded, tempoStretchRatio, signal, timeMap);
+      buffer = await this.stretchBuffer(ctx, decoded, tempoStretchRatio, signal, timeMap, beatGrids?.fittedBass);
       tempoMatchMs = performance.now() - tempoMatchStartedAt;
     }
     if (signal.aborted) throw new DOMException("Stem preparation was cancelled.", "AbortError");
@@ -1537,12 +1554,12 @@ export class LiveStemLayers {
    * decoded (and, when needed, tempo-matched) buffer is short-lived and never
    * becomes audible until replace() installs it.
    */
-  preload(url: string, tempoStretchRatio = 1, selectedAt = performance.now()): Promise<void> {
+  preload(url: string, tempoStretchRatio = 1, selectedAt = performance.now(), fittedBass = false): Promise<void> {
     if (!Number.isFinite(tempoStretchRatio) || tempoStretchRatio < 0.5 || tempoStretchRatio > 2) {
       return Promise.reject(new Error("The live stem tempo ratio must be between 0.5× and 2×."));
     }
     if (this.disposed) return Promise.resolve();
-    const key = this.preparedKey(url, tempoStretchRatio);
+    const key = this.preparedKey(url, tempoStretchRatio, fittedBass);
     if (this.getRecentBuffer(key, selectedAt)) return Promise.resolve();
     const existing = this.prepared.get(key);
     if (existing) return existing.promise.then(() => undefined);
@@ -1555,7 +1572,7 @@ export class LiveStemLayers {
 
     const controller = new AbortController();
     let entry!: PreparedStem;
-    const promise = this.prepareBuffer(url, tempoStretchRatio, controller.signal, selectedAt).catch((error: unknown) => {
+    const promise = this.prepareBuffer(url, tempoStretchRatio, controller.signal, selectedAt, { fittedBass }).catch((error: unknown) => {
       if (this.prepared.get(key) === entry) this.discardPrepared(key, false);
       throw error;
     });
@@ -1573,6 +1590,7 @@ export class LiveStemLayers {
     signal: AbortSignal,
     selectedAt: number,
     beatGrids?: {
+      fittedBass?: boolean;
       donorBeatGridMs?: readonly number[] | null;
       recipientBeatGridMs?: readonly number[] | null;
     },
@@ -1583,8 +1601,8 @@ export class LiveStemLayers {
       && beatGrids?.recipientBeatGridMs && beatGrids.recipientBeatGridMs.length >= 4,
     );
     const key = hasBeatMap
-      ? `${this.preparedKey(url, tempoStretchRatio)}:bm:${beatGrids!.donorBeatGridMs!.length}:${beatGrids!.recipientBeatGridMs!.length}`
-      : this.preparedKey(url, tempoStretchRatio);
+      ? `${this.preparedKey(url, tempoStretchRatio, beatGrids?.fittedBass)}:bm:${beatGrids!.donorBeatGridMs!.length}:${beatGrids!.recipientBeatGridMs!.length}`
+      : this.preparedKey(url, tempoStretchRatio, beatGrids?.fittedBass);
     const prepared = this.prepared.get(key);
     if (!prepared) {
       const recent = this.getRecentBuffer(key, selectedAt);
@@ -1744,6 +1762,7 @@ export class LiveStemLayers {
           buffer: retainedBuffer, selectedAt, downloadMs: 0, decodeMs: 0,
           tempoMatchMs: 0, transferBytes: 0, reusedPreparedBuffer: true,
         }) : this.getPreparedBuffer(url, preparedRatio, operation.controller.signal, selectedAt, {
+          fittedBass: renderBass,
           donorBeatGridMs: options.donorBeatGridMs,
           recipientBeatGridMs: options.recipientBeatGridMs,
         }),
@@ -1807,6 +1826,7 @@ export class LiveStemLayers {
         // fall back before touching the currently audible layer.
         const fallback = await Promise.race([
           this.getPreparedBuffer(url, preparedRatio, operation.controller.signal, selectedAt, {
+            fittedBass: renderBass,
             donorBeatGridMs: options.donorBeatGridMs,
             recipientBeatGridMs: options.recipientBeatGridMs,
           }),
