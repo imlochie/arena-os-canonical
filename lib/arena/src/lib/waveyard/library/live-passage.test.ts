@@ -136,6 +136,41 @@ test("vocal fit hears the saved bass at its own offset and transposition, never 
   assert.deepEqual(fit(), []);
 });
 
+test("bass and instruments fit the selected counterpart, not the muted lead stem", () => {
+  const a = song(500, 8);
+  const b = song(600, 16);
+  for (const [incoming, selected] of [["bass", "other"], ["other", "bass"]] as const) {
+    const selectedPart = song(600, 16);
+    const activity = selectedPart.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("no activity");
+    activity.value.find(s => s.stemType === selected)!.stemAssetId = "selected";
+    const layer = {
+      role: selected, part: selectedPart, clock: guest, stemAssetId: "selected",
+      offsetMs: 4000, stretch: 5/6, shift: 1,
+    };
+    const fit = (layers: (typeof layer)[], shifts = [0, 1]) =>
+      findLivePassages(a, b, host, guest, incoming, 4000, 5/6, shifts, layers);
+    assert.equal(fit([])[0]?.shift, 0);
+    assert.equal(fit([layer])[0]?.shift, 1);
+    assert.deepEqual(fit([layer], [0]), [], "unshifted notes clash with the selected stem");
+    assert.deepEqual(fit([{ ...layer, stemAssetId: "stale" }]), [], "no evidence for that asset");
+  }
+});
+
+test("instrument fit uses the original vocal before a queued handoff", () => {
+  const a = song(500, 8);
+  const b = song(600, 16);
+  const activity = b.sections[0]!.passageFingerprint!.stemActivity;
+  if (activity.status !== "measured") throw new Error("no activity");
+  activity.value.find(s => s.stemType === "vocals")!.stemAssetId = "next-voice";
+  const voice = { role: "vocals" as const, part: b, clock: guest, stemAssetId: "next-voice",
+    offsetMs: 4000, stretch: 5/6, shift: -3 };
+  const fit = (startsAtMs: number) =>
+    findLivePassages(a, b, host, guest, "bass", 4000, 5/6, [0], [{...voice, startsAtMs}]);
+  assert.ok(fit(12000).length, "later vocal is not yet audible during the checked bars");
+  assert.deepEqual(fit(6500), [], "clashing vocal is now audible within the checked bars");
+});
+
 test("vocal fit prefers a phrase that sits at the original balance over a louder fitted bass", () => {
   const a = song(500, 8, "", 85);
   const b = song(600, 16, "", 85);

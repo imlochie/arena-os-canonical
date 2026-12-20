@@ -18,7 +18,15 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: keep matching syncopated vocal pickups
+### Latest pass: independent smart Fit for each stem
+
+- Base: ae68f67f. Bass and Other now fit the measured stems already selected, just as vocals do. The matcher projects the exact existing source asset at its own offset, stretch and pitch, rejects missing analysis, and evaluates a scheduled vocal only after its handoff. Percussion Fit uses the lead clock and still leaves the other three layers alone. A complete fitted instrumental bed no longer triggers a whole-song retune of the original vocalist. Keeps the bounded warm-up on the same matcher as the final click.
+- Scoped port of the role-general fit from local Codex f5848dc5 and scheduled vocal mapping from 92a7847f. Did not port the unreviewed Blend UI or level-normalization changes. Codex's checkout was not touched.
+- Focused tests 244/244 (tsx --test library/live-passage.test.ts, library/session-logic.test.ts, live-stem-layers.test.ts), strict focused TypeScript, TSX transpile, and git diff --check. Regressions: semitone clash against the selected role rather than the muted original, explicit existing asset identity, and the original voice remains the backing before a scheduled switch. The staged pair sweep found 119-121 viable paired fits per lead and role order over 121 starting positions, with different entries or shifts when fitting over an already-chosen layer.
+- Chrome / Express / disposable PostgreSQL, Under My Skin leading Set Me Free at the paused 11 s cue: fitted bass (+3), then instruments (+1) against that bass, then drums (0). All three saved and played at lead rate 1 only after Play, with no vocal selection. Restoring only instruments retained the bass asset, pitch and entry and left drums selected. Local duet.independent-instruments-local.mjs with WAVEYARD_LIVE_CASES=[["fit-paused-instruments","other",11,11,23]], receipt 1797740631289.
+- Next: verify mixed-source four-stem blends beyond this pair and distinguish musical fit from separation artifacts.
+
+### Previous pass: keep matching syncopated vocal pickups
 
 - Base: 18c6fad7. Beat-centered swaps still use the old tolerance. For vocal starts a little farther from the beat (up to 3/8 of a beat), require the donor and lead to land on the same side at nearly the same point, within 1/12 of a beat, and verify the actual mapped onset within that bound (capped at 45 ms). Existing four-bar beat drift, pre-entry rest, level, and harmony gates are unchanged. No playhead, stem routing, or pitch policy changes.
 - Offline sweep of eight available measured tracks, 56 ordered pair directions. Several short excerpts failed before the harmony stage: low-confidence clocks, absent eligible vocal entry, or insufficient analyzed tail. This patch does not claim to fix those. Under My Skin / Set Me Free local Fit improved from 28 to 57 and 30 to 47 starting positions (out of 90 per direction); no previously usable position in this pair was lost. The wider search also gained eligible alternatives; the sweep is not a listening test.

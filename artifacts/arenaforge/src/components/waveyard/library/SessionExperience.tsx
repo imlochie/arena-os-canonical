@@ -613,7 +613,11 @@ function getPersistedSwapSetup(
     keyReferenceKey = bedKeyAnalysis?.musicalKey ?? null;
     keyReferenceConfidence = bedKeyAnalysis?.keyConfidence ?? null;
     const bedTitle = bedDonorItem?.track.title ?? bedDonorSwap?.donorTrack?.title ?? "Donor";
-    if (vocalSwap === null) {
+    if (vocalSwap === null && bedSwaps.some(swap => swap?.passageShift != null)) {
+      // These parts were fitted against the audible vocal, not the donor's
+      // whole-song key. Finishing the bed must not retune the singer.
+      keyMasterStatus = "Fitted instrumental layers keep the original vocal pitch.";
+    } else if (vocalSwap === null) {
       const vocalCorrection = resolveInstrumentalBedVocalCorrection(
         keyMode,
         keyReferenceKey,
@@ -5642,8 +5646,6 @@ export default function SessionExperience({
       const now = current.transport.currentPosition() * 1000;
       return now >= match.fromMs && now < match.untilMs ? Math.round(now + match.offsetMs) : null;
     };
-    const fittingWhilePaused = !decksRef.current[activeDeck]?.transport.playing;
-    const fittedAgainstOriginalBed = Object.keys(activeSwaps).every((role) => role === stemType);
     const blendRoles = new Set([
       ...Object.keys(activeSwaps),
       ...pendingSwaps.filter((pending) => pending.sessionTrackId === currentItem.id).map((pending) => pending.stemType),
@@ -5653,7 +5655,7 @@ export default function SessionExperience({
     const backing: FittedBacking[] = [];
     const canLayerAtCue = [...blendRoles].every((role) => {
       if (role === stemType || role === "drums" || stemType === "drums") return true;
-      if (stemType !== "vocals" || (role !== "bass" && role !== "other")) return false;
+      if (role !== "bass" && role !== "other" && role !== "vocals") return false;
       const saved = session.swaps.find((s) => s.sessionTrackId === currentItem.id
         && s.stemType === role && !cancelledSwapIds.has(s.id));
       const source = session.tracks.find((s) => s.track.id === saved?.toTrackId);
@@ -5666,12 +5668,14 @@ export default function SessionExperience({
         || offset == null || stretch == null || shift == null || currentAudioMix[role] === 0) return false;
       const clock = tempoForTrack(source.track.id, source.analysis, manualTempoCorrections);
       if (clock.corrected) return false;
-      backing.push({role, part: source.analysis, clock, stemAssetId, offsetMs: offset * 1000, stretch, shift});
+      backing.push({
+        role, part: source.analysis, clock, stemAssetId, offsetMs: offset * 1000, stretch, shift,
+        startsAtMs: role === "vocals" ? saved.atSeconds * 1000 : undefined,
+      });
       return true;
     });
-    const canFitPlaying = fittedAgainstOriginalBed || (stemType === "vocals" && canLayerAtCue);
     const fitAvailable = ["vocals", "bass", "other", "drums"].includes(stemType)
-      && (fittingWhilePaused ? canLayerAtCue : canFitPlaying)
+      && canLayerAtCue
       && currentSwapSetup.tempoMasterRate === 1
       && playbackRate === 1 && currentKeyShift === 0 && !recipientTempo.corrected;
     const passageTempo = (donor: SessionTrackItem) => {
@@ -5727,7 +5731,7 @@ export default function SessionExperience({
       const hasFit = [0, 4000, 8000].some((ahead) => {
         const at = now + ahead;
         if (stemType === "drums") return drumFitAt(donor, at) !== undefined;
-        const match = findLivePassages(host, guest, recipientTempo, tempo, stemType, at, ratio, shifts)
+        const match = findLivePassages(host, guest, recipientTempo, tempo, stemType, at, ratio, shifts, backing)
           .find((candidate) => {
             const entry = Math.round((at + candidate.offsetMs) / ratio);
             return entry >= 0 && entry < duration;
@@ -5754,8 +5758,7 @@ export default function SessionExperience({
       const source = currentItem.stems.find((s) => s.stemType === stemType);
       if (!donor || !host || !guest || deck?.itemId !== currentItem.id || !deck.hasStemChannels
         || !source || !incoming || !fitAvailable
-        || (searchLater && (stemType !== "vocals" || deck.transport.playing))
-        || (deck.transport.playing ? !canFitPlaying : !canLayerAtCue)) return false;
+        || (searchLater && (stemType !== "vocals" || deck.transport.playing))) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
       const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;

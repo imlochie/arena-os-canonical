@@ -15,9 +15,10 @@ type Clock = {
 type Point = { level: number; pitch: number[] };
 type Beat = Partial<Record<string, Point>>;
 
-/** The exact saved route that will play underneath a new vocal. */
+/** The exact saved route that will play beside a new fitted stem. */
 export type FittedBacking = {
-  role: "bass" | "other";
+  role: "bass" | "other" | "vocals";
+  startsAtMs?: number;
   stemAssetId: string;
   part: Part;
   clock: Clock;
@@ -250,16 +251,21 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
   const seen = new Set<string>();
   const valid = grid.map(() => true);
   for (const layer of layers) {
-    const { role, clock, stretch, offsetMs, shift, stemAssetId } = layer;
+    const { role, clock, stretch, offsetMs, shift, stemAssetId, startsAtMs } = layer;
     if (seen.has(role) || !stemAssetId || !validClock(clock) || !Number.isFinite(offsetMs)
       || !Number.isInteger(shift) || Math.abs(shift) > 4 || !(stretch >= .8 && stretch <= 1.25)
-      || Math.abs(clock.bpm! / host.bpm! - stretch) > .002) return null;
+      || (startsAtMs != null && (!Number.isFinite(startsAtMs) || startsAtMs < 0))
+      || (Math.abs(clock.bpm! / host.bpm! - stretch) > .002
+        && !(role === "vocals" && stretch === 1
+          && shareStablePulse(grid, clock.beatGridMs!, host.bpm!, clock.bpm!)))) return null;
     seen.add(role);
     const sourceTimes = grid.map(ms => (ms + offsetMs) / stretch);
     const notes = project(layer.part, sourceTimes, stemAssetId);
     const donor = clock.beatGridMs!;
     const tolerance = Math.min(65, 60000 / host.bpm! / 8);
     for (let i = 0; i < grid.length; i++) {
+      // Before a scheduled handoff, the original lead vocal is still the one playing.
+      if (role === "vocals" && startsAtMs != null && grid[i]! < startsAtMs) continue;
       const time = sourceTimes[i]!;
       const index = nearest(donor, time);
       if (time < 0 || Math.abs(donor[index]! - time) * stretch > tolerance) valid[i] = false;
@@ -327,7 +333,7 @@ export function findLivePassages(
   if (!targets.some((t) => t.at + 16 < a.length) || !sources.some((s) => s.at + 16 < b.length)) return [];
   const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
   const A = project(recipient, a), B = project(donor, b, undefined, measuredDonorDrums);
-  if (backing.length && role !== "vocals") return [];
+  if (backing.length && (role === "drums" || backing.some(layer => layer.role === role))) return [];
   const originalBed = voice && backing.length ? A.map(pitchedBedLevel) : undefined;
   const aligned = fitBacking(A, host, backing);
   if (!aligned) return [];

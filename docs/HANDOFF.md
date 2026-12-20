@@ -5,8 +5,9 @@
 Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at
 [WAVEYARD-NEXT.md](WAVEYARD-NEXT.md) and the [sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md).
 Use **Fit at this cue** to prepare a stem while paused. A fitted drum layer follows
-the lead clock rather than setting the whole mix tempo. Pair drums with one pitched layer;
-fit against a combined pitched backing later, once its harmony can be measured.
+the lead clock rather than setting the whole mix tempo. Fit bass, instruments, and
+vocals against the other verified fitted layers; unverified manual routes still block
+automatic pitched fits. A new fit never overwrites the already selected stems.
 No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19
