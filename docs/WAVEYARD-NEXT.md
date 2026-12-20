@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: remove identified vocal spill from the quiet bass stem
+### Latest pass: distinguish lower-mid spill from a real bass note
+
+- Base: 8fc90f3b. In the two earlier Tame Impala intro windows, the original broad low-band meter crossed its threshold even though the separated stem had almost no energy below 190 Hz. The loudest spill was around 210-280 Hz and 400-900 Hz. That earlier spill is not reliably attributable to a single role; do not label it all vocals.
+- Use a steeper low-band check and protect either stereo side. Only beside an already-confirmed sparse run, extend by at most half a second and only turn down the upper band with a short fade. A separate guard on the estimated stem prevents extension when an upper bass note is present. Rebuild the mix residual exactly as before. The experiment stays off by default.
+- Matched existing Waveyard estimates: 44.25-44.50 s went -42.2 to -56.0 dBFS; 44.50-44.75 s went -38.9 to -49.3 dBFS. Whole 42-54 s went -49.99 to -51.97 dBFS versus v2, while the full 30 s active-bass control stayed sample-for-sample identical. These compare existing worker estimates; not a fresh flagged worker run or a parity claim.
+- Verified 14/14 focused bass-recovery, mix-correction and quality tests, strict focused TypeScript and diff check. New regression uses a quiet 70 Hz sub under a bright tone and checks a panned 177 Hz note blocks the extension. Use the existing script with --cleanup ESTIMATE_DIR --no-reference 0 14.25 14.75. Next: try a different song with high bass and low keys before considering default adoption.
+
+### Previous pass: remove identified vocal spill from the quiet bass stem
 
 - Base: 10548ef7. Local four-model cleanup remains opt-in with WAVEYARD_EXPERIMENTAL_BASS_CLEANUP=1. The existing low-bass safeguards stay in place. The stronger fade requires adjacent quiet-bass windows and a closely matching upper-bass waveform in the independently estimated vocals, including agreement on any stereo channel carrying meaningful energy. It does not affect the other stems; the worker still rebuilds the original mix residual.
 - Same rendered Waveyard estimates, Let It Happen (Soulwax Remix): a vocal burst during 45.0-45.75 s reads -32.75 dBFS raw, -47.75 dBFS with prior cleanup, and -62.75 dBFS with v2. Broader 42-54 s intro went -41.22 -> -49.27 -> -49.99 dBFS; residual spill remains. The independent 110-140 s active-bass estimate was unchanged sample for sample. Two additional truth-backed multitracks (Under My Skin and Set Me Free) and their corresponding no-bass controls had identical v1/v2 results. The direct A/B reuses production-worker outputs rather than running a new flagged job.

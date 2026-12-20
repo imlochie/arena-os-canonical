@@ -126,3 +126,38 @@ test("matching vocal spill gets a deeper fade, unlike unrelated or opposite-side
     assert.ok(Math.abs(ratio - 10 ** ((match === "both" ? -30 : -15) / 20)) < 1e-6, match);
   }
 });
+
+test("a sharp low-band check cleans a false bass cue without removing a quiet sub", () => {
+  const frames = 2 * rate;
+  const from = Math.round(rate * .85), to = Math.round(rate * .95);
+  for (const hasBassNote of [false, true]) {
+    const source = new Float32Array(frames * 2);
+    const stems = ["bass", "vocals", "drums", "other"].map(stemType =>
+      ({ stemType, sampleCount: frames, channels: [new Float32Array(frames), new Float32Array(frames)] }));
+    for (let i = 0; i < frames; i++) {
+      const t = 2 * Math.PI * i / rate;
+      const bright = Math.sin(t * 260);
+      const sub = .00010 * Math.sin(t * 70);
+      const upperBass = hasBassNote ? .012 * Math.sin(t * 177) : 0;
+      for (let c = 0; c < 2; c++) {
+        source[2*i+c] = .32 * Math.sin(t * 570) + (i < rate * 1.25 ? .16 : .043) * bright + sub + (!c ? upperBass : 0);
+        stems[0]!.channels[c]![i] = .007 * bright + sub + (!c ? upperBass : 0);
+      }
+    }
+    const before = stems[0]!.channels[0]!.slice();
+    trimBassMidrangeBleed(source,stems);
+    const after = stems[0]!.channels[0]!;
+    // Integer cycles of both tones, so the bright harmonic doesn't
+    // contaminate the 70 Hz measurement.
+    const project = (hz: number, samples: Float32Array) => {
+      let dot = 0;
+      for (let i = from; i < to; i++) dot += Math.sin(2 * Math.PI * i * hz / rate) * samples[i]!;
+      return dot;
+    };
+    if (hasBassNote) assert.deepEqual(after.slice(from,to), before.slice(from,to));
+    else {
+      assert.ok(project(260, after) < .33 * project(260, before));
+      assert.ok(Math.abs(project(70, after) - project(70, before)) < .15 * Math.abs(project(70, before)));
+    }
+  }
+});

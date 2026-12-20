@@ -31,9 +31,9 @@ function toneConfidence(samples: Float32Array, start: number, end: number) {
 
 type Biquad = { b: number; a1: number; a2: number };
 
-function lowPassCoefficients(rate: number, frequency = LOW_FREQUENCY): Biquad {
+function lowPassCoefficients(rate: number, frequency = LOW_FREQUENCY, q = Math.SQRT1_2): Biquad {
   const omega = 2 * Math.PI * frequency / rate;
-  const alpha = Math.sin(omega) / Math.SQRT2;
+  const alpha = Math.sin(omega) / (2 * q);
   const cos = Math.cos(omega), a0 = 1 + alpha;
   return { b: (1 - cos) / (2 * a0), a1: -2 * cos / a0, a2: (1 - alpha) / a0 };
 }
@@ -50,6 +50,14 @@ function smoothLowBand(samples: Float32Array, { b, a1, a2 }: Biquad) {
       z2 = b * x - a2 * y;
       samples[i] = y;
     }
+  }
+}
+
+// An ordinary two-pole low pass is enough to keep most real bass safe,
+// but a loud harmonic above the cutoff can read as bass in the mix.
+function sharpLowBand(samples: Float32Array, rate: number, frequency: number) {
+  for (const q of [.5176380902, Math.SQRT1_2, 1.9318516526]) {
+    smoothLowBand(samples, lowPassCoefficients(rate, frequency, q));
   }
 }
 
@@ -202,6 +210,8 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
 
   const sourceLows = [new Float32Array(Math.floor(frames / STRIDE)), new Float32Array(Math.floor(frames / STRIDE))];
   const bassLows = [new Float32Array(sourceLows[0]!.length), new Float32Array(sourceLows[0]!.length)];
+  const sourceCore: Float32Array[] = [];
+  const bassGuard: Float32Array[] = [];
   // Measure each side separately. A bass note panned or in opposite phase
   // is still evidence against cleanup, even when it vanishes in mono.
   for (let c = 0; c < 2; c++) {
@@ -214,11 +224,16 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
       sourceLows[c]![j] = fromMix / STRIDE;
       bassLows[c]![j] = fromBass / STRIDE;
     }
+    sourceCore.push(sourceLows[c]!.slice());
+    bassGuard.push(bassLows[c]!.slice());
+    sharpLowBand(sourceCore[c]!, FRAME_RATE / STRIDE, 125);
+    sharpLowBand(bassGuard[c]!, FRAME_RATE / STRIDE, 190);
     smoothLowBand(sourceLows[c]!, lowPassCoefficients(FRAME_RATE / STRIDE, 125));
     smoothLowBand(bassLows[c]!, lowPassCoefficients(FRAME_RATE / STRIDE, 155));
   }
   const wanted = new Uint8Array(Math.floor(frames / WINDOW));
   const vocalSpill = new Uint8Array(wanted.length);
+  const highOnly = new Uint8Array(wanted.length);
   const vocal = stems.find(stem => stem.stemType === "vocals");
   // Compute the ownership band only when a sparse window actually needs it.
   let upper: { bass: Float32Array[]; vocal: Float32Array[] } | undefined;
@@ -231,12 +246,16 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
       count++;
     }
     const lo = Math.ceil(start / STRIDE), hi = Math.min(Math.floor(end / STRIDE), sourceLows[0]!.length);
-    let srcLow = 0, estLow = 0;
+    let srcLow = 0, estLow = 0, corePower = 0, guardPower = 0;
     for (let j = lo; j < hi; j++) {
       srcLow += (sourceLows[0]![j]! ** 2 + sourceLows[1]![j]! ** 2) * .5;
       estLow += (bassLows[0]![j]! ** 2 + bassLows[1]![j]! ** 2) * .5;
+      // Keep the most energetic side; mono averages can hide panned notes.
+      corePower += Math.max(sourceCore[0]![j]! ** 2, sourceCore[1]![j]! ** 2);
+      guardPower += Math.max(bassGuard[0]![j]! ** 2, bassGuard[1]![j]! ** 2);
     }
     srcLow /= hi - lo; estLow /= hi - lo;
+    corePower /= hi - lo; guardPower /= hi - lo;
     src /= count; est /= count;
     if (est > 4e-7 && srcLow < .000012 && srcLow < src * .0025
       && estLow < .000012 && estLow < est * .02) {
@@ -250,6 +269,12 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
         };
         if (vocalOwnsBassSpill(upper.bass, upper.vocal, lo, hi)) vocalSpill[w] = 1;
       }
+    } else if (est > 4e-7 && estLow < est * .02 && srcLow < src * .001
+      && corePower < 9e-6 && guardPower < 1.25e-7) {
+      // The first low-band meter may have caught the skirt of a much
+      // louder midrange component. In this narrower-evidence case never
+      // turn down the full stem; apply attenuation only above the guard.
+      highOnly[w] = 1;
     }
   }
   // Use a neighboring clear window on each side of the boundary: the
@@ -270,6 +295,30 @@ export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem
       const gain = (1 - (1 - minimum) * depth) * (1 - (1 - minimum) * ownedDepth);
       for (const output of bass.channels) output[i] = output[i]! * gain;
     }
+  }
+  // Extend a confirmed sparse run by at most half a second. Don't turn
+  // a nearby false low-band measurement into a long unsupported edit.
+  const extensions = highOnly.map((flag, w) => flag && (
+    keep[w-1] || keep[w+1] || (highOnly[w-1] && keep[w-2]) || (highOnly[w+1] && keep[w+2])
+  ) ? 1 : 0);
+  // Work on short padded runs to keep filtering artifacts outside the edit.
+  for (let start = 0; start < extensions.length; start++) {
+    if (!extensions[start]) continue;
+    let end = start + 1;
+    while (extensions[end]) end++;
+    const lo = start * WINDOW, hi = end * WINDOW;
+    const pad = FRAME_RATE / 10;
+    const from = Math.max(0, lo - pad), to = Math.min(frames, hi + pad);
+    for (const audio of bass.channels) {
+      const low = audio.slice(from, to);
+      sharpLowBand(low, FRAME_RATE, 170);
+      for (let i = lo; i < hi; i++) {
+        const fade = Math.min(1, (i - lo) / (FRAME_RATE * .03), (hi - i - 1) / (FRAME_RATE * .03));
+        audio[i] = audio[i]! - (audio[i]! - low[i-from]!) * (1 - minimum) * fade;
+      }
+    }
+    trimmed += end - start;
+    start = end - 1;
   }
   return trimmed;
 }
