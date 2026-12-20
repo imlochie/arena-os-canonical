@@ -4,6 +4,8 @@
 
 Fetch **`origin/waveyard/shared-handoff`**. Bring it into a clean task branch or a fresh Replit import; if an existing workspace has uncommitted work, leave that workspace alone. Read [the repo agent instructions](../AGENTS.md). The old donor-integrity ref is for compatibility only, and the old Replit memory-ownership branch stays separate. Do not merge or rebase either into a fresh task. Commit or propose only the specific new work back to the shared branch and update this page with the exact test result.
 
+For the parallel Mote / Codex / Replit lanes, see [the three-agent parity plan](WAVEYARD-PARITY-PLAN.md).
+
 ## Product target
 
 Build the blend before playback: pick the track that carries the groove, fit independent stems to that backing, then audition and tweak. A remix can use new vocals or a new drum-and-bass bed, with the original before, between, or after remix sections. Live swapping is useful for auditioning, not a requirement for arranging. Studio is for added layers, sounds and effects. Preserve musical timing and groove before working on live latency.
