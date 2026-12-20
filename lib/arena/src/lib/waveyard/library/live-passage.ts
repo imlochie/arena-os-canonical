@@ -40,6 +40,7 @@ export type LivePassage = {
   drumAccentFit: number | null;
   drumContinuationDropout?: true;
   bassMovementFit: number | null;
+  vocalBalanceFit?: number;
 };
 
 // Quantized BPM estimates can fall in adjacent bins even at the same
@@ -275,6 +276,14 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
   return valid;
 }
 
+// A local balance reference compares the original vocal-to-pitched-bed
+// ratio to the candidate over the routed bed. It is not a gain adjustment.
+function pitchedBedLevel(beat: Beat) {
+  const bass = beat.bass, other = beat.other;
+  if (!bass || !other) return null;
+  return 10 * Math.log10(10 ** (bass.level / 10) + 10 ** (other.level / 10));
+}
+
 /** Compare actual roles over four bars. No song titles, section labels or key guesses. */
 export function findLivePassages(
   recipient: Part,
@@ -316,12 +325,17 @@ export function findLivePassages(
   const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
   const A = project(recipient, a), B = project(donor, b, undefined, measuredDonorDrums);
   if (backing.length && role !== "vocals") return [];
+  const originalBed = voice && backing.length ? A.map(pitchedBedLevel) : undefined;
   const aligned = fitBacking(A, host, backing);
   if (!aligned) return [];
   const results: LivePassage[] = [];
   for (const t of targets) {
     const u = t.at;
     if (u + 16 >= a.length || !aligned.slice(u, u + 17).every(Boolean)) continue;
+    const bedDeltas = originalBed && originalBed.slice(u, u + 16).map((before, k) => {
+      const after = pitchedBedLevel(A[u + k]!);
+      return before === null || after === null ? null : after - before;
+    });
     for (const s of sources) {
       const v = s.at;
       if (v + 16 >= b.length || Math.abs(t.pickup - s.pickup * stretch) > period / 6) continue;
@@ -348,6 +362,8 @@ export function findLivePassages(
         const halves = [0, 0];
         const support = backing.map(() => ({ halves: [0, 0], conflicts: 0, clash: 0 }));
         const drumLevels: { beat: number; host: number; donor: number }[] = [];
+        const balanceHalves = [0, 0];
+        let balanceCount = 0, balanceError = 0;
         for (let k = 0; k < 16; k++) {
           const own = A[u + k]!,
             incoming = B[v + k]![role],
@@ -367,6 +383,12 @@ export function findLivePassages(
             common++;
             levels += Math.abs(incoming.level - original.level);
             if (role === "drums") drumLevels.push({ beat: k, host: original.level, donor: incoming.level });
+            const bedDelta = bedDeltas?.[k];
+            if (bedDelta != null) {
+              balanceHalves[k >> 3]!++;
+              balanceCount++;
+              balanceError += Math.abs(incoming.level - original.level - bedDelta);
+            }
           }
           if (role === "drums") continue;
           const bed = ["bass", "other", "vocals"]
@@ -419,6 +441,8 @@ export function findLivePassages(
           ...(measuredDonorDrums && drumContinuationDrops(A, B, measuredDonorDrums, u, v)
             ? { drumContinuationDropout: true as const } : {}),
           bassMovementFit: role === "bass" ? bassMovementFit(A, B, u, v, shift) : null,
+          ...(balanceCount >= 8 && balanceHalves.every(n => n >= 3)
+            ? { vocalBalanceFit: Math.max(0, 1 - balanceError / balanceCount / 12) } : {}),
         });
       }
     }
@@ -427,6 +451,7 @@ export function findLivePassages(
     (a, b) =>
       a.entryMs - b.entryMs ||
       b.consonance - b.clash - (a.consonance - a.clash) ||
+      (b.vocalBalanceFit ?? 0) - (a.vocalBalanceFit ?? 0) ||
       Number(!!a.drumContinuationDropout) - Number(!!b.drumContinuationDropout) ||
       (b.drumAccentFit ?? 0) - (a.drumAccentFit ?? 0) ||
       (b.bassMovementFit ?? 0) - (a.bassMovementFit ?? 0) ||

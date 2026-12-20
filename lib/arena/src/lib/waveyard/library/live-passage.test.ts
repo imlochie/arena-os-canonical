@@ -108,6 +108,37 @@ test("vocal fit hears the saved bass at its own offset and transposition, never 
   assert.deepEqual(fit(), []);
 });
 
+test("vocal fit prefers a phrase that sits at the original balance over a louder fitted bass", () => {
+  const a = song(500, 8, "", 85);
+  const b = song(600, 16, "", 85);
+  const bass = song(600, 16, "", 85);
+  const rows = (part: typeof a, role: string) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("no activity");
+    return activity.value.find(s => s.stemType === role)!;
+  };
+  const vocal = rows(b, "vocals").beatTones!;
+  b.voicedPhraseIntervals.push({ startMs: 28800, endMs: 37800, confidence: .95 });
+  const lowEnd = rows(bass, "bass");
+  lowEnd.stemAssetId = "fitted-bass";
+  for (let k = 0; k < 16; k++) {
+    vocal[48 + k] = [-12, ...vocal[16 + k]!.slice(1)];
+    lowEnd.beatTones![16 + k]![0] = -10;
+  }
+  const lead = clock(500, 85), donor = clock(600, 85);
+  const layer = { role: "bass" as const, part: bass, clock: donor, stemAssetId: "fitted-bass",
+    offsetMs: 4000, stretch: 5/6, shift: 0 };
+  const fit = (backing: (typeof layer)[]) =>
+    findLivePassages(a, b, lead, donor, "vocals", 2300, 5/6, [0], backing);
+  assert.equal(fit([])[0]?.donorMs, 9600);
+  const withBass = fit([layer]);
+  assert.equal(withBass.length, 2);
+  assert.equal(withBass[0]?.donorMs, 28800);
+  assert.ok(withBass[0]!.vocalBalanceFit! > withBass[1]!.vocalBalanceFit!);
+  rows(a, "other").beatTones = undefined;
+  assert.equal(fit([layer])[0]?.donorMs, 9600, "no ranking without a measured reference bed");
+});
+
 test("drum fit prefers the same accent pattern over a phase-inverted candidate at the same level", () => {
   const a = song(500, 8);
   const b = song(600, 16);

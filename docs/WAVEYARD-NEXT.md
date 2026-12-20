@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: favor drums that keep the groove going
+### Latest pass: choose a vocal that sits over the fitted backing
+
+- Base: 29d3c63b. For a new Vocal Fit over fitted bass or Other, rank equally consonant donor phrases at the same entry by how closely the measured vocal-to-bass/Other balance follows the original. This compares raw stem levels (not a listening or intelligibility score), needs measurements across both halves of the phrase, and is neutral if that evidence is missing. It does not apply gain, change the user faders, change any eligibility threshold or move an existing vocal. Drums are independent of this tonal-bed calculation.
+- Verified 240 focused tests: tsx --test on library/live-passage.test.ts, library/session-logic.test.ts and live-stem-layers.test.ts. Strict focused TypeScript and git diff --check passed. The regression prefers a stronger vocal if a new bass raises the backing level; with the original bass the first choice stays unchanged.
+- Chrome / Express / disposable PostgreSQL on the staged Under My Skin / Set Me Free pair: built drums, bass and vocals at the paused 32 s cue, heard no donor until Play, then saw all three installed and verified that restoring only bass left the saved vocal entry unchanged. The fitted backing selected donor vocal cue 26.419 s; the original backing selected 18.550 s at the same lead cue. Harmony also differs between those runs, so this is not a causal A/B of balance alone. Local probe duet.vocal-balance-local.mjs, receipt 1797739178928. No media in Git.
+- Next: improve usable-fit coverage across very different pairs without changing the selected source stems. Measure success across candidate phrase positions and verify the final render, not only the top score. The separate lead/Blend worktree contains Codex gain-matching commit 92a7847f: review the actual applied gain when integrating, rather than stacking two level corrections. Keep the shared branch as the base.
+
+### Previous pass: favor drums that keep the groove going
 
 - Base: 8ca361c8. The existing four-bar drum fit still has to pass. When ranking eligible choices, Waveyard now also looks at the following four bars and ranks a verified donor-only bar of silence lower. No new eligibility threshold: a shared pause, missing fingerprint or manual selection does not trigger this penalty. Other stems and the lead clock are unchanged.
 - 239 focused tests passed: run the live-passage, session-logic and live-stem-layers test files using tsx --test. Regression: with two matching openings, choose the one that continues; missing evidence and shared breaks remain neutral. Git diff check passed.
