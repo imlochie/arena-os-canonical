@@ -20,6 +20,8 @@ The paired high-bass/keys control found a separate problem: the pinned model put
 most of the higher bass in Other, not in the hidden residual. Windows Deep
 preparation pins a WAV backend and its worker watches ownership without a
 blocking stdin read. Deep is not an automatic fallback for high bass.
+The library and session load one complete separation at a time, with
+its own correction. Saved exact donors remain playable by asset ID.
 No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19

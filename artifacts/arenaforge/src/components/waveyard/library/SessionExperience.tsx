@@ -475,7 +475,11 @@ function getPersistedSwapSetup(
     const stems = donor?.stems ?? swap.donorTrack?.stems ?? [];
     // The saved asset identity is authoritative. Never silently substitute a
     // different same-role stem if the selected donor asset has disappeared.
-    if (swap.toStemAssetId !== null) return stems.find((stem) => stem.id === swap.toStemAssetId) ?? null;
+    if (swap.toStemAssetId !== null) {
+      return stems.find((stem) => stem.id === swap.toStemAssetId)
+        ?? swap.donorTrack?.stems.find((stem) => stem.id === swap.toStemAssetId)
+        ?? null;
+    }
     return stems.find((stem) => stem.stemType === swap.stemType) ?? null;
   };
   const candidateBedDonorId = completeInstrumentalBedDonorTrackId(activeSwaps.map((swap) => ({

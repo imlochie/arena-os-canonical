@@ -73,6 +73,8 @@ import {
   type StemMix,
 } from "./model";
 
+import { selectPlaybackStemBank } from "./playback-stem-bank";
+
 // ---------------------------------------------------------------- track views
 
 export interface TrackSummary {
@@ -124,6 +126,8 @@ export interface TrackDetail extends TrackSummary {
     bitrate: number | null;
   };
   stems: TrackStem[];
+  /** Previous exact assets for saved donor choices, never part of playback. */
+  alternateStems?: TrackStem[];
   /** Hidden source-residual asset used only when the full stem mix is played. */
   mixCorrectionAssetId: string | null;
   analysis: TrackAnalysis | null;
@@ -163,7 +167,10 @@ async function availabilityBySource(
   if (sourceAssetIds.length === 0) return map;
   const [stemRows, jobRows] = await Promise.all([
     db
-      .select({ sourceAssetId: stemAssets.sourceAssetId, stemType: stemAssets.stemType, engine: stemAssets.engine })
+      .select({
+        sourceAssetId: stemAssets.sourceAssetId, stemType: stemAssets.stemType, engine: stemAssets.engine,
+        separationJobId: stemAssets.separationJobId, model: stemAssets.model, createdAt: stemAssets.createdAt,
+      })
       .from(stemAssets)
       .where(inArray(stemAssets.sourceAssetId, sourceAssetIds)),
     db
@@ -194,8 +201,14 @@ async function availabilityBySource(
   for (const job of jobRows) {
     if (!latestJobBySource.has(job.sourceAssetId)) latestJobBySource.set(job.sourceAssetId, job);
   }
+  const rowsBySource = new Map<string, typeof stemRows>();
+  for (const row of stemRows) {
+    const group = rowsBySource.get(row.sourceAssetId) ?? [];
+    group.push(row);
+    rowsBySource.set(row.sourceAssetId, group);
+  }
   for (const id of sourceAssetIds) {
-    const stems = stemRows.filter((row) => row.sourceAssetId === id);
+    const stems = selectPlaybackStemBank(rowsBySource.get(id) ?? []);
     map.set(
       id,
       resolveStemAvailability({
@@ -260,7 +273,7 @@ async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
 }
 
 /** Only current, completed local drum estimates may influence live timing. */
-async function isolatedDrumTempoBySource(sourceAssetIds: string[]) {
+async function isolatedDrumTempoBySource(sourceAssetIds: string[], stemAssetId?: string) {
   const uniqueIds = [...new Set(sourceAssetIds)];
   if (uniqueIds.length === 0) return new Map<string, IsolatedDrumTempoEvidence>();
   const rows = await db.select({
@@ -290,6 +303,7 @@ async function isolatedDrumTempoBySource(sourceAssetIds: string[]) {
       eq(drumAnalyses.stemChecksumSha256, stemAssets.checksumSha256),
       eq(stemAssets.sourceAssetId, drumAnalyses.sourceAssetId),
       eq(stemAssets.stemType, "drums"),
+      stemAssetId ? eq(stemAssets.id, stemAssetId) : undefined,
     ));
   const result = new Map<string, IsolatedDrumTempoEvidence>();
   for (const row of rows) {
@@ -648,11 +662,21 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
       stemType: stemAssets.stemType,
       engine: stemAssets.engine,
       durationSeconds: stemAssets.durationSeconds,
+      separationJobId: stemAssets.separationJobId,
+      model: stemAssets.model,
+      createdAt: stemAssets.createdAt,
     })
     .from(stemAssets)
-    .where(eq(stemAssets.sourceAssetId, row.sourceAssetId));
-  const mixCorrectionAssetId = stemRows.find((stem) => stem.stemType === "mix-correction")?.id ?? null;
-  const visibleStemRows = stemRows.filter((stem) => stem.stemType !== "mix-correction");
+    .where(and(eq(stemAssets.sourceAssetId, row.sourceAssetId), eq(stemAssets.projectId, row.projectId)));
+  const stemBank = selectPlaybackStemBank(stemRows);
+  const mixCorrectionAssetId = stemBank.find((stem) => stem.stemType === "mix-correction")?.id ?? null;
+  const toTrackStem = ({ id, stemType, engine, durationSeconds }: typeof stemRows[number]) =>
+    ({ id, stemType, engine, durationSeconds });
+  const visibleStemRows = stemBank.filter((stem) => stem.stemType !== "mix-correction").map(toTrackStem);
+  const activeIds = new Set(stemBank.map(stem => stem.id));
+  const alternateStems = stemRows.filter(stem => !activeIds.has(stem.id)
+    && stem.engine !== "passthrough-unseparated" && stem.stemType !== "mix-correction"
+    && !stem.stemType.includes("/")).map(toTrackStem);
 
   const [analysis] = await db
     .select({
@@ -669,7 +693,10 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     .from(sourceAnalyses)
     .where(eq(sourceAnalyses.sourceAssetId, row.sourceAssetId))
     .limit(1);
-  const isolatedDrumTempo = (await isolatedDrumTempoBySource([row.sourceAssetId])).get(row.sourceAssetId) ?? null;
+  const activeDrums = visibleStemRows.find(stem => stem.stemType === "drums");
+  const isolatedDrumTempo = activeDrums
+    ? (await isolatedDrumTempoBySource([row.sourceAssetId], activeDrums.id)).get(row.sourceAssetId) ?? null
+    : null;
 
   const [latestJob] = await db
     .select({
@@ -707,6 +734,7 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
       bitrate: source.bitrate,
     },
     stems: visibleStemRows,
+    ...(alternateStems.length > 0 ? { alternateStems } : {}),
     mixCorrectionAssetId,
     analysis: analysis === undefined && isolatedDrumTempo === null ? null : {
       status: analysis === undefined
@@ -743,7 +771,10 @@ export async function startSeparationForTrack(
 
   const [stemRows, previousJobs] = await Promise.all([
     db
-      .select({ engine: stemAssets.engine, stemType: stemAssets.stemType })
+      .select({
+        engine: stemAssets.engine, stemType: stemAssets.stemType,
+        separationJobId: stemAssets.separationJobId, model: stemAssets.model, createdAt: stemAssets.createdAt,
+      })
       .from(stemAssets)
       .where(eq(stemAssets.sourceAssetId, track.sourceAssetId)),
     db
@@ -757,7 +788,7 @@ export async function startSeparationForTrack(
       .limit(1),
   ]);
 
-  const realStemCount = stemRows.filter((stem) =>
+  const realStemCount = selectPlaybackStemBank(stemRows).filter((stem) =>
     stem.engine !== "passthrough-unseparated" && stem.stemType !== "mix-correction",
   ).length;
   if (realStemCount > 0) return { outcome: "already-separated", stemCount: realStemCount };

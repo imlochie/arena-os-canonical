@@ -1371,6 +1371,70 @@ test("real stems change availability and what the player loads", async () => {
   await getStorage().delete(correctionStorageKey);
 });
 
+test("library and session play one complete top-level stem bank, not stacked separations", async () => {
+  const bankOwner = randomUUID();
+  const filePath = path.join(root!, "stem-bank.wav");
+  writeWav(filePath, 2, 174);
+  const { track } = await service.addTrackFromAudioFile({
+    ownerId: bankOwner, filePath, filename: "Bank selection.wav", mimeType: "audio/wav",
+  });
+  const sourceId = track.sourceAssetId!;
+  async function bank(model: string, types: string[], time: number) {
+    const stamp = new Date(time);
+    const [job] = await db.db.insert(schema.processingJobs).values({
+      projectId: track.studioProjectId, sourceAssetId: sourceId, type: "separation",
+      status: "complete", stage: "complete", idempotencyKey: "bank:" + randomUUID(),
+      model, requestedDevice: "cpu", completedAt: stamp, updatedAt: stamp, createdAt: stamp,
+    }).returning();
+    return db.db.insert(schema.stemAssets).values(types.map(stemType => ({
+      projectId: track.studioProjectId, sourceAssetId: sourceId, separationJobId: job!.id,
+      stemType, model, engine: stemType === "mix-correction" ? "waveyard-source-residual" : "test-separated",
+      modelVersion: "test", storageKey: "test/" + randomUUID(), checksumSha256: randomUUID(),
+      durationSeconds: 2, sampleRate: 44100, channels: 1, codec: "wav", format: "wav", fileSizeBytes: 100,
+      createdAt: stamp,
+    }))).returning();
+  }
+  const now = Date.now();
+  const primary = ["vocals", "drums", "bass", "other"];
+  const mdx = await bank("stems_4", [...primary, "mix-correction"], now - 4000);
+  await bank("deep_6s", ["vocals", "guitar"], now - 3000);
+  const before = (await service.getTrack(bankOwner, track.id))!;
+  assert.equal(before.stems.length, 4);
+  assert.equal(before.mixCorrectionAssetId, mdx.find(row => row.stemType === "mix-correction")!.id);
+  const deep = await bank("deep_6s", [...primary, "guitar", "piano"], now - 2000);
+  await bank("deep_6s", ["other/vocals", "other/bass", "other/guitar"], now - 1000);
+
+  const detail = (await service.getTrack(bankOwner, track.id))!;
+  assert.deepEqual(new Set(detail.playback.assetIds), new Set(deep.map(stem => stem.id)));
+  assert.deepEqual(detail.stemAvailability, {
+    status: "separated", stemCount: 6, stemTypes: ["bass", "drums", "guitar", "other", "piano", "vocals"],
+  });
+  assert.equal(detail.mixCorrectionAssetId, null, "the older MDX correction must not carry over");
+  assert.deepEqual((await service.listTracks({ ownerId: bankOwner })).find(row => row.id === track.id)?.stemAvailability,
+    detail.stemAvailability);
+  assert.deepEqual(await service.startSeparationForTrack(bankOwner, track.id),
+    { outcome: "already-separated", stemCount: 6 });
+
+  const session = await sessions.createSession(bankOwner, "Bank selection");
+  try {
+    const result = await sessions.addTrackToSession({ ownerId: bankOwner, sessionId: session.id, trackId: track.id });
+    assert.equal(result.tracks[0]!.playback?.kind, "stems");
+    assert.deepEqual(new Set(result.tracks[0]!.playback?.assetIds), new Set(deep.map(stem => stem.id)));
+    assert.equal(result.tracks[0]!.mixCorrectionAssetId, null);
+    const earlierDonor = mdx.find(stem => stem.stemType === "bass")!;
+    const swapped = await sessions.recordStemSwap({
+      ownerId: bankOwner, sessionId: session.id, sessionTrackId: result.tracks[0]!.id,
+      stemType: "bass", toTrackId: track.id, toStemAssetId: earlierDonor.id, atSeconds: 0.25,
+    });
+    assert.equal(swapped.swaps[0]!.toStemAssetId, earlierDonor.id);
+    assert.ok(swapped.swaps[0]!.donorTrack?.stems.some(stem => stem.id === earlierDonor.id));
+    assert.deepEqual(new Set(swapped.tracks[0]!.playback?.assetIds), new Set(deep.map(stem => stem.id)),
+      "an exact alternate donor does not join the default playback bank");
+  } finally {
+    await sessions.deleteSession(bankOwner, session.id);
+  }
+});
+
 test("passthrough bridge = honest source-only playback", async () => {
   const sourceId = sourceIdByTrackId.get(trackB.id)!;
   const [job] = await db.db.select().from(schema.processingJobs).where(eq(schema.processingJobs.sourceAssetId, sourceId)).limit(1);

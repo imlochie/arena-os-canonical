@@ -296,7 +296,8 @@ async function currentStemGrooveEvidence(
 ): Promise<StemGrooveEvidence> {
   const unavailable = (reason: string): StemGrooveEvidence => ({ role, status: "unavailable", reason });
   if (stemAssetId === null || analysis === null) return unavailable("The exact saved stem or track analysis is unavailable.");
-  const listedStem = detail.stems.find((stem) => stem.id === stemAssetId);
+  const listedStem = detail.stems.find((stem) => stem.id === stemAssetId)
+    ?? detail.alternateStems?.find((stem) => stem.id === stemAssetId);
   if (!listedStem || listedStem.engine === "passthrough-unseparated"
     || canonicalGrooveRole(listedStem.stemType) !== role) {
     return unavailable("The saved stem identity does not match this musical role.");
@@ -631,7 +632,7 @@ async function sessionPayload(sessionId: string): Promise<SessionDetailPayload> 
           id: row.toTrackId,
           title: donorDetail.title,
           durationSeconds: donorDetail.durationSeconds,
-          stems: donorDetail.stems,
+          stems: [...donorDetail.stems, ...(donorDetail.alternateStems?.filter(stem => stem.id === row.toStemAssetId) ?? [])],
           analysis: donorAnalysis,
         } : null,
       };
@@ -1348,11 +1349,14 @@ export async function saveStemSelection(input: RecordSwapInput): Promise<Session
   const currentStem = currentDetail.stems.find((stem) =>
     stem.stemType === input.stemType && stem.engine !== "passthrough-unseparated",
   );
-  const donorStem = donorDetail.stems.find((stem) =>
+  const donorStems = input.toStemAssetId
+    ? [...donorDetail.stems, ...(donorDetail.alternateStems ?? [])]
+    : donorDetail.stems;
+  const donorStem = donorStems.find((stem) =>
     stem.stemType === input.stemType && stem.engine !== "passthrough-unseparated" &&
     (!input.toStemAssetId || stem.id === input.toStemAssetId),
   );
-  const validation = validateStemSwap(currentDetail.stems, donorDetail.stems, input.stemType);
+  const validation = validateStemSwap(currentDetail.stems, donorStems, input.stemType);
   if (!validation.ok) throw new StemSwapRefusedError(validation.reason);
   if (currentStem === undefined || donorStem === undefined) {
     throw new StemSwapRefusedError("The exact audio for this stem swap is no longer available.");
@@ -1754,7 +1758,7 @@ export async function sendSessionToStudio(
         stem.id === swap.fromStemAssetId && stem.stemType === swap.stemType,
       );
       const donorDetail = await getTrack(ownerId, swap.toTrackId);
-      const donorStem = donorDetail?.stems.find((stem) =>
+      const donorStem = [...(donorDetail?.stems ?? []), ...(donorDetail?.alternateStems ?? [])].find((stem) =>
         stem.id === swap.toStemAssetId && stem.stemType === swap.stemType && stem.engine !== "passthrough-unseparated",
       );
       if (originalStem === undefined || donorStem === undefined || donorDetail === null) {
