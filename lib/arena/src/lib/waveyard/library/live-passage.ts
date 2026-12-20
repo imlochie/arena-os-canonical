@@ -38,6 +38,7 @@ export type LivePassage = {
   clash: number;
   rhythm: number;
   drumAccentFit: number | null;
+  drumContinuationDropout?: true;
   bassMovementFit: number | null;
 };
 
@@ -86,7 +87,7 @@ function validClock(clock: Clock) {
 
 // Project the measured source intervals onto the actual selected playback clock.
 // An isolated percussion pulse can have a different beat count from the source.
-function project(part: Part, grid: number[], selectedAsset?: string) {
+function project(part: Part, grid: number[], selectedAsset?: string, measuredDrums?: Set<number>) {
   const timeline: Beat[] = Array.from({ length: grid.length }, () => ({}));
   const source = part.beatGridMs;
   if (!source) return timeline;
@@ -110,6 +111,8 @@ function project(part: Part, grid: number[], selectedAsset?: string) {
           for (const stem of f.stemActivity.value) {
             if (selectedAsset && selectedAsset !== stem.stemAssetId) continue;
             const row = stem.beatTones?.[j - s.startBeatIndex];
+            // A measured quiet beat is different from a missing fingerprint.
+            if (stem.stemType === "drums" && row !== undefined) measuredDrums?.add(i);
             if (!row || row[0]! < -50) continue;
             timeline[i]![stem.stemType] = { level: row[0]!, pitch: row.slice(1) };
           }
@@ -187,6 +190,20 @@ function drumAccentFit(beats: ReadonlyArray<{ beat: number; host: number; donor:
   }
   if (Math.min(hostPower, donorPower) < 4 * beats.length) return null;
   return Math.max(-1, Math.min(1, overlap / Math.sqrt(hostPower * donorPower)));
+}
+
+// Look one phrase beyond the entry. Missing measurements and a shared
+// break are neutral; penalize a verified donor-only dropout, not a guess.
+function drumContinuationDrops(
+  host: Beat[], donor: Beat[], measured: ReadonlySet<number>, u: number, v: number,
+) {
+  let missing = 0;
+  for (let k = 16; k < 32 && u + k < host.length && v + k < donor.length; k++) {
+    missing = host[u + k]?.drums && measured.has(v + k) && !donor[v + k]?.drums
+      ? missing + 1 : 0;
+    if (missing >= 4) return true;
+  }
+  return false;
 }
 
 function dominantBassPitch(point: Point | undefined) {
@@ -296,7 +313,8 @@ export function findLivePassages(
     ? phrases(donor, b, 60000 / guest.bpm!)
     : b.map((_, at) => ({ at, pickup: 0, rest: 0 }));
   if (!targets.some((t) => t.at + 16 < a.length) || !sources.some((s) => s.at + 16 < b.length)) return [];
-  const A = project(recipient, a), B = project(donor, b);
+  const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
+  const A = project(recipient, a), B = project(donor, b, undefined, measuredDonorDrums);
   if (backing.length && role !== "vocals") return [];
   const aligned = fitBacking(A, host, backing);
   if (!aligned) return [];
@@ -398,6 +416,8 @@ export function findLivePassages(
           clash,
           rhythm: common / 16,
           drumAccentFit: role === "drums" ? drumAccentFit(drumLevels) : null,
+          ...(measuredDonorDrums && drumContinuationDrops(A, B, measuredDonorDrums, u, v)
+            ? { drumContinuationDropout: true as const } : {}),
           bassMovementFit: role === "bass" ? bassMovementFit(A, B, u, v, shift) : null,
         });
       }
@@ -407,6 +427,7 @@ export function findLivePassages(
     (a, b) =>
       a.entryMs - b.entryMs ||
       b.consonance - b.clash - (a.consonance - a.clash) ||
+      Number(!!a.drumContinuationDropout) - Number(!!b.drumContinuationDropout) ||
       (b.drumAccentFit ?? 0) - (a.drumAccentFit ?? 0) ||
       (b.bassMovementFit ?? 0) - (a.bassMovementFit ?? 0) ||
       b.rhythm - a.rhythm ||

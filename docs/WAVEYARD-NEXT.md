@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: show the lead and each stem source
+### Latest pass: favor drums that keep the groove going
+
+- Base: 8ca361c8. The existing four-bar drum fit still has to pass. When ranking eligible choices, Waveyard now also looks at the following four bars and ranks a verified donor-only bar of silence lower. No new eligibility threshold: a shared pause, missing fingerprint or manual selection does not trigger this penalty. Other stems and the lead clock are unchanged.
+- 239 focused tests passed: run the live-passage, session-logic and live-stem-layers test files using tsx --test. Regression: with two matching openings, choose the one that continues; missing evidence and shared breaks remain neutral. Git diff check passed.
+- Chrome / Express / disposable PostgreSQL: Under My Skin / Set Me Free with staged original stems. Run duet.drum-gate-check-local.mjs with WAVEYARD_REAL_AUDIO_MAX_SECONDS=75 and WAVEYARD_LIVE_CASES=[["fit-drums-warm","drums",35,43,61]]. The donor began at lead 43.53 s, stayed assigned through Restore at 61 s, and only drums changed. Chrome loaded the patched matcher. Local receipt: 1797734261865. This player smoke is not a matched Stem.fm listening comparison.
+- Next: compare vocal intelligibility and balance over the backing that actually plays, on two longer real-song sections. Keep the source selection and lead independent.
+
+### Previous pass: show the lead and each stem source
 
 - Base: 94f3f5a2. The deck headers distinguish Lead track from Queued next. Each source control names the actual selected song and distinguishes Original stem, Donor stem and a donor still saving or preparing. Existing controls and playback behavior are unchanged.
 - Both changed TSX files transpiled. Compact Chrome on the real app/API with the staged Under My Skin / Set Me Free pair: verified both deck roles, fitted bass at 43 s, saw only the bass source label change, and restored its original source. Local smoke: duet.source-labels-local.mjs, WAVEYARD_LIVE_CASES=[["fit-bass-warm","bass",35,43,55]], receipt 1797732086501.

@@ -3,15 +3,15 @@ import test from "node:test";
 import { chooseLiveDrumPassage, findLivePassages } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
-const clock = (period: number) => ({
-  beatGridMs: Array.from({ length: 45 }, (_, i) => i * period),
+const clock = (period: number, beats = 45) => ({
+  beatGridMs: Array.from({ length: beats }, (_, i) => i * period),
   confidence: 0.9,
   beatConfidence: 0.9,
   bpm: 60000 / period,
 });
-function song(period: number, start: number, defect = "") {
-  const grid = clock(period).beatGridMs;
-  const section = { sourceChecksumSha256: "a".repeat(64), startBeatIndex: 0, endBeatIndex: 44 };
+function song(period: number, start: number, defect = "", beats = 45) {
+  const grid = clock(period, beats).beatGridMs;
+  const section = { sourceChecksumSha256: "a".repeat(64), startBeatIndex: 0, endBeatIndex: beats - 1 };
   const stemActivity = ["bass", "other", "vocals", "drums"].map((stemType) => ({
     stemType,
     beatTones: grid.slice(0, -1).map((_, i) => {
@@ -130,6 +130,32 @@ test("drum fit prefers the same accent pattern over a phase-inverted candidate a
   assert.ok((rival.drumAccentFit ?? 0) < -0.5);
   assert.equal(matches[0]?.donorMs, 28 * 600);
   assert.ok((matches[0]?.drumAccentFit ?? 0) > 0.99, "uniform gain difference does not change the contour");
+});
+
+test("drum fit prefers a groove that continues after the first four bars", () => {
+  const a = song(500, 8, "", 85);
+  const b = song(600, 16, "", 85);
+  const rows = (part: typeof a) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("no activity");
+    return activity.value.find(s => s.stemType === "drums")!.beatTones!;
+  };
+  const h = rows(a), g = rows(b);
+  const contour = [-12, -22, -19, -27, -14, -21, -16, -30];
+  for (let k = 0; k < 32; k++) {
+    const level = [contour[k % contour.length]!];
+    h[8 + k] = level;
+    g[48 + k] = level;
+    if (k < 16) g[16 + k] = level;
+  }
+  const fit = () => findLivePassages(a, b, clock(500, 85), clock(600, 85), "drums", 4000, 5 / 6);
+  assert.equal(fit().find(m => m.donorMs === 9600)?.drumContinuationDropout, true);
+  assert.equal(fit()[0]?.donorMs, 28800);
+  for (let i = 32; i < 48; i += 4) delete g[i];
+  assert.equal(fit().find(m => m.donorMs === 9600)?.drumContinuationDropout, undefined, "missing evidence");
+  g.fill(null, 32, 48);
+  h.fill(null, 24, 40);
+  assert.equal(fit().find(m => m.donorMs === 9600)?.drumContinuationDropout, undefined, "shared break");
 });
 
 test("a late host cannot fit four bars; keep the original drums", () => {
