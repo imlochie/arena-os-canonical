@@ -41,6 +41,7 @@ import {
   LOCAL_DRUM_ANALYSIS_ENGINE_VERSION,
 } from "@workspace/arena/lib/waveyard/types/drum-analysis";
 import type { SourceSectionAnalysisJobPayload } from "@workspace/arena/lib/waveyard/types";
+import { selectPlaybackStemBank } from "../library/playback-stem-bank";
 import { DESKTOP_SECTION_ENGINE, DESKTOP_SECTION_ENGINE_VERSION } from "./analysis";
 import {
   applyBreakdownCandidates,
@@ -139,11 +140,14 @@ async function loadStemActivityProfiles(input: {
       eq(processingJobs.projectId, input.source.projectId),
       eq(processingJobs.sourceAssetId, input.source.id),
       eq(processingJobs.type, "separation"),
-      eq(processingJobs.status, "complete"),
     ))
-    .orderBy(desc(processingJobs.completedAt), desc(stemAssets.createdAt));
-  const latestCurrentJob = rows.find((row) => separationSourceChecksum(row.job.metadata) === input.source.checksumSha256)?.job;
-  if (!latestCurrentJob) return {
+    .orderBy(desc(stemAssets.createdAt));
+  // Measure the same bank the player loads. A newer partial or layered job
+  // must not erase the evidence for the full bank that is still audible.
+  const bank = selectPlaybackStemBank(rows.map(({ stem }) => stem));
+  const activeJob = rows.find(({ job }) => job.id === bank[0]?.separationJobId)?.job;
+  if (!activeJob || activeJob.status !== "complete"
+    || separationSourceChecksum(activeJob.metadata) !== input.source.checksumSha256) return {
     profiles: [],
     changes: [],
     vocalActivity: undefined,
@@ -152,9 +156,9 @@ async function loadStemActivityProfiles(input: {
   };
 
   const selected = new Map<string, typeof rows[number]["stem"]>();
-  for (const row of rows) {
-    if (row.job.id !== latestCurrentJob.id || row.stem.stemType.includes("/")) continue;
-    if (!selected.has(row.stem.stemType)) selected.set(row.stem.stemType, row.stem);
+  for (const stem of bank) {
+    if (stem.engine === "passthrough-unseparated" || stem.stemType === "mix-correction") continue;
+    if (!selected.has(stem.stemType)) selected.set(stem.stemType, stem);
     if (selected.size >= 8) break;
   }
 
@@ -231,7 +235,7 @@ async function loadStemActivityProfiles(input: {
       const profile = buildStemActivityProfile(pcm, gridSelection.beatGridMs, {
         stemType: stem.stemType,
         stemAssetId: stem.id,
-        separationJobId: latestCurrentJob.id,
+        separationJobId: activeJob.id,
         stemChecksumSha256: stem.checksumSha256,
       });
       if (profile) {

@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: verify bass placement through the cue and the next phrase
+### Latest pass: analyze the bank the player actually uses
+
+- Base: 50ef1d71. Codex is working separately on rendering (waveyard/bass-render-local); this pass does not touch the transport, pitch shifter, or its worktree. The section worker used the newest completed separation even when Waveyard still played an older complete bank. A partial Deep pass or Studio sub-stem job could therefore leave Bass Fit without any matching evidence.
+- The worker now uses the same bank selector as the Library/Session. Partial or layered outputs cannot displace a playable complete set; a full Deep bank gets its own evidence. Section analysis still requires the selected job to be complete and bound to the current source checksum, and still validates each stored stem before decode.
+- Worker regression: tsx --test lib/arena/src/lib/waveyard/worker-local/sections-stem-activity.test.ts (10/10). The persisted level evidence stays bound to the original bass through partial/layered jobs, switches to the exact Deep bass after a full job, and is withheld for a stale selected bank. This is a database/analysis verification, not a player listening test.
+- Next: apply the shared checkpoint in the Codex render worktree when ready, then compare both separators at the same cue and verify bass fit, play and restore.
+
+### Previous pass: verify bass placement through the cue and the next phrase
 
 - Base: 1fdeaa07. Bass Fit verifies the beat that contains the selected cue rather than rounding forward halfway through it. The saved cue is unchanged. Independent isolated-bass RMS distinguishes confirmed silence from missing pitch evidence. Skip a verified full-bar dropout against active lead bass in the opening four bars; rank a continuing bass line above one with a verified dropout over the next four. Shared rests, missing evidence, and a drifting later grid are not treated as dropouts.
 - The optional bass evidence is tied to the same stem asset as its pitch data. Old records still work; a replaced stem cannot leave its old level evidence steering a new fit. Fresh section analysis records the extra measurement without a schema migration.

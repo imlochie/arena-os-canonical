@@ -620,3 +620,65 @@ test("completed separation redispatches structural analysis with a distinct queu
     await fixture.client.close();
   }
 });
+
+test("section evidence follows the audible bank through incomplete, layered and full Deep passes", async () => {
+  const fixture = await createFixture(true);
+  try {
+    const database = fixture.database;
+    const roles = ["drums", "vocals", "other"];
+    const { id: _originalId, ...stemValues } = fixture.stem;
+    const now = Date.now();
+    const stamp = (n: number) => new Date(now + n * 1000);
+    const add = (jobId: string, model: string, types: string[], n: number) =>
+      database.insert(stemAssets).values(types.map((stemType) => ({
+        ...stemValues, separationJobId: jobId, model, stemType, createdAt: stamp(n),
+        storageKey: `bank-${jobId}-${stemType}`,
+      }))).returning();
+    await database.update(processingJobs).set({ completedAt: stamp(1) })
+      .where(eq(processingJobs.id, fixture.stem.separationJobId));
+    await add(fixture.stem.separationJobId, "test-separation", roles, 1);
+    const createDeepJob = async (n: number, status = "complete") => {
+      const [row] = await database.insert(processingJobs).values({
+        projectId: fixture.source.projectId, sourceAssetId: fixture.source.id,
+        type: "separation", status, stage: status,
+        idempotencyKey: `bank:${fixture.source.id}:${n}`,
+        model: "deep_6s", requestedDevice: "cpu",
+        createdAt: stamp(n), completedAt: status === "complete" ? stamp(n) : null,
+        metadata: JSON.stringify({ sourceChecksumSha256: sourceChecksum }),
+      }).returning();
+      return row!.id;
+    };
+    const incomplete = await createDeepJob(2);
+    await add(incomplete, "deep_6s", ["vocals", "guitar"], 2);
+    const layers = await createDeepJob(3);
+    await add(layers, "deep_6s", ["bass/guitar", "bass/other"], 3);
+
+    const analyzedBass = async () => {
+      await database.update(sourceSectionAnalyses).set({ status: "queued", stage: "queued", completedAt: null })
+        .where(eq(sourceSectionAnalyses.id, fixture.sectionAnalysis.id));
+      await runSectionAnalysis(fixture);
+      const rows = await database.select().from(sourceSections)
+        .where(eq(sourceSections.sourceAssetId, fixture.source.id));
+      assert.ok(rows.length > 0);
+      return rows.flatMap(row => {
+        const activity = parsePassageFingerprint(row.passageFingerprint)?.stemActivity;
+        return activity?.status === "measured" ? activity.value.filter(stem => stem.stemType === "bass") : [];
+      });
+    };
+    const expectBass = (values: Awaited<ReturnType<typeof analyzedBass>>, id: string) => {
+      assert.ok(values.length > 0);
+      assert.ok(values.every(stem => stem.stemAssetId === id && stem.bassBeatRmsDb?.length));
+    };
+    expectBass(await analyzedBass(), fixture.stem.id);
+
+    const full = await createDeepJob(4);
+    const deepStems = await add(full, "deep_6s", [...roles, "bass", "guitar", "piano"], 4);
+    expectBass(await analyzedBass(), deepStems.find(stem => stem.stemType === "bass")!.id);
+
+    await database.update(processingJobs).set({ metadata: JSON.stringify({ sourceChecksumSha256: "c".repeat(64) }) })
+      .where(eq(processingJobs.id, full));
+    assert.deepEqual(await analyzedBass(), [], "no older bank may lend provenance to the selected audio");
+  } finally {
+    await fixture.client.close();
+  }
+});
