@@ -1,15 +1,28 @@
 /** Run a Python module while this executor owns its stdin pipe.
  * EOF (including abrupt Node death) terminates this Python process itself;
  * no persisted PID lookup, age heuristic, or signal to a potentially reused PID.
- * Callers MUST spawn with stdin:'pipe' and retain that pipe without ending it.
+ * Callers MUST spawn with stdin:'pipe' and retain it. Do not write to it after the optional start marker.
  */
 const bootstrap = `
 import os, sys, threading, runpy
 
 def watch_owner():
     try:
-        while os.read(0, 1):
-            pass
+        if os.name == 'nt':
+            # A blocking read on Windows stalled NumPy's native import in
+            # the Demucs child. Check the idle ownership pipe without
+            # blocking in the CRT; the parent still owns this same pipe.
+            import ctypes, msvcrt, time
+            from ctypes import wintypes
+            peek = ctypes.WinDLL('kernel32', use_last_error=True).PeekNamedPipe
+            peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            peek.restype = wintypes.BOOL
+            handle = msvcrt.get_osfhandle(0)
+            while peek(handle, None, 0, None, None, None):
+                time.sleep(.05)
+        else:
+            while os.read(0, 1):
+                pass
     finally:
         os._exit(130)
 

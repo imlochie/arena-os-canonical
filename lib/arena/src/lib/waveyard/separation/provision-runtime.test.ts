@@ -362,6 +362,17 @@ test("a failing dependency install surfaces its exit code and diagnostic tail", 
   );
 });
 
+test("Demucs preparation pins the WAV output backend with the model runtime", async () => {
+  const calls: string[][] = [];
+  await installDependencies("/venv/bin/python", ctx({ runProcess: async (_bin, args) => {
+    calls.push([...args]);
+    return { status: 0, stdout: "", stderr: "", error: null };
+  } }));
+  const demucs = calls.find(args => args.some(arg => arg.startsWith("demucs==")));
+  assert.ok(demucs?.includes("soundfile==0.13.1"));
+  assert.ok(demucs?.includes("https://pypi.org/simple"));
+});
+
 // ------------------------------------------------------- managed CPython
 
 test("acquireManagedPython: downloads, extracts, bootstraps pip and proves the version", async () => {

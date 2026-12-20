@@ -606,7 +606,9 @@ export async function installDependencies(python: string, ctx: ProvisionContext)
     },
   );
   ctx.log(`Installing Demucs ${DEMUCS_VERSION}…`);
-  await mustRun(ctx, python, ["-m", "pip", "--isolated", "install", `demucs==${DEMUCS_VERSION}`, "numpy==1.26.4", "--index-url", PYPI_INDEX], {
+  // Demucs writes PCM through torchaudio. Its pinned Windows CPU build
+  // has no working WAV backend unless SoundFile is installed separately.
+  await mustRun(ctx, python, ["-m", "pip", "--isolated", "install", `demucs==${DEMUCS_VERSION}`, "numpy==1.26.4", "soundfile==0.13.1", "--index-url", PYPI_INDEX], {
     env,
     timeoutMs: 30 * 60_000,
     code: "DEPENDENCY_INSTALL_FAILED",
