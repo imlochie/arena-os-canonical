@@ -5876,16 +5876,16 @@ export default function SessionExperience({
           return false;
         }
         // Finish expensive preparation before acknowledging a paused fit.
-        // Otherwise Play can start on the original bass and replace it in
-        // the first bar while the selected donor render catches up.
-        if (stemType === "vocals" || stemType === "bass") {
+        // Play should not begin on the old part while the selected donor
+        // downloads and renders in the background.
+        if (stemType === "vocals" || stemType === "bass" || stemType === "other") {
           const choice = ++vocalChoiceRef.current;
           const sequence = pendingSwapRequestSequenceRef.current;
           const cue = deck.transport.currentPosition();
           const pitchedBass = stemType === "bass" && fit.shift !== 0;
           const preparedRatio = pitchedBass ? fittedBassPreparationRatio(ratio, fit.shift) : ratio;
-          const warmPitch = stemType === "vocals" && fit.shift !== 0;
-          const label = stemType === "vocals" ? "vocal" : "bass";
+          const warmPitch = stemType !== "bass" && fit.shift !== 0;
+          const label = stemType === "other" ? "instrument layer" : stemType === "vocals" ? "vocal" : "bass";
           setStatus(`Preparing the ${label} at this cue…`);
           try {
             await deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined, warmPitch, pitchedBass);
