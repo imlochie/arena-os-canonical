@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain } from "./live-passage";
+import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, type FittedBacking } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number, beats = 45) => ({
@@ -213,15 +213,39 @@ test("vocal fit prefers a phrase that sits at the original balance over a louder
   const lead = clock(500, 85), donor = clock(600, 85);
   const layer = { role: "bass" as const, part: bass, clock: donor, stemAssetId: "fitted-bass",
     offsetMs: 4000, stretch: 5/6, shift: 0 };
-  const fit = (backing: (typeof layer)[]) =>
-    findLivePassages(a, b, lead, donor, "vocals", 2300, 5/6, [0], backing);
+  const fit = (backing: FittedBacking[], faders = {}) =>
+    findLivePassages(a, b, lead, donor, "vocals", 2300, 5/6, [0], backing, false, faders);
   assert.equal(fit([])[0]?.donorMs, 9600);
   const withBass = fit([layer]);
   assert.equal(withBass.length, 2);
   assert.equal(withBass[0]?.donorMs, 28800);
   assert.ok(withBass[0]!.vocalBalanceFit! > withBass[1]!.vocalBalanceFit!);
+  const bassTrimmed = fit([{ ...layer, levelGain: 10 ** (-4/20) }]);
+  const bassLowered = fit([layer], { bass: .25 });
+  assert.equal(bassTrimmed.length, 2, "trim changes balance, not the harmony gate");
+  assert.equal(bassLowered[0]?.donorMs, 9600, "prefer the softer phrase when bass is low in the mix");
+  assert.ok(bassTrimmed.find(p => p.donorMs === 9600)!.vocalBalanceFit! > withBass[1]!.vocalBalanceFit!);
+  assert.equal(fit([{ ...layer, stemAssetId: "unavailable" }], { bass: 0 })[0]?.donorMs, 9600,
+    "an inaudible route does not require donor measurements");
   rows(a, "other").beatTones = undefined;
   assert.equal(fit([layer])[0]?.donorMs, 9600, "no ranking without a measured reference bed");
+});
+
+test("a muted original bass does not veto vocals; an audible bass clash still does", () => {
+  const a = song(500, 8);
+  const b = song(600, 16);
+  const stems = a.sections[0]!.passageFingerprint!.stemActivity;
+  if (stems.status !== "measured") throw new Error("missing fixture stems");
+  const bass = stems.value.find(stem => stem.stemType === "bass")!;
+  for (let k = 0; k < 16; k++) {
+    const note = ([0, 5, 9, 7][k >> 2]! + 3) % 12;
+    bass.beatTones![8 + k] = [-20, ...Array.from({ length: 12 }, (_, p) => p === note ? 255 : 0)];
+  }
+  const fit = (faders: Record<string, number>) =>
+    findLivePassages(a, b, clock(500), clock(600), "vocals", 2300, 5/6, [0], [], false, faders);
+  assert.deepEqual(fit({}), []);
+  assert.equal(fit({ bass: 0 })[0]?.donorMs, 9600);
+  assert.deepEqual(fit({ bass: 0, other: 0 }), [], "not enough audible harmony to verify the fit");
 });
 
 test("drum fit prefers the same accent pattern over a phase-inverted candidate at the same level", () => {

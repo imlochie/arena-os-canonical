@@ -5668,7 +5668,7 @@ export default function SessionExperience({
     // transform can be verified. A manual entry isn't harmonic evidence.
     const backing: FittedBacking[] = [];
     const canLayerAtCue = [...blendRoles].every((role) => {
-      if (role === stemType || role === "drums" || stemType === "drums") return true;
+      if (role === stemType || role === "drums" || stemType === "drums" || currentAudioMix[role] === 0) return true;
       if (role !== "bass" && role !== "other" && role !== "vocals") return false;
       const saved = session.swaps.find((s) => s.sessionTrackId === currentItem.id
         && s.stemType === role && !cancelledSwapIds.has(s.id));
@@ -5679,12 +5679,13 @@ export default function SessionExperience({
       const shift = currentSwapSetup.keyCorrections[role];
       if (!source?.analysis || !stemAssetId || !saved || saved.toStemAssetId !== stemAssetId
         || saved.passageShift == null || saved.donorEntryOffsetMs == null
-        || offset == null || stretch == null || shift == null || currentAudioMix[role] === 0) return false;
+        || offset == null || stretch == null || shift == null) return false;
       const clock = tempoForTrack(source.track.id, source.analysis, manualTempoCorrections);
       if (clock.corrected) return false;
       backing.push({
         role, part: source.analysis, clock, stemAssetId, offsetMs: offset * 1000, stretch, shift,
         startsAtMs: role === "vocals" ? saved.atSeconds * 1000 : undefined,
+        levelGain: currentSwapSetup.fittedGains[role],
       });
       return true;
     });
@@ -5745,7 +5746,7 @@ export default function SessionExperience({
       const hasFit = [0, 4000, 8000].some((ahead) => {
         const at = now + ahead;
         if (stemType === "drums") return drumFitAt(donor, at) !== undefined;
-        const match = findLivePassages(host, guest, recipientTempo, tempo, stemType, at, ratio, shifts, backing)
+        const match = findLivePassages(host, guest, recipientTempo, tempo, stemType, at, ratio, shifts, backing, false, currentAudioMix)
           .find((candidate) => {
             const entry = Math.round((at + candidate.offsetMs) / ratio);
             return entry >= 0 && entry < duration;
@@ -5783,7 +5784,7 @@ export default function SessionExperience({
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing, searchLater)) {
+        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing, searchLater, currentAudioMix)) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
@@ -5874,7 +5875,7 @@ export default function SessionExperience({
         if (stemType === "vocals" && recipientTempo.bpm) {
           const step = 12000 * 60 / recipientTempo.bpm;
           for (let cursor = now + step; cursor < now + 60000; cursor += step) {
-            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio, shifts, backing)
+            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio, shifts, backing, false, currentAudioMix)
               .find((m) => m.entryMs - cursor > 800 && (prior === undefined || Math.abs(m.offsetMs - prior * 1000) > 1000));
             if (!next) continue;
             setStatus(`Keep playing. Try Fit at ${formatClock(cursor / 1000)} for the phrase at ${formatClock(next.entryMs / 1000)}.`);
@@ -6024,7 +6025,7 @@ export default function SessionExperience({
                 const native = ratio === 1 && !currentSwapSetup.hasInstrumentalSwap && donor.mixCorrectionAssetId
                   && [0, 1500, 3000, 4500, 6000].some((ahead) =>
                     matchUpcomingVocalEntry(host, guest, now + ahead, voice.durationSeconds * 1000));
-                if (!native && !findLivePassages(host, guest, recipientTempo, tempo, "vocals", now, ratio, shifts, backing)
+                if (!native && !findLivePassages(host, guest, recipientTempo, tempo, "vocals", now, ratio, shifts, backing, false, currentAudioMix)
                   .some((m) => m.entryMs - now > 800)) continue;
                 void deck.preloadStem(source.id, liveStemAssetId(voice.id), ratio, undefined, !native && shifts.length > 1).catch(() => undefined);
                 break;

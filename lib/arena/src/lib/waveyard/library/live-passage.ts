@@ -25,6 +25,8 @@ export type FittedBacking = {
   offsetMs: number;
   stretch: number;
   shift: number;
+  /** Current automatic trim on this route, before the user fader. */
+  levelGain?: number;
 };
 export type LivePassage = {
   fromMs: number;
@@ -281,7 +283,7 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
   const seen = new Set<string>();
   const valid = grid.map(() => true);
   for (const layer of layers) {
-    const { role, clock, stretch, offsetMs, shift, stemAssetId, startsAtMs } = layer;
+    const { role, clock, stretch, offsetMs, shift, stemAssetId, startsAtMs, levelGain = 1 } = layer;
     if (seen.has(role) || !stemAssetId || !validClock(clock) || !Number.isFinite(offsetMs)
       || !Number.isInteger(shift) || Math.abs(shift) > 4 || !(stretch >= .8 && stretch <= 1.25)
       || (startsAtMs != null && (!Number.isFinite(startsAtMs) || startsAtMs < 0))
@@ -303,7 +305,7 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
       delete timeline[i]![role];
       if (note && note.pitch.length === 12) {
         timeline[i]![role] = {
-          level: note.level,
+          level: note.level + (Number.isFinite(levelGain) && levelGain > 0 ? 20 * Math.log10(levelGain) : 0),
           pitch: note.pitch.map((_, p) => note.pitch[(p - shift + 12) % 12]!),
         };
       }
@@ -314,10 +316,16 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
 
 // A local balance reference compares the original vocal-to-pitched-bed
 // ratio to the candidate over the routed bed. It is not a gain adjustment.
-function pitchedBedLevel(beat: Beat) {
-  const bass = beat.bass, other = beat.other;
-  if (!bass || !other) return null;
-  return 10 * Math.log10(10 ** (bass.level / 10) + 10 ** (other.level / 10));
+function pitchedBedLevel(beat: Beat, faders: Readonly<Record<string, number>>) {
+  let power = 0;
+  for (const role of ["bass", "other"]) {
+    const fader = faders[role] ?? 1;
+    if (fader === 0) continue;
+    const part = beat[role];
+    if (!part) return null;
+    power += 10 ** (part.level / 10) * fader ** 2;
+  }
+  return power > 0 && Number.isFinite(power) ? 10 * Math.log10(power) : null;
 }
 
 /** Compare actual roles over four bars. No song titles, section labels or key guesses. */
@@ -332,6 +340,7 @@ export function findLivePassages(
   shifts: readonly number[] = [0],
   backing: readonly FittedBacking[] = [],
   searchLaterVocals = false,
+  backingFaders: Readonly<Record<string, number>> = {},
 ): LivePassage[] {
   if (
     !validClock(host) ||
@@ -364,7 +373,17 @@ export function findLivePassages(
   const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
   const A = project(recipient, a), B = project(donor, b, undefined, measuredDonorDrums);
   if (backing.length && (role === "drums" || backing.some(layer => layer.role === role))) return [];
-  const originalBed = voice && backing.length ? A.map(pitchedBedLevel) : undefined;
+  // An intentionally muted part is not harmony evidence. Keep the original
+  // target measurements for comparing the replacement with its own role.
+  if (role !== "drums") {
+    backing = backing.filter(layer => backingFaders[layer.role] !== 0);
+    for (const beat of A) {
+      for (const part of ["bass", "other", "vocals"]) {
+        if (part !== role && backingFaders[part] === 0) delete beat[part];
+      }
+    }
+  }
+  const originalBed = voice && backing.length ? A.map(beat => pitchedBedLevel(beat, backingFaders)) : undefined;
   const aligned = fitBacking(A, host, backing);
   if (!aligned) return [];
   const results: LivePassage[] = [];
@@ -372,7 +391,7 @@ export function findLivePassages(
     const u = t.at;
     if (u + 16 >= a.length || !aligned.slice(u, u + 17).every(Boolean)) continue;
     const bedDeltas = originalBed && originalBed.slice(u, u + 16).map((before, k) => {
-      const after = pitchedBedLevel(A[u + k]!);
+      const after = pitchedBedLevel(A[u + k]!, backingFaders);
       return before === null || after === null ? null : after - before;
     });
     for (const s of sources) {

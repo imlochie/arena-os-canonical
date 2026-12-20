@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: fit the level as well as the part
+### Latest pass: fit to the audible blend
+
+- Base: ee55ed5a. A muted bass, instrumental or vocal layer no longer vetoes a pitched Fit or requires valid donor analysis. An unmuted layer still has to pass the same timing, source and harmony checks. Original target measurements remain available for comparing the replacement with its own role. Vocal balance ranking now uses the blend's faders and the automatic trims actually applied to fitted bass and instruments. Neither ranking nor Fit changes faders, routes, or phrases that were already picked.
+- Verified 247 focused tests: node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts. Focused TypeScript, TSX syntax and git diff --check passed. Regressions cover audible versus muted clashes, no pitched backing, missing analysis on a muted donor, actual fitted trim and a different vocal phrase winning when the bass fader is lower.
+- Chrome / Express / disposable PostgreSQL with Set Me Free leading Under My Skin, paused at 5 s. With the original bass muted via the deck, Fit saved the same 10.456 s lead entry and -1 pitch shift but selected donor cue 28.245 s instead of 32.797 s in the earlier unmuted capture (1797740214792). Playback applied the donor at the saved cue; Restore removed it and left bass muted. Local duet.audible-harmony-local.mjs, WAVEYARD_LIVE_CASES=[["fit-paused-voice-reverse","vocals",5,5,17]], receipt 1797742598461. This verifies the player behavior and routing on original multitracks; no audio in Git.
+- Next: repeat on a contrasting full-length pair separated by Waveyard. Studio currently uses an independent export placement plan; carry over the fitted timing and pitch before extending level matching to that path.
+
+### Previous pass: fit the level as well as the part
 
 - Base: bbf385bb. Ported only the measured level trim from local Codex 92a7847f, not its UI or unrelated changes. Fit compares the actual saved same-role lead and donor passages over four bars. It applies a steady -4 to +2 dB trim only if both halves have enough trustworthy, consistent measurements. Small or uncertain differences stay at unity. No changes to manual swaps, user faders, phrase choice or tempo. Restore brings back the original input at unity; updating a trim on the same route does not restart its audio. Vocal balance ranking is not a second gain adjustment.
 - Verified 246 focused tests: node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts. Focused production TypeScript, TSX syntax and git diff --check passed. Tests cover bounded correction, stale asset checks, exact aligned measurement, stable routing and unity restore.
