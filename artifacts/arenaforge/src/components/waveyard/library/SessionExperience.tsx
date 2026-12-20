@@ -5783,12 +5783,12 @@ export default function SessionExperience({
       const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
       const priorMs = prior === undefined ? undefined : prior * 1000;
 
-      const fitAt = (now: number) => {
+      const fitAt = (now: number, lookAhead = searchLater) => {
         if (stemType === "drums") {
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing, searchLater, currentAudioMix)) {
+        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing, lookAhead, currentAudioMix)) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
@@ -5809,11 +5809,19 @@ export default function SessionExperience({
       };
 
       if (!deck.transport.playing) {
-        const fit = fitAt(deck.transport.currentPosition() * 1000);
+        const cueMs = deck.transport.currentPosition() * 1000;
+        const fit = fitAt(cueMs);
         if (!fit) {
-          setStatus(searchLater ? "No verified vocal fit in the next minute. Your blend is unchanged."
-            : stemType === "vocals" ? "No vocal fit at this cue. Try the next-minute fit or another source."
-            : "No four-bar fit at this cue. Try another cue or source.");
+          // Only offer the longer search when the same checks actually find
+          // a later entry over the saved backing. Don't stage it implicitly.
+          if (stemType === "vocals") {
+            const later = !searchLater && fitAt(cueMs, true);
+            setStatus(later
+              ? "No vocal fit at this cue. Choose Fit vocal within next minute for a verified later entry."
+              : "No verified vocal fit in the next minute. Your blend is unchanged.");
+          } else {
+            setStatus("No four-bar fit at this cue. Try another cue or source.");
+          }
           return false;
         }
         // Finish expensive preparation before acknowledging a paused fit.
