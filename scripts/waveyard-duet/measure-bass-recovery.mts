@@ -46,6 +46,14 @@ const hi = measureEnd === undefined ? bass.length : 2 * Math.round(Number(measur
 if (hi > bass.length || lo >= hi) throw new Error("Measurement window does not fit the excerpt.");
 const clip = (values: Float32Array) => values.subarray(lo, hi);
 const target = reference ? clip(reference) : null;
+const targetPower = target?.reduce((sum, x) => sum + x * x, 0) ?? 0;
+const referenceIsActive = !!target && targetPower > 1e-20;
+// SI-SDR is unchanged if an estimate is scaled down. Retain the
+// signed projection as well, so that a quieter or inverted bass line
+// can't look equally healthy merely because the waveform still fits.
+const referenceGain = (estimate: Float32Array) => referenceIsActive && target
+  ? target.reduce((sum, x, i) => sum + x * estimate[lo + i]!, 0) / targetPower
+  : null;
 console.log(JSON.stringify({
   evaluatedSeconds: (hi - lo) / 88_200,
   ...(cleanup ? { trimmedWindows: changedWindows } : { recoveredWindows: changedWindows }),
@@ -54,6 +62,12 @@ console.log(JSON.stringify({
   baselineRmsDbfs: rmsDbfs(clip(bass)),
   candidateRmsDbfs: rmsDbfs(clip(candidate)),
   [cleanup ? "changedBassRmsDbfs" : "addedBassRmsDbfs"]: rmsDbfs(clip(candidate).map((x, i) => x - bass[lo+i]!)),
-  baselineSiSdrDb: target ? siSdrDb(target, clip(bass)) : null,
-  candidateSiSdrDb: target ? siSdrDb(target, clip(candidate)) : null,
+  referenceGainByStem: referenceIsActive ? Object.fromEntries([
+    ...roles.map((role, i) => [role, referenceGain(originals[i]!)] as const),
+    ["mix-correction", referenceGain(residual)] as const,
+  ]) : null,
+  baselineReferenceGain: referenceGain(bass),
+  candidateReferenceGain: referenceGain(candidate),
+  baselineSiSdrDb: referenceIsActive && target ? siSdrDb(target, clip(bass)) : null,
+  candidateSiSdrDb: referenceIsActive && target ? siSdrDb(target, clip(candidate)) : null,
 }, null, 2));

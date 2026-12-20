@@ -16,7 +16,8 @@ Experimental MDX bass recovery remains opt-in and checks other roles before
 reassigning low tones. A separate opt-in cleanup targets strong midrange
 spill in bass-light passages and turns down positively matched vocal bleed further;
 a guarded upper-band fade can extend that cleanup without turning down sub.
-See WAVEYARD-NEXT for matched recordings and active-bass checks.
+The paired high-bass/keys control found a separate problem: the pinned model put
+most of the higher bass in Other, not in the hidden residual. See WAVEYARD-NEXT.
 No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19

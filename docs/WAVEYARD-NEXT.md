@@ -18,7 +18,15 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: distinguish lower-mid spill from a real bass note
+### Latest pass: trace high bass to the stem that actually contains it
+
+- Base: c0bdbe26. Built a 20 s paired truth control from private Under My Skin multitracks: the same 10 s piano/vocal/rhythm backing twice, with an octave-raised, high-pass-filtered bass added only to the second half. For reproduction use seconds 18-28, start the Rubber Band pitch render at 17 s for warm-up, shift pitch 2x without speeding up, then use a 6th-order zero-phase high pass at 125 Hz. The authoritative reference is the isolated altered bass with a silent first half. No private media or original stem files are checked in.
+- A fresh run through the existing pinned four-model worker in an isolated checkout passed: 20 s split in 75.5 s on DirectML, plus the mix residual. Vocal timing and stem-harmony executors were not part of this test. In the quiet-bass half (1-9 s), v3 cleanup on the same output takes estimated bass from -47.36 to -50.30 dBFS. In the high-bass half (11-19 s), the bass stem retained only 0.0964 of the exact reference's signed amplitude before cleanup and 0.0946 after; the small cleanup change is not the cause of the missing bass.
+- The Other stem had 0.9526 of the aligned high-bass reference; the hidden residual was -0.0192. With the no-bass half's matched backing subtracted, Other still held 0.916 of the reference. This is a wrong-stem error, not an EQ issue. Do not copy Other into Bass: the piano is there too.
+- Rejected shortcut: running the same bass model on Other shifted down an octave, then restoring pitch, reduced the measured bass gain to 0.0424 and increased piano leakage from 0.0106 to 0.0393 in the no-bass half. Do not ship or blend that second pass. Next: run a different separator (the Waveyard Demucs 4-stem mode if provisioned) against the same paired control, and only integrate it if it restores bass without reclassifying the piano.
+- The shared measurement helper now reports signed reference gain per stem, separately from scale-invariant SDR, and accepts silence inside an aligned reference. Run tsx scripts/waveyard-duet/measure-bass-recovery.mts --cleanup ESTIMATE_DIR ALIGNED_BASS.wav 0 1 9 and again with 0 11 19. Passed both measurements, focused strict TypeScript and 14/14 focused tests. No production defaults changed.
+
+### Previous pass: distinguish lower-mid spill from a real bass note
 
 - Base: 8fc90f3b. In the two earlier Tame Impala intro windows, the original broad low-band meter crossed its threshold even though the separated stem had almost no energy below 190 Hz. The loudest spill was around 210-280 Hz and 400-900 Hz. That earlier spill is not reliably attributable to a single role; do not label it all vocals.
 - Use a steeper low-band check and protect either stereo side. Only beside an already-confirmed sparse run, extend by at most half a second and only turn down the upper band with a short fade. A separate guard on the estimated stem prevents extension when an upper bass note is present. Rebuild the mix residual exactly as before. The experiment stays off by default.
