@@ -14,6 +14,8 @@ export type PassageVocalRun = { startMs: number; endMs: number; confidence: numb
 export type StemBoundaryEvidenceKind = "level" | "spectrum" | "spectral-flux";
 
 export type PassageStemActivity = {
+  /** Independent level evidence: a missing tone does not necessarily mean silence. */
+  bassBeatRmsDb?: Array<number | null>;
   /** Per beat: RMS dB, then 12 normalized pitch-class powers (drums have level only). */
   beatTones?: (number[] | null)[];
   stemType: string;
@@ -378,6 +380,11 @@ export function parsePassageFingerprint(
             && row.slice(1).every((power) => Number.isInteger(power) && power >= 0 && power <= 255)
             && (row.length === 1 || Math.abs(255 - row.slice(1).reduce((a,b) => a+b,0)) <= 6)))
           ? { beatTones: item.beatTones } : {}),
+        ...(item.stemType === "bass" && Array.isArray(item.bassBeatRmsDb)
+          && item.bassBeatRmsDb.length === Number(value.endBeatIndex) - Number(value.startBeatIndex)
+          && item.bassBeatRmsDb.length <= 4096
+          && item.bassBeatRmsDb.every((db) => db === null || (typeof db === "number" && Number.isFinite(db) && db >= -120 && db <= 6))
+          ? { bassBeatRmsDb: item.bassBeatRmsDb } : {}),
         ...(spectralShape ? { spectralShape } : {}),
         ...(sampledSpectralFlux !== undefined ? { sampledSpectralFlux } : {}),
         boundaryChanges,

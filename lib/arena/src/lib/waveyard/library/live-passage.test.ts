@@ -406,3 +406,50 @@ test("bass fit follows the local bass movement when both donor passages are cons
   assert.ok(fit(4000).length > 0, "ambiguous original bass is not a veto");
   assert.ok(fit(4000).every((m) => m.bassMovementFit === null), "ambiguous notes are not movement evidence");
 });
+
+test("bass fit verifies the beat containing an offbeat cue without moving playback", () => {
+  const matches = findLivePassages(song(500, 8), song(600, 16), host, guest, "bass", 4320, 5/6);
+  assert.equal(matches[0]?.entryMs, 4000);
+  assert.equal(matches[0]?.fromMs, 4320);
+  assert.equal(matches[0]?.offsetMs, 4000);
+  assert.equal(Math.round((4320 + matches[0]!.offsetMs) / matches[0]!.stretch), 9984);
+});
+
+test("bass fit avoids a measured empty bar, not an intended break or missing analysis", () => {
+  const a = song(500, 8, "", 96), b = song(600, 16, "", 96);
+  function stem(part: typeof a, role: string) {
+    const evidence = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (evidence.status !== "measured") throw new Error("missing fixture");
+    return evidence.value.find(row => row.stemType === role)!;
+  }
+  const original = stem(a, "bass");
+  const incoming = stem(b, "bass");
+  const note = [-24, 255, ...Array(11).fill(0)];
+  for (let i = 0; i < 32; i++) {
+    for (const role of ["bass", "vocals", "other"]) stem(a, role).beatTones![8 + i] = note;
+    incoming.beatTones![16 + i] = note;
+    incoming.beatTones![56 + i] = note;
+  }
+  original.bassBeatRmsDb = original.beatTones!.map(row => row?.[0] ?? null);
+  incoming.bassBeatRmsDb = incoming.beatTones!.map(row => row?.[0] ?? null);
+  const fit = (donorClock = clock(600, 96)) =>
+    findLivePassages(a, b, clock(500, 96), donorClock, "bass", 4000, 5/6);
+  const first = () => fit().find(match => match.donorMs === 9600);
+  incoming.beatTones!.fill(null, 20, 24);
+  incoming.bassBeatRmsDb.fill(null, 20, 24);
+  assert.ok(first(), "absent pitch and level measurements are not evidence of silence");
+  incoming.bassBeatRmsDb.fill(-80, 20, 24);
+  assert.equal(first(), undefined, "a measured empty bar cannot start a fit over active bass");
+  original.bassBeatRmsDb.fill(-80, 12, 16);
+  original.beatTones!.fill(null, 12, 16);
+  assert.ok(first(), "a matching rest is musical");
+  incoming.beatTones!.fill(null, 32, 36);
+  incoming.bassBeatRmsDb.fill(-80, 32, 36);
+  assert.equal(first()?.bassContinuationDropout, true, "clean entry, bass disappears in the next phrase");
+  const clean = fit().find(match => match.donorMs === 33600)!;
+  assert.ok(clean && fit().indexOf(clean) < fit().findIndex(match => match.donorMs === 9600));
+  const drifting = clock(600, 96);
+  for (let i = 34; i < drifting.beatGridMs.length; i++) drifting.beatGridMs[i]! += 110;
+  assert.equal(fit(drifting).find(match => match.donorMs === 9600)?.bassContinuationDropout, undefined,
+    "no continuation claim when the later beat mapping is unreliable");
+});

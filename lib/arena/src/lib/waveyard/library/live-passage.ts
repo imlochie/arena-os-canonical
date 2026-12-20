@@ -42,6 +42,7 @@ export type LivePassage = {
   rhythm: number;
   drumAccentFit: number | null;
   drumContinuationDropout?: true;
+  bassContinuationDropout?: true;
   tonalContinuationClash?: true;
   bassMovementFit: number | null;
   vocalBalanceFit?: number;
@@ -92,7 +93,7 @@ function validClock(clock: Clock) {
 
 // Project the measured source intervals onto the actual selected playback clock.
 // An isolated percussion pulse can have a different beat count from the source.
-function project(part: Part, grid: number[], selectedAsset?: string, measuredDrums?: Set<number>) {
+function project(part: Part, grid: number[], selectedAsset?: string, measuredDrums?: Set<number>, bassLevels?: Map<number, number>) {
   const timeline: Beat[] = Array.from({ length: grid.length }, () => ({}));
   const source = part.beatGridMs;
   if (!source) return timeline;
@@ -116,6 +117,10 @@ function project(part: Part, grid: number[], selectedAsset?: string, measuredDru
           for (const stem of f.stemActivity.value) {
             if (selectedAsset && selectedAsset !== stem.stemAssetId) continue;
             const row = stem.beatTones?.[j - s.startBeatIndex];
+            if (bassLevels && stem.stemType === "bass") {
+              const db = stem.bassBeatRmsDb?.[j - s.startBeatIndex] ?? row?.[0];
+              if (typeof db === "number" && Number.isFinite(db)) bassLevels.set(i, db);
+            }
             // A measured quiet beat is different from a missing fingerprint.
             if (stem.stemType === "drums" && row !== undefined) measuredDrums?.add(i);
             if (!row || row[0]! < -50) continue;
@@ -267,6 +272,20 @@ function tonalContinuationClashes(
   return false;
 }
 
+// A whole bar of verified absent bass over an active lead is not a clean fit.
+// Silence is established by its own level measurement, not missing chroma.
+function bassDrops(lead: ReadonlyMap<number, number>, donor: ReadonlyMap<number, number>,
+  u: number, v: number, first: number, end: number,
+): boolean {
+  let quiet = 0;
+  for (let k = first; k < end; k++) {
+    const a = lead.get(u + k), b = donor.get(v + k);
+    quiet = a !== undefined && b !== undefined && a >= -42 && b <= -50 && a - b >= 12 ? quiet + 1 : 0;
+    if (quiet >= 4) return true;
+  }
+  return false;
+}
+
 function dominantBassPitch(point: Point | undefined) {
   if (point?.pitch.length !== 12) return null;
   let index = -1, peak = 0, runnerUp = 0;
@@ -386,19 +405,25 @@ export function findLivePassages(
     b = guest.beatGridMs!;
   const period = 60000 / host.bpm!;
   const voice = role === "vocals";
+  const nearestCue = nearest(a, now);
+  // Bass enters at the cue; verify its containing beat even past the midpoint.
+  const cueBeat = role === "bass" && nearestCue > 0 && a[nearestCue]! > now ? nearestCue - 1 : nearestCue;
   const targets = voice
     ? phrases(recipient, a, period).filter(
         (t) => a[t.at]! + t.pickup >= now + period && (searchLaterVocals
           ? a[t.at]! + t.pickup <= now + 60_000
           : a[t.at]! < now + period * 16),
       )
-    : [{ at: nearest(a, now), pickup: 0, rest: 0 }];
+    : [{ at: cueBeat, pickup: 0, rest: 0 }];
   const sources = voice
     ? phrases(donor, b, 60000 / guest.bpm!)
     : b.map((_, at) => ({ at, pickup: 0, rest: 0 }));
   if (!targets.some((t) => t.at + 16 < a.length) || !sources.some((s) => s.at + 16 < b.length)) return [];
   const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
-  const A = project(recipient, a), B = project(donor, b, undefined, measuredDonorDrums);
+  const leadBass = role === "bass" ? new Map<number, number>() : undefined;
+  const donorBass = role === "bass" ? new Map<number, number>() : undefined;
+  const A = project(recipient, a, undefined, undefined, leadBass);
+  const B = project(donor, b, undefined, measuredDonorDrums, donorBass);
   if (backing.length && (role === "drums" || backing.some(layer => layer.role === role))) return [];
   // An intentionally muted part is not harmony evidence. Keep the original
   // target measurements for comparing the replacement with its own role.
@@ -438,6 +463,11 @@ export function findLivePassages(
       if (offbeat && Math.abs(donorMs * stretch - offsetMs - entryMs) > Math.min(45, period / 12)) continue;
       const fromMs = voice ? Math.max(t.rest, s.rest * stretch - offsetMs) : now;
       if (voice && Math.min(entryMs, donorMs * stretch - offsetMs) - fromMs < period / 2) continue;
+      if (leadBass && donorBass && bassDrops(leadBass, donorBass, u, v, 0, 16)) continue;
+      const bassContinuationDropout = leadBass && donorBass && u + 32 < a.length && v + 32 < b.length
+        && a.slice(u + 16, u + 33).every((beat, k) =>
+          Math.abs(b[v + 16 + k]! * stretch - beat - offsetMs) <= Math.min(65, period / 8))
+        && bassDrops(leadBass, donorBass, u, v, 13, 32);
       for (const shift of role === "drums" ? [0] : shifts) {
         if (!Number.isInteger(shift) || Math.abs(shift) > 4) continue;
         let activeBeats = 0,
@@ -534,6 +564,7 @@ export function findLivePassages(
           ...(role !== "drums" && tonalContinuationClashes(A, B, aligned, a, b,
             role, u, v, shift, stretch, offsetMs, Math.min(65, period / 8))
             ? { tonalContinuationClash: true as const } : {}),
+          ...(bassContinuationDropout ? { bassContinuationDropout: true as const } : {}),
           bassMovementFit: role === "bass" ? bassMovementFit(A, B, u, v, shift) : null,
           ...(balanceCount >= 8 && balanceHalves.every(n => n >= 3)
             ? { vocalBalanceFit: Math.max(0, 1 - balanceError / balanceCount / 12) } : {}),
@@ -549,6 +580,7 @@ export function findLivePassages(
       (b.vocalBalanceFit ?? 0) - (a.vocalBalanceFit ?? 0) ||
       Number(!!a.drumContinuationDropout) - Number(!!b.drumContinuationDropout) ||
       (b.drumAccentFit ?? 0) - (a.drumAccentFit ?? 0) ||
+      Number(!!a.bassContinuationDropout) - Number(!!b.bassContinuationDropout) ||
       (b.bassMovementFit ?? 0) - (a.bassMovementFit ?? 0) ||
       b.rhythm - a.rhythm ||
       Math.abs(a.shift) - Math.abs(b.shift) ||

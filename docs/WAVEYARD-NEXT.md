@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: opt into Deep without reimporting a song
+### Latest pass: verify bass placement through the cue and the next phrase
+
+- Base: 1fdeaa07. Bass Fit verifies the beat that contains the selected cue rather than rounding forward halfway through it. The saved cue is unchanged. Independent isolated-bass RMS distinguishes confirmed silence from missing pitch evidence. Skip a verified full-bar dropout against active lead bass in the opening four bars; rank a continuing bass line above one with a verified dropout over the next four. Shared rests, missing evidence, and a drifting later grid are not treated as dropouts.
+- The optional bass evidence is tied to the same stem asset as its pitch data. Old records still work; a replaced stem cannot leave its old level evidence steering a new fit. Fresh section analysis records the extra measurement without a schema migration.
+- Ran tsx --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/types/__tests__/passage-compatibility.test.ts lib/arena/src/lib/waveyard/worker-local/section-rhythm.test.ts (63/63), plus focused strict TypeScript and diff check. Local controlled PCM run reused real Deep bass from Under My Skin and Set Me Free: both uncut controls fitted, both otherwise-identical controls with a deliberately muted bar were rejected with level evidence and eligible without it. This isolates placement; it does not audition a natural mashup.
+- Next: verify a natural cross-song bass fit through Play/Restore with the same isolated stems and a fixed lead, then compare renderer output separately from the bass placement decision.
+
+### Previous pass: opt into Deep without reimporting a song
 
 - Base: 34a992d8. **Separate with Deep** in the Library asks the existing six-stem worker to process the original. It does not upload or delete anything, and standard separation stays the default. If Deep is unavailable on this machine, the route returns the preparation reason without claiming work.
 - While a new pass runs, the Library still shows the playable stem count alongside progress. A failed Deep attempt leaves those stems intact and offers Retry Deep; a complete six-stem Deep bank does not requeue on a stale click. Saved donor ids still refer to their original audio.

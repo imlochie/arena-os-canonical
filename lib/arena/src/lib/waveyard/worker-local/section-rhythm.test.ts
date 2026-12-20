@@ -14,6 +14,7 @@ import {
   detectVocalActivityBoundaryChanges,
   desktopSectionCandidates,
   measureVocalEntryBed,
+  passageStemActivityEvidence,
   sectionEnergyChangeDb,
 } from "./section-rhythm";
 import type { StemActivityProfile } from "./section-rhythm";
@@ -710,4 +711,22 @@ test("rolling fingerprints retain isolated-stem beat drops for the same-role liv
   const silentWindow = fingerprint.rollingWindows.value.find((window) => window.startBeatIndex === 4);
   assert.equal(silentWindow?.stemActivityByRole?.status, "unavailable",
     "an effectively silent isolated stem is unavailable, not misrepresented as a measured active pattern");
+});
+
+test("measured silence and incomplete bass beats stay distinct in passage evidence", () => {
+  const rate = ANALYSIS_PCM_RATE;
+  const grid = Array.from({ length: 9 }, (_, k) => 500 * k);
+  // Two seconds of bass, one second of digital silence, then an incomplete file.
+  const pcm = Float32Array.from({ length: rate * 3 }, (_, i) =>
+    i < rate * 2 ? .1 * Math.sin(2 * Math.PI * 55 * i / rate) : 0);
+  const profile = buildStemActivityProfile(pcm, grid, {
+    stemType: "bass", stemAssetId: "bass", separationJobId: "deep",
+    stemChecksumSha256: "b".repeat(64),
+  });
+  assert.ok(profile);
+  const activity = passageStemActivityEvidence([profile], 0, 8, []);
+  assert.equal(activity.status, "measured");
+  assert.deepEqual(activity.value?.[0]?.bassBeatRmsDb, [-23, -23, -23, -23, -120, -120, null, null]);
+  assert.equal(activity.value?.[0]?.beatTones?.[4], null);
+  assert.equal(activity.value?.[0]?.beatTones?.[6], null);
 });

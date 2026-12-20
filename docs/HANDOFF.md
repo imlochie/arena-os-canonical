@@ -8,7 +8,9 @@ Use **Fit at this cue** to prepare a stem while paused. A fitted drum layer foll
 the lead clock rather than setting the whole mix tempo. Fit bass, instruments, and
 vocals against the other verified fitted layers; unverified manual routes still block
 automatic pitched fits when audible. Muted layers do not count toward harmony.
-A new fit never overwrites the already selected stems. Pitched Fit prefers
+A new fit never overwrites the already selected stems. Bass Fit checks the beat
+under the cue and distinguishes a measured dropout from a musical rest or
+missing evidence. Pitched Fit prefers
 a phrase that avoids a verified held clash in the following four bars.
 Fitted donors receive a small measured level trim when supported by the saved
 passage, separate from stem faders. Restore keeps the original at unity.

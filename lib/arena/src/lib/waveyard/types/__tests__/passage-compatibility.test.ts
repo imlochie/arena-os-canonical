@@ -521,3 +521,21 @@ test("automatic hybrid applies a bounded tempo adaptation when the complete dono
   assert.equal(donorVocal?.clips[0]?.durationMs, 8_000);
   assert.equal(donorVocal?.clips[0]?.sourceOffsetMs, 0);
 });
+
+test("bass level evidence round trips independently from pitch and ignores malformed optional data", () => {
+  const bass = {
+    stemType: "bass", stemAssetId: "bass-a", separationJobId: "job-a",
+    stemChecksumSha256: "c".repeat(64), sectionRmsDb: -24, boundaryChanges: [],
+    bassBeatRmsDb: [-24, -120, null, -25, -24, -120, null, -25],
+  };
+  const passage = (levels: Array<number | null>) => fingerprint("sha-a", 0, 8, {
+    stemActivity: measured([{ ...bass, bassBeatRmsDb: levels }]),
+  });
+  const parsed = parsePassageFingerprint(passage(bass.bassBeatRmsDb));
+  assert.deepEqual(parsed?.stemActivity.value?.[0]?.bassBeatRmsDb, bass.bassBeatRmsDb);
+  for (const invalid of [[-24], [-24, -121, null, -25, -24, -120, null, -25], [-24, Number.NaN, null, -25, -24, -120, null, -25]]) {
+    const sanitized = parsePassageFingerprint(passage(invalid));
+    assert.equal(sanitized?.stemActivity.value?.[0]?.stemAssetId, "bass-a");
+    assert.equal(sanitized?.stemActivity.value?.[0]?.bassBeatRmsDb, undefined);
+  }
+});

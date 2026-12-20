@@ -582,6 +582,10 @@ export function passageStemActivityEvidence(
       stemChecksumSha256: profile.stemChecksumSha256,
       sectionRmsDb: Number(sectionRmsDb.toFixed(2)),
       ...(profile.beatTones ? { beatTones: profile.beatTones.slice(startBeatIndex, endBeatIndex) } : {}),
+      ...(profile.stemType === "bass" && profile.rmsDbByBeat ? {
+        bassBeatRmsDb: profile.rmsDbByBeat.slice(startBeatIndex, endBeatIndex)
+          .map(db => db === null ? null : Math.max(-120, Math.min(6, Math.round(db)))),
+      } : {}),
       ...(spectralShape ? { spectralShape: spectralShape.map((value) => Number(value.toFixed(4))) as StemSpectralShape } : {}),
       ...(sampledSpectralFlux === undefined ? {} : { sampledSpectralFlux: Number(sampledSpectralFlux.toFixed(6)) }),
       boundaryChanges: boundaryChanges
