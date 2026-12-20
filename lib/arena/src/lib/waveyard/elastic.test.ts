@@ -13,6 +13,31 @@ import type { StereoBuffer } from "./mixer/dsp";
 
 const FS = 48000;
 
+test("fitted bass keeps a steady low note steady between successive overlaps", () => {
+  // A whole-phrase FFT can hide pitch wobble. Measure each complete cycle
+  // between rising zero crossings, excluding the onset and tail.
+  for (const hz of [31, 41, 55]) {
+    const note = Float32Array.from({ length: 2 * FS }, (_, i) => 0.2 * Math.sin(2 * Math.PI * hz * i / FS));
+    for (const ratio of [0.67, 0.825, 1.25, 1.45]) {
+      const [audio] = timeStretchPlanar(note, null, ratio, FS, undefined, "bass");
+      const errors: number[] = [];
+      let previous = 0;
+      for (let i = FS / 10; i < audio.length - FS / 10; i++) {
+        const a = audio[i - 1]!;
+        const b = audio[i]!;
+        if (a >= 0 || b < 0) continue;
+        const crossing = i - b / (b - a);
+        if (previous) errors.push(Math.abs(1200 * Math.log2((crossing - previous) * hz / FS)));
+        previous = crossing;
+      }
+      assert.ok(errors.length >= Math.floor((audio.length / FS - 0.2) * hz) - 1);
+      errors.sort((a, b) => a - b);
+      const p95 = errors[Math.floor(errors.length * 0.95)]!;
+      assert.ok(p95 < 2, `${hz} Hz at ${ratio}x varies by ${p95} cents`);
+    }
+  }
+});
+
 test("fitted bass preserves note centres through compression and expansion", () => {
   // Eight identical low notes with symmetric attacks and decays. Changing
   // duration should scale each energy centroid by exactly the stretch ratio.

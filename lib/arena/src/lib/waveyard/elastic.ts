@@ -338,10 +338,17 @@ function timeStretchCore(
             best = p;
           }
         }
-        const rlo = Math.max(best - coarseStep, lo);
-        const rhi = Math.min(best + coarseStep, hi);
+        // Distance selects the bass cycle, not its pitch. Re-score the
+        // neighbourhood without that penalty so a steady note does not bend
+        // toward the clock at every overlap. The coarse score was penalised
+        // and decimated, so it cannot compete with the phase refinement.
+        const bass = searchMode === "bass";
+        const radius = bass ? Math.round(sr * 0.0015) : coarseStep;
+        if (bass) bestS = -Infinity;
+        const rlo = Math.max(best - radius, lo);
+        const rhi = Math.min(best + radius, hi);
         for (let p = rlo; p <= rhi; p += 1) {
-          const s = similarity(p);
+          const s = bass ? score(p, natural) : similarity(p);
           if (s > bestS) {
             bestS = s;
             best = p;
