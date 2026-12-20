@@ -77,3 +77,32 @@ test("sparse alternate beats recover a measured double pulse without inventing a
     assert.ok(slow && Math.abs(slow.bpm - 72.5) < .02, "unproven subdivisions keep the verified slow pulse");
   }
 });
+
+test("a sparse full track needs two nonoverlapping, phase-consistent subdivision proofs", () => {
+  const durationMs = 169_000;
+  const period = 60_000 / 145;
+  function arrangement(mode: "aligned" | "one-section" | "phase-shift") {
+    let rng = 3;
+    const events: {timestampMs: number}[] = [];
+    for (let beat = 0; 100 + beat * period < durationMs - 70; beat++) {
+      const t = 100 + beat * period;
+      const first = t >= 21_000 && t <= 68_000;
+      const second = t >= 99_000 && t <= 145_000;
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      const draw = rng / 2 ** 32;
+      if (beat % 2 === 0 ? draw < (first || second ? .68 : .32)
+        : draw < .24 && (first || second && mode !== "one-section")) {
+        events.push({ timestampMs: Math.round(t + beat % 7 - 3 + (second && mode === "phase-shift" ? 65 : 0)) });
+      }
+    }
+    return events;
+  }
+  const verified = regularDrumPulse(arrangement("aligned"), 72.788, durationMs);
+  assert.ok(verified && Math.abs(verified.bpm - 145) < .02);
+  assert.ok(verified.bpmConfidence >= .55 && verified.bpmConfidence <= .62);
+  assert.ok(Math.abs(verified.beatGridMs[0]! - 100) < 4);
+  const isolatedBurst = regularDrumPulse(arrangement("one-section"), 72.788, durationMs);
+  assert.ok(isolatedBurst && Math.abs(isolatedBurst.bpm - 72.5) < .02);
+  const independentButMoved = regularDrumPulse(arrangement("phase-shift"), 72.788, durationMs);
+  assert.ok(!independentButMoved || independentButMoved.bpm < 90);
+});

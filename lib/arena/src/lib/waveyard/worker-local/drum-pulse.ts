@@ -1,3 +1,17 @@
+type DrumPulseFit = {
+  bpm: number;
+  beatGridMs: number[];
+  beatConfidence: number;
+  bpmConfidence: number;
+  tight: number;
+  even: number;
+  period: number;
+  phase: number;
+  parityByQuarter: number[][];
+  rival: number;
+  coverage: number;
+};
+
 /** Recover a steady isolated drum clock from repeated attacks. Use the
  * autocorrelation estimate only as a search neighborhood, never as proof.
  * Reject competing phases, unsupported stretches and tempo drift. */
@@ -5,7 +19,7 @@ export function regularDrumPulse(
   events: readonly { timestampMs: number }[],
   bpm: number | null,
   durationMs: number,
-) {
+): DrumPulseFit | null {
   if (
     bpm === null ||
     !Number.isFinite(bpm) ||
@@ -143,6 +157,48 @@ export function regularDrumPulse(
         };
       }
     }
+  }
+  // Long arrangements can spend whole sections on sparse or half-time
+  // drums. Don't extrapolate a faster pulse from one dense excerpt. A
+  // sparse full-track candidate has to agree with two independent measured
+  // regions and phase-lock to the slower pulse across the recording.
+  if (!primary || bpm >= 90 || durationMs < 110_000 || span < 100_000
+    || primary.bpmConfidence < .5) return primary;
+  const faster = double ?? fit(bpm * 2, .33);
+  if (!faster || faster.tight < Math.max(80, primary.tight * 1.15)
+    || faster.beatConfidence < .9 || faster.rival >= faster.tight * .6) return primary;
+  const phaseAt = (time: number, p: {phase: number; period: number}) =>
+    p.phase + Math.round((time - p.phase) / p.period) * p.period;
+  const checkpoints = [times[0]!, times[0]! + span / 2, times.at(-1)!];
+  const locks = checkpoints.map((t) => {
+    const slowBeat = phaseAt(t, primary);
+    const i = Math.round((slowBeat - faster.phase) / faster.period);
+    return { parity: Math.abs(i % 2), offset: Math.abs(slowBeat - faster.phase - i * faster.period) };
+  });
+  if (!locks.every(l => l.parity === locks[0]!.parity && l.offset <= 20)) return primary;
+
+  const width = 55_000;
+  const step = Math.max(4_000, Math.ceil(durationMs / 64));
+  const end = Math.min(durationMs, times.at(-1)! + 2_000);
+  const start = Math.max(0, times[0]! - 2_000);
+  let first: {start: number; bpmConfidence: number} | null = null;
+  for (let from = start; from + width <= end; from += step) {
+    if (first && from < first.start + width) continue;
+    const region = times.filter(t => t >= from && t < from + width);
+    const proof = regularDrumPulse(region.map(timestampMs => ({ timestampMs: timestampMs - from })), bpm, width);
+    if (!proof || proof.bpm < bpm * 1.8 || proof.bpmConfidence < .55) continue;
+    const local = { phase: proof.phase + from, period: proof.period };
+    const localStart = region[0]!;
+    const localEnd = region.at(-1)!;
+    if (![localStart, (localStart + localEnd) / 2, localEnd].every(t => {
+      const beat = phaseAt(t, local);
+      return Math.abs(beat - phaseAt(beat, faster)) <= 20;
+    })) continue;
+    if (first) return {
+      ...faster,
+      bpmConfidence: Math.min(.62, first.bpmConfidence, proof.bpmConfidence),
+    };
+    first = { start: from, bpmConfidence: proof.bpmConfidence };
   }
   return primary;
 }
