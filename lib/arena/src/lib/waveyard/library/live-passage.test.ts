@@ -453,3 +453,42 @@ test("bass fit avoids a measured empty bar, not an intended break or missing ana
   assert.equal(fit(drifting).find(match => match.donorMs === 9600)?.bassContinuationDropout, undefined,
     "no continuation claim when the later beat mapping is unreliable");
 });
+
+
+test("vocal Fit catches a verified future drum dropout on the selected route only", () => {
+  const a = song(500, 8, "", 80), b = song(600, 16, "", 80), drum = song(600, 0, "", 80);
+  function levels(part: typeof a, id: string, db: number) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measurements");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    return stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(db);
+  }
+  const leadRms = levels(a, "lead-drums", -24), drumRms = levels(drum, "saved-drums", -20);
+  const route = { part: drum, originalAssetId: "lead-drums", stemAssetId: "saved-drums",
+    offsetMs: 2000, stretch: 5/6, startsAtMs: 1000 };
+  const h = clock(500, 80), g = clock(600, 80);
+  let rejected = 0;
+  const fit = (current = route, faders = {}) =>
+    findLivePassages(a, b, h, g, "vocals", 2300, 5/6, [0], [], true, faders, current,
+      () => { rejected++; });
+  assert.equal(fit()[0]?.entryMs, 4000);
+  drumRms.fill(-83, 15, 19);
+  assert.deepEqual(fit(), []);
+  assert.equal(rejected, 1);
+  assert.equal(fit(route, { drums: 0 })[0]?.entryMs, 4000, "a deliberate mute remains the user's choice");
+  assert.equal(fit({ ...route, stemAssetId: "old-stem" })[0]?.entryMs, 4000, "unverified stale asset is not silence");
+  assert.equal(fit({ ...route, startsAtMs: 8000 })[0]?.entryMs, 4000, "not routed yet");
+  leadRms.fill(-83, 11, 15);
+  assert.equal(fit()[0]?.entryMs, 4000, "a verified shared break is musical");
+  leadRms.fill(-24, 11, 15);
+  drumRms[17] = null;
+  assert.equal(fit()[0]?.entryMs, 4000, "missing data does not extend a measured dropout");
+  drumRms[17] = -83;
+  const activity = a.sections[0]!.passageFingerprint!.stemActivity;
+  if (activity.status !== "measured") throw new Error("Missing measurements");
+  for (const stem of activity.value) stem.beatTones?.copyWithin(32, 8, 24);
+  a.voicedPhraseIntervals.push({ startMs: 16000, endMs: 23500, confidence: .95 });
+  assert.equal(fit()[0]?.entryMs, 16000, "another qualifying phrase can keep the selected drums");
+  assert.equal(route.offsetMs, 2000, "drum routing is not changed by vocal Fit");
+});

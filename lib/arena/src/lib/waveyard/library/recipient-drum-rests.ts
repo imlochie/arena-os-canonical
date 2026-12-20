@@ -5,16 +5,14 @@ export type RecipientDrumRest = { startMs: number; endMs: number };
 const QUIET_DRUM_DB = -48;
 const MIN_REST_MS = 900;
 
-/** Null means no usable evidence. An empty plan means an inspected lane with
- * no verified rests. Missing measurements never become silence.
- */
-export function planRecipientDrumRests(
+/** Measured RMS by source beat; a missing cell is not evidence of silence. */
+export function measuredDrumBeatLevels(
   grid: readonly number[] | null | undefined,
   sections: readonly SourceSection[] | null | undefined,
   stemAssetId: string,
-): RecipientDrumRest[] | null {
-  if (!grid || !sections || !stemAssetId) return null;
+): Map<number, number> {
   const points = new Map<number, number>();
+  if (!grid || !sections || !stemAssetId) return points;
   for (const section of sections) {
     const f = section.passageFingerprint;
     if (!section.sourceChecksumSha256 || !f || f.sourceChecksumSha256 !== section.sourceChecksumSha256
@@ -33,6 +31,19 @@ export function planRecipientDrumRests(
       points.set(k, Math.max(level, points.get(k) ?? -120));
     }
   }
+  return points;
+}
+
+/** Null means no usable evidence. An empty plan means an inspected lane with
+ * no verified rests. Missing measurements never become silence.
+ */
+export function planRecipientDrumRests(
+  grid: readonly number[] | null | undefined,
+  sections: readonly SourceSection[] | null | undefined,
+  stemAssetId: string,
+): RecipientDrumRest[] | null {
+  if (!grid) return null;
+  const points = measuredDrumBeatLevels(grid, sections, stemAssetId);
   if (points.size < 8) return null;
   const rests: RecipientDrumRest[] = [];
   let run: { first: number; last: number } | null = null;

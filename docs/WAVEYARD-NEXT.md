@@ -28,7 +28,14 @@ Verified product baseline: `dde7b2d1` on the shared branch. Start from the curre
 
 
 
-### Latest pass: qualify new songs and keep long scheduled phrases alive
+### Latest pass: don't fit a vocal over drums that run out
+
+- A vocal Fit now checks the exact saved, audible fitted drum route across its four-bar check and the measured donor phrase. Four consecutive beats of measured donor quiet over active lead drums disqualify that placement. A shared rest, user mute, not-yet-active route or missing evidence does not. The same search can still choose a later qualifying phrase. It cannot change any existing source or route.
+- Chrome, real player/API with disposable PostgreSQL, independently Deep-separated Set Me Free full source and Tame Impala's held-out Soulwax excerpt. With Tame leading at 59.5 s, the saved drum offset remained 112.836 s and the proposed vocal near 89 s was declined with a drum-specific reason. The API stored only drums and bass; the clock advanced on Play with both donors prepared, and the database retained both exact swap IDs. At 58.5 s with Set Me Free leading, all three fits still saved, played on schedule and Bass Restore returned 200 without undoing the other layers.
+- Focused live-passage, measured drum rests and session logic checks: 98/98; strict helper TypeScript, scoped diff check, and the production-player comparison above. This prevents the measured failure; it does not make the reverse mix pass. Replay from the same shared branch; no private audio or recordings in Git.
+- Next: make drum selection itself look ahead to vocal-length landmarks so it can offer a better drum passage before the user commits, without changing saved picks behind their back. The goal is to find a playable reverse blend, not merely reject the weak one.
+
+### Previous pass: qualify new songs and keep long scheduled phrases alive
 
 - Base: 44fa3c66. Separated two independent 110 s excerpts from the authorized local original masters with the pinned Deep six-stem model. Radiohead's Weird Fishes / Arpeggi excerpt began at 25 s and had a verified 77.134 BPM reading; the Tame Impala Let It Happen (Soulwax Remix) excerpt began at 135 s. Tame's weak broadband 83.354 BPM reading disagreed with the isolated drums. The unmodified matcher declined these excerpts against each other and also declined Tame against Set Me Free. We did not force a Radiohead fit or double its clock to get a result.
 - The source analyser now corroborates a weak three-against-two accent alias only with a separately estimated low-frequency proposal and strong repeated physical attacks in the original waveform. Tame recovered 124.986 BPM at .826 BPM confidence. The rule cannot override a strong broadband reading, a defensible slow pulse, or an unrelated ratio. A corrected beat grid does not establish bar downbeats. The two OnAir source checks and Radiohead kept their existing source BPM readings. No bulk reanalysis or default separator change.

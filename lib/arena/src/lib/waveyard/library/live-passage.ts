@@ -1,4 +1,5 @@
 import type { SourceSection } from "../types/source-sections";
+import { measuredDrumBeatLevels } from "./recipient-drum-rests";
 
 type Run = { startMs: number; endMs: number; confidence: number };
 type Part = {
@@ -27,6 +28,15 @@ export type FittedBacking = {
   shift: number;
   /** Current automatic trim on this route, before the user fader. */
   levelGain?: number;
+};
+/** Exact saved drum route; rhythm evidence stays out of pitch scoring. */
+export type FittedDrumBacking = {
+  part: Part;
+  originalAssetId: string;
+  stemAssetId: string;
+  offsetMs: number;
+  stretch: number;
+  startsAtMs: number;
 };
 export type LivePassage = {
   fromMs: number;
@@ -187,7 +197,7 @@ function phrases(part: Part, grid: number[], period: number) {
       return [];
     const at = nearest(grid, run.startMs);
     const pickup = run.startMs - grid[at]!;
-    return Math.abs(pickup) <= period * 3 / 8 ? [{ at, pickup, rest: runs[i - 1]?.endMs ?? 0 }] : [];
+    return Math.abs(pickup) <= period * 3 / 8 ? [{ at, pickup, rest: runs[i - 1]?.endMs ?? 0, endMs: run.endMs }] : [];
   });
 }
 
@@ -374,6 +384,32 @@ function pitchedBedLevel(beat: Beat, faders: Readonly<Record<string, number>>) {
   return power > 0 && Number.isFinite(power) ? 10 * Math.log10(power) : null;
 }
 
+/** Mark only beats where verified lead activity would be replaced by verified
+ * quiet in the saved drum performance. Sample the mapped source beat, not
+ * the vocal donor's timeline or the cue where drums were first fitted. */
+function fittedDrumDropouts(recipient: Part, grid: number[], layer: FittedDrumBacking) {
+  const leadGrid = recipient.beatGridMs, donorGrid = layer.part.beatGridMs;
+  if (!leadGrid?.length || !donorGrid?.length || !Number.isFinite(layer.offsetMs)
+    || !(layer.stretch >= .8 && layer.stretch <= 1.25)
+    || !Number.isFinite(layer.startsAtMs) || layer.startsAtMs < 0) return [];
+  const lead = measuredDrumBeatLevels(leadGrid, recipient.sections, layer.originalAssetId);
+  const donor = measuredDrumBeatLevels(donorGrid, layer.part.sections, layer.stemAssetId);
+  if (!lead.size || !donor.size) return [];
+  const levelAt = (times: number[], levels: ReadonlyMap<number, number>, ms: number) => {
+    if (ms < times[0]! || ms >= times[times.length - 1]!) return undefined;
+    const n = nearest(times, ms);
+    return levels.get(times[n]! > ms ? n - 1 : n);
+  };
+  return grid.slice(0, -1).map((start, i) => {
+    if (start < layer.startsAtMs) return false;
+    const mid = (start + grid[i + 1]!) / 2;
+    const before = levelAt(leadGrid, lead, mid);
+    const after = levelAt(donorGrid, donor, (mid + layer.offsetMs) / layer.stretch);
+    // Leave a margin between real lead activity and the measured-rest floor.
+    return before !== undefined && before >= -42 && after !== undefined && after <= -48;
+  });
+}
+
 /** Compare actual roles over four bars. No song titles, section labels or key guesses. */
 export function findLivePassages(
   recipient: Part,
@@ -387,6 +423,8 @@ export function findLivePassages(
   backing: readonly FittedBacking[] = [],
   searchLaterVocals = false,
   backingFaders: Readonly<Record<string, number>> = {},
+  drumBacking?: FittedDrumBacking,
+  onDrumDropout?: () => void,
 ): LivePassage[] {
   if (
     !validClock(host) ||
@@ -414,10 +452,10 @@ export function findLivePassages(
           ? a[t.at]! + t.pickup <= now + 60_000
           : a[t.at]! < now + period * 16),
       )
-    : [{ at: cueBeat, pickup: 0, rest: 0 }];
+    : [{ at: cueBeat, pickup: 0, rest: 0, endMs: 0 }];
   const sources = voice
     ? phrases(donor, b, 60000 / guest.bpm!)
-    : b.map((_, at) => ({ at, pickup: 0, rest: 0 }));
+    : b.map((_, at) => ({ at, pickup: 0, rest: 0, endMs: 0 }));
   if (!targets.some((t) => t.at + 16 < a.length) || !sources.some((s) => s.at + 16 < b.length)) return [];
   const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
   const leadBass = role === "bass" ? new Map<number, number>() : undefined;
@@ -438,6 +476,8 @@ export function findLivePassages(
   const originalBed = voice && backing.length ? A.map(beat => pitchedBedLevel(beat, backingFaders)) : undefined;
   const aligned = fitBacking(A, host, backing);
   if (!aligned) return [];
+  const drumDropouts = voice && drumBacking && (backingFaders.drums ?? 1) > 0
+    ? fittedDrumDropouts(recipient, a, drumBacking) : [];
   const results: LivePassage[] = [];
   for (const t of targets) {
     const u = t.at;
@@ -546,6 +586,19 @@ export function findLivePassages(
           (held || checked < 8 || halves.some((h) => h < 3) || consonance < 0.7 || clash > 0.15)
         )
           continue;
+        if (drumDropouts.length) {
+          const until = Math.max(a[u + 16]!, s.endMs * stretch - offsetMs);
+          let consecutive = 0;
+          for (let i = u; i < drumDropouts.length && a[i + 1]! <= until; i++) {
+            consecutive = drumDropouts[i] ? consecutive + 1 : 0;
+            if (consecutive >= 4) break;
+          }
+          if (consecutive >= 4) {
+            // Another legitimate phrase may still work with these exact drums.
+            onDrumDropout?.();
+            break;
+          }
+        }
         results.push({
           fromMs,
           entryMs,

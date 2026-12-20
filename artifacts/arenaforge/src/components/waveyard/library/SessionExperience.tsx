@@ -5718,6 +5718,23 @@ export default function SessionExperience({
       });
       return true;
     });
+    const savedDrums = stemType === "vocals" && currentAudioMix.drums > 0
+      ? session.swaps.find((s) => s.sessionTrackId === currentItem.id
+        && s.stemType === "drums" && !cancelledSwapIds.has(s.id))
+      : undefined;
+    const drumDonor = savedDrums && session.tracks.find((s) => s.track.id === savedDrums.toTrackId);
+    const originalDrums = currentItem.stems.find((s) => s.stemType === "drums");
+    const drumOffset = currentSwapSetup.beatOffsets.drums;
+    const drumStretch = currentSwapSetup.tempoStretchRatios.drums;
+    const drumBacking = savedDrums && drumDonor?.analysis && originalDrums
+      && activeSwaps.drums === savedDrums.toStemAssetId
+      && savedDrums.passageShift === 0 && savedDrums.donorEntryOffsetMs != null
+      && drumOffset != null && drumStretch != null
+      ? {
+        part: drumDonor.analysis, originalAssetId: originalDrums.id, stemAssetId: savedDrums.toStemAssetId,
+        offsetMs: drumOffset * 1000, stretch: drumStretch, startsAtMs: savedDrums.atSeconds * 1000,
+      } : undefined;
+    const noVocalOverDrumsStatus = "The selected drums go quiet under the matching vocal. Try a different drum passage. Your blend is unchanged.";
     const fitAvailable = ["vocals", "bass", "other", "drums"].includes(stemType)
       && canLayerAtCue
       && currentSwapSetup.tempoMasterRate === 1
@@ -5808,12 +5825,14 @@ export default function SessionExperience({
       const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
       const priorMs = prior === undefined ? undefined : prior * 1000;
 
+      let drumDropout = false;
       const fitAt = (now: number, lookAhead = searchLater) => {
         if (stemType === "drums") {
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio, shifts, backing, lookAhead, currentAudioMix)) {
+        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio,
+          shifts, backing, lookAhead, currentAudioMix, drumBacking, () => { drumDropout = true; })) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
@@ -5843,7 +5862,8 @@ export default function SessionExperience({
             const later = !searchLater && fitAt(cueMs, true);
             setStatus(later
               ? "No vocal fit at this cue. Choose Fit vocal within next minute for a verified later entry."
-              : "No verified vocal fit in the next minute. Your blend is unchanged.");
+              : drumDropout ? noVocalOverDrumsStatus
+                : "No verified vocal fit in the next minute. Your blend is unchanged.");
           } else {
             setStatus("No four-bar fit at this cue. Try another cue or source.");
           }
@@ -5919,14 +5939,16 @@ export default function SessionExperience({
         if (stemType === "vocals" && recipientTempo.bpm) {
           const step = 12000 * 60 / recipientTempo.bpm;
           for (let cursor = now + step; cursor < now + 60000; cursor += step) {
-            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio, shifts, backing, false, currentAudioMix)
+            const next = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, cursor, ratio,
+              shifts, backing, false, currentAudioMix, drumBacking)
               .find((m) => m.entryMs - cursor > 800 && (prior === undefined || Math.abs(m.offsetMs - prior * 1000) > 1000));
             if (!next) continue;
             setStatus(`Keep playing. Try Fit at ${formatClock(cursor / 1000)} for the phrase at ${formatClock(next.entryMs / 1000)}.`);
             return false;
           }
         }
-        setStatus(stemType === "drums" ? noDrumFitStatus : "No four-bar fit here. Try a different source or choose the entry yourself.");
+        setStatus(stemType === "drums" ? noDrumFitStatus : drumDropout ? noVocalOverDrumsStatus
+          : "No four-bar fit here. Try a different source or choose the entry yourself.");
         return false;
       }
       void saveFit(fit);
