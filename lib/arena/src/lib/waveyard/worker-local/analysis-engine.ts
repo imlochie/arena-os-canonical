@@ -1150,6 +1150,29 @@ export function normaliseBeatGrid(value: unknown, durationSeconds: number): numb
   return grid;
 }
 
+/**
+ * Desktop DSP reads the complete waveform, but stored track duration is in
+ * whole seconds. Validate the raw grid first; trim only a valid terminal
+ * observation in the rounding gap, never an unordered or out-of-file grid.
+ */
+export function normaliseDecodedBeatGrid(
+  value: unknown,
+  storedDurationSeconds: number,
+  decodedDurationSeconds: number,
+): number[] | null {
+  if (!Number.isFinite(storedDurationSeconds) || storedDurationSeconds <= 0
+    || !Number.isFinite(decodedDurationSeconds) || decodedDurationSeconds <= 0) return null;
+  const end = Math.round(storedDurationSeconds * 1000);
+  const withinRoundingGap = decodedDurationSeconds > storedDurationSeconds
+    && Math.round(decodedDurationSeconds) === storedDurationSeconds;
+  const validated = normaliseBeatGrid(value, withinRoundingGap
+    ? decodedDurationSeconds
+    : Math.min(storedDurationSeconds, decodedDurationSeconds));
+  if (!validated) return null;
+  const bounded = validated.filter((position) => position <= end);
+  return bounded.length >= 2 ? bounded : null;
+}
+
 /** Combine tempo evidence with the measured audio-to-grid phase fit. */
 export function beatConfidenceFromGrid(
   bpmConfidence: number | null,

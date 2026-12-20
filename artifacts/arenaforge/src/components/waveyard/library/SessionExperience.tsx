@@ -1284,7 +1284,7 @@ function SessionDeck({
     const stemType = stemTypeByAsset.get(id) ?? "source";
     const donor = swaps[stemType] ?? null;
     const selectedAt = donor === null ? null : swapSelectionTimes[stemType] ?? null;
-    return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0, selectedAt != null || stemType === "bass" ? passageStarts[stemType] ?? null : null, fittedGains[stemType] ?? 1];
+    return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0, donor !== null ? passageStarts[stemType] ?? null : null, fittedGains[stemType] ?? 1];
   }));
   useEffect(() => {
     let stale = false;
@@ -1309,10 +1309,13 @@ function SessionDeck({
     setLoadingLayers(layers.some(([, donor]) => donor !== null));
     const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection, passageStart, fittedGain]) => {
       const stemType = stemTypeByAsset.get(id) ?? "source";
-      if (donor && stemType === "vocals" && passageStart != null && !transport.playing) {
-        // A paused cue has no running context clock. Prepare silently here.
-        // Play re-enters this effect and schedules the actual handoff.
-        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined)
+      // The saved entry belongs to the blend, not the original click. On
+      // reopen before the cue, hold the original vocal until that handoff.
+      // Resuming after the cue instead enters the donor at the mapped offset.
+      const futureVocal = donor && stemType === "vocals" && passageStart != null
+        && passageStart > transport.currentPosition() ? passageStart : null;
+      if (donor && futureVocal !== null && !transport.playing) {
+        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined, keyCorrection !== 0)
           .catch(() => undefined);
       }
       return transport.replaceStem(
@@ -1323,10 +1326,10 @@ function SessionDeck({
         beatOffset,
         keyCorrection,
         {
-          snapRequested: (stemType === "vocals" && passageStart != null) || snapRequested,
-          resolveActivationTime: stemType === "vocals" && passageStart != null
+          snapRequested: futureVocal !== null || snapRequested,
+          resolveActivationTime: futureVocal !== null
             ? () => {
-              const target = transport.contextTimeAtPosition(passageStart);
+              const target = transport.contextTimeAtPosition(futureVocal);
               if (target === null) throw new Error("This entry passed while preparing. Try the next phrase.");
               return target;
             }

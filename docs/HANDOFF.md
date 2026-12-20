@@ -10,7 +10,8 @@ vocals against the other verified fitted layers; unverified manual routes still 
 automatic pitched fits when audible. Muted layers do not count toward harmony.
 A new fit never overwrites the already selected stems. Paused Bass Fit prepares the donor before saving;
 in the matched all-Deep Chrome run the fitted drums and bass started together.
-Fitted vocals, bass and drums have now played together with either song leading in the matched Deep excerpts; restoring bass does not move the vocal. Bass Fit checks the beat
+Fitted vocals, bass and drums have now played together with either song leading in the matched Deep excerpts; restoring bass does not move the vocal.
+Reopening a saved blend uses its stored vocal handoff. Full-source analysis now drops a terminal beat found beyond the rounded stored length; the tested full-song pair still lacks a compatible verified tempo. Bass Fit checks the beat
 under the cue and distinguishes a measured dropout from a musical rest or
 missing evidence. Pitched Fit prefers
 a phrase that avoids a verified held clash in the following four bars.

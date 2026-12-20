@@ -20,6 +20,7 @@ import {
   tempoCandidates,
   keyFromChroma,
   normaliseBeatGrid,
+  normaliseDecodedBeatGrid,
   onsetEnvelope,
   beatConfidenceFromGrid,
   decodeMonoPcm,
@@ -550,4 +551,14 @@ test("tempo candidates reject degenerate readings", () => {
   assert.equal(tempoCandidates(0), null);
   assert.equal(tempoCandidates(Number.NaN), null);
   assert.deepEqual(tempoCandidates(120), [120, 60, 240, 30].filter((value) => value >= 40 && value <= 300));
+});
+
+test("decoded beat grids trim only valid terminal beats in a whole-second rounding gap", () => {
+  const measured = [150825, 151359, 151731, 152288];
+  assert.equal(normaliseBeatGrid(measured, 152), null);
+  assert.deepEqual(normaliseDecodedBeatGrid(measured, 152, 152.459), measured.slice(0, -1));
+  assert.equal(normaliseDecodedBeatGrid([...measured, 152499], 152, 152.459), null);
+  assert.equal(normaliseDecodedBeatGrid([150825, 151731, 151359, 152288], 152, 152.459), null);
+  assert.equal(normaliseDecodedBeatGrid(measured, 152, 152.905), null);
+  assert.equal(normaliseDecodedBeatGrid(measured, 153, 152.1), null);
 });

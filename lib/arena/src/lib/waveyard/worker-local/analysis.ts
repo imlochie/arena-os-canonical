@@ -22,12 +22,13 @@ import { usableBeatGrid } from "@workspace/arena/lib/waveyard/types/beat-grid";
 import { DESKTOP_SECTION_ENGINE, DESKTOP_SECTION_ENGINE_VERSION } from "../types/analysis-provenance";
 import { LOCAL_VOCAL_ANALYSIS_ENGINE, LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION, vocalAnalysisIdempotencyKey } from "../types/vocal-analysis";
 import {
+  ANALYSIS_PCM_RATE,
   DESKTOP_ANALYSIS_ENGINE,
   DESKTOP_ANALYSIS_ENGINE_VERSION,
   analysePcm,
   beatConfidenceFromGrid,
   decodeMonoPcm,
-  normaliseBeatGrid,
+  normaliseDecodedBeatGrid,
 } from "./analysis-engine";
 import { SESSION_MIN_DOWNBEAT_CONFIDENCE } from "../session-dj-controls";
 
@@ -328,7 +329,8 @@ export async function handleSourceAnalysisJob(payloadInput: Record<string, unkno
     const pcm = await decodeMonoPcm(inputPath);
     if (pcm.length < 22_050) throw new Error("Audio is too short for musical analysis.");
     const raw = analysePcm(pcm);
-    const beatGridMs = raw.beatGridMs == null ? null : normaliseBeatGrid(raw.beatGridMs, source.durationSeconds);
+    const decodedDurationSeconds = pcm.length / ANALYSIS_PCM_RATE;
+    const beatGridMs = raw.beatGridMs == null ? null : normaliseDecodedBeatGrid(raw.beatGridMs, source.durationSeconds, decodedDurationSeconds);
     if (raw.beatGridMs != null && beatGridMs === null)
       throw new Error("Desktop analysis produced an invalid beat grid for this source.");
     const beatConfidence = beatGridMs == null
@@ -338,7 +340,7 @@ export async function handleSourceAnalysisJob(payloadInput: Record<string, unkno
       throw new Error("Desktop analysis reported beat confidence without a beat grid.");
     let downbeatGridMs = raw.downbeatGridMs === null
       ? null
-      : normaliseBeatGrid(raw.downbeatGridMs, source.durationSeconds);
+      : normaliseDecodedBeatGrid(raw.downbeatGridMs, source.durationSeconds, decodedDurationSeconds);
     if (raw.downbeatGridMs !== null && downbeatGridMs === null) {
       throw new Error("Desktop analysis produced an invalid downbeat grid for this source.");
     }
