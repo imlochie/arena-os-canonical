@@ -47,3 +47,33 @@ test("short, ambiguous, shifting and invalid pulse evidence abstains", () => {
   assert.equal(regularDrumPulse(attacks(120, 60), NaN, 31000), null);
   assert.equal(regularDrumPulse([], 120, 31000), null);
 });
+
+test("sparse alternate beats recover a measured double pulse without inventing a clock", () => {
+  const period = 60000 / 145;
+  const durationMs = 55000;
+  const time = (beat: number) => ({ timestampMs: Math.round(95 + beat * period + (beat % 3)) });
+  const even = Array.from({ length: 66 }, (_, k) => k)
+    .filter(k => k % 5 < 3 || k === 65).map(k => time(k * 2));
+  const spread = Array.from({ length: 16 }, (_, k) => time(k * 8 + 3));
+  const clustered = Array.from({ length: 16 }, (_, k) => time(k * 2 + 1));
+  const sorted = (offbeats: typeof spread) => [...even, ...offbeats].sort((a,b) => a.timestampMs - b.timestampMs);
+  const fast = regularDrumPulse(sorted(spread), 72.788, durationMs);
+  assert.ok(fast && Math.abs(fast.bpm - 145) < .02);
+  assert.ok(fast.bpmConfidence >= .5 && fast.bpmConfidence <= .72);
+  assert.ok(Math.abs(fast.beatGridMs[0]! - 95) < 4, "recover the attack phase, not just the tempo");
+  const picked = selectLiveTempoAnalysis({
+    bpm: 72.788, bpmConfidence: .32, beatConfidence: .532,
+    beatGridMs: even.map(event => event.timestampMs),
+    isolatedDrumTempo: {
+      ...fast, stemAssetId: "exact-deep-drums", sourceChecksumSha256: "a".repeat(64),
+      stemChecksumSha256: "b".repeat(64), analysisEngine: "isolate", analysisEngineVersion: "test",
+    },
+  });
+  assert.equal(picked.evidenceSource, "isolated-drums");
+  assert.ok(Math.abs(picked.bpm! - 145) < .02);
+  for (const offbeats of [[], clustered, spread.map((event, i) =>
+    i >= 8 ? { timestampMs: event.timestampMs + 80 } : event)]) {
+    const slow = regularDrumPulse(sorted(offbeats), 72.788, durationMs);
+    assert.ok(slow && Math.abs(slow.bpm - 72.5) < .02, "unproven subdivisions keep the verified slow pulse");
+  }
+});

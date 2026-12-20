@@ -25,6 +25,8 @@ blocking stdin read. Deep is not an automatic fallback for high bass.
 The library and session load one complete separation at a time, with
 its own correction. Saved exact donors remain playable by asset ID.
 Section analysis measures that same bank, not newer partial or layered jobs.
+Measured alternate drum attacks can resolve a half-speed read without changing
+the lead playback rate; a BPM multiple by itself is not evidence.
 **Separate with Deep** is an explicit Library action on an already-separated
 song. Current stems stay playable during processing and after a failed retry.
 No automatic model switch or reimport is required.

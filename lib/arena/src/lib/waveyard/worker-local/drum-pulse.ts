@@ -26,7 +26,7 @@ export function regularDrumPulse(
   const span = times.at(-1)! - times[0]!;
   if (span < 16_000) return null;
 
-  function fit(seed: number) {
+  function fit(seed: number, minCoverage = .5) {
     // Search to within one onset frame across the recording. A phase bin
     // is 1/32 of a beat. Count at most one hit per beat in the final fit.
     let best = 0,
@@ -56,7 +56,8 @@ export function regularDrumPulse(
       if (prev === undefined || error < Math.abs(prev - phase - beat * period)) hits.set(beat, t);
     }
     const count = hits.size;
-    if (count < 24 || count < (span / period) * 0.5) return null;
+    const coverage = count / (span / period);
+    if (count < 24 || coverage < minCoverage) return null;
     const meanBeat = [...hits.keys()].reduce((a, b) => a + b, 0) / count;
     const meanTime = [...hits.values()].reduce((a, b) => a + b, 0) / count;
     let covariance = 0,
@@ -70,6 +71,7 @@ export function regularDrumPulse(
     const fittedBpm = 60_000 / period;
     if (!Number.isFinite(fittedBpm) || Math.abs(fittedBpm / seed - 1) > 0.016) return null;
     const quarters = [0, 0, 0, 0];
+    const parityByQuarter = [[0, 0, 0, 0], [0, 0, 0, 0]];
     const rivals = new Uint32Array(32);
     let tight = 0,
       even = 0;
@@ -77,12 +79,14 @@ export function regularDrumPulse(
       if (Math.abs(time - phase - beat * period) > Math.min(26, period * 0.05)) continue;
       tight++;
       if (beat % 2 === 0) even++;
-      quarters[Math.min(3, Math.floor(((time - times[0]!) * 4) / span))]!++;
+      const quarter = Math.min(3, Math.floor(((time - times[0]!) * 4) / span));
+      quarters[quarter]!++;
+      parityByQuarter[Math.abs(beat % 2)]![quarter]!++;
     }
     for (const time of times) rivals[(Math.round(((time - phase) * 32) / period) + 32) % 32]!++;
-    for (let i = 4; i <= 28; i++) {
-      if (rivals[i - 1]! + rivals[i]! + rivals[i + 1]! >= tight * 0.85) return null;
-    }
+    let rival = 0;
+    for (let i = 4; i <= 28; i++) rival = Math.max(rival, rivals[i - 1]! + rivals[i]! + rivals[i + 1]!);
+    if (rival >= tight * 0.85) return null;
     if (tight < count * 0.85 || quarters.some((q) => q < count * 0.08)) return null;
     const beatGridMs: number[] = [];
     // Do not turn a few ms of detector latency into an entire beat shift.
@@ -96,15 +100,49 @@ export function regularDrumPulse(
       bpmConfidence: Math.min(1, tight / (Math.round(span / period) + 1)),
       tight,
       even,
+      period,
+      phase,
+      parityByQuarter,
+      rival,
+      coverage,
     };
   }
   const primary = fit(bpm);
-  const double = bpm < 90 ? fit(bpm * 2) : null;
-  if (
-    double &&
-    Math.min(double.even, double.tight - double.even) >= double.tight / 3 &&
-    double.tight > (primary?.tight ?? 0) * 1.25
-  )
-    return double;
+  const double = bpm < 90 ? fit(bpm * 2, primary ? .40 : .5) : null;
+  if (double && double.tight > (primary?.tight ?? 0) * 1.25) {
+    const periodCount = span / double.period;
+    // Preserve the dense balanced double-time path.
+    if (Math.min(double.even, double.tight - double.even) >= double.tight / 3
+      && double.coverage >= .5) return double;
+
+    if (primary && primary.bpmConfidence >= .5 && double.beatConfidence >= .88) {
+      // Separation can suppress weak attacks (often alternate beats). Require
+      // new physical attacks between the existing ones throughout the track,
+      // not simply a plausible BPM multiple or a burst of hats in one section.
+      const primaryTime = (time: number) =>
+        primary.phase + Math.round((time - primary.phase) / primary.period) * primary.period;
+      const lock = (time: number) => {
+        const start = primaryTime(time);
+        const beat = Math.round((start - double.phase) / double.period);
+        return { parity: Math.abs(beat % 2), error: Math.abs(start - double.phase - beat * double.period) };
+      };
+      const locks = [times[0]!, times[0]! + span / 2, times.at(-1)!].map(lock);
+      const parity = locks[0]!.parity;
+      const offsets = double.parityByQuarter[1 - parity]!;
+      const bpmConfidence = Math.min(.72, primary.bpmConfidence * double.beatConfidence);
+      if (bpmConfidence >= .5 && locks.every(item => item.parity === parity && item.error <= 20)
+        && offsets.reduce((sum, n) => sum + n, 0) >= 12
+        && offsets.filter(n => n >= 2).length >= 3
+        && double.tight / periodCount >= .37
+        && double.rival < double.tight * .65) {
+        return {
+          ...double,
+          // The reconciled pulse inherits only the slow grid's demonstrated
+          // coverage, discounted by the new subdivision's timing precision.
+          bpmConfidence,
+        };
+      }
+    }
+  }
   return primary;
 }

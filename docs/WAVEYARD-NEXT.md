@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: analyze the bank the player actually uses
+### Latest pass: recover the lead pulse when a Deep stem loses alternate attacks
+
+- Base: a264e18f. This touches isolated-drum timing, not Codex's renderer. A sparse double-time grid can replace the slow reading only when it phase-locks to that measured grid from start to end, has independent attacks on subdivisions in multiple quarters, and has no comparably strong rival phase. Missing, clustered and drifting subdivisions retain the slow reading. The project does not change playback speed.
+- Replayed the exact local Deep excerpts from the previously refused all-Deep Chrome case. Under My Skin's drum estimate went from 72.518 to 145.044 BPM (first pulse 275 ms in the 55 s excerpt, consistent with the known 145 BPM grid at the 20 s cut). Set Me Free stayed 121.987. Current no-render matcher replay at the same 5 s cue changed from no tempo fit to a four-bar bass candidate, around 42.94 s into the donor at minus four semitones, with about 1 ms grid residual. This is an analysis replay, not a new browser capture or a listening verdict.
+- Checks: tsx --test lib/arena/src/lib/waveyard/worker-local/drum-pulse.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts (80/80); real two-song analysis replay. No full library reanalysis was triggered.
+- Next: use this shared checkpoint and Codex's separate renderer fix in a clean test checkout; rerun the all-Deep player at 5 s, then test the layered vocal/drum/bass blend and Restore independently.
+
+### Previous pass: analyze the bank the player actually uses
 
 - Base: 50ef1d71. Codex is working separately on rendering (waveyard/bass-render-local); this pass does not touch the transport, pitch shifter, or its worktree. The section worker used the newest completed separation even when Waveyard still played an older complete bank. A partial Deep pass or Studio sub-stem job could therefore leave Bass Fit without any matching evidence.
 - The worker now uses the same bank selector as the Library/Session. Partial or layered outputs cannot displace a playable complete set; a full Deep bank gets its own evidence. Section analysis still requires the selected job to be complete and bound to the current source checksum, and still validates each stored stem before decode.
