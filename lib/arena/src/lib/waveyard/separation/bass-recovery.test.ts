@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { recoverWeakMdxBass } from "./bass-recovery";
+
+const rate = 44100;
+function fixture(content: "sub" | "quiet" | "kick", existing = 0) {
+  const frames = rate;
+  const source = new Float32Array(frames * 2);
+  const stems = ["bass", "vocals", "drums", "other"]
+    .map(stemType => ({ stemType, sampleCount: frames, channels: [new Float32Array(frames), new Float32Array(frames)] }));
+  for (let i = 0; i < frames; i++) {
+    const t = i / rate;
+    const tone = Math.sin(t * Math.PI * 2 * 65);
+    const hit = t < .035 ? Math.sin(t * Math.PI * 2 * 80) * Math.exp(-t * 100) : 0;
+    const value = content === "sub" ? tone * .1 : content === "kick" ? hit * .1 : 0;
+    for (let c = 0; c < 2; c++) {
+      source[i * 2 + c] = value;
+      stems[0]!.channels[c]![i] = existing * tone;
+    }
+  }
+  return { source, stems };
+}
+test("an eligible sustained sub is recovered into a severely underfilled bass without dragging in the original mix", () => {
+  const { source, stems } = fixture("sub");
+  assert.ok(recoverWeakMdxBass(source, stems) >= 3);
+  for (const name of ["drums", "other", "vocals"]) assert.ok(stems.find(s => s.stemType === name)!.channels.every(s => !s.some(Boolean)));
+  const clip = stems[0]!.channels[0]!;
+  const i = 7500;
+  assert.equal(Math.sign(clip[i]!), Math.sign(source[2*i]!));
+  const peak = clip.slice(5000, 15000).reduce((max, x) => Math.max(max, Math.abs(x)), 0);
+  assert.ok(peak > .01 && peak < .026, String(peak));
+  const sum = clip[i]! + (source[2*i]! - clip[i]!);
+  assert.equal(sum, source[2*i]!, "rebuilt residual and corrected bass sum to the same source");
+});
+test("silence, an isolated kick, normal bass, and a mismatched timeline are not reassigned", () => {
+  for (const f of [fixture("quiet"), fixture("kick"), fixture("sub", .06)]) {
+    const before = f.stems[0]!.channels[0]!.slice();
+    assert.equal(recoverWeakMdxBass(f.source, f.stems), 0);
+    assert.deepEqual(f.stems[0]!.channels[0], before);
+  }
+  const f = fixture("sub");
+  f.stems[1]!.sampleCount--;
+  assert.equal(recoverWeakMdxBass(f.source, f.stems), 0);
+});
