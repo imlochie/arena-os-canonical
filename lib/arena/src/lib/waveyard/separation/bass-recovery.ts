@@ -31,8 +31,8 @@ function toneConfidence(samples: Float32Array, start: number, end: number) {
 
 type Biquad = { b: number; a1: number; a2: number };
 
-function lowPassCoefficients(rate: number): Biquad {
-  const omega = 2 * Math.PI * LOW_FREQUENCY / rate;
+function lowPassCoefficients(rate: number, frequency = LOW_FREQUENCY): Biquad {
+  const omega = 2 * Math.PI * frequency / rate;
   const alpha = Math.sin(omega) / Math.SQRT2;
   const cos = Math.cos(omega), a0 = 1 + alpha;
   return { b: (1 - cos) / (2 * a0), a1: -2 * cos / a0, a2: (1 - alpha) / a0 };
@@ -53,7 +53,7 @@ function smoothLowBand(samples: Float32Array, { b, a1, a2 }: Biquad) {
   }
 }
 
-function decimatedLowBand(stem: Stem, frames: number) {
+function decimatedLowBand(stem: Stem, frames: number, frequency = LOW_FREQUENCY) {
   const samples = new Float32Array(Math.floor(frames / STRIDE));
   const l = stem.channels[0]!, r = stem.channels[1]!;
   for (let j = 0; j < samples.length; j++) {
@@ -61,7 +61,7 @@ function decimatedLowBand(stem: Stem, frames: number) {
     for (let i = j * STRIDE; i < (j + 1) * STRIDE; i++) mid += l[i]! + r[i]!;
     samples[j] = mid / (2 * STRIDE);
   }
-  smoothLowBand(samples, lowPassCoefficients(FRAME_RATE / STRIDE));
+  smoothLowBand(samples, lowPassCoefficients(FRAME_RATE / STRIDE, frequency));
   return samples;
 }
 
@@ -150,4 +150,72 @@ export function recoverWeakMdxBass(source: Float32Array, stems: readonly Stem[])
     }
   }
   return recovered;
+}
+
+/**
+ * Experimental companion to bass recovery: attenuate an isolated bass
+ * estimate dominated by midrange in a section with little evidence of bass
+ * in the source. Leave a low-frequency cue, ambiguous sections and brief
+ * gaps alone. The worker rebuilds its source residual after this operation.
+ */
+export function trimBassMidrangeBleed(source: Float32Array, stems: readonly Stem[]): number {
+  const frames = source.length / 2;
+  const bass = stems.find(stem => stem.stemType === "bass");
+  if (!bass || !Number.isInteger(frames) || frames < WINDOW * 2
+    || bass.sampleCount !== frames || bass.channels.length !== 2
+    || bass.channels.some(c => c.length !== frames)) return 0;
+
+  const sourceLows = [new Float32Array(Math.floor(frames / STRIDE)), new Float32Array(Math.floor(frames / STRIDE))];
+  const bassLows = [new Float32Array(sourceLows[0]!.length), new Float32Array(sourceLows[0]!.length)];
+  // Measure each side separately. A bass note panned or in opposite phase
+  // is still evidence against cleanup, even when it vanishes in mono.
+  for (let c = 0; c < 2; c++) {
+    for (let j = 0; j < sourceLows[c]!.length; j++) {
+      let fromMix = 0, fromBass = 0;
+      for (let i = j * STRIDE; i < (j + 1) * STRIDE; i++) {
+        fromMix += source[2*i+c]!;
+        fromBass += bass.channels[c]![i]!;
+      }
+      sourceLows[c]![j] = fromMix / STRIDE;
+      bassLows[c]![j] = fromBass / STRIDE;
+    }
+    smoothLowBand(sourceLows[c]!, lowPassCoefficients(FRAME_RATE / STRIDE, 125));
+    smoothLowBand(bassLows[c]!, lowPassCoefficients(FRAME_RATE / STRIDE, 155));
+  }
+  const wanted = new Uint8Array(Math.floor(frames / WINDOW));
+  for (let w = 0; w < wanted.length; w++) {
+    const start = w * WINDOW, end = start + WINDOW;
+    let src = 0, est = 0, count = 0;
+    for (let i = start; i < end; i += 7) {
+      src += (source[2*i]! ** 2 + source[2*i+1]! ** 2) * .5;
+      est += (bass.channels[0]![i]! ** 2 + bass.channels[1]![i]! ** 2) * .5;
+      count++;
+    }
+    const lo = Math.ceil(start / STRIDE), hi = Math.min(Math.floor(end / STRIDE), sourceLows[0]!.length);
+    let srcLow = 0, estLow = 0;
+    for (let j = lo; j < hi; j++) {
+      srcLow += (sourceLows[0]![j]! ** 2 + sourceLows[1]![j]! ** 2) * .5;
+      estLow += (bassLows[0]![j]! ** 2 + bassLows[1]![j]! ** 2) * .5;
+    }
+    srcLow /= hi - lo; estLow /= hi - lo;
+    src /= count; est /= count;
+    if (est > 4e-7 && srcLow < .000012 && srcLow < src * .0025
+      && estLow < .000012 && estLow < est * .02) wanted[w] = 1;
+  }
+  // Use a neighboring clear window on each side of the boundary: the
+  // cleanup can fade out before a real bass entry rather than through it.
+  const keep = wanted.map((flag, w) => flag && (wanted[w-1] || wanted[w+1]) ? 1 : 0);
+  let trimmed = 0;
+  for (let w = 0; w < keep.length; w++) {
+    if (!keep[w]) continue;
+    trimmed++;
+    const edge = FRAME_RATE * .03;
+    for (let k = 0; k < WINDOW; k++) {
+      const depth = Math.min(1, keep[w-1] ? 1 : k / edge, keep[w+1] ? 1 : (WINDOW-k-1) / edge);
+      const i = w * WINDOW + k;
+      const gain = 1 - (1 - 10 ** (-15 / 20)) * depth;
+      for (const output of bass.channels) output[i] = output[i]! * gain;
+    }
+  }
+  return trimmed;
 }

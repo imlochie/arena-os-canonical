@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recoverWeakMdxBass } from "./bass-recovery";
+import { recoverWeakMdxBass, trimBassMidrangeBleed } from "./bass-recovery";
 
 const rate = 44100;
 function fixture(content: "sub" | "quiet" | "kick", existing = 0) {
@@ -67,4 +67,39 @@ test("center evidence does not authorize transferring unrelated stereo side mate
   }
   assert.ok(recoverWeakMdxBass(f.source, f.stems) > 0);
   assert.deepEqual(f.stems[0]!.channels[0], f.stems[0]!.channels[1]);
+});
+
+test("cleanup turns down an unsupported midrange burst without changing other stems", () => {
+  const f = fixture("quiet");
+  for (let i = 0; i < rate; i++) {
+    const other = .13 * Math.sin(i * Math.PI * 2 * 360 / rate);
+    for (let c = 0; c < 2; c++) {
+      f.source[i*2+c] = other;
+      f.stems[0]!.channels[c]![i] = other * .1;
+      f.stems[3]!.channels[c]![i] = other;
+    }
+  }
+  const baseline = f.stems[0]!.channels[0]!.slice();
+  const other = f.stems[3]!.channels[0]!.slice();
+  assert.ok(trimBassMidrangeBleed(f.source,f.stems) >= 3);
+  const i = 15_000;
+  assert.ok(Math.abs(f.stems[0]!.channels[0]![i]!) < Math.abs(baseline[i]!) * .2);
+  assert.deepEqual(f.stems[3]!.channels[0], other);
+});
+
+test("cleanup does not turn down a bass cue, even when it is only present on one side", () => {
+  for (const fundamental of [63, 140]) {
+    const f = fixture("quiet");
+    for (let i = 0; i < rate; i++) {
+      const bass = .05 * Math.sin(i * Math.PI * 2 * fundamental / rate);
+      const harmonic = .1 * Math.sin(i * Math.PI * 2 * 430 / rate);
+      f.source[2*i] = bass + harmonic;
+      f.source[2*i+1] = harmonic;
+      f.stems[0]!.channels[0]![i] = bass + harmonic * .3;
+      f.stems[0]!.channels[1]![i] = harmonic * .3;
+    }
+    const before=f.stems[0]!.channels[0]!.slice();
+    assert.equal(trimBassMidrangeBleed(f.source,f.stems),0);
+    assert.deepEqual(f.stems[0]!.channels[0],before);
+  }
 });

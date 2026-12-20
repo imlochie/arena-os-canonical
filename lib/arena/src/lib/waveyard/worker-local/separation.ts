@@ -80,7 +80,7 @@ import {
   writeMixCorrectionWav,
 } from "../separation/mix-correction";
 
-import { recoverWeakMdxBass } from "../separation/bass-recovery";
+import { recoverWeakMdxBass, trimBassMidrangeBleed } from "../separation/bass-recovery";
 
 /** Everything the handler needs from the outside world, injectable so the
  *  e2e test runs the FULL pipeline (decode → demix → encode → persist)
@@ -807,6 +807,11 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       && recoverWeakMdxBass(decoded.pcm, stemOutputs) > 0) {
       const bass = stemOutputs.find(stem => stem.stemType === "bass")!;
       bass.modelVersion = (bass.modelVersion ?? bass.model) + "+tonal-sub-recovery-v2";
+    }
+    if (shouldBuildMixCorrection && process.env.WAVEYARD_EXPERIMENTAL_BASS_CLEANUP === "1"
+      && trimBassMidrangeBleed(decoded.pcm, stemOutputs) > 0) {
+      const bass = stemOutputs.find(stem => stem.stemType === "bass")!;
+      bass.modelVersion += "+sparse-bass-cleanup-v1";
     }
     const mixCorrectionGain = shouldBuildMixCorrection
       ? mixCorrectionHeadroomGain(decoded.pcm, stemOutputs)

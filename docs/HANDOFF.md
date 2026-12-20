@@ -13,7 +13,7 @@ a phrase that avoids a verified held clash in the following four bars.
 Fitted donors receive a small measured level trim when supported by the saved
 passage, separate from stem faders. Restore keeps the original at unity.
 Experimental MDX bass recovery remains opt-in and checks other roles before
-reassigning low tones; see WAVEYARD-NEXT for the bass-free controls.
+reassigning low tones. A separate opt-in cleanup targets strong midrange\nspill in bass-light passages; see WAVEYARD-NEXT for the Stem.fm control.
 No media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19
