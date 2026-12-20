@@ -518,3 +518,31 @@ test("drum Fit chooses an already-qualified route that can support a later vocal
   assert.equal(chooseLiveDrumPassage(routes.slice(0,2),1000,50_400,undefined,runway)?.entryMs,24000,
     "preserve ordinary Fit if there is no verified better option");
 });
+
+test("instrument Fit favors evidence through the next phrase without calling unknown notes silence", () => {
+  const a = song(500, 8, "", 100), b = song(600, 16, "", 100);
+  const notes = (part: typeof a, role: string) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("no activity");
+    return activity.value.find(s => s.stemType === role)!.beatTones!;
+  };
+  const tonic = [-20, 255, ...Array(11).fill(0)];
+  for (const role of ["bass", "vocals", "other"]) notes(a, role).fill(tonic, 8, 40);
+  const donor = notes(b, "other");
+  donor.fill(tonic, 16, 32);  // good opening but unmeasured next phrase
+  donor.fill(tonic, 48, 80);  // two measured phrases
+  donor.fill(tonic, 83, 99);  // good opening near the end of the grid
+  const fit = (r = clock(600, 100)) =>
+    findLivePassages(a, b, clock(500, 100), r, "other", 4000, 5/6);
+  const at = (beat: number, matches = fit()) => matches.find(m => m.donorMs === beat * 600);
+  assert.ok(at(16), "a short or unmeasured ending remains an option");
+  assert.ok(at(83), "a short donor can still serve as a deliberate short blend");
+  assert.equal(at(16)?.instrumentContinuationVerified, undefined);
+  assert.equal(at(83)?.instrumentContinuationVerified, undefined);
+  assert.equal(at(48)?.instrumentContinuationVerified, true);
+  const r = fit();
+  assert.ok(r.indexOf(at(48,r)!) < r.indexOf(at(16,r)!));
+  assert.ok(r.indexOf(at(48,r)!) < r.indexOf(at(83,r)!));
+  notes(a,"other").fill(null, 24, 40);
+  assert.equal(at(48)?.instrumentContinuationVerified, undefined, "a lead break does not call for more instrumentation");
+});

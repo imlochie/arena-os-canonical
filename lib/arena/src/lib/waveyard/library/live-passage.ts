@@ -54,6 +54,7 @@ export type LivePassage = {
   drumContinuationDropout?: true;
   bassContinuationDropout?: true;
   tonalContinuationClash?: true;
+  instrumentContinuationVerified?: true;
   bassMovementFit: number | null;
   vocalBalanceFit?: number;
 };
@@ -280,6 +281,26 @@ function tonalContinuationClashes(
     if (measured >= 8 && longest >= 3) return true;
   }
   return false;
+}
+
+// An instrumental entry can sound convincing for four bars and then run out
+// of measured song, especially near a donor's ending. Prefer an otherwise
+// eligible donor with positive evidence across the next phrase when the
+// lead actually has instruments there. Unknown chroma is not silence.
+function instrumentContinuationIsMeasured(
+  lead: Beat[], donor: Beat[], aligned: boolean[], leadGrid: number[], donorGrid: number[],
+  u: number, v: number, stretch: number, offset: number, tolerance: number,
+) {
+  if (u + 32 >= leadGrid.length || v + 32 >= donorGrid.length) return false;
+  let expected = 0, confirmed = 0;
+  const hasInstrument = (p: Point | undefined) => p && Math.max(...p.pitch) >= 64;
+  for (let k = 16; k <= 32; k++) {
+    if (!aligned[u + k] || Math.abs(donorGrid[v + k]! * stretch - leadGrid[u + k]! - offset) > tolerance) return false;
+    if (k === 32 || !hasInstrument(lead[u + k]?.other)) continue;
+    expected++;
+    if (hasInstrument(donor[v + k]?.other)) confirmed++;
+  }
+  return expected >= 8 && confirmed >= 8 && confirmed >= expected * .75;
 }
 
 // A whole bar of verified absent bass over an active lead is not a clean fit.
@@ -627,6 +648,9 @@ export function findLivePassages(
           ...(role !== "drums" && tonalContinuationClashes(A, B, aligned, a, b,
             role, u, v, shift, stretch, offsetMs, Math.min(65, period / 8))
             ? { tonalContinuationClash: true as const } : {}),
+          ...(role === "other" && instrumentContinuationIsMeasured(A, B, aligned, a, b,
+            u, v, stretch, offsetMs, Math.min(65, period / 8))
+            ? { instrumentContinuationVerified: true as const } : {}),
           ...(bassContinuationDropout ? { bassContinuationDropout: true as const } : {}),
           bassMovementFit: role === "bass" ? bassMovementFit(A, B, u, v, shift) : null,
           ...(balanceCount >= 8 && balanceHalves.every(n => n >= 3)
@@ -639,6 +663,7 @@ export function findLivePassages(
     (a, b) =>
       a.entryMs - b.entryMs ||
       Number(!!a.tonalContinuationClash) - Number(!!b.tonalContinuationClash) ||
+      Number(!!b.instrumentContinuationVerified) - Number(!!a.instrumentContinuationVerified) ||
       b.consonance - b.clash - (a.consonance - a.clash) ||
       (b.vocalBalanceFit ?? 0) - (a.vocalBalanceFit ?? 0) ||
       Number(!!a.drumContinuationDropout) - Number(!!b.drumContinuationDropout) ||
