@@ -5816,17 +5816,24 @@ export default function SessionExperience({
             : "No four-bar fit at this cue. Try another cue or source.");
           return false;
         }
-        // A cold decode can outlast the rest before the first vocal. Finish
-        // preparing before confirming a paused fit, without starting playback.
-        if (stemType === "vocals") {
+        // Finish expensive preparation before acknowledging a paused fit.
+        // Otherwise Play can start on the original bass and replace it in
+        // the first bar while the selected donor render catches up.
+        if (stemType === "vocals" || stemType === "bass") {
           const choice = ++vocalChoiceRef.current;
           const sequence = pendingSwapRequestSequenceRef.current;
           const cue = deck.transport.currentPosition();
-          setStatus("Preparing the vocal at this cue…");
+          const pitchedBass = stemType === "bass" && fit.shift !== 0;
+          const preparedRatio = pitchedBass ? fittedBassPreparationRatio(ratio, fit.shift) : ratio;
+          const warmPitch = stemType === "vocals" && fit.shift !== 0;
+          const label = stemType === "vocals" ? "vocal" : "bass";
+          setStatus(`Preparing the ${label} at this cue…`);
           try {
-            await deck.preloadStem(source.id, liveStemAssetId(incoming.id), ratio, undefined, fit.shift !== 0);
+            await deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined, warmPitch, pitchedBass);
           } catch {
-            setStatus("Couldn't prepare this vocal. Your current vocal is unchanged.");
+            if (choice === vocalChoiceRef.current && sequence === pendingSwapRequestSequenceRef.current) {
+              setStatus(`Couldn't prepare this ${label}. Your current layer is unchanged.`);
+            }
             return false;
           }
           const current = decksRef.current[activeDeck];
