@@ -20,6 +20,7 @@ import { combineBeatGridConfidence } from "../types/analysis-confidence";
 import { matchHarmonyChroma } from "../types/harmony-analysis";
 import type { VocalActivityInterval } from "../types/vocal-analysis";
 import { SESSION_MIN_DOWNBEAT_CONFIDENCE } from "../session-dj-controls";
+import { regularDrumPulse } from "./drum-pulse";
 
 export { DESKTOP_ANALYSIS_ENGINE, DESKTOP_ANALYSIS_ENGINE_VERSION } from "../types/analysis-provenance";
 
@@ -686,17 +687,50 @@ export function keyFromChroma(chroma: number[]): { key: string | null; confidenc
   };
 }
 
+/** A weak broadband autocorrelation can follow a 3-against-2 accent
+ * instead of the beat. Recover only a sustained pulse measured on the
+ * original waveform, never a numerical multiple offered by a donor. */
+export function corroborateLowBandThreeTwoPulse(
+  pcm: Float32Array,
+  broad: { bpm: number | null; confidence: number | null },
+) {
+  if (broad.bpm === null || !Number.isFinite(broad.bpm) || broad.bpm < 40
+    || broad.bpm > 180 || broad.confidence === null || !Number.isFinite(broad.confidence)
+    || broad.confidence < 0 || broad.confidence >= .5
+    || pcm.length < ANALYSIS_PCM_RATE * 25) return null;
+  const low = onsetEnvelope(pcm, {
+    frequencyBandHz: { minHz: 35, maxHz: 250 },
+    minBandEnergyFraction: .04,
+  });
+  const independentlyEstimated = estimateTrackTempo(low.envelope, low.frameMs);
+  const target = 1.5 * broad.bpm;
+  if (independentlyEstimated.bpm === null || Math.abs(independentlyEstimated.bpm / target - 1) > .015) return null;
+  const attacks = transientEventsFromEnvelope(low.envelope, low.frameMs);
+  const durationMs = Math.floor(pcm.length * 1000 / ANALYSIS_PCM_RATE);
+  const pulse = regularDrumPulse(attacks, independentlyEstimated.bpm, durationMs);
+  if (!pulse || Math.abs(pulse.bpm / target - 1) > .012 || pulse.tight < 40
+    || pulse.bpmConfidence < .80 || pulse.beatConfidence < .95 || pulse.rival >= pulse.tight * .70) return null;
+  // Two defensible clocks are genuinely ambiguous. Keep the existing one.
+  if (regularDrumPulse(attacks, broad.bpm, durationMs)) return null;
+  return pulse;
+}
+
 export function analysePcm(pcm: Float32Array): AnalysisResult {
   const { envelope, frameMs } = onsetEnvelope(pcm);
-  const { bpm, confidence: bpmConfidence } = estimateTrackTempo(envelope, frameMs);
-  let beatGridMs: number[] | null = null;
-  let beatConfidence: number | null = null;
-  if (bpm !== null) {
+  const broad = estimateTrackTempo(envelope, frameMs);
+  const corroborated = corroborateLowBandThreeTwoPulse(pcm, broad);
+  const bpm = corroborated?.bpm ?? broad.bpm;
+  const bpmConfidence = corroborated?.bpmConfidence ?? broad.confidence;
+  let beatGridMs: number[] | null = corroborated?.beatGridMs ?? null;
+  let beatConfidence: number | null = corroborated?.beatConfidence ?? null;
+  if (!corroborated && bpm !== null) {
     const grid = estimateBeatGrid(envelope, frameMs, bpm);
     beatGridMs = grid.beatGridMs;
     beatConfidence = grid.confidence;
   }
-  const downbeats = estimateDownbeatGrid(envelope, frameMs, beatGridMs, beatConfidence);
+  // Correct beat spacing and phase do not establish the first beat of a bar.
+  const downbeats = corroborated ? { downbeatGridMs: null, downbeatConfidence: null }
+    : estimateDownbeatGrid(envelope, frameMs, beatGridMs, beatConfidence);
   const { key, confidence: keyConfidence } = keyFromChroma(chromaFromPcm(pcm));
   return {
     bpm, bpmConfidence, bpmCandidates: tempoCandidates(bpm), musicalKey: key, keyConfidence, beatGridMs, beatConfidence,

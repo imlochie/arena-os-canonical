@@ -1728,6 +1728,7 @@ export class LiveStemLayers {
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
+    let armDeadline: (milliseconds: number) => void;
     let replacementInput: GainNode | null = null;
     let replacementKeyNode: AudioWorkletNode | null = null;
     let replacementLayer: Layer | null = null;
@@ -1740,11 +1741,15 @@ export class LiveStemLayers {
       const deadline = new Promise<never>((_resolve, reject) => {
         onAbort = () => reject(new DOMException("Live stem preparation was cancelled.", "AbortError"));
         operation.controller.signal.addEventListener("abort", onAbort, { once: true });
-        timer = setTimeout(() => {
-          timedOut = true;
-          operation.controller.abort();
-          reject(new LiveStemSwitchTimeoutError());
-        }, LIVE_STEM_SWITCH_TIMEOUT_MS);
+        armDeadline = (milliseconds) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            timedOut = true;
+            operation.controller.abort();
+            reject(new LiveStemSwitchTimeoutError());
+          }, milliseconds);
+        };
+        armDeadline(LIVE_STEM_SWITCH_TIMEOUT_MS);
       });
       const streamEligible = options.progressiveLiveDonor === true
         && Math.abs(tempoStretchRatio - 1) < 0.001
@@ -1919,6 +1924,11 @@ export class LiveStemLayers {
         this.rampAt(channel.inputGain, 0, activation);
         if (scheduledAt !== undefined && previous) this.rampAt(previous.input, 0, activation);
         if (scheduledAt === undefined) break;
+        // The donor is already prepared and scheduled. Waiting for a saved
+        // phrase is not a download timeout; keep a separate bounded watchdog
+        // for a context that stalls before the planned activation.
+        const untilActivationMs = Math.min(90_000, Math.max(0, (scheduledAt - ctx.currentTime) * 1_000));
+        armDeadline!(untilActivationMs + LIVE_STEM_SWITCH_TIMEOUT_MS);
         const outcome = await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal, (trigger) => {
           operation.reschedule = trigger;
         });

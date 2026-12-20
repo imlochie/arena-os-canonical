@@ -1,0 +1,160 @@
+"""Verify routing and continuity in a private, real-song browser capture.
+
+This is an engineering gate, not a listening score. It reads the layered
+runner's nine interleaved float32 tracks: stereo mix; original drums, bass,
+voice; routed drums, bass, voice; and the other backing. Choose the phrase
+and any expected rest/fill windows from source evidence, not the output.
+"""
+import argparse
+from array import array
+import json
+import math
+from pathlib import Path
+import sys
+
+LANES = 9
+MAX_CAPTURE_BYTES = 160 * 1024 * 1024
+ROLES = {"drums", "bass", "vocals"}
+
+
+def parse_interval(value):
+    try:
+        start, end = map(float, value.split(":"))
+        if math.isfinite(start) and math.isfinite(end) and 0 <= start < end:
+            return start, end
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("Use increasing source times, in seconds: START:END")
+
+
+def verify(capture, samples, phrase, fills, rests, restore_required):
+    obs = capture["obs"]
+    rate, began = obs["rate"], obs["began"]
+    if not isinstance(rate, int) or not 8000 <= rate <= 192000 or not math.isfinite(began):
+        raise ValueError("Missing or invalid capture clock")
+    if not samples or len(samples) % LANES:
+        raise ValueError("Capture does not contain nine complete audio lanes")
+
+    def bounds(interval):
+        left, right = (round((value - began) * rate) for value in interval)
+        if not 0 <= left < right <= len(samples) // LANES:
+            raise ValueError(f"Capture is missing the full interval {interval}")
+        return left * LANES, right * LANES
+
+    def lane(interval, channel):
+        left, right = bounds(interval)
+        return samples[left + channel:right:LANES]
+
+    def dbfs(interval, channel):
+        values = lane(interval, channel)
+        return round(10 * math.log10(max(1e-14, math.fsum(x * x for x in values) / len(values))), 2)
+
+    def active_fraction(interval, channel):
+        values = lane(interval, channel)
+        hop = round(rate / 10)
+        count = len(values) // hop
+        if count == 0:
+            return 0.0
+        return round(sum(
+            math.fsum(x * x for x in values[i * hop:(i + 1) * hop]) / hop > 10 ** (-45 / 10)
+            for i in range(count)
+        ) / count, 3)
+
+    def peak(interval):
+        return max(max(map(abs, lane(interval, c))) for c in (0, 1))
+
+    errors = []
+    if phrase[1] - phrase[0] < 4:
+        errors.append("Choose at least four seconds of a sustained musical phrase")
+    before = {row["stemType"]: row for row in capture["before"]}
+    if before.keys() != ROLES or len(capture["before"]) != len(ROLES):
+        errors.append("Expected exactly one saved choice each for drums, bass and vocals")
+    if {index for _, index, routed in obs["traces"] if routed and index >= 0} != {0, 1, 2}:
+        errors.append("Audio recorder is missing an original or routed lane")
+    voice = before.get("vocals")
+    handoff_error_ms = None
+    if voice:
+        anchor = voice["atSeconds"]
+        if phrase[0] < anchor + .1:
+            errors.append("Choose the sustained phrase after the saved vocal handoff")
+        scheduled = [
+            (d["time"] + d["when"] - d["context"] - anchor) * 1000
+            for d in obs["donors"] if d["when"] > 0
+        ]
+        if scheduled:
+            handoff_error_ms = round(min(scheduled, key=abs), 2)
+        if handoff_error_ms is None or abs(handoff_error_ms) > 140:
+            errors.append("No scheduled vocal replacement near the saved handoff")
+    if not all(math.isfinite(x) for x in samples):
+        raise ValueError("Nonfinite audio sample in capture")
+    measured = {
+        "interval": phrase,
+        "sample_peak": round(peak(phrase), 6),
+        "original_vocal_dbfs": dbfs(phrase, 4),
+        "routed_vocal_dbfs": dbfs(phrase, 7),
+        "routed_bass_dbfs": dbfs(phrase, 6),
+        "routed_drums_dbfs": dbfs(phrase, 5),
+        "routed_vocal_active_fraction": active_fraction(phrase, 7),
+        "routed_bass_active_fraction": active_fraction(phrase, 6),
+    }
+    if measured["sample_peak"] >= .999:
+        errors.append("Stereo output touched full scale during the chosen phrase")
+    if measured["routed_vocal_dbfs"] < -45 or measured["routed_vocal_active_fraction"] < .25:
+        errors.append("Routed vocal was not sustained through the chosen phrase")
+    if measured["original_vocal_dbfs"] > measured["routed_vocal_dbfs"] - 20:
+        errors.append("Original vocal was not at least 20 dB below the routed vocal")
+    if measured["routed_bass_dbfs"] < -45 or measured["routed_bass_active_fraction"] < .20:
+        errors.append("Routed bass was not sustained through the chosen phrase")
+    filled = [{"interval": w, "dbfs": dbfs(w, 5)} for w in fills]
+    quiet = [{"interval": w, "dbfs": dbfs(w, 5)} for w in rests]
+    if any(w["dbfs"] < -40 for w in filled):
+        errors.append("An expected active drum window was effectively missing")
+    if any(w["dbfs"] > -52 for w in quiet):
+        errors.append("The donor filled an expected drum rest")
+    after = {row["stemType"]: row["id"] for row in capture["after"]}
+    preserved = len(capture["after"]) == 2 and set(after) == {"drums", "vocals"} and all(before.get(role, {}).get("id") == i for role, i in after.items())
+    confirmed = any(step["method"] == "DELETE" and step["status"] == 200 for step in capture["changes"])
+    if restore_required and not (confirmed and preserved):
+        errors.append("Bass Restore did not persist without changing the other stem choices")
+    return {
+        "technical_pass": not errors,
+        "listening_verdict": "not measured",
+        "capture_base_commit": capture.get("build", {}).get("head"),
+        "start_seconds": capture["start"],
+        "handoff_error_ms": handoff_error_ms,
+        "phrase": measured,
+        "drum_fills": filled,
+        "drum_rests": quiet,
+        "restore_preserved_other_choices": confirmed and preserved,
+        "errors": errors,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture_json", type=Path)
+    parser.add_argument("pcm", type=Path)
+    parser.add_argument("--phrase", required=True, type=parse_interval)
+    parser.add_argument("--drum-fill", action="append", default=[], type=parse_interval)
+    parser.add_argument("--drum-rest", action="append", default=[], type=parse_interval)
+    parser.add_argument("--require-restore", action="store_true")
+    args = parser.parse_args()
+    size = args.pcm.stat().st_size
+    if size == 0 or size % (4 * LANES) or size > MAX_CAPTURE_BYTES:
+        parser.error("Expected at most 160 MiB of interleaved little-endian float32 PCM across nine lanes")
+    samples = array("f")
+    with args.pcm.open("rb") as stream:
+        samples.fromfile(stream, size // 4)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    try:
+        result = verify(json.loads(args.capture_json.read_text(encoding="utf-8")), samples, args.phrase,
+                        args.drum_fill, args.drum_rest, args.require_restore)
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        parser.error(str(error))
+    print(json.dumps(result, indent=2))
+    return 0 if result["technical_pass"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -21,6 +21,7 @@ import {
   keyFromChroma,
   normaliseBeatGrid,
   normaliseDecodedBeatGrid,
+  corroborateLowBandThreeTwoPulse,
   onsetEnvelope,
   beatConfidenceFromGrid,
   decodeMonoPcm,
@@ -561,4 +562,23 @@ test("decoded beat grids trim only valid terminal beats in a whole-second roundi
   assert.equal(normaliseDecodedBeatGrid([150825, 151731, 151359, 152288], 152, 152.459), null);
   assert.equal(normaliseDecodedBeatGrid(measured, 152, 152.905), null);
   assert.equal(normaliseDecodedBeatGrid(measured, 153, 152.1), null);
+});
+
+test("weak three-against-two accents only yield to a measured low-band source clock", () => {
+  const duration = 34;
+  const pcm = new Float32Array(duration * RATE);
+  const transient = Math.round(.065 * RATE);
+  for (let beat = 0; .14 + .48 * beat + .065 < duration; beat++) {
+    const start = Math.round((.14 + .48 * beat) * RATE);
+    for (let i = 0; i < transient; i++) {
+      const t = i / RATE;
+      pcm[start + i] = (1 - .05 * (beat % 4)) * Math.sin(2 * Math.PI * 74 * t) * Math.exp(-65 * t);
+    }
+  }
+  const evidence = corroborateLowBandThreeTwoPulse(pcm, {bpm: 83.34, confidence: .37});
+  assert.ok(evidence && Math.abs(evidence.bpm - 125) < .06);
+  assert.ok(evidence.bpmConfidence >= .8);
+  assert.equal(corroborateLowBandThreeTwoPulse(pcm, {bpm: 83.34, confidence: .71}), null);
+  assert.equal(corroborateLowBandThreeTwoPulse(pcm, {bpm: 100, confidence: .36}), null);
+  assert.equal(corroborateLowBandThreeTwoPulse(new Float32Array(pcm.length), {bpm: 83.34, confidence: .37}), null);
 });

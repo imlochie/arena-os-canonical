@@ -29,3 +29,30 @@ donor beat, checks the return of the original and compares the sum with the reco
 master before, during and after. Read result.json and full-mix.wav in that folder.
 A missing swap, failed assertion or failed audio check exits nonzero. This checks
 the authored passage in context, including continuity and routing. It cannot grade taste.
+
+## Held-out layered browser captures
+
+Run the real player on a song pair that was not used to tune a change. Choose
+the lead and the roles independently, fit before Play, and identify a full
+vocal phrase and any expected drum fills or rests from the source evidence
+before inspecting the rendered mix. Do not substitute a synthetic positive
+or force a swap the matcher refused.
+
+For the private layered runner's nine-channel float32 capture use:
+
+    python scripts/waveyard-duet/verify-layered-capture.py CAPTURE.json MIX.pcm --phrase 66.4:72.1 --drum-fill 66.4:67.16 --drum-rest 67.9:68.35 --require-restore
+
+Times refer to the lead track. Use the actual annotated times for each case,
+not those examples. The command checks the saved vocal handoff, duplicate
+original-vocal leakage, sample clipping, audible bass and vocal, annotated
+drum activity, and whether Bass Restore saved without replacing the other
+swaps. It returns a nonzero exit on a failed engineering check. Run
+`python scripts/waveyard-duet/test_verify_layered_capture.py` to repeat the
+small verifier regression.
+
+Record source identity, separator, exact cue, lead direction and verified
+phrase duration so another agent can repeat the check. Keep private input
+and render audio outside Git. A technical pass is necessary, not sufficient:
+a listening review still needs to judge groove, timbre, vocal intelligibility
+and harmony, preferably on a level-matched comparison. Record it separately
+from the verifier result.

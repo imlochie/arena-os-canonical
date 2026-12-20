@@ -1471,6 +1471,37 @@ test("a prepared donor starts and crossfades on the scheduled AudioContext beat"
   } finally { f.layers.dispose(); }
 });
 
+test("a prepared vocal can wait beyond the loading deadline for its scheduled phrase", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const entry = f.context.currentTime + 29.4;
+    const pending = f.layers.replace("vocals", "/future-phrase", 1, undefined, 0, 0, {
+      snapRequested: true,
+      activationTime: entry,
+    });
+    let settled = false;
+    const result = pending.then(value => { settled = true; return value; },
+      error => { settled = true; return error; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.sources.at(-1)?.when, entry, "audio is prepared and its future time is already armed");
+    mock.timers.tick(LIVE_STEM_SWITCH_TIMEOUT_MS + 1_000);
+    f.context.currentTime += 16;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(settled, false, "the loading deadline must not undo a prepared phrase");
+    assert.deepEqual(f.channel.inputGain.automation.filter(event => event.type === "ramp" && event.value === 0), [
+      { type: "ramp", value: 0, time: entry + .04 },
+    ], "only schedule the original fade at the handoff");
+    f.context.currentTime = entry + .01;
+    mock.timers.tick(20);
+    assert.deepEqual(await result, { installed: true, snap: "scheduled" });
+  } finally {
+    f.layers.dispose();
+    mock.timers.reset();
+  }
+});
+
 test("pitch-preserving donor worklet receives the same scheduled beat frame", async () => {
   const pcm = new Float32Array(144_000).fill(0.1);
   const f = fixture(undefined, undefined, {
