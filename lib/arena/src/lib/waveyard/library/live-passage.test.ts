@@ -298,6 +298,38 @@ test("drum fit prefers a groove that continues after the first four bars", () =>
   assert.equal(fit().find(m => m.donorMs === 9600)?.drumContinuationDropout, undefined, "shared break");
 });
 
+test("prefer a fitted instrumental phrase that stays consonant after the opening bars", () => {
+  const a = song(500, 8, "", 90), b = song(600, 16, "", 90);
+  const tones = (part: typeof a, role: string) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("no activity");
+    return activity.value.find(s => s.stemType === role)!.beatTones!;
+  };
+  const note = (pitch: number) => [-20, ...Array.from({ length: 12 }, (_, n) => n === pitch ? 255 : 0)];
+  const incoming = tones(b, "other");
+  for (let k = 0; k < 32; k++) {
+    tones(a, "bass")[8 + k] = note(k < 16 ? 0 : 7);
+    tones(a, "other")[8 + k] = note(0);
+    tones(a, "vocals")[8 + k] = note(0);
+    incoming[16 + k] = note(k < 16 ? 0 : 6); // F# against G after the chord change
+    incoming[52 + k] = note(0); // C remains compatible with G
+  }
+  const fit = (faders = {}, donorClock = clock(600, 90)) =>
+    findLivePassages(a, b, clock(500, 90), donorClock, "other", 4000, 5/6, [0], [], false, faders);
+  const suspect = () => fit().find(m => m.donorMs === 9600);
+  assert.equal(suspect()?.tonalContinuationClash, true, "good entry stays eligible");
+  assert.equal(fit()[0]?.donorMs, 31200);
+  assert.equal(fit({ bass: 0, vocals: 0 }).length, 0, "no audible harmonic evidence");
+  assert.equal(fit({ bass: 0 }).find(m => m.donorMs === 9600)?.tonalContinuationClash, true,
+    "the actual vocal can independently clash with the same donor");
+  const drift = clock(600, 90);
+  for (let k = 35; k < drift.beatGridMs.length; k++) drift.beatGridMs[k]! += 110;
+  assert.equal(fit({}, drift).find(m => m.donorMs === 9600)?.tonalContinuationClash, undefined, "unreliable tail mapping");
+  incoming.fill(null, 32, 48);
+  assert.ok(suspect(), "a musical rest does not change entry eligibility");
+  assert.equal(suspect()?.tonalContinuationClash, undefined, "quiet or unmeasured tails are neutral");
+});
+
 test("a late host cannot fit four bars; keep the original drums", () => {
   assert.deepEqual(findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 20000, 5 / 6), []);
   assert.equal(chooseLiveDrumPassage([], 20000, 24000), undefined);

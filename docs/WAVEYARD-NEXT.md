@@ -18,7 +18,15 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: fit to the audible blend
+### Latest pass: prefer pitched parts that keep fitting after the entry
+
+- Base: f8242afa. Once a vocal, bass or instrument candidate passes the existing four-bar checks, look ahead four more bars on the same saved clock and pitch. A documented sustained clash with any audible pitched layer pushes the candidate below other options at the same entry, without refusing it. Rests, thin evidence and unreliable timing are neutral. This neither changes the user's selections nor adds any new automatic swap during playback. Drums keep their existing continuation check.
+- Verified 248 focused tests: node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts. Focused strict TypeScript and git diff --check passed. The regression holds the opening harmony constant and changes the winner when the backing moves to its next chord; a rest or an unverified beat grid leaves the candidate eligible and unpenalized.
+- Same-data A/B on Under My Skin / Set Me Free, both lead directions and three pitched roles, 101 starting cues per direction/role: 16 selected phrases or shifts changed across 518 playable starting-cue cases. Counts are candidate choices, not 16 unique phrases. An alternating matcher-only microcheck on 20 nearby cues measured 49 ms baseline vs 55 ms median after the change; not a browser latency claim.
+- Chrome / Express / disposable PostgreSQL, staged original multitracks: Under My Skin led Set Me Free at paused 54 s. The earlier matcher preferred a passage near donor beat 30.5 s at -4 semitones; the revised picker saved the alternate donor cue at 24.837 s (+3). It started on Play, remained selected through lead 69 s and restored without changing lead rate or other layers. Local duet.tonal-continuation-local.mjs, WAVEYARD_LIVE_CASES=[["fit-paused-continuation","bass",54,54,69]], receipt 1797745115018. No media in Git.
+- Next: compare with Waveyard-separated stems across a full verse-to-chorus transition, including whether the resulting performance stays convincing when the backing changes.
+
+### Previous pass: fit to the audible blend
 
 - Base: ee55ed5a. A muted bass, instrumental or vocal layer no longer vetoes a pitched Fit or requires valid donor analysis. An unmuted layer still has to pass the same timing, source and harmony checks. Original target measurements remain available for comparing the replacement with its own role. Vocal balance ranking now uses the blend's faders and the automatic trims actually applied to fitted bass and instruments. Neither ranking nor Fit changes faders, routes, or phrases that were already picked.
 - Verified 247 focused tests: node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts. Focused TypeScript, TSX syntax and git diff --check passed. Regressions cover audible versus muted clashes, no pitched backing, missing analysis on a muted donor, actual fitted trim and a different vocal phrase winning when the bass fader is lower.

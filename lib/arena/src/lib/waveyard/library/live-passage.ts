@@ -42,6 +42,7 @@ export type LivePassage = {
   rhythm: number;
   drumAccentFit: number | null;
   drumContinuationDropout?: true;
+  tonalContinuationClash?: true;
   bassMovementFit: number | null;
   vocalBalanceFit?: number;
 };
@@ -236,6 +237,32 @@ function drumContinuationDrops(
     missing = host[u + k]?.drums && measured.has(v + k) && !donor[v + k]?.drums
       ? missing + 1 : 0;
     if (missing >= 4) return true;
+  }
+  return false;
+}
+
+// A clean entrance is not enough when the next chord changes. Look for
+// sustained dissonance against any audible part in the next four bars.
+// Missing measurements, a rest or a clock we cannot map are not clashes.
+function tonalContinuationClashes(
+  host: Beat[], donor: Beat[], aligned: boolean[], leadGrid: number[], donorGrid: number[],
+  role: string, u: number, v: number, shift: number, stretch: number, offset: number, tolerance: number,
+) {
+  if (u + 32 >= leadGrid.length || v + 32 >= donorGrid.length) return false;
+  for (let k = 16; k <= 32; k++) {
+    if (!aligned[u + k] || Math.abs(donorGrid[v + k]! * stretch - leadGrid[u + k]! - offset) > tolerance) return false;
+  }
+  for (const part of ["bass", "other", "vocals"]) {
+    if (role === part) continue;
+    let measured = 0, run = 0, longest = 0;
+    for (let k = 16; k < 32; k++) {
+      const incoming = donor[v + k]?.[role], audible = host[u + k]?.[part];
+      const fit = incoming && audible && harmonicFit(incoming, [audible], shift);
+      if (fit) measured++;
+      run = fit && fit.bad >= .5 ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+    if (measured >= 8 && longest >= 3) return true;
   }
   return false;
 }
@@ -504,6 +531,9 @@ export function findLivePassages(
           drumAccentFit: role === "drums" ? drumAccentFit(drumLevels) : null,
           ...(measuredDonorDrums && drumContinuationDrops(A, B, measuredDonorDrums, u, v)
             ? { drumContinuationDropout: true as const } : {}),
+          ...(role !== "drums" && tonalContinuationClashes(A, B, aligned, a, b,
+            role, u, v, shift, stretch, offsetMs, Math.min(65, period / 8))
+            ? { tonalContinuationClash: true as const } : {}),
           bassMovementFit: role === "bass" ? bassMovementFit(A, B, u, v, shift) : null,
           ...(balanceCount >= 8 && balanceHalves.every(n => n >= 3)
             ? { vocalBalanceFit: Math.max(0, 1 - balanceError / balanceCount / 12) } : {}),
@@ -514,6 +544,7 @@ export function findLivePassages(
   return results.sort(
     (a, b) =>
       a.entryMs - b.entryMs ||
+      Number(!!a.tonalContinuationClash) - Number(!!b.tonalContinuationClash) ||
       b.consonance - b.clash - (a.consonance - a.clash) ||
       (b.vocalBalanceFit ?? 0) - (a.vocalBalanceFit ?? 0) ||
       Number(!!a.drumContinuationDropout) - Number(!!b.drumContinuationDropout) ||
