@@ -39,6 +39,19 @@ class CaptureChecks(unittest.TestCase):
             data.extend([mix, mix, 0, 0, sound if second_voice else 0, drums, sound, voice, sound])
         return checker.verify(capture, data, (1.25, 5.75), [(1.25, 1.5)], [(1.5, 2.25)], True)
 
+    def test_reference_clock_uses_frame_stamps_and_the_immediate_donor_not_the_vocal(self):
+        def make(context):
+            return {"start": 58.5, "obs": {"rate": 8000, "frames": [4000, 4800, 5600], "donors": [
+                {"time": 58.51, "when": 0, "context": context},
+                {"time": 67.9, "when": 9, "context": 8},
+            ]}}
+        reference = make(.5)
+        candidate = make(.85)
+        self.assertAlmostEqual(checker.relative_capture_correction(candidate, reference), -.35)
+        candidate["obs"]["frames"][2] += 1
+        with self.assertRaises(ValueError):
+            checker.relative_capture_correction(candidate, reference)
+
     def test_expected_fill_rest_and_restore_are_observed(self):
         result = self.fixture()
         self.assertTrue(result["technical_pass"], result["errors"])

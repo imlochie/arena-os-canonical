@@ -43,7 +43,12 @@ For the private layered runner's nine-channel float32 capture use:
     python scripts/waveyard-duet/verify-layered-capture.py CAPTURE.json MIX.pcm --phrase 66.4:72.1 --drum-fill 66.4:67.16 --drum-rest 67.9:68.35 --require-restore
 
 Times refer to the lead track. Use the actual annotated times for each case,
-not those examples. The command checks the saved vocal handoff, duplicate
+not those examples. When reusing annotations from a reference browser capture
+at the same lead cue, add `--clock-reference REFERENCE.json`. This compares
+the first contiguous worklet frame stamps and the immediate donor's lead
+clock, reports the recorder-origin correction, and never adjusts the saved
+vocal schedule or fits the capture to the audio waveform.
+The command checks the saved vocal handoff, duplicate
 original-vocal leakage, sample clipping, audible bass and vocal, annotated
 drum activity, and whether Bass Restore saved without replacing the other
 swaps. It returns a nonzero exit on a failed engineering check. Run

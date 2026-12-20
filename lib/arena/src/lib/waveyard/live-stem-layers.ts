@@ -269,6 +269,8 @@ export type LiveStemSwapOptions = {
    * the user seeks or changes speed while waiting for activation.
    */
   resolveActivationTime?: () => number | null;
+  /** The persisted edit point on the lead, stable before and after it passes. */
+  savedPassageStartSeconds?: number;
   /** Follow sustained breaks in the exact receiving drum stem when it is replaced. */
   preserveRecipientDrumRests?: boolean;
   recipientDrumRests?: readonly RecipientDrumRest[] | null;
@@ -1651,8 +1653,15 @@ export class LiveStemLayers {
     if (this.disposed) return false;
     const fittedGain = Number.isFinite(options.fittedGain)
       ? Math.max(10 ** (-4 / 20), Math.min(10 ** (2 / 20), options.fittedGain!)) : 1;
+    const passage = options.savedPassageStartSeconds;
+    // Crossing a saved cue changes how the UI would start a fresh player,
+    // not which route the current player already has in flight. Keep its
+    // source and gain ramps alive even if a render now asks to resume it.
+    const timingIdentity = typeof passage === "number" && Number.isFinite(passage) && passage >= 0
+      ? `passage:${passage}`
+      : `${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`;
     const key = url
-      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${fittedGain}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}:${options.progressiveLiveDonor === true ? "stream" : "buffer"}`
+      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${fittedGain}:${timingIdentity}:${options.progressiveLiveDonor === true ? "stream" : "buffer"}`
       : options.snapRequested === true
         ? `restore:1:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
         : "";

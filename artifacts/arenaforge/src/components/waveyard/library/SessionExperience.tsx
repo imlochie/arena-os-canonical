@@ -1346,6 +1346,7 @@ function SessionDeck({
         keyCorrection,
         {
           snapRequested: futureVocal !== null || snapRequested,
+          savedPassageStartSeconds: donor && stemType === "vocals" ? passageStart ?? undefined : undefined,
           resolveActivationTime: futureVocal !== null
             ? () => {
               const target = transport.contextTimeAtPosition(futureVocal);

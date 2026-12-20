@@ -1471,6 +1471,59 @@ test("a prepared donor starts and crossfades on the scheduled AudioContext beat"
   } finally { f.layers.dispose(); }
 });
 
+test("refreshing the same saved vocal at its handoff does not cancel scheduled audio", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    const entry = 5.5;
+    const scheduled = f.layers.replace("vocals", "/saved-voice.wav", 1, undefined, 0, 0, {
+      snapRequested: true,
+      resolveActivationTime: () => entry,
+      savedPassageStartSeconds: 34.5,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const armed = f.sources.at(-1)!;
+    assert.equal(armed.when, entry);
+    // The media element has reached the cue, but the scheduled install's
+    // AudioContext poll has not completed. A render rebuilds the options.
+    f.context.currentTime = entry;
+    const refresh = f.layers.replace("vocals", "/saved-voice.wav", 1, undefined, 0, 0, {
+      snapRequested: false,
+      savedPassageStartSeconds: 34.5,
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await scheduled, { installed: true, snap: "scheduled" });
+    assert.deepEqual(await refresh, { installed: true, snap: "scheduled" });
+    assert.equal(armed.stopped, false, "the buffer already entering the mix must stay connected");
+    assert.equal(f.sources.length, 1, "the same saved part is not prepared or started again");
+  } finally { f.layers.dispose(); }
+});
+
+test("choosing a different saved handoff still replaces the pending schedule", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    const original = f.layers.replace("vocals", "/saved-voice.wav", 1, undefined, 0, 0, {
+      snapRequested: true,
+      resolveActivationTime: () => 5.5,
+      savedPassageStartSeconds: 34.5,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const old = f.sources.at(-1)!;
+    const changed = f.layers.replace("vocals", "/saved-voice.wav", 1, undefined, 0, 0, {
+      snapRequested: true,
+      resolveActivationTime: () => 6.5,
+      savedPassageStartSeconds: 35.5,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(await original, false);
+    assert.equal(old.stopped, true);
+    assert.equal(f.sources.at(-1)?.when, 6.5);
+    f.context.currentTime = 6.5;
+    assert.deepEqual(await changed, { installed: true, snap: "scheduled" });
+  } finally { f.layers.dispose(); }
+});
+
 test("a prepared vocal can wait beyond the loading deadline for its scheduled phrase", async () => {
   const f = fixture();
   globalThis.fetch = async () => response();

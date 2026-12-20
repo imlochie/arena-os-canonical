@@ -27,9 +27,40 @@ def parse_interval(value):
     raise argparse.ArgumentTypeError("Use increasing source times, in seconds: START:END")
 
 
-def verify(capture, samples, phrase, fills, rests, restore_required):
+def audio_clock_origin(capture):
+    """Lead position of the first recorded sample, relative to a native start."""
+    obs = capture["obs"]
+    rate = obs["rate"]
+    frames = obs["frames"][:3]
+    if not isinstance(rate, int) or not 8000 <= rate <= 192000 or len(frames) < 3:
+        raise ValueError("Missing frame stamps for clock comparison")
+    if not all(isinstance(frame, int) and frame >= 0 for frame in frames):
+        raise ValueError("Invalid capture frame stamps")
+    stride = frames[1] - frames[0]
+    if not 0 < stride <= rate or frames[2] - frames[1] != stride or frames[0] < stride:
+        raise ValueError("The capture does not start with contiguous audio blocks")
+    start = next((d for d in obs["donors"] if d["when"] == 0), None)
+    if not start or not all(math.isfinite(start[k]) for k in ("context", "time")) or \
+            abs(start["time"] - capture["start"]) > .25:
+        raise ValueError("No immediate donor start at the declared lead cue")
+    return (frames[0] - stride) / rate - start["context"] + start["time"]
+
+
+def relative_capture_correction(capture, reference):
+    """Map a second recorder origin to the reference annotations, not its waveform."""
+    if not math.isfinite(capture["start"] - reference["start"]) or abs(capture["start"] - reference["start"]) > .01:
+        raise ValueError("Clock comparison requires the same declared lead cue")
+    correction = audio_clock_origin(capture) - audio_clock_origin(reference)
+    if abs(correction) > 2:
+        raise ValueError("Recorder-origin shift exceeds two seconds; repeat the capture")
+    return correction
+
+
+def verify(capture, samples, phrase, fills, rests, restore_required, reference=None):
     obs = capture["obs"]
     rate, began = obs["rate"], obs["began"]
+    correction = relative_capture_correction(capture, reference) if reference is not None else 0
+    began += correction
     if not isinstance(rate, int) or not 8000 <= rate <= 192000 or not math.isfinite(began):
         raise ValueError("Missing or invalid capture clock")
     if not samples or len(samples) % LANES:
@@ -126,6 +157,7 @@ def verify(capture, samples, phrase, fills, rests, restore_required):
         "capture_base_commit": capture.get("build", {}).get("head"),
         "start_seconds": capture["start"],
         "handoff_error_ms": handoff_error_ms,
+        "recorder_origin_correction_ms": round(correction * 1000, 3),
         "phrase": measured,
         "drum_fills": filled,
         "drum_rests": quiet,
@@ -142,6 +174,8 @@ def main():
     parser.add_argument("--drum-fill", action="append", default=[], type=parse_interval)
     parser.add_argument("--drum-rest", action="append", default=[], type=parse_interval)
     parser.add_argument("--require-restore", action="store_true")
+    parser.add_argument("--clock-reference", type=Path,
+                        help="Capture JSON for the same lead cue used to annotate these windows")
     args = parser.parse_args()
     size = args.pcm.stat().st_size
     if size == 0 or size % (4 * LANES) or size > MAX_CAPTURE_BYTES:
@@ -152,8 +186,9 @@ def main():
     if sys.byteorder != "little":
         samples.byteswap()
     try:
+        reference = json.loads(args.clock_reference.read_text(encoding="utf-8")) if args.clock_reference else None
         result = verify(json.loads(args.capture_json.read_text(encoding="utf-8")), samples, args.phrase,
-                        args.drum_fill, args.drum_rest, args.require_restore)
+                        args.drum_fill, args.drum_rest, args.require_restore, reference)
     except (ValueError, TypeError, KeyError, IndexError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))
