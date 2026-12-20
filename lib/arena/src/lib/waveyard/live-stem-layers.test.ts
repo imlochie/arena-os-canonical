@@ -62,6 +62,25 @@ test("opt-in native-tempo PCM16 streaming validates a bounded range and never de
   }
 });
 
+test("fitted trim rides on the donor input, updates without a new source, and restores unity", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    await f.layers.replace("vocals", "/fitted.wav", 1, undefined, 0, 0, { fittedGain: 0.1 });
+    const input = f.gains.at(-1)!;
+    assert.equal(input.automation.at(-1)?.value, 10 ** (-4 / 20));
+    assert.equal(f.channel.inputGain.gain.value, 0);
+    await f.layers.replace("vocals", "/fitted.wav", 1, undefined, 0, 0, { fittedGain: 1.12 });
+    assert.equal(f.sources.length, 1, "trim alone does not restart or re-decode the performance");
+    assert.equal(input.automation.at(-1)?.value, 1.12);
+    await f.layers.replace("vocals", null);
+    assert.equal(input.automation.at(-1)?.value, 0);
+    assert.equal(f.channel.inputGain.gain.value, 1);
+  } finally {
+    f.layers.dispose();
+  }
+});
+
 test("the previously audible layer remains until a stream candidate reaches canplay", async () => {
   const f = fixture();
   globalThis.fetch = async () => response();

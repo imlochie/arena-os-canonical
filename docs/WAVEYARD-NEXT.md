@@ -18,7 +18,14 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 
 
-### Latest pass: independent smart Fit for each stem
+### Latest pass: fit the level as well as the part
+
+- Base: bbf385bb. Ported only the measured level trim from local Codex 92a7847f, not its UI or unrelated changes. Fit compares the actual saved same-role lead and donor passages over four bars. It applies a steady -4 to +2 dB trim only if both halves have enough trustworthy, consistent measurements. Small or uncertain differences stay at unity. No changes to manual swaps, user faders, phrase choice or tempo. Restore brings back the original input at unity; updating a trim on the same route does not restart its audio. Vocal balance ranking is not a second gain adjustment.
+- Verified 246 focused tests: node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts lib/arena/src/lib/waveyard/live-stem-layers.test.ts. Focused production TypeScript, TSX syntax and git diff --check passed. Tests cover bounded correction, stale asset checks, exact aligned measurement, stable routing and unity restore.
+- Chrome / Express / disposable PostgreSQL with original multitracks: Under My Skin led Set Me Free at paused 11 s. Playback installed all three fitted layers; bass trimmed by 2 dB, instruments by 1.5 dB and drums stayed at unity. Restoring instruments left bass and drums selected. Local duet.independent-instruments-local.mjs, WAVEYARD_LIVE_CASES=[["fit-paused-instruments","other",11,11,23]], receipt 1797741919169. No audio in Git.
+- Next: repeat with separated stems on a contrasting full-length pair. Check that vocal level remains natural over the chosen backing across a whole phrase before extending the trim or carrying it into Studio exports.
+
+### Previous pass: independent smart Fit for each stem
 
 - Base: ae68f67f. Bass and Other now fit the measured stems already selected, just as vocals do. The matcher projects the exact existing source asset at its own offset, stretch and pitch, rejects missing analysis, and evaluates a scheduled vocal only after its handoff. Percussion Fit uses the lead clock and still leaves the other three layers alone. A complete fitted instrumental bed no longer triggers a whole-song retune of the original vocalist. Keeps the bounded warm-up on the same matcher as the final click.
 - Scoped port of the role-general fit from local Codex f5848dc5 and scheduled vocal mapping from 92a7847f. Did not port the unreviewed Blend UI or level-normalization changes. Codex's checkout was not touched.

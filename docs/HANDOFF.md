@@ -8,7 +8,7 @@ Use **Fit at this cue** to prepare a stem while paused. A fitted drum layer foll
 the lead clock rather than setting the whole mix tempo. Fit bass, instruments, and
 vocals against the other verified fitted layers; unverified manual routes still block
 automatic pitched fits. A new fit never overwrites the already selected stems.
-No media, credentials or local authoring work are in this branch.
+Fitted donors receive a small measured level trim when supported by the saved\npassage, separate from stem faders. Restore keeps the original at unity.\nNo media, credentials or local authoring work are in this branch.
 
 ## Live duet on different backings — 2026-12-19
 

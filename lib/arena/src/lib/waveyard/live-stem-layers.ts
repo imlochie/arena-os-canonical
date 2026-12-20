@@ -199,6 +199,7 @@ type Layer = {
   duration: number;
   sampleRate: number;
   input: GainNode;
+  fittedGain: number;
   activityGate: GainNode | null;
   activityGateTarget: 0 | 1;
   preserveRecipientDrumRests: boolean;
@@ -235,6 +236,7 @@ type StreamCandidate = {
 };
 
 export type LiveStemTiming = {
+  fittedGain?: number;
   assetUrl: string;
   selectionToAudibleMs: number;
   /** Stream timing intentionally does not claim whole-file transfer/decode work. */
@@ -275,6 +277,8 @@ export type LiveStemSwapOptions = {
   progressiveLiveDonor?: boolean;
   /** Render a stable low fundamental instead of cycling short delay taps. */
   fitBassPitch?: boolean;
+  /** Measured same-role trim, separate from the user level fader. */
+  fittedGain?: number;
 };
 
 /**
@@ -734,7 +738,7 @@ export class LiveStemLayers {
       const previousMode = layer.sourceMode;
       const previousInput = layer.input;
       const now = context.currentTime;
-      this.ramp(nextInput, 1);
+      this.ramp(nextInput, layer.fittedGain);
       this.ramp(previousInput, 0);
       layer.input = nextInput;
       layer.source = nextSource;
@@ -1134,6 +1138,7 @@ export class LiveStemLayers {
     if (!("source" in timing)) {
       this.onTiming?.({
         assetUrl: layer.url,
+        ...(layer.fittedGain === 1 ? {} : { fittedGain: layer.fittedGain }),
         selectionToAudibleMs: Math.max(0, performance.now() - timing.selectedAt),
         source: "buffer",
         downloadMs: timing.downloadMs,
@@ -1149,6 +1154,7 @@ export class LiveStemLayers {
     }
     this.onTiming?.({
       assetUrl: layer.url,
+      ...(layer.fittedGain === 1 ? {} : { fittedGain: layer.fittedGain }),
       selectionToAudibleMs: Math.max(0, performance.now() - timing.selectedAt),
       source: "stream",
       downloadMs: null,
@@ -1613,8 +1619,10 @@ export class LiveStemLayers {
       throw new Error("The live stem tempo ratio must be between 0.5× and 2×.");
     }
     if (this.disposed) return false;
+    const fittedGain = Number.isFinite(options.fittedGain)
+      ? Math.max(10 ** (-4 / 20), Math.min(10 ** (2 / 20), options.fittedGain!)) : 1;
     const key = url
-      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}:${options.progressiveLiveDonor === true ? "stream" : "buffer"}`
+      ? `${this.preparedKey(url, tempoStretchRatio)}:${beatOffsetSeconds}:${keyShiftSemitones}:${fittedGain}:${options.snapRequested === true ? 1 : 0}:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}:${options.progressiveLiveDonor === true ? "stream" : "buffer"}`
       : options.snapRequested === true
         ? `restore:1:${options.resolveActivationTime ? "dynamic" : (options.activationTime ?? "")}`
         : "";
@@ -1642,7 +1650,13 @@ export class LiveStemLayers {
       return operation.promise;
     }
     if (previous?.url === url && Math.abs(previous.tempoStretchRatio - tempoStretchRatio) < 0.001
-      && previous.beatOffsetSeconds === beatOffsetSeconds && previous.keyShiftSemitones === keyShiftSemitones) return;
+      && previous.beatOffsetSeconds === beatOffsetSeconds && previous.keyShiftSemitones === keyShiftSemitones) {
+      if (previous.fittedGain !== fittedGain) {
+        previous.fittedGain = fittedGain;
+        this.ramp(previous.input, fittedGain);
+      }
+      return;
+    }
     const operation: PendingSwap = {
       controller: new AbortController(),
       key,
@@ -1651,7 +1665,7 @@ export class LiveStemLayers {
     };
     this.pending.set(id, operation);
     operation.promise = this.installReplacement(
-      id, url, tempoStretchRatio, selectedAt, previous, operation, beatOffsetSeconds, keyShiftSemitones, options,
+      id, url, tempoStretchRatio, selectedAt, previous, operation, beatOffsetSeconds, keyShiftSemitones, options, fittedGain,
     );
     return operation.promise;
   }
@@ -1678,6 +1692,7 @@ export class LiveStemLayers {
     beatOffsetSeconds: number,
     keyShiftSemitones: number,
     options: LiveStemSwapOptions,
+    fittedGain: number,
   ): Promise<void | false | LiveStemSwapResult> {
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1812,6 +1827,7 @@ export class LiveStemLayers {
         duration: streamCandidate?.duration ?? prepared!.buffer.duration,
         sampleRate: streamCandidate?.sampleRate ?? prepared!.buffer.sampleRate,
         input,
+        fittedGain,
         activityGate,
         activityGateTarget: 1,
         preserveRecipientDrumRests: options.preserveRecipientDrumRests === true,
@@ -1865,7 +1881,7 @@ export class LiveStemLayers {
           return false;
         }
         const activation = scheduledAt ?? ctx.currentTime;
-        this.rampAt(input, 1, activation);
+        this.rampAt(input, layer.fittedGain, activation);
         this.rampAt(channel.inputGain, 0, activation);
         if (scheduledAt !== undefined && previous) this.rampAt(previous.input, 0, activation);
         if (scheduledAt === undefined) break;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseLiveDrumPassage, findLivePassages } from "./live-passage";
+import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number, beats = 45) => ({
@@ -46,6 +46,28 @@ function song(period: number, start: number, defect = "", beats = 45) {
     ],
   };
 }
+test("level match uses the selected four bars, ignores missing measurements and caps gain", () => {
+  const a = song(500, 8), b = song(600, 16);
+  function voice(part: typeof a, id: string, db: number) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measurements");
+    const stem = activity.value.find(s => s.stemType === "vocals")!;
+    stem.stemAssetId = id;
+    for (const row of stem.beatTones!) if (row) row[0] = db;
+  }
+  const gain = (offset = 4000) => fittedLevelGain(a,b,a.beatGridMs,"vocals","lead","guest",4000,offset,5/6);
+  voice(a,"lead",-22);
+  voice(b,"guest",-14);
+  assert.equal(gain(), 10 ** (-4/20));
+  assert.equal(gain(0), 1);
+  voice(b,"guest",-30);
+  assert.equal(gain(), 10 ** (2/20));
+  voice(b,"guest",-23);
+  assert.equal(gain(), 1);
+  voice(b,"stale",-15);
+  assert.equal(gain(), 1);
+});
+
 const host = clock(500),
   guest = clock(600);
 const fit = (defect = "", shifts = [0], g = guest) =>

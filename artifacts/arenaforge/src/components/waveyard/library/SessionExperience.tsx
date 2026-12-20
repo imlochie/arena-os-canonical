@@ -77,6 +77,7 @@ import {
   matchUpcomingVocalEntry,
   chooseLiveDrumPassage,
   findLivePassages,
+  fittedLevelGain,
   type FittedBacking,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
@@ -431,6 +432,7 @@ function getPersistedSwapSetup(
   const alignmentBases: Record<string, LiveStemSectionAlignmentBasis | "downbeat-phase"> = {};
   const grooveCorrectionsMs: Record<string, number> = {};
   const keyCorrections: Record<string, number> = {};
+  const fittedGains: Record<string, number> = {};
   const keyMatchStatuses: Record<string, string> = {};
   if (session === null || item === null) {
     return {
@@ -441,6 +443,7 @@ function getPersistedSwapSetup(
       alignmentBases,
       grooveCorrectionsMs,
       keyCorrections,
+      fittedGains,
       keyMatchStatuses,
       tempoMasterRate: 1,
       tempoMasterBpm: null,
@@ -737,6 +740,13 @@ function getPersistedSwapSetup(
       manualTempoOverride: recipientTempo.corrected || donorTempo.corrected,
     });
     if (offsetPlan.offsetSeconds !== null) beatOffsets[swap.stemType] = offsetPlan.offsetSeconds;
+    if (swap.passageShift != null && donorStem && donorAnalysis && item.analysis && recipientTempo.beatGridMs
+      && offsetPlan.offsetSeconds !== null && ratio !== null) {
+      const original = item.stems.find(stem => stem.stemType === swap.stemType);
+      if (original) fittedGains[swap.stemType] = fittedLevelGain(item.analysis, donorAnalysis,
+        recipientTempo.beatGridMs, swap.stemType, original.id, donorStem.id, swap.atSeconds * 1000,
+        offsetPlan.offsetSeconds * 1000, ratio);
+    }
     if (offsetPlan.basis === "same-role-stem-groove") {
       alignmentBases[swap.stemType] = "same-role-stem-groove";
       grooveCorrectionsMs[swap.stemType] = swap.grooveCorrection!.correctionMs;
@@ -829,6 +839,7 @@ function getPersistedSwapSetup(
     alignmentBases,
     grooveCorrectionsMs,
     keyCorrections,
+    fittedGains,
     keyMatchStatuses,
     tempoMasterRate,
     tempoMasterBpm,
@@ -964,6 +975,7 @@ function SessionDeck({
   swaps,
   swapSelectionTimes,
   passageStarts,
+  fittedGains,
   tempoStretchRatios,
   beatOffsets,
   donorBeatGrids,
@@ -1028,6 +1040,7 @@ function SessionDeck({
   swaps: Record<string, string>;
   swapSelectionTimes: Record<string, number>;
   passageStarts: Record<string, number>;
+  fittedGains: Record<string, number>;
   tempoStretchRatios: Record<string, number>;
   beatOffsets: Record<string, number>;
   donorBeatGrids?: Record<string, number[]>;
@@ -1267,11 +1280,11 @@ function SessionDeck({
     const stemType = stemTypeByAsset.get(id) ?? "source";
     const donor = swaps[stemType] ?? null;
     const selectedAt = donor === null ? null : swapSelectionTimes[stemType] ?? null;
-    return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0, selectedAt != null || stemType === "bass" ? passageStarts[stemType] ?? null : null];
+    return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0, selectedAt != null || stemType === "bass" ? passageStarts[stemType] ?? null : null, fittedGains[stemType] ?? 1];
   }));
   useEffect(() => {
     let stale = false;
-    const layers = JSON.parse(swapKey) as Array<[string, string | null, number, number | null, number, number, number | null]>;
+    const layers = JSON.parse(swapKey) as Array<[string, string | null, number, number | null, number, number, number | null, number]>;
     const snapRequested = active && transport.playing && performanceSettings.snap !== "off";
     const resolveActivationTime = snapRequested
       ? () => planLiveStemSwapBoundary({
@@ -1290,7 +1303,7 @@ function SessionDeck({
       }).activationTime
       : undefined;
     setLoadingLayers(layers.some(([, donor]) => donor !== null));
-    const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection, passageStart]) => {
+    const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection, passageStart, fittedGain]) => {
       const stemType = stemTypeByAsset.get(id) ?? "source";
       if (donor && stemType === "vocals" && passageStart != null && !transport.playing) {
         // A paused cue has no running context clock. Prepare silently here.
@@ -1314,6 +1327,7 @@ function SessionDeck({
               return target;
             }
             : resolveActivationTime,
+          fittedGain,
           fitBassPitch: stemType === "bass" && passageStart != null,
           preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
           donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
@@ -6205,6 +6219,7 @@ export default function SessionExperience({
       beatOffsets: swapSetup.beatOffsets,
       donorBeatGrids: swapSetup.donorBeatGrids,
       keyCorrections: swapSetup.keyCorrections,
+      fittedGains: swapSetup.fittedGains,
       tempoMasterRate: swapSetup.tempoMasterRate,
       tempoMasterBpm: swapSetup.tempoMasterBpm,
       tempoMasterConfidence: swapSetup.tempoMasterConfidence,

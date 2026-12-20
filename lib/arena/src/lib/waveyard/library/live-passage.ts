@@ -126,6 +126,36 @@ function project(part: Part, grid: number[], selectedAsset?: string, measuredDru
   return timeline;
 }
 
+/** Compare the two performances of one part at the saved cue. The
+ * recipient fader stays independent and restoration is always unity. */
+export function fittedLevelGain(
+  host: Part, guest: Part, grid: number[], role: string, originalId: string,
+  donorId: string, atMs: number, offsetMs: number, stretch: number,
+): number {
+  if (!originalId || !donorId || !Number.isFinite(atMs) || !Number.isFinite(offsetMs)
+    || !(stretch >= .8 && stretch <= 1.25) || grid.length < 17) return 1;
+  const start = nearest(grid, atMs);
+  const beats = grid.slice(start, start + 17);
+  if (beats.length !== 17 || beats.some((ms, i) => !Number.isFinite(ms) || (i && ms <= beats[i-1]!))) return 1;
+  const before = project(host, beats, originalId);
+  const after = project(guest, beats.map(ms => (ms + offsetMs) / stretch), donorId);
+  const gains: number[] = [];
+  const halves = [0, 0];
+  for (let i = 0; i < 16; i++) {
+    const original = before[i]?.[role]?.level;
+    const replacement = after[i]?.[role]?.level;
+    if (original == null || replacement == null || !Number.isFinite(original - replacement)) continue;
+    gains.push(original - replacement);
+    halves[i >> 3]!++;
+  }
+  if (gains.length < 8 || halves.some(count => count < 3)) return 1;
+  gains.sort((a, b) => a - b);
+  const median = (gains[Math.floor((gains.length - 1) / 2)]! + gains[gains.length >> 1]!) / 2;
+  // Avoid amplifying leakage or flattening a deliberate change in dynamics.
+  if (Math.abs(median) < 1.5 || gains.filter(db => Math.abs(db - median) <= 4).length < gains.length * .6) return 1;
+  return 10 ** (Math.max(-4, Math.min(2, median)) / 20);
+}
+
 function nearest(grid: number[], t: number) {
   let lo = 0,
     hi = grid.length - 1;
