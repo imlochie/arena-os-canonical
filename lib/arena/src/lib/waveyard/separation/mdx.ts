@@ -34,7 +34,7 @@
 import { hannSymmetric, mdxIfft, mdxStft, type StftConfig } from "./stft";
 
 export interface MdxModelParams {
-  /** FFT size (Kim family 7680; kuielab 6144; Karaoke 2 5120). */
+  /** Analysis FFT size, specific to the model weights even when dimF is identical. */
   nFft: number;
   /** Model frequency dimension (spectrum sliced to this). */
   dimF: number;
@@ -97,7 +97,7 @@ export const MDX_MODELS: MdxModelSpec[] = [
     sizeBytes: 21_900_000,
     primaryStem: "drums",
     secondaryStem: "instrumental",
-    params: { nFft: 6144, dimF: 2048, dimT: 128, hop: 1024, compensate: 1.035, overlap: 0.25 },
+    params: { nFft: 4096, dimF: 2048, dimT: 128, hop: 1024, compensate: 1.035, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/kuielab_b_drums.onnx",
     license: "MIT (KUIELab MDX-Net source and pretrained-model submission; retain attribution)",
   },
@@ -109,7 +109,7 @@ export const MDX_MODELS: MdxModelSpec[] = [
     sizeBytes: 29_700_000,
     primaryStem: "bass",
     secondaryStem: "instrumental",
-    params: { nFft: 6144, dimF: 2048, dimT: 256, hop: 1024, compensate: 1.035, overlap: 0.25 },
+    params: { nFft: 16384, dimF: 2048, dimT: 256, hop: 1024, compensate: 1.035, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/kuielab_b_bass.onnx",
     license: "MIT (KUIELab MDX-Net source and pretrained-model submission; retain attribution)",
   },
@@ -121,6 +121,8 @@ export const MDX_MODELS: MdxModelSpec[] = [
     sizeBytes: 29_700_000,
     primaryStem: "other",
     secondaryStem: "instrumental",
+    // Preserve the existing Instruments path. The 8192 registry setting
+    // increased vocal spill on the matched OnAir comparison (WAVEYARD-NEXT).
     params: { nFft: 6144, dimF: 2048, dimT: 256, hop: 1024, compensate: 1.035, overlap: 0.25 },
     sourceUrl: "https://huggingface.co/Politrees/UVR_resources/resolve/main/models/MDXNet/kuielab_b_other.onnx",
     license: "MIT (KUIELab MDX-Net source and pretrained-model submission; retain attribution)",
@@ -129,10 +131,12 @@ export const MDX_MODELS: MdxModelSpec[] = [
 
 /**
  * Kuielab "b" models (MDX-challenge family, hosted in UVR resources):
- * geometry verified against the MDX Colab model-parameter table —
- * n_fft 6144, dim_f 2048, hop 1024. The pinned ONNX input shapes are
- * [batch,4,2048,128] for drums and [batch,4,2048,256] for bass/other;
- * the challenge family table alone is not sufficient. The compensate value
+ * The ONNX input shape gives dimF and dimT but cannot identify the Hz
+ * represented by each bin. Bass and drums follow the exact weight entries:
+ * https://github.com/TRvlvr/application_data/blob/main/mdx_model_data/model_data.json
+ * Drums 4910e7827f335048bdac11fa967772f9, Bass c3b29bdce8c4fa17ec609e16220330ab,
+ * Other 65ab5919372a128e4167f5e01a8fda85. These are lookup IDs only. The
+ * full SHA-256 checks above still pin the weights. The compensate value
  * only scales the SECONDARY stem, which the 4-stem recipe never uses
  * (primary-only extraction) — recorded here for completeness, unused.
  * SHA256s verified from the Politrees/UVR_resources blob pages.

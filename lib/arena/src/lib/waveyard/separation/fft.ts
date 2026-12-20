@@ -92,7 +92,7 @@ function fftStrided(
   const m = n / f;
 
   if (f === n) {
-    // Prime length: naive DFT into scratch, copy back (never hit by MDX sizes).
+    // Remaining prime factors use a direct DFT.
     const srcRe = new Float64Array(n);
     const srcIm = new Float64Array(n);
     for (let t = 0; t < n; t += 1) {
@@ -150,8 +150,45 @@ function fftStrided(
   }
 }
 
+// The Bass and Drums STFT sizes are powers of two. The recursive route
+// allocates thousands of tiny prime-length buffers per frame at 16384.
+// Run the same radix-2 butterflies iteratively, reusing the cached roots.
+function fftRadix2(re: Float64Array, im: Float64Array) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    while (j & bit) {
+      j ^= bit;
+      bit >>= 1;
+    }
+    j ^= bit;
+    if (i < j) {
+      const r = re[i], s = im[i];
+      re[i] = re[j]; im[i] = im[j];
+      re[j] = r; im[j] = s;
+    }
+  }
+  for (let size = 2; size <= n; size *= 2) {
+    const half = size / 2;
+    const { cos, sin } = twiddleTable(size, 2, half);
+    for (let start = 0; start < n; start += size) {
+      for (let k = 0; k < half; k++) {
+        const i = start + k, j = i + half;
+        const root = 2 * k + 1; // q = 0, r = 1 in twiddleTable
+        const r = re[j] * cos[root] - im[j] * sin[root];
+        const s = re[j] * sin[root] + im[j] * cos[root];
+        re[j] = re[i] - r;
+        im[j] = im[i] - s;
+        re[i] += r;
+        im[i] += s;
+      }
+    }
+  }
+}
+
 /** Forward FFT of a contiguous complex array (in place). */
 export function fftInPlace(re: Float64Array, im: Float64Array): void {
+  if ((re.length & (re.length - 1)) === 0) return fftRadix2(re, im);
   fftStrided(re, im, re.length, 0, 1, fftScratch(re.length));
 }
 
@@ -160,7 +197,7 @@ export function fftInPlace(re: Float64Array, im: Float64Array): void {
 export function ifftInPlace(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   for (let i = 0; i < n; i += 1) im[i] = -im[i];
-  fftStrided(re, im, n, 0, 1, fftScratch(n));
+  fftInPlace(re, im);
   const inv = 1 / n;
   for (let i = 0; i < n; i += 1) {
     re[i] *= inv;

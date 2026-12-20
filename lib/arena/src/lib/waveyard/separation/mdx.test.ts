@@ -212,15 +212,19 @@ test("the first three frequency bins never reach the model", async () => {
 });
 
 
-test("kuielab b models are registered with verified checksums and the MDX-challenge geometry", () => {
+test("kuielab b models pin frequency scales and time dimensions per stem", () => {
   const byId = new Map(MDX_MODELS.map((model) => [model.id, model]));
-  for (const id of ["kuielab_b_drums", "kuielab_b_bass", "kuielab_b_other"]) {
+  for (const [id, nFft, dimT] of [
+    ["kuielab_b_drums", 4096, 128],
+    ["kuielab_b_bass", 16384, 256],
+    ["kuielab_b_other", 6144, 256],
+  ] as const) {
     const model = byId.get(id);
     assert.ok(model !== undefined, `${id} registered`);
     // Time dimensions verified from each pinned ONNX input, not family defaults.
     assert.deepEqual(
       { nFft: model.params.nFft, dimF: model.params.dimF, dimT: model.params.dimT, hop: model.params.hop },
-      { nFft: 6144, dimF: 2048, dimT: id === "kuielab_b_drums" ? 128 : 256, hop: 1024 },
+      { nFft, dimF: 2048, dimT, hop: 1024 },
       `${id} geometry`,
     );
     assert.ok(/^[0-9a-f]{64}$/.test(model.sha256), `${id} sha256 pinned`);
@@ -229,6 +233,28 @@ test("kuielab b models are registered with verified checksums and the MDX-challe
   // Every registry checksum is distinct — no copy-paste corruption.
   const shas = new Set(MDX_MODELS.map((model) => model.sha256));
   assert.equal(shas.size, MDX_MODELS.length);
+});
+
+test("a 43 Hz fundamental reaches the trained Bass and Drums bins", () => {
+  // 44100 / 1024 Hz is exactly periodic in each analysis window. The
+  // input shapes alone cannot catch a shared (wrong) Hz-per-bin scale.
+  const tone = Float32Array.from({ length: 32768 }, (_, i) => Math.sin(2 * Math.PI * i / 1024));
+  for (const [id, expected] of [["kuielab_b_drums", 4], ["kuielab_b_bass", 16]] as const) {
+    const { params } = findMdxModel(id)!;
+    const { data, frames } = mdxStft([tone], params);
+    const centre = (frames - 1) / 2;
+    let peak = 0, peakBin = 0;
+    for (let bin = 0; bin < params.dimF; bin++) {
+      const index = bin * frames + centre;
+      const magnitude = Math.hypot(data[index]!, data[index + params.dimF * frames]!);
+      if (magnitude > peak) {
+        peak = magnitude;
+        peakBin = bin;
+      }
+    }
+    assert.equal(peakBin, expected, id);
+    assert.ok(Math.abs(peak - params.nFft / 4) < 1e-3, id);
+  }
 });
 
 test("the 4-stem recipe is the stem.fm set and every run resolves to a real model", () => {
