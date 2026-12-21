@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generatedSelectivityControls, reduceCoherentKickBleed } from "./waveyard-selective-bass-bleed.ts";
+import { diagnoseRepeatingKickLikeEvents, generatedSelectivityControls, reduceCoherentKickBleed } from "./waveyard-selective-bass-bleed.ts";
 
 const rate = 44_100;
 function rms(samples: Float32Array, start: number, end: number) {
@@ -47,6 +47,28 @@ test("does not duck a short bass-note control", () => {
   assert.equal(result.acceptedWindows.length, 0);
   assert.ok(result.abstainedWindows.some(window => window.reason === "isolated-or-short"));
   assert.deepEqual(result.samples, shortAmbiguousNote.bass);
+});
+
+test("diagnostic shows missing-Drums kick bleed and same-pattern real Bass are confusable, then abstains", () => {
+  const rate = 44_100, frames = 4 * rate, leaked = new Float32Array(frames * 2), genuine = new Float32Array(frames * 2);
+  for (let beat = 0; beat < 8; beat++) {
+    const start = beat * rate / 2;
+    for (let offset = 0; offset < rate * 0.12; offset++) {
+      const frame = start + offset, value = 0.2 * Math.sin(2 * Math.PI * 55 * frame / rate) * (1 - offset / (rate * 0.12));
+      leaked[frame * 2] = leaked[frame * 2 + 1] = value;
+      // Genuine same-pitch Bass note has exactly the same onset and envelope.
+      genuine[frame * 2] = genuine[frame * 2 + 1] = value;
+    }
+  }
+  const bleedDiagnostic = diagnoseRepeatingKickLikeEvents(leaked);
+  const bassDiagnostic = diagnoseRepeatingKickLikeEvents(genuine);
+  assert.equal(bleedDiagnostic.status, "candidate-pattern-only");
+  assert.equal(bassDiagnostic.status, "candidate-pattern-only");
+  assert.deepEqual(bleedDiagnostic.eventTimesSeconds, bassDiagnostic.eventTimesSeconds);
+  assert.equal(bleedDiagnostic.action, "abstain");
+  assert.equal(bassDiagnostic.action, "abstain");
+  assert.equal(bleedDiagnostic.indistinguishableFromSamePitchBass, true);
+  assert.ok(bleedDiagnostic.requiredNonReferenceEvidence.length >= 1);
 });
 
 test("validates aligned interleaved stereo input", () => {

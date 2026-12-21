@@ -10,10 +10,12 @@ Run the generated controls and reducer tests with this exact command from the re
 npm exec --yes --package tsx -- tsx --test scripts/waveyard-selective-bass-bleed.test.ts
 ```
 
-For a real separated bank and its matching verified corpus, run:
+For either real bank type, with its matching verified corpus, run (select `Standard` or `Deep` to match the bank):
 
 ```sh
-npm exec --yes --package tsx -- tsx scripts/waveyard-selective-bass-bleed.ts clean --corpus PATH_TO_VERIFIED_CORPUS --bank PATH_TO_SEPARATED_BANK --out PATH_TO_NEW_OUTPUT_DIRECTORY
+npm exec --yes --package tsx -- tsx scripts/waveyard-selective-bass-bleed.ts clean --type Deep --corpus PATH_TO_VERIFIED_CORPUS --bank PATH_TO_DEEP_BANK --out PATH_TO_NEW_OUTPUT_DIRECTORY
 ```
 
-The output contains before/after Bass WAVs and a JSON report with window-level exact-truth scoring. Output must be a new directory. Do not interpret synthetic-control success as model validation. The motivating real-bank 2–4 second rest measured approximately −17.4 dBFS (Standard) and −17.0 dBFS (Deep); this prototype has not yet been run against those separated banks, so it makes no claim about their reduction or active-bass preservation.
+The tool enforces engine identity (`mdx-stems_4` for Standard, `demucs-deep_6s` for Deep) and the bank's proper required stem set.
+
+The output contains before/after Bass WAVs and a JSON report with window-level exact-truth scoring plus a non-destructive repeating-kick-like-event diagnostic. The diagnostic always abstains: a repeated onset/pitch/envelope pattern inside Bass alone cannot establish whether the source is kick bleed or a genuine bass note. The extra evidence needed is an independent kick/onset detector or a Drum stem with demonstrable kick content, plus arrangement/MIDI note-on evidence establishing no Bass note at those events. Output must be a new directory. Do not interpret synthetic-control success as model validation. The motivating real-bank 2–4 second rest measured approximately −17.4 dBFS (Standard) and −17.0 dBFS (Deep); this prototype has not yet been run against those separated banks, so it makes no claim about their reduction or active-bass preservation.
