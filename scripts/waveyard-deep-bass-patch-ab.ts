@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { decodeWav16, encodeWav16 } from "../lib/arena/src/lib/waveyard/mixer/synth.ts";
 import { benchmarkPassage, verifyBenchmarkInputs } from "./waveyard-separated-bank-fidelity.ts";
 
-export type PatchAssessment = { status: "candidate" | "abstain-no-deep-bass-gain" | "abstain-collateral-lane-overlap" | "abstain-standard-bass-at-join"; reason: string; standardRms: number; deepRms: number; joinBassRms: { left: number; right: number }; collateralOverlaps: Array<{ lane: string; similarity: number; rms: number }> };
+export type PatchAssessment = { status: "candidate" | "abstain-no-deep-bass-gain" | "abstain-collateral-lane-overlap" | "abstain-standard-bass-at-join" | "abstain-transient-or-decaying-candidate"; reason: string; standardRms: number; deepRms: number; joinBassRms: { left: number; right: number }; candidateMorphology: { activeBinFraction: number; tailToHeadRmsRatio: number }; collateralOverlaps: Array<{ lane: string; similarity: number; rms: number }> };
 function rms(samples: Float32Array, start: number, end: number) {
   let power = 0, count = 0;
   for (let frame = start; frame < end; frame++) for (let ch = 0; ch < 2; ch++) { power += samples[frame * 2 + ch]! ** 2; count++; }
@@ -37,12 +37,21 @@ export function assessDeepPatch(input: { standardBass: Float32Array; deepBass: F
   const leftStart = Math.max(0, startFrame - joinFrames), leftEnd = Math.min(standardBass.length / 2, startFrame + joinFrames);
   const rightStart = Math.max(0, endFrame - joinFrames), rightEnd = Math.min(standardBass.length / 2, endFrame + joinFrames);
   const joinBassRms = { left: Math.max(rms(standardBass, leftStart, startFrame), rms(standardBass, startFrame, leftEnd)), right: Math.max(rms(standardBass, rightStart, endFrame), rms(standardBass, endFrame, rightEnd)) };
+  const binFrames = Math.max(1, Math.round(input.sampleRate * 0.05)), binLevels: number[] = [];
+  for (let frame = startFrame; frame < endFrame; frame += binFrames) binLevels.push(rms(deepBass, frame, Math.min(endFrame, frame + binFrames)));
+  const peakBin = Math.max(0, ...binLevels), activeBinFraction = binLevels.length ? binLevels.filter(level => level >= Math.max(1e-5, peakBin * 0.2)).length / binLevels.length : 0;
+  const tailBins = Math.max(1, Math.ceil(binLevels.length * 0.25));
+  const headRms = rms(deepBass, startFrame, Math.min(endFrame, startFrame + tailBins * binFrames));
+  const tailRms = rms(deepBass, Math.max(startFrame, endFrame - tailBins * binFrames), endFrame);
+  const candidateMorphology = { activeBinFraction: +activeBinFraction.toFixed(3), tailToHeadRmsRatio: +(tailRms / Math.max(1e-8, headRms)).toFixed(3) };
   const overlap = Object.entries(deepCollateralLanes).map(([lane, audio]) => ({ lane, similarity: +similarity(deepBass, audio, startFrame, endFrame, input.sampleRate).toFixed(4), rms: rms(audio, startFrame, endFrame) }))
     .filter(item => item.rms >= deepRms * 0.063 && item.similarity >= 0.8);
-  if (deepRms < 1e-5 || deepRms < standardRms * 1.4125) return { status: "abstain-no-deep-bass-gain", reason: "Deep does not provide at least 3 dB more Bass energy than Standard in the requested interval.", standardRms, deepRms, joinBassRms, collateralOverlaps: overlap };
-  if (joinBassRms.left > 0.001 || joinBassRms.right > 0.001) return { status: "abstain-standard-bass-at-join", reason: "Standard contains nearby Bass energy at a proposed join; protect neighboring Standard notes rather than crossfading over them.", standardRms, deepRms, joinBassRms, collateralOverlaps: overlap };
-  if (overlap.length) return { status: "abstain-collateral-lane-overlap", reason: "Deep Bass waveform is strongly shared with a Deep Drums/Other/Guitar/Piano lane; it may import kick or keys.", standardRms, deepRms, joinBassRms, collateralOverlaps: overlap };
-  return { status: "candidate", reason: "Bank-only checks show additional Deep Bass energy without a strong matching Deep collateral lane or nearby Standard note.", standardRms, deepRms, joinBassRms, collateralOverlaps: overlap };
+  const common = { standardRms, deepRms, joinBassRms, candidateMorphology, collateralOverlaps: overlap };
+  if (deepRms < 1e-5 || deepRms < standardRms * 1.4125) return { ...common, status: "abstain-no-deep-bass-gain", reason: "Deep does not provide at least 3 dB more Bass energy than Standard in the requested interval." };
+  if (joinBassRms.left > 0.001 || joinBassRms.right > 0.001) return { ...common, status: "abstain-standard-bass-at-join", reason: "Standard contains nearby Bass energy at a proposed join; protect neighboring Standard notes rather than crossfading over them." };
+  if (overlap.length) return { ...common, status: "abstain-collateral-lane-overlap", reason: "Deep Bass waveform is strongly shared with a Deep Drums/Other/Guitar/Piano lane; it may import kick or keys." };
+  if (activeBinFraction < 0.6 || candidateMorphology.tailToHeadRmsRatio < 0.25) return { ...common, status: "abstain-transient-or-decaying-candidate", reason: "Deep Bass energy is too brief or decays too strongly to distinguish a sustained Bass note from a short kick/plucked-key leak using bank audio alone." };
+  return { ...common, status: "candidate", reason: "Bank-only checks show a sustained Deep Bass candidate without a matching collateral lane or nearby Standard note." };
 }
 export function buildCrossfadedPatch(standardBass: Float32Array, deepBass: Float32Array, sampleRate: number, startSeconds: number, endSeconds: number, joinMs = 35) {
   if (standardBass.length !== deepBass.length || standardBass.length % 2 || !Number.isInteger(sampleRate) || sampleRate < 8_000 || !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || !Number.isFinite(joinMs) || joinMs <= 0 || startSeconds < 0 || endSeconds <= startSeconds || endSeconds > standardBass.length / (2 * sampleRate)) throw new Error("Patch interval, join duration, or aligned Bass buffers are invalid");
@@ -110,7 +119,7 @@ export async function runPatchAB(options: { corpus: string; standard: string; de
     decode(join(options.corpus, options.passage, "reference", "drums.wav")),
   ]);
   const scoring = scorePatch(originalBass.samples, originalDrums.samples, standardBass.samples, patched.samples, standardBass.sampleRate, options.startSeconds, options.endSeconds, patched.joinFrames);
-  const report = { schemaVersion: 1, status: assessment.status, selectionBoundary: "user supplied interval plus bank-only Standard/Deep Bass and Deep collateral-lane checks; reference stems were not available to selection", passageId: options.passage, assessment: { ...assessment, standardRmsDb: db(assessment.standardRms), deepRmsDb: db(assessment.deepRms) }, scoring, candidateWav: options.out };
+  const report = { schemaVersion: 1, status: assessment.status, selectionBoundary: "user supplied interval plus bank-only Standard/Deep Bass and Deep collateral-lane checks; reference stems were not available to selection", gatePolicy: { minimumDeepBassLiftDb: 3, joinProtectionDbfs: -60, collateralSimilaritySquaredThreshold: 0.8, morphologyBinMs: 50, minimumActiveBinFraction: 0.6, minimumTailToHeadRmsRatio: 0.25 }, passageId: options.passage, assessment: { ...assessment, standardRmsDb: db(assessment.standardRms), deepRmsDb: db(assessment.deepRms) }, scoring, candidateWav: options.out };
   await writeFile(`${options.out}.report.json`, `${JSON.stringify(report, null, 2)}\n`);
   return report;
 }
