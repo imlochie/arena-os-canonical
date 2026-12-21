@@ -519,6 +519,36 @@ test("drum Fit chooses an already-qualified route that can support a later vocal
     "preserve ordinary Fit if there is no verified better option");
 });
 
+test("drum Fit can avoid a short measured donor rest over a driving vocal section", () => {
+  const lead = song(500, 24, "", 85), donor = song(600, 16, "", 85);
+  function drums(part: typeof lead, id: string) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(-22);
+    return stem;
+  }
+  const a = drums(lead, "lead"), b = drums(donor, "donor");
+  const fine = Array.from({length: 84}, () => Array<number>(12).fill(-22) as number[] | null);
+  // The coarse beat is loud, but its middle is a measured half-beat rest.
+  fine[62]!.fill(-75, 2, 11);
+  b.drumSubBeatRmsDb = fine;
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  const routes = [24_000, 1_200].map(offset => ({ ...base, offsetMs: offset * base.stretch - 1000 }));
+  const runway = { recipient: lead, donor, clock: clock(500, 85), recipientAssetId: "lead", donorAssetId: "donor" };
+  const fit = () => chooseLiveDrumPassage(routes, 1000, 50_400, undefined, runway)?.entryMs;
+  assert.equal(fit(), 1_200);
+  fine[24] = null;
+  assert.equal(fit(), 24_000, "do not substitute unmeasured detail");
+  fine[24] = Array<number>(12).fill(-22);
+  a.drumBeatRmsDb!.fill(-80, 24, 40);
+  assert.equal(fit(), 24_000, "honor the lead's own break");
+  a.drumBeatRmsDb!.fill(-22);
+  delete b.drumSubBeatRmsDb;
+  assert.equal(fit(), 24_000, "preserve picks on older analysis");
+});
+
 test("drum Fit prefers verified runway over a donor that ends during the lead groove", () => {
   const lead = song(500, 8, "", 85), donor = song(600, 16, "", 85);
   function levels(part: typeof lead, id: string, db: number) {

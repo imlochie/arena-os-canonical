@@ -2544,6 +2544,7 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
           delete role.beatTones;
           delete role.bassBeatRmsDb;
           delete role.drumBeatRmsDb;
+          delete role.drumSubBeatRmsDb;
         }
       }
     }

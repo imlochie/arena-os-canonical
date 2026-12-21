@@ -1,4 +1,5 @@
 import type { SourceSection } from "../types/source-sections";
+import { DRUM_LEVEL_CELLS_PER_BEAT } from "../types/passage-compatibility";
 import { measuredDrumBeatLevels } from "./recipient-drum-rests";
 
 type Run = { startMs: number; endMs: number; confidence: number };
@@ -417,6 +418,39 @@ function drumLevelReader(part: Part, assetId: string) {
   };
 }
 
+/** Fine RMS uses the source's persisted beat grid, even when Fit follows a
+ * separately verified double-time clock. Unknown or overlapping disagreement
+ * cannot become evidence of a quiet beat. */
+function drumSubBeatReader(part: Part, assetId: string) {
+  const grid = part.beatGridMs;
+  if (!grid?.length) return null;
+  const levels = new Map<number, number[]>();
+  for (const section of part.sections ?? []) {
+    const f = section.passageFingerprint;
+    if (!section.sourceChecksumSha256 || !f || f.sourceChecksumSha256 !== section.sourceChecksumSha256
+      || f.startBeatIndex !== section.startBeatIndex || f.endBeatIndex !== section.endBeatIndex
+      || f.stemActivity.status !== "measured") continue;
+    const rows = f.stemActivity.value.find(r => r.stemAssetId === assetId
+      && (r.stemType === "drums" || r.stemType === "percussion"))?.drumSubBeatRmsDb;
+    if (!rows || rows.length !== section.endBeatIndex - section.startBeatIndex) continue;
+    for (const [i, row] of rows.entries()) {
+      if (!row || row.length !== DRUM_LEVEL_CELLS_PER_BEAT
+        || !row.every(db => Number.isInteger(db) && db >= -120 && db <= 6)) continue;
+      const beat = section.startBeatIndex + i;
+      const previous = levels.get(beat);
+      levels.set(beat, previous ? row.map((db, k) => Math.max(db, previous[k]!)) : row);
+    }
+  }
+  if (!levels.size) return null;
+  return (ms: number) => {
+    if (!Number.isFinite(ms) || ms < grid[0]! || ms >= grid[grid.length - 1]!) return undefined;
+    const n = nearest(grid, ms);
+    const i = grid[n]! > ms ? n - 1 : n;
+    const width = grid[i + 1]! - grid[i]!;
+    if (!(width > 0)) return undefined;
+    return levels.get(i)?.[Math.floor((ms - grid[i]!) / width * DRUM_LEVEL_CELLS_PER_BEAT)];
+  };
+}
 // Leave a margin between real lead activity and the measured-rest floor.
 const ACTIVE_LEAD_DRUM_DB = -42;
 const QUIET_DONOR_DRUM_DB = -48;
@@ -697,11 +731,11 @@ function leadVocalDrumWindows(nowMs: number, runway: DrumRunway) {
     .slice(0, 2)
     .map(({ at, endMs }) => {
       const until = Math.max(grid[at + 16]!, endMs);
-      const beats: { mid: number; active: boolean }[] = [];
+      const beats: { mid: number; width: number; active: boolean }[] = [];
       for (let i = at; i + 1 < grid.length && grid[i + 1]! <= until; i++) {
         const mid = (grid[i]! + grid[i + 1]!) / 2;
         const db = lead(mid);
-        beats.push({ mid, active: db !== undefined && db >= ACTIVE_LEAD_DRUM_DB });
+        beats.push({ mid, width: grid[i + 1]! - grid[i]!, active: db !== undefined && db >= ACTIVE_LEAD_DRUM_DB });
       }
       return beats;
     });
@@ -763,8 +797,7 @@ export function chooseLiveDrumPassage(
   });
   const original = evidence(first);
   // A decoded donor cannot cover beats past its known end. This is not
-  // missing analysis: keep an observed active lead groove from falling
-  // back to the old drums halfway through the next four bars.
+  // missing analysis: avoid wrapping the donor while the lead groove is active.
   const lead = validClock(runway.clock) && drumLevelReader(runway.recipient, runway.recipientAssetId);
   if (lead) {
     const grid = runway.clock.beatGridMs!;
@@ -799,14 +832,51 @@ export function chooseLiveDrumPassage(
     }) ?? first;
   }
   const accents = sparseLeadDrumAccents(nowMs, runway);
-  if (!accents.length) return first;
   const accentLevels = ({ match, entryMs }: NonNullable<typeof first>) =>
     accents.map(mid => donor(entryMs + (mid - nowMs) / match.stretch));
-  const oldLevels = accentLevels(first);
-  if (!oldLevels.some(db => db !== undefined && db <= QUIET_DONOR_DRUM_DB)) return first;
-  return fits.slice(1).find(fit => {
-    if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
-    return accentLevels(fit).every(db => db !== undefined && db >= ACTIVE_LEAD_DRUM_DB)
+  const eligible = (fit: NonNullable<typeof first>) =>
+    !(fit.match.drumContinuationDropout && !first.match.drumContinuationDropout)
       && evidence(fit).every(window => !window.dropout);
-  }) ?? first;
+  if (accentLevels(first).some(db => db !== undefined && db <= QUIET_DONOR_DRUM_DB)) {
+    const substitute = fits.slice(1).find(fit => eligible(fit)
+      && accentLevels(fit).every(db => db !== undefined && db >= ACTIVE_LEAD_DRUM_DB));
+    if (substitute) return substitute;
+  }
+
+  // A coarse beat can look loud because one hit masks a shorter real rest.
+  // Only rank alternatives over a later vocal riding a sustained lead groove.
+  const fine = drumSubBeatReader(runway.donor, runway.donorAssetId);
+  const steady = windows.filter(beats => beats.filter(beat => beat.active).length >= 12);
+  if (!fine || !steady.length) return first;
+  const fineLevel = ({ match, entryMs }: NonNullable<typeof first>, ms: number) =>
+    fine(entryMs + (ms - nowMs) / match.stretch);
+  const holes = (fit: NonNullable<typeof first>) => steady.flatMap(beats => {
+    const gaps: number[][] = [];
+    let run: number[] = [];
+    const flush = () => {
+      if (run.length >= 3) gaps.push(run);
+      run = [];
+    };
+    for (const beat of beats) {
+      if (!beat.active) { flush(); continue; }
+      for (const fraction of [-.375, -.125, .125, .375]) {
+        const ms = beat.mid + fraction * beat.width;
+        const db = fineLevel(fit, ms);
+        if (db !== undefined && db <= -55) run.push(ms);
+        else flush();
+      }
+    }
+    flush();
+    return gaps;
+  });
+  const lost = holes(first);
+  if (!lost.length) return first;
+  const through = Math.max(...steady.flatMap(beats => beats.flatMap(beat =>
+    beat.active ? [beat.mid + beat.width / 2] : [])));
+  return fits.slice(1).find(fit => eligible(fit)
+    && fit.entryMs + (through - nowMs) / fit.match.stretch <= donorDurationMs
+    && lost.every(gap => {
+      const levels = gap.map(ms => fineLevel(fit, ms));
+      return levels.every(db => db !== undefined) && levels.some(db => db !== undefined && db >= ACTIVE_LEAD_DRUM_DB);
+    }) && !holes(fit).length) ?? first;
 }

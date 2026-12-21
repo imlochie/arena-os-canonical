@@ -730,3 +730,21 @@ test("measured silence and incomplete bass beats stay distinct in passage eviden
   assert.equal(activity.value?.[0]?.beatTones?.[4], null);
   assert.equal(activity.value?.[0]?.beatTones?.[6], null);
 });
+
+test("fine drum measurements preserve a short rest masked by a loud beat", () => {
+  const rate = ANALYSIS_PCM_RATE;
+  const grid = Array.from({ length: 9 }, (_, k) => 500 * k);
+  const pcm = Float32Array.from({ length: rate * 3 }, (_, i) =>
+    i < rate / 8 || i >= rate * 3 / 8 ? .2 : 0);
+  const profile = buildStemActivityProfile(pcm, grid, {
+    stemType: "drums", stemAssetId: "drums", separationJobId: "deep",
+    stemChecksumSha256: "d".repeat(64),
+  });
+  assert.ok(profile);
+  const activity = passageStemActivityEvidence([profile], 0, 8, []);
+  assert.equal(activity.status, "measured");
+  const drums = activity.value?.[0];
+  assert.ok((drums?.drumBeatRmsDb?.[0] ?? -120) > -30, "the coarse beat looks active");
+  assert.deepEqual(drums?.drumSubBeatRmsDb?.[0]?.slice(4, 8), [-120, -120, -120, -120]);
+  assert.equal(drums?.drumSubBeatRmsDb?.[7], null, "unmeasured file tail stays unknown");
+});

@@ -13,11 +13,15 @@ export const MINIMUM_PERSISTENT_STEM_CHANGE_DB = 6;
 export type PassageVocalRun = { startMs: number; endMs: number; confidence: number };
 export type StemBoundaryEvidenceKind = "level" | "spectrum" | "spectral-flux";
 
+export const DRUM_LEVEL_CELLS_PER_BEAT = 12;
+
 export type PassageStemActivity = {
   /** Independent level evidence: a missing tone does not necessarily mean silence. */
   bassBeatRmsDb?: Array<number | null>;
   /** Isolated drum level, including quiet beats below the tone detector. */
   drumBeatRmsDb?: Array<number | null>;
+  /** Fine drum RMS on the same source clock, for spotting short measured gaps. */
+  drumSubBeatRmsDb?: Array<number[] | null>;
   /** Per beat: RMS dB, then 12 normalized pitch-class powers (drums have level only). */
   beatTones?: (number[] | null)[];
   stemType: string;
@@ -392,6 +396,13 @@ export function parsePassageFingerprint(
           && item.drumBeatRmsDb.length <= 4096
           && item.drumBeatRmsDb.every((db) => db === null || (typeof db === "number" && Number.isFinite(db) && db >= -120 && db <= 6))
           ? { drumBeatRmsDb: item.drumBeatRmsDb } : {}),
+        ...((item.stemType === "drums" || item.stemType === "percussion") && Array.isArray(item.drumSubBeatRmsDb)
+          && item.drumSubBeatRmsDb.length === Number(value.endBeatIndex) - Number(value.startBeatIndex)
+          && item.drumSubBeatRmsDb.length <= 4096
+          && item.drumSubBeatRmsDb.every((row) => row === null || (Array.isArray(row)
+            && row.length === DRUM_LEVEL_CELLS_PER_BEAT
+            && row.every((db) => Number.isInteger(db) && db >= -120 && db <= 6)))
+          ? { drumSubBeatRmsDb: item.drumSubBeatRmsDb } : {}),
         ...(spectralShape ? { spectralShape } : {}),
         ...(sampledSpectralFlux !== undefined ? { sampledSpectralFlux } : {}),
         boundaryChanges,
