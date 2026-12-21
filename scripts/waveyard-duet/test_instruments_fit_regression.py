@@ -9,12 +9,12 @@ SPEC.loader.exec_module(FIT)
 
 
 class InstrumentsFitRegressionTests(unittest.TestCase):
-    def run_case(self, defect=None):
+    def run_case(self, defect=None, after_origin=0.0):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
         before = FIT.make_capture(root / "before.pcm", "before")
-        after = FIT.make_capture(root / "after.pcm", "after", defect)
+        after = FIT.make_capture(root / "after.pcm", "after", defect, after_origin)
         return FIT.check(before, before.with_suffix(".pcm"), after, after.with_suffix(".pcm"))
 
     def test_recovered_instruments_same_bass_and_preserved_break_pass(self):
@@ -33,8 +33,20 @@ class InstrumentsFitRegressionTests(unittest.TestCase):
             self.run_case("other-layer-drop")
 
     def test_changing_saved_bass_choice_fails(self):
-        with self.assertRaisesRegex(ValueError, r"bass choice changed over lead 0\.000-12\.000 s"):
+        with self.assertRaisesRegex(ValueError, r"bass choice/placement changed .*sourceId"):
             self.run_case("bass-choice")
+
+    def test_500ms_bass_offset_change_fails(self):
+        with self.assertRaisesRegex(ValueError, r"bass choice/placement changed .*donorEntryOffsetMs"):
+            self.run_case("bass-offset")
+
+    def test_saved_bass_pitch_change_fails(self):
+        with self.assertRaisesRegex(ValueError, r"bass choice/placement changed .*pitchSemitones"):
+            self.run_case("bass-pitch")
+
+    def test_different_recorder_origins_align_on_the_same_lead_clock(self):
+        report = self.run_case(after_origin=0.25)
+        self.assertEqual(report["audio_clock_origins_s"], [0.0, 0.25])
 
 
 if __name__ == "__main__":

@@ -20,12 +20,12 @@ def _on(t, interval):
     return interval[0] <= t < interval[1]
 
 
-def make_capture(path, take, defect=None):
-    """Create PCM + metadata. A is the old missing-Instruments take; B recovers it."""
-    count = round(RATE * DURATION)
+def make_capture(path, take, defect=None, clock_origin=0.0):
+    """Create PCM + metadata. `clock_origin` is the lead time of file sample zero."""
+    count = round(RATE * (DURATION + clock_origin))
     out = bytearray()
     for i in range(count):
-        t = i / RATE
+        t = i / RATE + clock_origin
         active = _on(t, ACTIVE)
         broken = _on(t, SHARED_BREAK)
         routed_instruments = take == "after" and active
@@ -50,15 +50,17 @@ def make_capture(path, take, defect=None):
     bass_choice = "bass-source-constant"
     if defect == "bass-choice" and take == "after":
         bass_choice = "different-bass-source"
+    bass_offset = 12000 + (500 if defect == "bass-offset" and take == "after" else 0)
+    bass_pitch = -1 if defect == "bass-pitch" and take == "after" else -2
     capture = {
         "lanes": LANES, "start": 0.0, "restore": DURATION,
         "before": [
             {"stemType": "bass", "sourceId": bass_choice, "atSeconds": 0.0,
-             "donorEntryOffsetMs": 12000, "passageShift": 0},
+             "donorEntryOffsetMs": bass_offset, "pitchSemitones": bass_pitch},
             {"stemType": "instruments", "sourceId": "instrument-source", "atSeconds": 0.0,
              "donorEntryOffsetMs": 5000 if take == "after" else 9000, "passageShift": 0},
         ],
-        "obs": {"rate": RATE, "began": 0.0, "frames": [512, 1024, 1536],
+        "obs": {"rate": RATE, "began": 0.0, "frames": [512 + round(clock_origin * RATE), 1024 + round(clock_origin * RATE), 1536 + round(clock_origin * RATE)],
                 "donors": [{"when": 0, "context": 0.0, "time": 0.0}],
                 "traces": [[0, i, i >= 5] for i in range(LANES)]},
     }
@@ -78,15 +80,13 @@ def check(before_meta, before_pcm, after_meta, after_pcm):
         raise ValueError("lead cue mismatch: before 0.000-12.000 s, after 0.000-12.000 s")
     if a["obs"]["rate"] != b["obs"]["rate"]:
         raise ValueError("audio clock sample rate differs between takes")
-    if abs(module.audio_clock_origin(a) - module.audio_clock_origin(b)) > 0.01:
-        raise ValueError("audio clock origin differs between takes")
     def by_role(c):
         return {row["stemType"]: row for row in c["before"]}
     ar, br = by_role(a), by_role(b)
-    if ar.get("bass", {}).get("sourceId") != br.get("bass", {}).get("sourceId"):
-        raise ValueError("bass choice changed over lead 0.000-12.000 s")
-    if ar.get("bass", {}).get("atSeconds") != br.get("bass", {}).get("atSeconds"):
-        raise ValueError("bass placement changed over lead 0.000-12.000 s")
+    bass_fields = ("sourceId", "donorEntryOffsetMs", "atSeconds", "pitchSemitones")
+    changed_bass = [field for field in bass_fields if ar.get("bass", {}).get(field) != br.get("bass", {}).get(field)]
+    if changed_bass:
+        raise ValueError(f"bass choice/placement changed ({', '.join(changed_bass)}) over lead 0.000-12.000 s")
     def lanes(meta, pcm):
         raw = pcm.read_bytes()
         if len(raw) % (4 * LANES):
@@ -118,7 +118,8 @@ def check(before_meta, before_pcm, after_meta, after_pcm):
                 errors.append(f"{role} layer changed/dropped over lead {start:.1f}-{end:.1f} s (before RMS {x:.4f}, after {y:.4f})")
     if errors:
         raise ValueError("; ".join(errors))
-    return {"pass": True, "lead_cue_s": 0.0, "audio_clock_origin_s": module.audio_clock_origin(a),
+    return {"pass": True, "lead_cue_s": 0.0,
+            "audio_clock_origins_s": [module.audio_clock_origin(a), module.audio_clock_origin(b)],
             "bass_choice": ar["bass"]["sourceId"], "instruments_before_rms": round(old, 6),
             "instruments_after_active_rms": round(new, 6), "instruments_shared_break_rms": round(fill, 6)}
 
