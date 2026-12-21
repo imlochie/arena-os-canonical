@@ -61,3 +61,21 @@ and render audio outside Git. A technical pass is necessary, not sufficient:
 a listening review still needs to judge groove, timbre, vocal intelligibility
 and harmony, preferably on a level-matched comparison. Record it separately
 from the verifier result.
+
+
+## Level-matched local audition (11-lane player captures)
+
+Install NumPy and SciPy in the local Python environment and have FFmpeg on PATH.
+Keep both captures and audition files off Git. Use the same masters, role assets
+and lead cue. Give the expected changed role so a comparison does not confuse
+a different arrangement with a pitch or sound-quality change:
+
+```sh
+python scripts/waveyard-duet/compare-phrase-audibility.py A.json A.pcm B.json B.pcm --phrase 81.805:87.505 --changed-role vocals --local-audition PRIVATE_NEW_FOLDER
+```
+
+The folder is optional and must not exist. X/Y are randomized; open the reveal
+only after listening. Add --inspect START:END to read one exact suspected
+window at the same overall loudness. Short quiet regions can be musical rests;
+use source evidence before classifying them. The report does not certify sound
+quality, source identity across different disposable databases, or parity.
