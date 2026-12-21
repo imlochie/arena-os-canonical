@@ -23,11 +23,17 @@ All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean
 
 | Lane | Next concrete outcome | What to hand back |
 | --- | --- | --- |
-| **Codex: ready on Play** | Cold startup and vocal replay changes are integrated below. Next, check cancellation during stalled loading and preserve the same traces on another device; elapsed preparation time is not musical drift. | Scoped evidence for the same persisted blend or the first remaining blocker. |
+| **Codex: lead A/B** | Cold startup and vocal replay are integrated below. Next: inspect existing lead-preview work before implementing the same four selected sources with either lead. Preview separately, retain the original blend, and show any needed vocal move before applying it. Do not touch Replit's Studio lane. | Play a sustained phrase both ways, restore the original, save/reopen, and prove an incompatible refit leaves the saved blend untouched. |
 | **Replit Free: player blend to export** | Exercise the existing **Send to Studio** action, not a fresh Studio mashup. With licensed/synthetic audio, save a delayed vocal and nonzero pitch change; preserve the original before the handoff, fitted source/offset/stretch/pitch/gain after it, and the chosen span. Test spans that cross the handoff and start after it. Verify the actual reopened arrangement and WAV. | Scoped commit; exact synthetic replay and WAV checks. No music upload, paid upgrade, or production deployment. |
 | **Mote: fit, then integrate** | Keep both directions of the third-pair drum fixes below. On the next pair, check the exact mapped raw bass and Instruments against rendered lanes during any short gaps before changing the fitter. Preserve the four-role baseline and distinguish measured misses from listening claims. Then review the two scoped commits and run a single real picker ? reopen ? selected-span export regression. | Individual fit evidence, followed by one combined run once both product patches exist. Keep all private media local. |
 
 Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
+
+### Reliable baseline for the Studio branch work
+
+- Starting commit: 6cabd011. Fixed the stateful library service test fixture, not the analyzer: it seeded isolated drum tempo at outdated 1.1.0, which the current 1.2.0 reader correctly refused. The positive fixture uses the exported production engine/version; stale source and stem checksum tests still run. No change to trust gates, matching, playback or the Studio handoff.
+- Ran node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/service.test.ts on Windows with disposable PostgreSQL: 55 pass, 0 fail, 6 opt-in skips. The previous meeting-point failure is resolved. Do not use name filtering on this sequential suite; earlier tests seed its fixtures.
+- Next integration gate: independently replay Replit's actual player-to-Studio patch on the saved blend after it passes its synthetic delayed-fit regression. Keep the Codex lead A/B work isolated until its own player comparison passes.
 
 ### Move directly to a later verified cue
 
