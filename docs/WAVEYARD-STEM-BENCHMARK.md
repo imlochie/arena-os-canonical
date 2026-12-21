@@ -17,9 +17,12 @@ passage. Synthetic `Standard`/`Deep` banks are labeled controls, never inference
 
 To compare real banks from the production separation runner, each bank must contain
 `<bank>/<passage-id>/{vocals,drums,bass,other}.wav`, same sample rate and full duration as
-the corpus mix. Generate the corpus once, run the production Standard and Deep jobs on
-each generated `mix.wav`, copy/export those four outputs to the corresponding bank paths,
-then run:
+the corpus mix. A native Deep `htdemucs_6s` bank may additionally provide `guitar.wav` and
+`piano.wav`; the comparator adds those aligned lanes into the shared `other` target before
+scoring. This keeps the four common mashup roles comparable while retaining the model's
+extra timbres in its actual saved bank. Generate the corpus once, run the production
+Standard (`stems_4`) and Deep (`deep_6s`) jobs on each generated `mix.wav`, copy/export
+those outputs to the corresponding bank paths, then run:
 
 ```sh
 node scripts/node_modules/tsx/dist/cli.mjs scripts/waveyard-separation-benchmark.ts compare \\

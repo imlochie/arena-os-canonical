@@ -144,6 +144,7 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
     const ref = {} as FourStemSamples;
     const standard = {} as FourStemSamples;
     const deep = {} as FourStemSamples;
+    const deepExtras: Partial<Record<"guitar" | "piano", Float32Array>> = {};
     const mix = await readPcm(join(corpusRoot, passage.id, "mix.wav"));
     for (const role of ROLES) {
       const reference = await readPcm(join(corpusRoot, passage.id, "reference", `${role}.wav`));
@@ -157,6 +158,20 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
       ref[role] = reference.samples;
       standard[role] = std.samples;
       deep[role] = d.samples;
+    }
+    // Deep htdemucs_6s has separate guitar and piano lanes. Fold them into
+    // the four-role reference's `other` target for a fair common-lane score.
+    for (const extra of ["guitar", "piano"] as const) {
+      try {
+        const decoded = await readPcm(join(deepRoot, passage.id, `${extra}.wav`));
+        if (decoded.sampleRate !== mix.sampleRate || decoded.samples.length !== mix.samples.length) {
+          throw new Error(`${passage.id}/${extra}: Deep lane is not sample-aligned with the full input`);
+        }
+        deepExtras[extra] = decoded.samples;
+        for (let index = 0; index < deep.other.length; index += 1) deep.other[index] += decoded.samples[index]!;
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      }
     }
     const stdMetrics = evaluateFourStemSeparation(mix.samples, ref, standard, 0, mix.sampleRate);
     const deepMetrics = evaluateFourStemSeparation(mix.samples, ref, deep, 0, mix.sampleRate);
@@ -173,7 +188,12 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
       id: passage.id, description: passage.description,
       referenceAlignment: stdMetrics.referenceAlignment,
       Standard: { perStem: stdMetrics.perStem, tooQuietOrLevelMismatch: stdMetrics.windowChecks.levelIssues, restBleed: stdMetrics.windowChecks.bleedIssues },
-      Deep: { perStem: deepMetrics.perStem, tooQuietOrLevelMismatch: deepMetrics.windowChecks.levelIssues, restBleed: deepMetrics.windowChecks.bleedIssues },
+      Deep: {
+        perStem: deepMetrics.perStem,
+        otherIncludes: deepExtras.guitar || deepExtras.piano ? ["other", ...(deepExtras.guitar ? ["guitar"] : []), ...(deepExtras.piano ? ["piano"] : [])] : ["other"],
+        tooQuietOrLevelMismatch: deepMetrics.windowChecks.levelIssues,
+        restBleed: deepMetrics.windowChecks.bleedIssues,
+      },
     });
   }
   const issueDiff = {

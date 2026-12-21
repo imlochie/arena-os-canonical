@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compareBanks, writeCorpus, writeDegradedBanks } from "./waveyard-separation-benchmark.ts";
+import { decodeWav16, encodeWav16 } from "../lib/arena/src/lib/waveyard/mixer/synth.ts";
+import { compareBanks, makePassage, SAMPLE_RATE, writeCorpus, writeDegradedBanks } from "./waveyard-separation-benchmark.ts";
 
 test("synthetic separation benchmark distinguishes recovered bass from kick bleed and reports a trade", async () => {
   const root = await mkdtemp(join(tmpdir(), "waveyard-separation-benchmark-test-"));
@@ -11,6 +12,16 @@ test("synthetic separation benchmark distinguishes recovered bass from kick blee
     const corpus = join(root, "corpus");
     await writeCorpus(corpus);
     await writeDegradedBanks(root);
+    const sixStemPassage = "vocal-dense-instruments";
+    const trueStems = makePassage(sixStemPassage);
+    const deepDir = join(root, "deep", sixStemPassage);
+    const deepOtherWav = decodeWav16(new Uint8Array(await readFile(join(deepDir, "other.wav"))))!;
+    const residual = Float32Array.from(deepOtherWav.samples, (sample) => sample * 0.3);
+    const guitar = Float32Array.from(trueStems.other, (sample) => sample * 0.4);
+    const piano = Float32Array.from(trueStems.other, (sample) => sample * 0.3);
+    await writeFile(join(deepDir, "other.wav"), encodeWav16(residual, SAMPLE_RATE));
+    await writeFile(join(deepDir, "guitar.wav"), encodeWav16(guitar, SAMPLE_RATE));
+    await writeFile(join(deepDir, "piano.wav"), encodeWav16(piano, SAMPLE_RATE));
     const report = await compareBanks(corpus, join(root, "standard"), join(root, "deep"));
     assert.equal(report.status, "measured-bank-comparison");
     assert.equal(report.passages.length, 3);
@@ -24,6 +35,7 @@ test("synthetic separation benchmark distinguishes recovered bass from kick blee
     assert.deepEqual(overlap.Deep.tooQuietOrLevelMismatch.filter((issue) => issue.stem === "bass"), []);
 
     const vocalPassage = report.passages.find((item) => item.id === "vocal-dense-instruments")!;
+    assert.deepEqual(vocalPassage.Deep.otherIncludes, ["other", "guitar", "piano"]);
     assert.ok(vocalPassage.Deep.tooQuietOrLevelMismatch.some((issue) => issue.stem === "vocals" && issue.startSeconds === 2 && issue.endSeconds === 3));
     assert.ok(report.summary.issueDifference.standardOnly.some((issue) => issue.includes("rest-bleed:bass:2.000-3.000")));
     assert.ok(report.summary.issueDifference.deepOnly.some((issue) => issue.includes("vocals:2.000-3.000")));
