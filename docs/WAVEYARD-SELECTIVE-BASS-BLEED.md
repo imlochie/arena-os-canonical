@@ -18,4 +18,26 @@ npm exec --yes --package tsx -- tsx scripts/waveyard-selective-bass-bleed.ts cle
 
 The tool enforces engine identity (`mdx-stems_4` for Standard, `demucs-deep_6s` for Deep) and the bank's proper required stem set.
 
-The output contains before/after Bass WAVs and a JSON report with window-level exact-truth scoring plus a non-destructive repeating-kick-like-event diagnostic. The diagnostic always abstains: a repeated onset/pitch/envelope pattern inside Bass alone cannot establish whether the source is kick bleed or a genuine bass note. The extra evidence needed is an independent kick/onset detector or a Drum stem with demonstrable kick content, plus arrangement/MIDI note-on evidence establishing no Bass note at those events. Output must be a new directory. Do not interpret synthetic-control success as model validation. The motivating real-bank 2–4 second rest measured approximately −17.4 dBFS (Standard) and −17.0 dBFS (Deep); this prototype has not yet been run against those separated banks, so it makes no claim about their reduction or active-bass preservation.
+The output contains before/after Bass WAVs and a JSON report with window-level exact-truth scoring plus a non-destructive repeating-kick-like-event diagnostic. The diagnostic always abstains: a repeated onset/pitch/envelope pattern inside Bass alone cannot establish whether the source is kick bleed or a genuine bass note. The extra evidence needed is an independent kick/onset detector or a Drum stem with demonstrable kick content, plus arrangement/MIDI note-on evidence establishing no Bass note at those events. Output must be a new directory. Do not interpret synthetic-control success as model validation.
+
+## Original-mix evidence comparison (report only)
+
+Run the additional comparison against the verified source mix and either already-verified bank (no inference or downloads):
+
+```sh
+npm exec --yes --package tsx -- tsx scripts/waveyard-kick-mix-evidence.ts compare --type Deep --corpus PATH_TO_VERIFIED_CORPUS --bank PATH_TO_DEEP_BANK --out PATH_TO_NEW_REPORT_DIRECTORY
+```
+
+Choose `--type Standard` with the Standard bank as appropriate. The bank Bass-only baseline proposes repeated onset candidates; a separate moving-average high-pass detector finds repeatable transients in the original mix and reports temporal coincidences. Truth stems are opened only after these decisions, for a scoring-only level measurement. This is **corroboration of a transient, not kick identity**; no samples are changed and no candidate is ever authorized for deletion.
+
+Generated-control outcomes (seven repeated Bass candidates each):
+
+| Control | Upper-transient coincidence | Interpretation |
+|---|---:|---|
+| Missing Drums, audible kick in mix | 7/7 | Corroborated transient; still no deletion permission |
+| Genuine same-pitch/onset Bass, no kick | 0/7 | Abstain |
+| Kick and Bass hit together | 7/7 | Kick presence corroborated, Bass attribution remains ambiguous; abstain from deletion |
+| Low-only kick, no distinct upper transient | 0/7 | Abstain |
+| Coincident repeated non-kick click | 7/7 | Deliberate false positive: detector cannot label a transient as a kick |
+
+The false positive and simultaneous-hit control are why mix evidence remains report-only. Ten selective cleanup and mix-evidence control tests pass together. The real Standard/Deep bank reports are not produced here; use the command above locally to inspect their candidate timings and coincidences. The motivating real-bank 2–4 second rest measured approximately −17.4 dBFS (Standard) and −17.0 dBFS (Deep); this prototype has not yet been run against those separated banks, so it makes no claim about their reduction or active-bass preservation.
