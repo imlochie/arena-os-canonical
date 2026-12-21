@@ -218,11 +218,16 @@ export function diagnoseMissingBassDestinations(input: {
   return { missedBassWindowCount: rows.length, destinationReports: rows, overlapReferenceLanes: availableOverlapReferences };
 }
 
-export async function runBenchmark(corpusRoot: string, standardRoot: string, deepRoot: string, outputRoot: string) {
-  const corpus: CorpusManifest = await loadVerifiedCorpus(corpusRoot);
+export async function verifyBenchmarkInputs(corpusRoot: string, standardRoot: string, deepRoot: string) {
+  const corpus = await loadVerifiedCorpus(corpusRoot);
   const standard = await loadVerifiedBank(standardRoot, corpus, "Standard"), deep = await loadVerifiedBank(deepRoot, corpus, "Deep");
   if (standard.engine !== "mdx-stems_4") throw new Error(`Standard output engine mismatch: ${standard.engine}`);
   if (deep.engine !== "demucs-deep_6s") throw new Error(`Deep output engine mismatch: ${deep.engine}`);
+  return { corpus, standard, deep };
+}
+
+export async function runBenchmark(corpusRoot: string, standardRoot: string, deepRoot: string, outputRoot: string) {
+  const { corpus, standard, deep } = await verifyBenchmarkInputs(corpusRoot, standardRoot, deepRoot);
   await mkdir(dirname(outputRoot), { recursive: true });
   try { await stat(outputRoot); throw new Error(`Refusing to reuse existing output directory: ${outputRoot}`); }
   catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
