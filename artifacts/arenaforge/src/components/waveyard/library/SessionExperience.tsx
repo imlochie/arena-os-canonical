@@ -75,9 +75,12 @@ import {
   liveStemCandidateDonorEntryMs,
   liveStemAutomaticEntryChoice,
   matchUpcomingVocalEntry,
+  chooseLiveBassPassage,
   chooseLiveDrumPassage,
   findLivePassages,
   fittedLevelGain,
+  suggestLaterInstrumentCueMs,
+  sameVocalTakePitch,
   planRecipientDrumRests,
   type FittedBacking,
   resolveLiveStemDonorOffset,
@@ -1334,8 +1337,7 @@ function SessionDeck({
       const futureVocal = donor && stemType === "vocals" && passageStart != null
         && passageStart > transport.currentPosition() ? passageStart : null;
       if (donor && futureVocal !== null && !transport.playing) {
-        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined, keyCorrection !== 0)
-          .catch(() => undefined);
+        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined, keyCorrection !== 0);
       }
       return transport.replaceStem(
         id,
@@ -1373,6 +1375,7 @@ function SessionDeck({
             typeof installed === "object" ? installed : null,
           );
         }
+        return installed;
       }).catch((error: unknown) => {
         if (!stale && donor !== null && item !== null) {
           // The engine returns false for cancellation. Any rejection here is a
@@ -1385,7 +1388,14 @@ function SessionDeck({
     });
     // One rejected donor must not mark other preparations complete or cancel
     // their independent audio layers.
-    void Promise.allSettled(replacements).then((results) => {
+    const prepared = Promise.allSettled(replacements);
+    // On a cold reopen, the media elements can be ready well before a
+    // selected stem finishes decoding, stretching or pitching. A future
+    // vocal contributes only its preload here, never its musical wait.
+    const release = !transport.playing && layers.some(([, donor]) => donor !== null)
+      ? transport.playReadiness.track(prepared)
+      : undefined;
+    void prepared.then((results) => {
       if (stale) return;
       const failure = results.find((result) => result.status === "rejected");
       setMediaError(failure?.status === "rejected"
@@ -1393,8 +1403,9 @@ function SessionDeck({
         : null);
       setLoadingLayers(false);
     });
-    return () => { stale = true; };
+    return () => { stale = true; release?.(); };
   }, [
+    transport.playReadiness,
     swapKey,
     recipientRestPlans,
     stemTypeByAsset,
@@ -2357,6 +2368,9 @@ export default function SessionExperience({
     }
   });
   const [positions, setPositions] = useState<[number, number]>([0, 0]);
+  const [laterInstrumentFit, setLaterInstrumentFit] = useState<{
+    trackId: string; stemType: string; donorId: string; alternative: boolean; fromMs: number; cueMs: number;
+  } | null>(null);
   const [remoteTransport, setRemoteTransport] = useState<WaveyardRemoteTransport | null>(null);
   /** Items whose stems finished while their source was audible: held until the user switches. */
   const [stemsReady, setStemsReady] = useState<Record<string, SessionTrackItem>>({});
@@ -5261,6 +5275,7 @@ export default function SessionExperience({
     setTransition({ keepStems: [...kept] });
   };
   const seekCurrent = (value: number) => {
+    setLaterInstrumentFit(null);
     cancelPendingPerformance("Pending stem changes cancelled by seek.");
     endTemporaryIsolation();
     const api = decksRef.current[activeDeck];
@@ -5815,7 +5830,11 @@ export default function SessionExperience({
     };
     // Fit the incoming role to the parts that will remain audible. Leave the
     // manual picker and deck key controls independent of this per-stem action.
-    const fitPassage = async (donorId: string, alternative: boolean, searchLater = false) => {
+    const fitPassage = async (
+      donorId: string, alternative: boolean, searchLater = false, pitchOnly = false,
+      goToCue?: NonNullable<typeof laterInstrumentFit>,
+    ) => {
+      setLaterInstrumentFit(null);
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
       const deck = decksRef.current[activeDeck];
@@ -5828,6 +5847,15 @@ export default function SessionExperience({
         || (searchLater && (stemType !== "vocals" || deck.transport.playing))) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
+      const pinnedVoice = pitchOnly && stemType === "vocals" && swap?.toTrackId === donorId
+        && swap.fromStemAssetId === source.id && swap.toStemAssetId === incoming.id
+        && swap.donorEntryOffsetMs != null && swap.passageShift != null
+        ? { entry: swap.donorEntryOffsetMs, anchor: swap.atSeconds * 1000, shift: swap.passageShift } : null;
+      if (pitchOnly && (!pinnedVoice || deck.transport.playing)) return false;
+      if (pinnedVoice && deck.transport.currentPosition() * 1000 >= pinnedVoice.anchor) {
+        setStatus("Pause before the saved vocal entry to check another pitch. Your blend is unchanged.");
+        return false;
+      }
       const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
       const priorMs = prior === undefined ? undefined : prior * 1000;
 
@@ -5837,8 +5865,20 @@ export default function SessionExperience({
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio,
-          shifts, backing, lookAhead, currentAudioMix, drumBacking, () => { drumDropout = true; })) {
+        const matches = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio,
+          shifts, backing, lookAhead || pitchOnly, currentAudioMix, drumBacking, () => { drumDropout = true; });
+        if (stemType === "bass") {
+          const fit = chooseLiveBassPassage(matches, now, incoming.durationSeconds * 1000, priorMs, {
+            recipient: host, donor: guest, host: recipientTempo, guest: donorTempo,
+            recipientAssetId: source.id, donorAssetId: incoming.id,
+          });
+          return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
+        }
+        if (pinnedVoice) {
+          const shift = sameVocalTakePitch(matches, now, pinnedVoice);
+          return shift === null ? undefined : { ...pinnedVoice, shift };
+        }
+        for (const match of matches) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
@@ -5858,10 +5898,28 @@ export default function SessionExperience({
         }, entry, shift, anchor / 1000, clickedAt);
       };
 
+      if (goToCue) {
+        const remote = remoteTransportRef.current;
+        if (deck.transport.playing || (remote?.sessionId === sessionId && remote.playing)
+          || activeDeckRef.current !== activeDeck || goToCue.trackId !== currentItem.id
+          || goToCue.stemType !== stemType || goToCue.donorId !== donorId
+          || Math.abs(deck.transport.currentPosition() * 1000 - goToCue.fromMs) > 30
+          || !fitAt(goToCue.cueMs)) {
+          setStatus("This suggestion changed. Refit at the current cue to check again.");
+          return false;
+        }
+        seekCurrent(goToCue.cueMs / 1000);
+        setStatus("Cue ready. Fit here to apply the donor. Your stem choices are unchanged.");
+        return false; // Moving to a cue never saves or applies a stem.
+      }
       if (!deck.transport.playing) {
         const cueMs = deck.transport.currentPosition() * 1000;
         const fit = fitAt(cueMs);
         if (!fit) {
+          if (pinnedVoice) {
+            setStatus("No other verified pitch for this vocal take over your current backing. Your blend is unchanged.");
+            return false;
+          }
           // Only offer the longer search when the same checks actually find
           // a later entry over the saved backing. Don't stage it implicitly.
           if (stemType === "vocals") {
@@ -5871,21 +5929,28 @@ export default function SessionExperience({
               : drumDropout ? noVocalOverDrumsStatus
                 : "No verified vocal fit in the next minute. Your blend is unchanged.");
           } else {
-            setStatus("No four-bar fit at this cue. Try another cue or source.");
+            const later = suggestLaterInstrumentCueMs(cueMs,
+              currentItem.track.durationSeconds * 1000, recipientTempo.bpm, (cue) => !!fitAt(cue));
+            if (later !== null) setLaterInstrumentFit({
+              trackId: currentItem.id, stemType, donorId, alternative, fromMs: cueMs, cueMs: later,
+            });
+            setStatus(later === null
+              ? "No verified four-bar fit at this cue. Try another source or section. Your blend is unchanged."
+              : `No fit here. Try Fit at ${formatClock(later / 1000)} for this same donor. Your blend is unchanged.`);
           }
           return false;
         }
         // Finish expensive preparation before acknowledging a paused fit.
-        // Otherwise Play can start on the original bass and replace it in
-        // the first bar while the selected donor render catches up.
-        if (stemType === "vocals" || stemType === "bass") {
+        // Play should not begin on the old part while the selected donor
+        // downloads and renders in the background.
+        if (stemType === "vocals" || stemType === "bass" || stemType === "other") {
           const choice = ++vocalChoiceRef.current;
           const sequence = pendingSwapRequestSequenceRef.current;
           const cue = deck.transport.currentPosition();
           const pitchedBass = stemType === "bass" && fit.shift !== 0;
           const preparedRatio = pitchedBass ? fittedBassPreparationRatio(ratio, fit.shift) : ratio;
-          const warmPitch = stemType === "vocals" && fit.shift !== 0;
-          const label = stemType === "vocals" ? "vocal" : "bass";
+          const warmPitch = stemType !== "bass" && fit.shift !== 0;
+          const label = stemType === "other" ? "instrument layer" : stemType === "vocals" ? "vocal" : "bass";
           setStatus(`Preparing the ${label} at this cue…`);
           try {
             await deck.preloadStem(source.id, liveStemAssetId(incoming.id), preparedRatio, undefined, warmPitch, pitchedBass);
@@ -6076,6 +6141,7 @@ export default function SessionExperience({
         pending={pendingSwap !== undefined}
         busy={savingSwapKeys.has(`${currentItem.id}:${stemType}`)}
         onToggle={() => {
+          setLaterInstrumentFit(null);
           vocalChoiceRef.current++;
           if (openSwapStem !== stemType && stemType === "vocals") {
             // A shared rest can be shorter than decode + time stretching.
@@ -6138,6 +6204,18 @@ export default function SessionExperience({
           });
         }}
         onFitPassage={fitAvailable ? fitPassage : undefined}
+        suggestedFitCue={laterInstrumentFit && fitAvailable && openSwapStem === stemType
+          && !playingByDeck[activeDeck] && currentItem.id === laterInstrumentFit.trackId
+          && stemType === laterInstrumentFit.stemType
+          && Math.abs(positions[activeDeck] * 1000 - laterInstrumentFit.fromMs) <= 30
+          ? {
+            label: formatClock(laterInstrumentFit.cueMs / 1000),
+            donorId: laterInstrumentFit.donorId,
+            go: () => void fitPassage(laterInstrumentFit.donorId, laterInstrumentFit.alternative, false, false, laterInstrumentFit),
+          } : undefined}
+        onFitSameVocalPitch={fitAvailable && stemType === "vocals" && swap?.passageShift != null
+          && swap.donorEntryOffsetMs != null && shifts.length > 1
+          ? donorId => fitPassage(donorId, false, false, true) : undefined}
         instrumentalFitWarmup={instrumentalWarmupDonor
           ? { donorId: instrumentalWarmupDonor.track.id, prepare: prepareInstrumentalFit }
           : undefined}

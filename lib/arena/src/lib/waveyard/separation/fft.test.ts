@@ -62,7 +62,7 @@ test("the real MDX sizes are exact against the naive DFT (7680, 6144, 5120)", ()
 });
 
 test("ifft inverts fft exactly (round-trip to machine precision)", () => {
-  for (const n of [15, 240, 7680]) {
+  for (const n of [15, 240, 4096, 7680, 8192, 16384]) {
     const signal = randomSignal(n);
     const re = Float64Array.from(signal.re);
     const im = Float64Array.from(signal.im);

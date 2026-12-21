@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, type FittedBacking } from "./live-passage";
+import { chooseLiveBassPassage, chooseLiveDrumPassage, findLivePassages, fittedLevelGain, sameVocalTakePitch, suggestLaterInstrumentCueMs, type FittedBacking, type LivePassage } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number, beats = 45) => ({
@@ -455,6 +455,39 @@ test("bass fit avoids a measured empty bar, not an intended break or missing ana
 });
 
 
+
+test("bass Fit avoids a proven quiet loop without changing pitch or filling shared rests", () => {
+  const a = song(500, 8, "", 120), b = song(600, 16, "", 120);
+  const levels = (part: typeof a) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing fixture");
+    const row = activity.value.find(x => x.stemType === "bass")!;
+    row.bassBeatRmsDb = Array.from({length:120}, () => -22);
+    return row;
+  };
+  const original = levels(a), donor = levels(b);
+  donor.bassBeatRmsDb!.fill(-80, 0, 12);
+  const runway = { recipient: a, donor: b, host: clock(500, 120), guest: clock(600, 120),
+    recipientAssetId: original.stemAssetId, donorAssetId: donor.stemAssetId };
+  const entry = (at: number, shift = -2): LivePassage => ({
+    fromMs: 4000, entryMs: 4000, donorMs: at, offsetMs: at * (5/6) - 4000,
+    stretch: 5/6, shift, maxDriftMs: 0, activeBeats: 16, consonance: .9, clash: 0,
+    rhythm: 1, drumAccentFit: null, bassMovementFit: null,
+  });
+  const first = entry(53160), longer = entry(12000);
+  const choose = (fits = [first, longer], context = runway) =>
+    chooseLiveBassPassage(fits, 4000, 66000, undefined, context)?.entryMs;
+  assert.equal(choose(), 12000);
+  assert.equal(choose([first, entry(12000, 0)]), 53160, "do not change the pitch to avoid a wrap");
+  assert.equal(choose([first, {...longer, bassContinuationDropout: true}]), 53160);
+  assert.equal(choose([first, longer], {...runway, donorAssetId:"stale-donor"}), 53160);
+  original.bassBeatRmsDb!.fill(-80, 29, 31);
+  assert.equal(choose(), 53160, "do not fill the measured shared break");
+  original.bassBeatRmsDb!.fill(-22, 29, 31);
+  donor.bassBeatRmsDb!.fill(-22, 0, 12);
+  assert.equal(choose(), 53160, "a loop with active bass does not trigger the preference");
+});
+
 test("vocal Fit catches a verified future drum dropout on the selected route only", () => {
   const a = song(500, 8, "", 80), b = song(600, 16, "", 80), drum = song(600, 0, "", 80);
   function levels(part: typeof a, id: string, db: number) {
@@ -519,6 +552,88 @@ test("drum Fit chooses an already-qualified route that can support a later vocal
     "preserve ordinary Fit if there is no verified better option");
 });
 
+test("drum Fit can avoid a short measured donor rest over a driving vocal section", () => {
+  const lead = song(500, 24, "", 85), donor = song(600, 16, "", 85);
+  function drums(part: typeof lead, id: string) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(-22);
+    return stem;
+  }
+  const a = drums(lead, "lead"), b = drums(donor, "donor");
+  const fine = Array.from({length: 84}, () => Array<number>(12).fill(-22) as number[] | null);
+  // The coarse beat is loud, but its middle is a measured half-beat rest.
+  fine[62]!.fill(-75, 2, 11);
+  b.drumSubBeatRmsDb = fine;
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  const routes = [24_000, 1_200].map(offset => ({ ...base, offsetMs: offset * base.stretch - 1000 }));
+  const runway = { recipient: lead, donor, clock: clock(500, 85), recipientAssetId: "lead", donorAssetId: "donor" };
+  const fit = () => chooseLiveDrumPassage(routes, 1000, 50_400, undefined, runway)?.entryMs;
+  assert.equal(fit(), 1_200);
+  fine[24] = null;
+  assert.equal(fit(), 24_000, "do not substitute unmeasured detail");
+  fine[24] = Array<number>(12).fill(-22);
+  a.drumBeatRmsDb!.fill(-80, 24, 40);
+  assert.equal(fit(), 24_000, "honor the lead's own break");
+  a.drumBeatRmsDb!.fill(-22);
+  delete b.drumSubBeatRmsDb;
+  assert.equal(fit(), 24_000, "preserve picks on older analysis");
+});
+
+test("drum Fit prefers verified runway over a donor that ends during the lead groove", () => {
+  const lead = song(500, 8, "", 85), donor = song(600, 16, "", 85);
+  function levels(part: typeof lead, id: string, db: number) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    return stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(db);
+  }
+  const leadLevels = levels(lead, "lead", -22);
+  const donorLevels = levels(donor, "donor", -24);
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  const routes = [36_000, 600].map(offset => ({ ...base, offsetMs: offset * base.stretch - 1000 }));
+  const runway = { recipient: lead, donor, clock: clock(500, 85), recipientAssetId: "lead", donorAssetId: "donor" };
+  const fit = (sourceLength = 49_200) => chooseLiveDrumPassage(routes, 1000, sourceLength, undefined, runway)?.entryMs;
+  assert.equal(fit(), 600, "choose already-eligible drums with measured activity past the first donor's end");
+  assert.equal(fit(60_000), 36_000, "do not reorder when the ordinary choice lasts");
+  donorLevels.fill(null, 24, 34);
+  assert.equal(fit(), 36_000, "unknown alternate drums are not evidence");
+  donorLevels.fill(-24);
+  leadLevels.fill(-67, 24, 35);
+  assert.equal(fit(), 36_000, "a quiet lead tail does not require more drums");
+});
+
+test("drum Fit preserves recurring fills separated by quiet beats", () => {
+  const lead = song(500, 8, "", 85), donor = song(600, 16, "", 85);
+  function levels(part: typeof lead, id: string, db: number) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    return stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(db);
+  }
+  const leadLevels = levels(lead,"lead",-60), donorLevels = levels(donor,"donor",-24);
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  const routes = [12_000, 600].map(offset => ({ ...base, offsetMs: offset * base.stretch - 1000 }));
+  const runway = { recipient: lead, donor, clock: clock(500,85), recipientAssetId: "lead", donorAssetId: "donor" };
+  // Lead hits at beats 21 and 25. The first route drops the second.
+  leadLevels[21] = leadLevels[25] = -32;
+  donorLevels[43] = -56;
+  const fit = () => chooseLiveDrumPassage(routes,1000,50_400,undefined,runway)?.entryMs;
+  assert.equal(fit(),600);
+  donorLevels[24] = null;
+  assert.equal(fit(),12_000, "no verified replacement for both accents");
+  donorLevels[24] = -24;
+  donorLevels[43] = null;
+  assert.equal(fit(),12_000, "missing evidence is not a dropped hit");
+  donorLevels[43] = -56;
+  leadLevels[25] = -60;
+  assert.equal(fit(),12_000, "a single hit is not a repeating sparse pattern");
+});
+
 test("instrument Fit favors evidence through the next phrase without calling unknown notes silence", () => {
   const a = song(500, 8, "", 100), b = song(600, 16, "", 100);
   const notes = (part: typeof a, role: string) => {
@@ -545,4 +660,59 @@ test("instrument Fit favors evidence through the next phrase without calling unk
   assert.ok(r.indexOf(at(48,r)!) < r.indexOf(at(83,r)!));
   notes(a,"other").fill(null, 24, 40);
   assert.equal(at(48)?.instrumentContinuationVerified, undefined, "a lead break does not call for more instrumentation");
+});
+
+test("instrument Fit prefers measured level through the next phrase, not just chroma", () => {
+  const a = song(500, 8, "", 110), b = song(600, 16, "", 110);
+  const tone = (db: number) => [db, 255, ...Array(11).fill(0)];
+  function notes(part: typeof a, role: string) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw Error("Missing measurement");
+    return activity.value.find(stem => stem.stemType === role)!.beatTones!;
+  }
+  for (const role of ["bass", "vocals", "other"]) notes(a, role).fill(tone(-28), 8, 40);
+  const donor = notes(b, "other");
+  donor.fill(tone(-28), 16, 49);
+  donor.fill(tone(-29), 60, 100);
+  const fit = () => findLivePassages(a, b, clock(500, 110), clock(600, 110), "other", 4000, 5/6);
+  assert.equal(fit()[0]?.donorMs, 9600);
+  donor.fill(tone(-46), 32, 45);
+  const ranked = fit(), first = ranked[0];
+  assert.ok(first && first.donorMs >= 35000, "audible measured alternative outranks the thin passage");
+  assert.ok(ranked.some(m => m.donorMs === 9600), "the original remains an option");
+  donor.fill(null, 32, 36);
+  donor.fill(tone(-28), 36, 45);
+  assert.equal(fit()[0]?.donorMs, 9600, "unknown rows do not trigger the quiet-run rule");
+  donor.fill(tone(-46), 32, 45);
+  notes(a, "other").fill(tone(-56), 24, 40);
+  assert.equal(fit()[0]?.donorMs, 9600, "a quiet lead does not require extra instrumentation");
+});
+
+test("a failed paused fit suggests only a verified later cue on the same clock", () => {
+  const seen: number[] = [];
+  const found = suggestLaterInstrumentCueMs(2_600, 90_000, 120, cue => {
+    seen.push(cue);
+    return cue === 7_000;
+  });
+  assert.equal(found, 7_000);
+  assert.deepEqual(seen, [3_000, 5_000, 7_000]);
+  seen.length = 0;
+  assert.equal(suggestLaterInstrumentCueMs(0, 200_000, 300, cue => { seen.push(cue); return false; }), null);
+  assert.equal(seen.length, 30);
+  assert.equal(seen.at(-1), 59_000);
+  assert.equal(suggestLaterInstrumentCueMs(0, 6_900, 120, cue => cue === 7_000), null);
+  assert.equal(suggestLaterInstrumentCueMs(0, 30_000, null, () => true), null);
+});
+
+test("pitch-only vocal fit keeps the exact saved entry and source offset", () => {
+  const candidates = findLivePassages(song(500,8), song(600,16),
+    host,guest,"vocals",2300,5/6,[0,-1,1,-2,2,-3,3,-4,4]);
+  const first = candidates.find(m => m.entryMs > 3100)!;
+  assert.ok(first);
+  const anchor = Math.max(2300, first.fromMs+15, first.entryMs-200);
+  const saved = { anchor, entry:Math.round((anchor+first.offsetMs)/first.stretch),shift:first.shift };
+  const variant = first.shift === -4 ? -2 : -4;
+  assert.equal(sameVocalTakePitch([first,{...first,shift:variant}],2300,saved),variant);
+  assert.equal(sameVocalTakePitch([first,{...first,shift:variant,offsetMs:first.offsetMs+50}],2300,saved),null);
+  assert.equal(sameVocalTakePitch([first,{...first,shift:variant,entryMs:first.entryMs+150}],2300,saved),null);
 });

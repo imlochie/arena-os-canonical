@@ -22,6 +22,50 @@
  */
 export const MEDIA_START_TIMEOUT_MS = 4000;
 
+type StemPreparation = Promise<PromiseSettledResult<unknown>[] | null>;
+
+/** Only the selected, paused deck belongs here. A live swap may deliberately
+ * wait for a future beat and must never hold its own playback clock. */
+export class StemPlayReadiness {
+  private current: StemPreparation | null = null;
+
+  get hasSelection() { return this.current !== null; }
+
+  track(batch: Promise<PromiseSettledResult<unknown>[]>) {
+    // A new selection or Restore can supersede a still-downloading stem.
+    let release!: () => void;
+    const replaced = new Promise<null>((resolve) => { release = () => resolve(null); });
+    const pending = Promise.race([batch, replaced]);
+    this.current = pending;
+    return () => {
+      if (this.current === pending) this.current = null;
+      release();
+    };
+  }
+
+  async wait(timeoutMs: number): Promise<void> {
+    if (!this.current) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The selected stems are still preparing. Try Play again.")), timeoutMs);
+    });
+    try {
+      while (this.current) {
+        const pending: StemPreparation = this.current;
+        const results = await Promise.race([pending, timeout]);
+        if (pending !== this.current || results === null) continue;
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+          if (result.value === false) throw new Error("Stem preparation was cancelled. Retry the selected stem.");
+        }
+        return;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export type MediaStartOutcome =
   /** `play()` settled, or the bound expired with audible media. */
   | { status: "started" }
@@ -34,6 +78,14 @@ const HAVE_CURRENT_DATA = 2;
 
 function isAudiblyRunning(element: HTMLMediaElement): boolean {
   return !element.paused && element.error === null && element.readyState >= HAVE_CURRENT_DATA;
+}
+
+/** play() can unpause a buffered element a full attack before its promise
+ * resolves. Only start the fitted buffers in that same turn if every lead
+ * channel has accepted Play and can advance without another seek or load. */
+export function canStartPreparedLayers(elements: HTMLMediaElement[]): boolean {
+  return elements.length > 0 && elements.every(element =>
+    isAudiblyRunning(element) && !element.seeking && !element.ended && element.readyState >= 3);
 }
 
 // Starting five paused HTML media elements before their independent seeks

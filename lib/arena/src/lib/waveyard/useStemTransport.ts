@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
-import { awaitStemPreroll, startMediaWithin, type MediaStartOutcome } from "./media-play-start";
+import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import {
+  LIVE_STEM_SWITCH_TIMEOUT_MS,
   createStemTransportClosedGate,
   ensureLiveStemWorklet,
   LiveStemLayers,
@@ -373,6 +374,7 @@ export function useStemTransport(
   const clockId = useRef<number | null>(null);
   const lastUiUpdate = useRef(0);
   const playRequest = useRef(0);
+  const [playReadiness] = useState(() => new StemPlayReadiness());
   const wantsPlayback = useRef(false);
   const recoveryInFlight = useRef(false);
   const wasBackgrounded = useRef(false);
@@ -526,7 +528,7 @@ export function useStemTransport(
       if (warmPitch && context.current && liveStemWorkletUrl) {
         void ensureLiveStemWorklet(context.current, liveStemWorkletUrl).catch(() => undefined);
       }
-      return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt, fittedBass);
+      return liveLayers.current!.preload(url, tempoStretchRatio, selectedAt, fittedBass, id);
     });
   }, [ensureGraph]);
   const preloadStemAsset = useCallback((url: string) => {
@@ -968,6 +970,16 @@ export function useStemTransport(
         settleSupersededRequest(elements);
         return;
       }
+      // Keep the lead paused during donor preparation. Seek and preroll
+      // afterwards so buffered media do not go idle during a long decode.
+      const paused = elements.every((element) => element.paused);
+      if (paused) {
+        await playReadiness.wait(LIVE_STEM_SWITCH_TIMEOUT_MS);
+        if (request !== playRequest.current || playbackIds.some((id) => !currentPlaybackIds.current.includes(id))) {
+          settleSupersededRequest(elements);
+          return;
+        }
+      }
       const start = duration > 0 && positionRef.current >= duration - 0.01 ? 0 : positionRef.current;
       positionRef.current = start;
       setPosition(start);
@@ -977,6 +989,10 @@ export function useStemTransport(
       }
       if (sessionOutput.current && elements.length > 1) {
         await awaitStemPreroll(elements);
+        // A new choice during the seek owns this start, too.
+        if (paused && playReadiness.hasSelection && request === playRequest.current) {
+          await playReadiness.wait(LIVE_STEM_SWITCH_TIMEOUT_MS);
+        }
         if (request !== playRequest.current || playbackIds.some((id) => !currentPlaybackIds.current.includes(id))) {
           settleSupersededRequest(elements);
           return;
@@ -989,7 +1005,12 @@ export function useStemTransport(
       // bound decides from observable media state instead (see
       // media-play-start.ts). Elements are also started independently so one
       // wedged stem cannot hold up the others.
-      const results = await Promise.all(elements.map((element) => startMediaWithin(element)));
+      const starts = elements.map((element) => startMediaWithin(element));
+      // Dispatch the prepared buffers with the primed lead. "playing" can
+      // arrive after the opening attack. Still validate every outcome below.
+      const startedTogether = paused && playReadiness.hasSelection && canStartPreparedLayers(elements);
+      if (startedTogether) liveLayers.current?.sync(playbackIds);
+      const results = await Promise.all(starts);
       if (request !== playRequest.current) {
         settleSupersededRequest(elements);
         return;
@@ -1015,7 +1036,7 @@ export function useStemTransport(
             : "One or more stems could not play. Check the audio files and retry.",
         );
       }
-      liveLayers.current?.sync(playbackIds);
+      if (!startedTogether) liveLayers.current?.sync(playbackIds);
       setStarting(false);
       setPlaying(true);
     } catch (cause) {
@@ -1028,7 +1049,7 @@ export function useStemTransport(
       );
       pause();
     }
-  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest]);
+  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness]);
 
   useEffect(() => {
     const recover = () => {
@@ -1285,6 +1306,7 @@ export function useStemTransport(
 
   return {
     register,
+    playReadiness,
     replaceStem,
     preloadStem,
     preloadStemAsset,

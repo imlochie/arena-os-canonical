@@ -78,8 +78,10 @@ interface LiveStemSwapPickerProps {
   onToggle: () => void;
   onClose: () => void;
   onFitPassage?: (donorId: string, alternative: boolean, searchLater?: boolean) => Promise<boolean>;
+  onFitSameVocalPitch?: (donorId: string) => Promise<boolean>;
   instrumentalFitWarmup?: { donorId: string; prepare: (donorId: string) => boolean };
   passageDonors?: string[];
+  suggestedFitCue?: { label: string; donorId: string; go: () => void };
   onChoose: (
     donorId: string,
     donorEntryOffsetMs?: number | null,
@@ -359,8 +361,10 @@ export default function LiveStemSwapPicker({
   onClose,
   onChoose,
   onFitPassage,
+  onFitSameVocalPitch,
   instrumentalFitWarmup,
   passageDonors,
+  suggestedFitCue,
   onPauseForEntryReview,
   onGetEntryCandidates,
   onResolvePreviewAsset,
@@ -956,6 +960,13 @@ export default function LiveStemSwapPicker({
             {selected ? "Try another passage" : !currentPlaying ? "Fit at this cue" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
           </button>
         )}
+        {suggestedFitCue?.donorId === candidate.id && !currentPlaying && (
+          <button type="button" className="wy-vocal-entry-compare" disabled={busy || pending}
+            data-testid={'go-to-fit-cue-' + stemType + '-' + candidate.id}
+            onClick={() => { stopEntryPreview(); suggestedFitCue.go(); }}>
+            Go to {suggestedFitCue.label}
+          </button>
+        )}
         {stemType === "vocals" && !currentPlaying && onFitPassage && passageDonors?.includes(candidate.id) && (
           <button type="button" className="wy-vocal-entry-compare"
             disabled={tempoMatchUnavailable || busy || pending}
@@ -965,6 +976,17 @@ export default function LiveStemSwapPicker({
               if (await onFitPassage(candidate.id, selected, true)) closeAndReturnFocus();
             }}>
             Fit vocal within next minute
+          </button>
+        )}
+        {selected && !currentPlaying && onFitSameVocalPitch && passageDonors?.includes(candidate.id) && (
+          <button type="button" className="wy-vocal-entry-compare"
+            disabled={tempoMatchUnavailable || busy}
+            data-testid="fit-same-vocal-pitch"
+            onClick={async () => {
+              stopEntryPreview();
+              if (await onFitSameVocalPitch(candidate.id)) closeAndReturnFocus();
+            }}>
+            Try another pitch, same take
           </button>
         )}
         {stemType === "vocals" && (

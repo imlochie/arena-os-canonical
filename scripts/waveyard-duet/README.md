@@ -61,3 +61,39 @@ and render audio outside Git. A technical pass is necessary, not sufficient:
 a listening review still needs to judge groove, timbre, vocal intelligibility
 and harmony, preferably on a level-matched comparison. Record it separately
 from the verifier result.
+
+
+## Level-matched local audition (11-lane player captures)
+
+Install NumPy and SciPy in the local Python environment and have FFmpeg on PATH.
+Keep both captures and audition files off Git. Use the same masters, role assets
+and lead cue. Give the expected changed role so a comparison does not confuse
+a different arrangement with a pitch or sound-quality change:
+
+```sh
+python scripts/waveyard-duet/compare-phrase-audibility.py A.json A.pcm B.json B.pcm --phrase 81.805:87.505 --changed-role vocals --local-audition PRIVATE_NEW_FOLDER
+```
+
+The folder is optional and must not exist. X/Y are randomized; open the reveal
+only after listening. Add --inspect START:END to read one exact suspected
+window at the same overall loudness. Short quiet regions can be musical rests;
+use source evidence before classifying them. The report does not certify sound
+quality, source identity across different disposable databases, or parity.
+
+## Finished-remix reference (local stereo files)
+
+Use the public upload to identify the intended edit; if playback is blocked, an authorized
+local export is useful, but do not assume it is the same master. Keep all media and JSON off Git.
+Run this with the same Python dependencies and FFmpeg as the player capture comparator:
+
+    python scripts/waveyard-duet/profile-reference-mix.py PRIVATE_EXPORT.mp4 --window 15
+
+This reports section RMS and mono fold-down in full-band audio and 45?140 Hz. A null
+mono result means the band was too quiet to judge. Look for bass that stays present as the
+rest of the mix gets wider, and for intentionally quiet sections rather than forcing all
+sections toward one level. These are diagnostics, not mastering targets or a quality score.
+
+Use Stem.fm's normal player for the dry reference: lock the same lead, swap one chosen
+stem, keep the other three in place, and compare one sustained phrase and a restore.
+Use the finished remix separately to check what Studio should let the user make with
+layering and effects. Do not treat differences between the two stages as swap defects.

@@ -1,5 +1,7 @@
 # Waveyard: three-agent plan to replace Stem.fm for this workflow
 
+Track pass/fail/unverified release evidence in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
+
 ## The finish line
 
 Pick two tracks and the lead. While paused, choose which song supplies each of vocals, drums, bass and instruments. Waveyard makes those choices work musically without taking over the arrangement. Compare the same picks with either song leading; solo, mute, adjust or restore a part without changing the others. Save, reopen and render the selected span, including the full lead tail when wanted, so the user can cut it, keep it, or splice another blend over the same backing. The last bars do not need a polished or independently usable ending. Studio is for adding sounds, layers and effects; it isn't a prerequisite. Live swapping is an audition convenience, not a gate for this milestone.

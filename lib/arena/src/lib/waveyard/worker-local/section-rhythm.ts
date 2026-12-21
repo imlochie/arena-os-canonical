@@ -2,6 +2,7 @@ import type { SourceSectionCandidate } from "@workspace/arena/lib/waveyard/types
 import {
   PASSAGE_FINGERPRINT_ENGINE,
   PASSAGE_FINGERPRINT_ENGINE_VERSION,
+  DRUM_LEVEL_CELLS_PER_BEAT,
   MINIMUM_PERSISTENT_STEM_CHANGE_DB,
   type PassageStemActivity,
   type PassageFingerprint,
@@ -47,6 +48,7 @@ export type StemActivityProfile = Pick<
   beatTones?: PassageStemActivity["beatTones"];
   /** One measured RMS value per beat interval; absent on legacy in-memory fixtures. */
   rmsDbByBeat?: (number | null)[];
+  drumSubBeatRmsDb?: PassageStemActivity["drumSubBeatRmsDb"];
   rmsDbByBar: (number | null)[];
   spectralShapeByBar: ([number, number, number, number] | null)[];
   sampledSpectralFluxByBar: (number | null)[];
@@ -55,7 +57,7 @@ export type StemActivityProfile = Pick<
 /** Ephemeral per-stem levels used while analysing an in-memory composition. */
 export type StemActivityLevelProfile = Pick<
   StemActivityProfile,
-  "stemType" | "rmsDbByBeat" | "rmsDbByBar" | "spectralShapeByBar" | "sampledSpectralFluxByBar"
+  "stemType" | "rmsDbByBeat" | "drumSubBeatRmsDb" | "rmsDbByBar" | "spectralShapeByBar" | "sampledSpectralFluxByBar"
 >;
 
 export type PassageVocalActivityEvidence = {
@@ -330,6 +332,8 @@ export function buildStemActivityLevelProfile(
   const beatCount = Math.max(0, beatGridMs.length - 1);
   const squaredEnergyByBeat: (number | null)[] = [];
   const sampleCountByBeat: number[] = [];
+  const drumSubBeatRmsDb: PassageStemActivity["drumSubBeatRmsDb"] =
+    stemType === "drums" || stemType === "percussion" ? [] : undefined;
   const rmsDbByBeat: (number | null)[] = [];
   const rmsDbByBar: (number | null)[] = [];
   const spectralShapeByBar: (StemSpectralShape | null)[] = [];
@@ -344,6 +348,7 @@ export function buildStemActivityLevelProfile(
       squaredEnergyByBeat.push(null);
       sampleCountByBeat.push(0);
       rmsDbByBeat.push(null);
+      drumSubBeatRmsDb?.push(null);
       continue;
     }
     const startSample = Math.max(0, Math.floor((startMs * ANALYSIS_PCM_RATE) / 1000));
@@ -353,13 +358,28 @@ export function buildStemActivityLevelProfile(
       squaredEnergyByBeat.push(null);
       sampleCountByBeat.push(0);
       rmsDbByBeat.push(null);
+      drumSubBeatRmsDb?.push(null);
       continue;
     }
     let squaredEnergy = 0;
-    for (let sample = startSample; sample < endSample; sample += 1) {
-      const value = pcm[sample] ?? 0;
-      squaredEnergy += value * value;
+    const cells = drumSubBeatRmsDb && endSample - startSample >= DRUM_LEVEL_CELLS_PER_BEAT
+      ? DRUM_LEVEL_CELLS_PER_BEAT : 1;
+    const fine: number[] = [];
+    for (let cell = 0; cell < cells; cell++) {
+      const left = startSample + Math.floor((endSample - startSample) * cell / cells);
+      const right = startSample + Math.floor((endSample - startSample) * (cell + 1) / cells);
+      let energy = 0;
+      for (let sample = left; sample < right; sample++) {
+        const value = pcm[sample] ?? 0;
+        energy += value * value;
+      }
+      squaredEnergy += energy;
+      if (cells > 1) {
+        const db = rmsToDb(energy, right - left);
+        if (db !== null && Number.isFinite(db)) fine.push(Math.max(-120, Math.min(6, Math.round(db))));
+      }
     }
+    drumSubBeatRmsDb?.push(fine.length === DRUM_LEVEL_CELLS_PER_BEAT ? fine : null);
     squaredEnergyByBeat.push(squaredEnergy);
     sampleCountByBeat.push(endSample - startSample);
     rmsDbByBeat.push(rmsToDb(squaredEnergy, endSample - startSample));
@@ -397,7 +417,7 @@ export function buildStemActivityLevelProfile(
     spectralShapeByBar.push(texture.spectralShape);
     sampledSpectralFluxByBar.push(texture.sampledSpectralFlux);
   }
-  return { stemType, rmsDbByBeat, rmsDbByBar, spectralShapeByBar, sampledSpectralFluxByBar };
+  return { stemType, rmsDbByBeat, drumSubBeatRmsDb, rmsDbByBar, spectralShapeByBar, sampledSpectralFluxByBar };
 }
 
 /** Adds immutable source provenance when per-stem analysis is persisted. */
@@ -447,6 +467,7 @@ export function buildStemActivityProfile(
   return levels ? {
     ...metadata,
     rmsDbByBeat: levels.rmsDbByBeat,
+    drumSubBeatRmsDb: levels.drumSubBeatRmsDb,
     beatTones: stemBeatTones(pcm, beatGridMs, metadata.stemType, levels.rmsDbByBeat ?? []),
     rmsDbByBar: levels.rmsDbByBar,
     spectralShapeByBar: levels.spectralShapeByBar,
@@ -590,6 +611,7 @@ export function passageStemActivityEvidence(
         drumBeatRmsDb: profile.rmsDbByBeat.slice(startBeatIndex, endBeatIndex)
           .map(db => db === null ? null : Math.max(-120, Math.min(6, Math.round(db)))),
       } : {}),
+      ...(profile.drumSubBeatRmsDb ? { drumSubBeatRmsDb: profile.drumSubBeatRmsDb.slice(startBeatIndex, endBeatIndex) } : {}),
       ...(spectralShape ? { spectralShape: spectralShape.map((value) => Number(value.toFixed(4))) as StemSpectralShape } : {}),
       ...(sampledSpectralFlux === undefined ? {} : { sampledSpectralFlux: Number(sampledSpectralFlux.toFixed(6)) }),
       boundaryChanges: boundaryChanges

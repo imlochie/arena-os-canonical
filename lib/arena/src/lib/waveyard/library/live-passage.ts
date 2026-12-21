@@ -1,4 +1,5 @@
 import type { SourceSection } from "../types/source-sections";
+import { DRUM_LEVEL_CELLS_PER_BEAT } from "../types/passage-compatibility";
 import { measuredDrumBeatLevels } from "./recipient-drum-rests";
 
 type Run = { startMs: number; endMs: number; confidence: number };
@@ -13,7 +14,18 @@ type Clock = {
   beatConfidence?: number | null;
   confidence?: number | null;
 };
-type Point = { level: number; pitch: number[] };
+type Point = { level: number; pitch: number[]; pitchMask: number; hasStrongPitch: boolean };
+
+function tonePoint(level: number, pitch: number[]): Point {
+  let pitchMask = 0;
+  for (let i = 0; i < 12; i++) {
+    if (!(pitch[i]! < 32)) pitchMask |= 1 << i;
+  }
+  return { level, pitch, pitchMask, hasStrongPitch: !(Math.max(...pitch) < 64) };
+}
+
+// Same interval weights as the dense scorer: one table lookup per active pair.
+const FIT_INTERVAL = [1, -1, 0, 1, 1, 1, -1, 1, 1, 1, 0, -1];
 type Beat = Partial<Record<string, Point>>;
 
 /** The exact saved route that will play beside a new fitted stem. */
@@ -58,6 +70,37 @@ export type LivePassage = {
   bassMovementFit: number | null;
   vocalBalanceFit?: number;
 };
+
+/** Only compare pitch on the exact saved take. Recheck the full fit first,
+ * then pin both timestamps; a later phrase is a different musical decision. */
+export function sameVocalTakePitch(
+  matches: readonly LivePassage[], cueMs: number,
+  saved: { anchor: number; entry: number; shift: number },
+): number | null {
+  for (const match of matches) {
+    if (match.shift === saved.shift || match.entryMs - cueMs <= 800) continue;
+    const anchor = Math.max(cueMs, match.fromMs + 15, match.entryMs - 200);
+    if (Math.abs(anchor - saved.anchor) > .001) continue;
+    if (Math.round((anchor + match.offsetMs) / match.stretch) === saved.entry) return match.shift;
+  }
+  return null;
+}
+
+/** A paused cue suggestion only: replay the actual role fit at a bounded
+ * set of seekable whole seconds. It never moves the clock or saves a route. */
+export function suggestLaterInstrumentCueMs(
+  nowMs: number, durationMs: number, leadBpm: number | null,
+  fitsAt: (cueMs: number) => boolean,
+): number | null {
+  if (!Number.isFinite(nowMs) || nowMs < 0 || !Number.isFinite(durationMs)
+    || leadBpm === null || !Number.isFinite(leadBpm) || leadBpm <= 0) return null;
+  const hop = Math.max(2, Math.round(240 / leadBpm)) * 1000;
+  const stop = Math.min(durationMs, nowMs + 60_000);
+  for (let cue = (Math.floor(nowMs / 1000) + 1) * 1000; cue < stop; cue += hop) {
+    if (fitsAt(cue)) return cue;
+  }
+  return null;
+}
 
 // Quantized BPM estimates can fall in adjacent bins even at the same
 // speed. Verify each complete pulse train independently of beat zero.
@@ -135,7 +178,7 @@ function project(part: Part, grid: number[], selectedAsset?: string, measuredDru
             // A measured quiet beat is different from a missing fingerprint.
             if (stem.stemType === "drums" && row !== undefined) measuredDrums?.add(i);
             if (!row || row[0]! < -50) continue;
-            timeline[i]![stem.stemType] = { level: row[0]!, pitch: row.slice(1) };
+            timeline[i]![stem.stemType] = tonePoint(row[0]!, row.slice(1));
           }
         }
         i++;
@@ -205,19 +248,20 @@ function phrases(part: Part, grid: number[], period: number) {
 // Count clean unisons, thirds, fourths, fifths and sixths separately from
 // semitones and tritones. A passing tone cannot compensate for a held clash.
 function harmonicFit(voice: Point, bed: Point[], shift: number) {
-  if (!bed.length || Math.max(...voice.pitch) < 64) return null;
+  if (!bed.length || !voice.hasStrongPitch) return null;
   let good = 0,
     bad = 0,
     total = 0;
   for (const part of bed) {
-    for (let a = 0; a < 12; a++) {
-      if (voice.pitch[a]! < 32) continue;
-      for (let b = 0; b < 12; b++) {
-        if (part.pitch[b]! < 32) continue;
+    // Clear the lowest set bit each time to keep the dense loop's order.
+    for (let voiceBins = voice.pitchMask; voiceBins; voiceBins &= voiceBins - 1) {
+      const a = 31 - Math.clz32(voiceBins & -voiceBins);
+      for (let bedBins = part.pitchMask; bedBins; bedBins &= bedBins - 1) {
+        const b = 31 - Math.clz32(bedBins & -bedBins);
         const w = voice.pitch[a]! * part.pitch[b]!;
-        const interval = (a + shift - b + 24) % 12;
-        if ([0, 3, 4, 5, 7, 8, 9].includes(interval)) good += w;
-        if ([1, 6, 11].includes(interval)) bad += w;
+        const interval = FIT_INTERVAL[(a + shift - b + 24) % 12];
+        if (interval === 1) good += w;
+        if (interval === -1) bad += w;
         total += w;
       }
     }
@@ -303,6 +347,35 @@ function instrumentContinuationIsMeasured(
   return expected >= 8 && confirmed >= 8 && confirmed >= expected * .75;
 }
 
+// Presence and consonance do not guarantee that a replacement can carry
+// an audible part: a quiet tone can still produce a confident chroma row.
+function instrumentRunway(
+  lead: Beat[], donor: Beat[], aligned: boolean[], leadGrid: number[], donorGrid: number[],
+  match: LivePassage, tolerance: number,
+) {
+  const u = nearest(leadGrid, match.entryMs), v = nearest(donorGrid, match.donorMs);
+  if (u + 32 >= leadGrid.length || v + 32 >= donorGrid.length) return null;
+  const gaps: number[] = [], supported = new Set<number>();
+  let run: number[] = [];
+  const flush = () => {
+    if (run.length >= 3) gaps.push(...run);
+    run = [];
+  };
+  for (let k = 16; k <= 32; k++) {
+    if (!aligned[u + k] || Math.abs(donorGrid[v + k]! * match.stretch - leadGrid[u + k]! - match.offsetMs) > tolerance) return null;
+    if (k === 32) break;
+    const host = lead[u + k]?.other?.level, guest = donor[v + k]?.other?.level;
+    if (host !== undefined && guest !== undefined && host >= -38 && guest <= -42 && host - guest >= 12) {
+      run.push(k);
+    } else {
+      flush();
+      if (host !== undefined && guest !== undefined && host >= -38 && guest >= -38 && guest >= host - 6) supported.add(k);
+    }
+  }
+  flush();
+  return { gaps, supported };
+}
+
 // A whole bar of verified absent bass over an active lead is not a clean fit.
 // Silence is established by its own level measurement, not missing chroma.
 function bassDrops(lead: ReadonlyMap<number, number>, donor: ReadonlyMap<number, number>,
@@ -381,10 +454,10 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
       const note = notes[i]![role];
       delete timeline[i]![role];
       if (note && note.pitch.length === 12) {
-        timeline[i]![role] = {
-          level: note.level + (Number.isFinite(levelGain) && levelGain > 0 ? 20 * Math.log10(levelGain) : 0),
-          pitch: note.pitch.map((_, p) => note.pitch[(p - shift + 12) % 12]!),
-        };
+        timeline[i]![role] = tonePoint(
+          note.level + (Number.isFinite(levelGain) && levelGain > 0 ? 20 * Math.log10(levelGain) : 0),
+          note.pitch.map((_, p) => note.pitch[(p - shift + 12) % 12]!),
+        );
       }
     }
   }
@@ -417,6 +490,39 @@ function drumLevelReader(part: Part, assetId: string) {
   };
 }
 
+/** Fine RMS uses the source's persisted beat grid, even when Fit follows a
+ * separately verified double-time clock. Unknown or overlapping disagreement
+ * cannot become evidence of a quiet beat. */
+function drumSubBeatReader(part: Part, assetId: string) {
+  const grid = part.beatGridMs;
+  if (!grid?.length) return null;
+  const levels = new Map<number, number[]>();
+  for (const section of part.sections ?? []) {
+    const f = section.passageFingerprint;
+    if (!section.sourceChecksumSha256 || !f || f.sourceChecksumSha256 !== section.sourceChecksumSha256
+      || f.startBeatIndex !== section.startBeatIndex || f.endBeatIndex !== section.endBeatIndex
+      || f.stemActivity.status !== "measured") continue;
+    const rows = f.stemActivity.value.find(r => r.stemAssetId === assetId
+      && (r.stemType === "drums" || r.stemType === "percussion"))?.drumSubBeatRmsDb;
+    if (!rows || rows.length !== section.endBeatIndex - section.startBeatIndex) continue;
+    for (const [i, row] of rows.entries()) {
+      if (!row || row.length !== DRUM_LEVEL_CELLS_PER_BEAT
+        || !row.every(db => Number.isInteger(db) && db >= -120 && db <= 6)) continue;
+      const beat = section.startBeatIndex + i;
+      const previous = levels.get(beat);
+      levels.set(beat, previous ? row.map((db, k) => Math.max(db, previous[k]!)) : row);
+    }
+  }
+  if (!levels.size) return null;
+  return (ms: number) => {
+    if (!Number.isFinite(ms) || ms < grid[0]! || ms >= grid[grid.length - 1]!) return undefined;
+    const n = nearest(grid, ms);
+    const i = grid[n]! > ms ? n - 1 : n;
+    const width = grid[i + 1]! - grid[i]!;
+    if (!(width > 0)) return undefined;
+    return levels.get(i)?.[Math.floor((ms - grid[i]!) / width * DRUM_LEVEL_CELLS_PER_BEAT)];
+  };
+}
 // Leave a margin between real lead activity and the measured-rest floor.
 const ACTIVE_LEAD_DRUM_DB = -42;
 const QUIET_DONOR_DRUM_DB = -48;
@@ -659,7 +765,7 @@ export function findLivePassages(
       }
     }
   }
-  return results.sort(
+  results.sort(
     (a, b) =>
       a.entryMs - b.entryMs ||
       Number(!!a.tonalContinuationClash) - Number(!!b.tonalContinuationClash) ||
@@ -674,6 +780,95 @@ export function findLivePassages(
       Math.abs(a.shift) - Math.abs(b.shift) ||
       a.maxDriftMs - b.maxDriftMs,
   );
+  if (role === "other" && results.length > 1) {
+    const first = results[0]!;
+    const runway = (match: LivePassage) =>
+      instrumentRunway(A, B, aligned, a, b, match, Math.min(65, period / 8));
+    const original = runway(first);
+    if (original?.gaps.length) {
+      const index = results.findIndex((match, i) => {
+        if (!i || match.entryMs !== first.entryMs || !match.instrumentContinuationVerified
+          || (match.tonalContinuationClash && !first.tonalContinuationClash)) return false;
+        const alt = runway(match);
+        return alt !== null && !alt.gaps.length && original.gaps.every(beat => alt.supported.has(beat));
+      });
+      if (index > 0) results.unshift(results.splice(index, 1)[0]!);
+    }
+  }
+  return results;
+}
+
+type BassRunway = {
+  recipient: Part;
+  donor: Part;
+  host: Clock;
+  guest: Clock;
+  recipientAssetId: string;
+  donorAssetId: string;
+};
+
+/** A well-fit entry can still run out of donor and loop into its quiet intro.
+ * Re-rank only a known, measured gap; keep safe loops and unknown audio alone. */
+export function chooseLiveBassPassage(
+  passages: readonly LivePassage[],
+  nowMs: number,
+  donorDurationMs: number,
+  priorOffsetMs?: number,
+  runway?: BassRunway,
+): { match: LivePassage; entryMs: number } | undefined {
+  if (!Number.isFinite(nowMs) || nowMs < 0 || !Number.isFinite(donorDurationMs) || donorDurationMs <= 0) return;
+  const fits = passages.flatMap(match => {
+    if (priorOffsetMs !== undefined && Math.abs(match.offsetMs - priorOffsetMs) <= 1000) return [];
+    const entryMs = Math.round((nowMs + match.offsetMs) / match.stretch);
+    return Number.isSafeInteger(entryMs) && entryMs >= 0 && entryMs < donorDurationMs ? [{ match, entryMs }] : [];
+  });
+  const first = fits[0];
+  if (!first || !runway || fits.length < 2 || !validClock(runway.host) || !validClock(runway.guest)) return first;
+  const grid = runway.host.beatGridMs!, donorGrid = runway.guest.beatGridMs!;
+  const cue = nearest(grid, nowMs);
+  const endOfRun = (fit: NonNullable<typeof first>) => nowMs + (donorDurationMs - fit.entryMs) * fit.match.stretch;
+  const wrap = endOfRun(first);
+  if (cue + 32 >= grid.length || wrap >= grid[cue + 32]!) return first;
+
+  const lead = new Map<number, number>(), donor = new Map<number, number>();
+  project(runway.recipient, grid, runway.recipientAssetId, undefined, lead);
+  project(runway.donor, donorGrid, runway.donorAssetId, undefined, donor);
+  const donorLevel = (time: number) => {
+    if (time < donorGrid[0]! || time >= donorGrid.at(-1)!) return undefined;
+    const closest = nearest(donorGrid, time);
+    return donor.get(donorGrid[closest]! > time ? closest - 1 : closest);
+  };
+  // Use complete lead beats after the known wrap. A few ms of fitted
+  // renderer padding should not turn a borderline beat into evidence.
+  let firstBeat = nearest(grid, wrap);
+  if (grid[firstBeat]! < wrap + 35) firstBeat++;
+  if (firstBeat + 8 >= grid.length) return first;
+  const window = Array.from({ length: 8 }, (_, k) => {
+    const beat = firstBeat + k;
+    const at = (grid[beat]! + grid[beat + 1]!) / 2;
+    return { at, lead: lead.get(beat), looped: donorLevel((at - wrap) / first.match.stretch) };
+  });
+  let gap = 0, marked = false;
+  for (const beat of window) {
+    gap = beat.lead !== undefined && beat.lead >= -42 && beat.looped !== undefined
+      && beat.looped <= -50 && beat.lead - beat.looped >= 12 ? gap + 1 : 0;
+    if (gap >= 3) marked = true;
+  }
+  if (!marked) return first;
+  const steadyEnd = grid[firstBeat + 8]!;
+  return fits.find((fit, i) =>
+    i > 0 && fit.match.shift === first.match.shift && endOfRun(fit) >= steadyEnd
+    && !fit.match.bassContinuationDropout
+    && (!fit.match.tonalContinuationClash || first.match.tonalContinuationClash)
+    && window.every(beat => {
+      const level = donorLevel(fit.entryMs + (beat.at - nowMs) / fit.match.stretch);
+      if (beat.lead !== undefined && beat.lead >= -42) return level !== undefined && level >= -42;
+      if (beat.lead !== undefined && beat.lead <= -50 && beat.looped !== undefined && beat.looped <= -50) {
+        return level !== undefined && level <= -42; // Preserve measured shared rests.
+      }
+      return true;
+    })
+  ) ?? first;
 }
 
 type DrumRunway = {
@@ -697,18 +892,38 @@ function leadVocalDrumWindows(nowMs: number, runway: DrumRunway) {
     .slice(0, 2)
     .map(({ at, endMs }) => {
       const until = Math.max(grid[at + 16]!, endMs);
-      const beats: { mid: number; active: boolean }[] = [];
+      const beats: { mid: number; width: number; active: boolean }[] = [];
       for (let i = at; i + 1 < grid.length && grid[i + 1]! <= until; i++) {
         const mid = (grid[i]! + grid[i + 1]!) / 2;
         const db = lead(mid);
-        beats.push({ mid, active: db !== undefined && db >= ACTIVE_LEAD_DRUM_DB });
+        beats.push({ mid, width: grid[i + 1]! - grid[i]!, active: db !== undefined && db >= ACTIVE_LEAD_DRUM_DB });
       }
       return beats;
     });
 }
 
+// Sparse breaks may have one structural drum hit every few beats. A
+// four-consecutive-beat rule does not catch those hits disappearing.
+function sparseLeadDrumAccents(nowMs: number, runway: DrumRunway) {
+  if (!validClock(runway.clock)) return [];
+  const grid = runway.clock.beatGridMs!;
+  const read = drumLevelReader(runway.recipient, runway.recipientAssetId);
+  if (!read) return [];
+  const cue = nearest(grid, nowMs);
+  const mid = (i: number) => (grid[i]! + grid[i + 1]!) / 2;
+  const accents: number[] = [];
+  for (let i = cue + 16; i < cue + 32 && i + 3 < grid.length; i++) {
+    const levels = [-2, -1, 0, 1, 2].map(delta => read(mid(i + delta)));
+    if (levels.some(level => level === undefined)) continue;
+    const [p2, p1, hit, n1, n2] = levels as number[];
+    if (p2! <= hit! - 12 && p1! <= hit! - 12
+      && hit! >= ACTIVE_LEAD_DRUM_DB && Math.min(n1!, n2!) <= hit! - 12) accents.push(mid(i));
+  }
+  return accents.length >= 2 ? accents : [];
+}
+
 /** Only replace the normal top pick when it has a measured future dropout
- * and another already-qualified drum performance has positive evidence.
+ * or absent isolated fills, and an already-qualified route has positive evidence.
  * Unknown measurements, intentional breaks and the rest of the mix are
  * left alone. This never chooses a vocal or rewrites an existing route. */
 export function chooseLiveDrumPassage(
@@ -728,7 +943,7 @@ export function chooseLiveDrumPassage(
   if (!first || !runway || fits.length < 2) return first;
   const windows = leadVocalDrumWindows(nowMs, runway);
   const donor = drumLevelReader(runway.donor, runway.donorAssetId);
-  if (!windows.length || !donor) return first;
+  if (!donor) return first;
   const evidence = ({ match, entryMs }: NonNullable<typeof first>) => windows.map(beats => {
     let active = 0, supported = 0, consecutive = 0, dropout = false;
     for (const beat of beats) {
@@ -742,10 +957,87 @@ export function chooseLiveDrumPassage(
     return { dropout, supported: !dropout && supported >= 8 && supported >= active * .75 };
   });
   const original = evidence(first);
-  if (!original.some(window => window.dropout)) return first;
-  return fits.slice(1).find(fit => {
-    if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
-    return evidence(fit).every((window, i) => !window.dropout
-      && (!original[i]!.dropout || window.supported));
-  }) ?? first;
+  // A decoded donor cannot cover beats past its known end. This is not
+  // missing analysis: avoid wrapping the donor while the lead groove is active.
+  const lead = validClock(runway.clock) && drumLevelReader(runway.recipient, runway.recipientAssetId);
+  if (lead) {
+    const grid = runway.clock.beatGridMs!;
+    const at = nearest(grid, nowMs);
+    const active = grid.slice(at + 16, Math.min(at + 32, grid.length - 1)).flatMap((start, k) => {
+      const mid = (start + grid[at + 17 + k]!) / 2;
+      const db = lead(mid);
+      return db !== undefined && db >= ACTIVE_LEAD_DRUM_DB ? [mid] : [];
+    });
+    const end = nowMs + (donorDurationMs - first.entryMs) * first.match.stretch;
+    const uncovered = active.filter(mid => mid >= end);
+    if (uncovered.length >= 3) {
+      const replacement = fits.slice(1).find(fit => {
+        if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
+        if (active.at(-1)! >= nowMs + (donorDurationMs - fit.entryMs) * fit.match.stretch) return false;
+        const verified = uncovered.filter(mid => {
+          const level = donor(fit.entryMs + (mid - nowMs) / fit.match.stretch);
+          return level !== undefined && level > QUIET_DONOR_DRUM_DB;
+        }).length;
+        return verified >= Math.ceil(uncovered.length * .75)
+          && evidence(fit).every((window, i) => !window.dropout
+            && (!original[i]!.dropout || window.supported));
+      });
+      if (replacement) return replacement;
+    }
+  }
+  if (original.some(window => window.dropout)) {
+    return fits.slice(1).find(fit => {
+      if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
+      return evidence(fit).every((window, i) => !window.dropout
+        && (!original[i]!.dropout || window.supported));
+    }) ?? first;
+  }
+  const accents = sparseLeadDrumAccents(nowMs, runway);
+  const accentLevels = ({ match, entryMs }: NonNullable<typeof first>) =>
+    accents.map(mid => donor(entryMs + (mid - nowMs) / match.stretch));
+  const eligible = (fit: NonNullable<typeof first>) =>
+    !(fit.match.drumContinuationDropout && !first.match.drumContinuationDropout)
+      && evidence(fit).every(window => !window.dropout);
+  if (accentLevels(first).some(db => db !== undefined && db <= QUIET_DONOR_DRUM_DB)) {
+    const substitute = fits.slice(1).find(fit => eligible(fit)
+      && accentLevels(fit).every(db => db !== undefined && db >= ACTIVE_LEAD_DRUM_DB));
+    if (substitute) return substitute;
+  }
+
+  // A coarse beat can look loud because one hit masks a shorter real rest.
+  // Only rank alternatives over a later vocal riding a sustained lead groove.
+  const fine = drumSubBeatReader(runway.donor, runway.donorAssetId);
+  const steady = windows.filter(beats => beats.filter(beat => beat.active).length >= 12);
+  if (!fine || !steady.length) return first;
+  const fineLevel = ({ match, entryMs }: NonNullable<typeof first>, ms: number) =>
+    fine(entryMs + (ms - nowMs) / match.stretch);
+  const holes = (fit: NonNullable<typeof first>) => steady.flatMap(beats => {
+    const gaps: number[][] = [];
+    let run: number[] = [];
+    const flush = () => {
+      if (run.length >= 3) gaps.push(run);
+      run = [];
+    };
+    for (const beat of beats) {
+      if (!beat.active) { flush(); continue; }
+      for (const fraction of [-.375, -.125, .125, .375]) {
+        const ms = beat.mid + fraction * beat.width;
+        const db = fineLevel(fit, ms);
+        if (db !== undefined && db <= -55) run.push(ms);
+        else flush();
+      }
+    }
+    flush();
+    return gaps;
+  });
+  const lost = holes(first);
+  if (!lost.length) return first;
+  const through = Math.max(...steady.flatMap(beats => beats.flatMap(beat =>
+    beat.active ? [beat.mid + beat.width / 2] : [])));
+  return fits.slice(1).find(fit => eligible(fit)
+    && fit.entryMs + (through - nowMs) / fit.match.stretch <= donorDurationMs
+    && lost.every(gap => {
+      const levels = gap.map(ms => fineLevel(fit, ms));
+      return levels.every(db => db !== undefined) && levels.some(db => db !== undefined && db >= ACTIVE_LEAD_DRUM_DB);
+    }) && !holes(fit).length) ?? first;
 }

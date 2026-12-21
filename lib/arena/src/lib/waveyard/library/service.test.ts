@@ -15,7 +15,8 @@ import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -106,6 +107,217 @@ function freePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
+}
+
+async function runStudioHandoffBrowserAcceptance(
+  sessionId: string,
+  directory: string,
+  expectedStems: Record<"vocals" | "drums" | "bass" | "other", string>,
+) {
+  const apiPort = await freePort();
+  const webPort = await freePort();
+  const apiOrigin = `http://127.0.0.1:${apiPort}`;
+  const webOrigin = `http://127.0.0.1:${webPort}`;
+  const apiLogPath = path.join(directory, "studio-handoff-browser-api.log");
+  const webLogPath = path.join(directory, "studio-handoff-browser-web.log");
+  const start = (
+    args: string[],
+    environment: NodeJS.ProcessEnv,
+    logPath: string,
+  ) => {
+    const fd = openSync(logPath, "w");
+    try {
+      return spawn("pnpm", args, {
+        cwd: repoRoot,
+        env: environment,
+        detached: process.platform !== "win32",
+        stdio: ["ignore", fd, fd],
+      });
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const api = start(
+    ["--filter", "@workspace/api-server", "run", "dev"],
+    {
+      ...process.env,
+      NODE_ENV: "development",
+      ARENA_DESKTOP_MODE: "1",
+      ARENA_WEB_ROOT: repoRoot,
+      PORT: String(apiPort),
+    },
+    apiLogPath,
+  );
+  const web = start(
+    ["--filter", "@workspace/arenaforge", "run", "dev"],
+    {
+      ...process.env,
+      NODE_ENV: "development",
+      PORT: String(webPort),
+      BASE_PATH: "/",
+    },
+    webLogPath,
+  );
+  const stop = async (child: ReturnType<typeof spawn>) => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM");
+      else child.kill("SIGTERM");
+    } catch { /* The child may have exited between the status check and signal. */ }
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 5_000))]);
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch { /* Already stopped. */ }
+    }
+  };
+  let browser: { close(): Promise<void> } | undefined;
+  try {
+    const waitForHttp = async (url: string, child: ReturnType<typeof spawn>, label: string) => {
+      let lastError = "not responding yet";
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        assert.equal(child.exitCode, null, `${label} exited before becoming ready.`);
+        try {
+          const response = await fetch(url, { signal: AbortSignal.timeout(1_000) });
+          if (response.ok) return;
+          lastError = `HTTP ${response.status}`;
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      throw new Error(`${label} did not become ready (${lastError}).`);
+    };
+    await Promise.all([
+      waitForHttp(`${apiOrigin}/api/healthz`, api, "The isolated Waveyard API"),
+      waitForHttp(`${webOrigin}/waveyard/session/${sessionId}`, web, "The isolated Waveyard web app"),
+    ]);
+    const requireFromApi = createRequire(path.join(repoRoot, "artifacts/api-server/package.json"));
+    const { chromium } = requireFromApi("playwright-core");
+    browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH
+        ?? (existsSync("/repl/tools/bin/chromium") ? "/repl/tools/bin/chromium" : undefined),
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const context = await browser.newContext();
+    await context.route(`${webOrigin}/api/**`, async (route: {
+      request(): { url(): string };
+      fetch(options: { url: string }): Promise<unknown>;
+      fulfill(options: { response: unknown }): Promise<void>;
+    }) => {
+      const requested = new URL(route.request().url());
+      const response = await route.fetch({
+        url: `${apiOrigin}${requested.pathname}${requested.search}`,
+        headers: {
+          origin: apiOrigin,
+          "sec-fetch-site": "same-origin",
+        },
+      });
+      await route.fulfill({ response });
+    });
+    const page = await context.newPage();
+    const browserErrors: string[] = [];
+    page.on("pageerror", (error: Error) => browserErrors.push(error.message));
+    await page.goto(`${webOrigin}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => {
+      const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audio.length === 4 && audio.every((element) => element.readyState >= 2);
+    }, undefined, { timeout: 30_000 });
+    await page.getByTestId("session-play").click();
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('[data-role="current"] audio')].length === 4
+        && [...document.querySelectorAll('[data-role="current"] audio')].every((audio) => !audio.paused),
+    undefined, { timeout: 10_000 });
+    const beforeHandoff = await page.locator('[data-role="current"] audio').first()
+      .evaluate((audio: HTMLAudioElement) => audio.currentTime);
+    await page.getByRole("button", { name: "Current only" }).click();
+    const handoffResponsePromise = page.waitForResponse((response: {
+      url(): string;
+      request(): { method(): string };
+    }) =>
+      response.url().endsWith(`/api/library/sessions/${sessionId}/studio-handoff`)
+        && response.request().method() === "POST",
+    );
+    await page.getByTestId("session-handoff").click();
+    const handoffResponse = await handoffResponsePromise;
+    const handoffBody = await handoffResponse.text();
+    assert.equal(handoffResponse.status(), 201, handoffBody);
+    const { handoff } = JSON.parse(handoffBody) as {
+      handoff: { projectId: string; remixSessionId: string; preservedSwapCount: number };
+    };
+    assert.equal(handoff.preservedSwapCount, 1,
+      "the real browser click carries the saved vocal donor into the real API handoff");
+    const studioLink = page.getByTestId("link-open-studio");
+    await studioLink.waitFor({ timeout: 15_000 });
+    await studioLink.click();
+    await page.getByRole("heading", { name: "Mixer console" }).waitFor({ timeout: 30_000 });
+    await page.waitForFunction(() => {
+      const audio = [...document.querySelectorAll('[data-role="current"] audio')];
+      return audio.length === 4 && audio.every((element) => !element.paused);
+    }, undefined, { timeout: 10_000 });
+    await page.waitForFunction((timeBefore: number) => {
+      const audio = document.querySelector('[data-role="current"] audio');
+      return audio instanceof HTMLAudioElement && !audio.paused && audio.currentTime > timeBefore + 0.15;
+    }, beforeHandoff, { timeout: 5_000 });
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("heading", { name: "Mixer console" }).waitFor({ timeout: 30_000 });
+    const reopened = await page.evaluate(async (remixId: string) => {
+      const response = await fetch(`/api/remixes/${remixId}`);
+      if (!response.ok) throw new Error(`Reopened Studio returned HTTP ${response.status}.`);
+      return response.json();
+    }, handoff.remixSessionId) as {
+      tracks: Array<{
+        id: string;
+        stemAssetId: string;
+        volume: number;
+        clips: Array<{
+          stemAssetId: string;
+          timelineStartMs: number;
+          sourceOffsetMs: number;
+          durationMs: number;
+          pitchShiftSemitones: number | null;
+          tempoSyncEnabled: boolean;
+        }>;
+      }>;
+    };
+    assert.equal(reopened.tracks.length, 5,
+      "Studio reopens the original vocal prefix, fitted donor vocal, drums, bass, and Instruments");
+    const clips = reopened.tracks.flatMap((track) =>
+      track.clips.map((clip) => ({ track, clip })),
+    );
+    const originalVocal = clips.find(({ clip }) => clip.stemAssetId === expectedStems.vocals
+      && clip.timelineStartMs === 0);
+    const donorVocal = clips.find(({ clip }) => clip.stemAssetId !== expectedStems.vocals
+      && clip.timelineStartMs === 8_000);
+    assert.ok(originalVocal);
+    assert.equal(originalVocal.clip.sourceOffsetMs, 0);
+    assert.equal(originalVocal.clip.durationMs, 8_000);
+    assert.ok(donorVocal);
+    assert.equal(donorVocal.clip.sourceOffsetMs, 3_000);
+    assert.equal(donorVocal.clip.durationMs, 4_000);
+    assert.equal(donorVocal.clip.tempoSyncEnabled, true);
+    assert.equal(donorVocal.clip.pitchShiftSemitones, -3);
+    assert.equal(donorVocal.track.volume, 0.6);
+    const retainedOtherStems = reopened.tracks
+      .filter((track) => track.id !== originalVocal.track.id && track.id !== donorVocal.track.id)
+      .map((track) => track.stemAssetId).sort();
+    assert.deepEqual(retainedOtherStems, [expectedStems.drums, expectedStems.bass, expectedStems.other].sort());
+    assert.equal(Math.max(...clips.map(({ clip }) => clip.timelineStartMs + clip.durationMs)), 12_000,
+      "a donor longer than the lead cannot extend the saved arrangement");
+    assert.deepEqual(browserErrors, [], "the browser handoff and Studio reopen raise no page errors");
+    return handoff;
+  } catch (error) {
+    const apiTail = readFileSync(apiLogPath, "utf8").split("\n").slice(-40).join("\n");
+    const webTail = readFileSync(webLogPath, "utf8").split("\n").slice(-40).join("\n");
+    throw new Error(`Browser handoff acceptance failed.\nAPI log tail:\n${apiTail}\nWeb log tail:\n${webTail}`, { cause: error });
+  } finally {
+    await browser?.close().catch(() => {});
+    await Promise.all([stop(web), stop(api)]);
+  }
 }
 
 /** A real, playable WAV: 44.1kHz mono 16-bit sine, so ffprobe reads true
@@ -2792,6 +3004,7 @@ test("saved player vocal handoff keeps the fitted blend through Studio save, reo
   const createdSourceProjectIds: string[] = [];
   let sessionId: string | null = null;
   let studioProjectId: string | null = null;
+  let studioRemixSessionId: string | null = null;
 
   const seedTrack = async (
     name: string,
@@ -2825,7 +3038,7 @@ test("saved player vocal handoff keeps the fitted blend through Studio save, reo
         modelVersion: "1",
         storageKey,
         checksumSha256: await checksumFile(filePath),
-        durationSeconds: 12,
+        durationSeconds: (await probeAudio(filePath)).durationSeconds,
         sampleRate: 44_100,
         channels: 1,
         codec: "wav",
@@ -2891,7 +3104,7 @@ test("saved player vocal handoff keeps the fitted blend through Studio save, reo
     const baseSourcePath = path.join(root!, "saved-player-base-source.wav");
     const donorSourcePath = path.join(root!, "saved-player-donor-source.wav");
     writeWav(baseSourcePath, 12, 180);
-    writeWav(donorSourcePath, 12, 240);
+    writeWav(donorSourcePath, 18, 240);
     const baseVocalPath = path.join(root!, "saved-player-base-vocal.wav");
     const drumsPath = path.join(root!, "saved-player-drums.wav");
     const bassPath = path.join(root!, "saved-player-bass.wav");
@@ -2901,11 +3114,11 @@ test("saved player vocal handoff keeps the fitted blend through Studio save, reo
     writeWav(drumsPath, 12, 733);
     writeWav(bassPath, 12, 110);
     writeWav(otherPath, 12, 997);
-    writeWavToneSegments(donorVocalPath, 12, [
+    writeWavToneSegments(donorVocalPath, 18, [
       { startMs: 3_000, endMs: 5_400, frequency: 523 },
       { startMs: 5_400, endMs: 5_600, frequency: 1_300 },
       { startMs: 5_600, endMs: 6_000, frequency: 784 },
-      { startMs: 6_000, endMs: 12_000, frequency: 880 },
+      { startMs: 6_000, endMs: 18_000, frequency: 880 },
     ]);
     const base = await seedTrack("Fitted lead", baseSourcePath, {
       vocals: baseVocalPath, drums: drumsPath, bass: bassPath, other: otherPath,
@@ -2944,26 +3157,14 @@ test("saved player vocal handoff keeps the fitted blend through Studio save, reo
     assert.equal(savedSwap.donorEntryOffsetMs, 3_000);
     assert.equal(savedSwap.passageShift, -3);
 
-    const handoffRoute = await import(new URL(
-      "../../../../../../artifacts/api-server/src/imported/library/sessions/[id]/studio-handoff/route.ts",
-      import.meta.url,
-    ).href);
-    const handoffResponse = await handoffRoute.POST(new Request(
-      `http://localhost/api/library/sessions/${session.id}/studio-handoff`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          sessionTrackIds: [sessionTrackId],
-          trackEdits: [{ sessionTrackId, stemMix: mixed.tracks[0]!.stemMix }],
-        }),
-      },
-    ), { params: Promise.resolve({ id: session.id }) });
-    assert.equal(handoffResponse.status, 201, await handoffResponse.clone().text());
-    const { handoff } = await handoffResponse.json() as {
-      handoff: { projectId: string; remixSessionId: string; preservedSwapCount: number };
-    };
+    const handoff = await runStudioHandoffBrowserAcceptance(session.id, root!, {
+      vocals: base.stems.get("vocals")!,
+      drums: base.stems.get("drums")!,
+      bass: base.stems.get("bass")!,
+      other: base.stems.get("other")!,
+    });
     studioProjectId = handoff.projectId;
+    studioRemixSessionId = handoff.remixSessionId;
     assert.equal(handoff.preservedSwapCount, 1);
 
     const remixRoute = await import(new URL(
@@ -3205,11 +3406,29 @@ test("saved player vocal handoff keeps the fitted blend through Studio save, reo
       }
     }
   } finally {
+    if (studioRemixSessionId !== null) {
+      await db.db.delete(schema.exportJobs)
+        .where(eq(schema.exportJobs.remixSessionId, studioRemixSessionId));
+      const studioTracks = await db.db.select({ id: schema.remixTracks.id })
+        .from(schema.remixTracks)
+        .where(eq(schema.remixTracks.remixSessionId, studioRemixSessionId));
+      for (const track of studioTracks) {
+        await db.db.delete(schema.remixClips).where(eq(schema.remixClips.remixTrackId, track.id));
+      }
+      await db.db.delete(schema.remixSessions).where(eq(schema.remixSessions.id, studioRemixSessionId));
+    }
     if (studioProjectId !== null) {
       await db.db.delete(schema.projects).where(eq(schema.projects.id, studioProjectId));
     }
     if (sessionId !== null) await sessions.deleteSession(routeOwner, sessionId);
     for (const projectId of createdSourceProjectIds) {
+      const sourceStems = await db.db.select({ id: schema.stemAssets.id })
+        .from(schema.stemAssets)
+        .where(eq(schema.stemAssets.projectId, projectId));
+      for (const stem of sourceStems) {
+        await db.db.delete(schema.remixClips).where(eq(schema.remixClips.stemAssetId, stem.id));
+        await db.db.delete(schema.remixTracks).where(eq(schema.remixTracks.stemAssetId, stem.id));
+      }
       await db.db.delete(schema.projects).where(eq(schema.projects.id, projectId));
     }
   }
@@ -4206,8 +4425,8 @@ test("session: meeting-point primitives power compatibility (analysis surfaced, 
     status: "complete",
     stage: "complete",
     idempotencyKey: `session-drum-tempo:${donorDrumStem.id}`,
-    analysisEngine: "arena-js-stem-analysis",
-    analysisEngineVersion: "1.1.0",
+    analysisEngine: LOCAL_DRUM_ANALYSIS_ENGINE,
+    analysisEngineVersion: LOCAL_DRUM_ANALYSIS_ENGINE_VERSION,
     sourceChecksumSha256: sourceAssetB.checksumSha256!,
     stemChecksumSha256: donorDrumStemRecord.checksumSha256,
     bpm: 109.957,

@@ -1499,6 +1499,118 @@ test("refreshing the same saved vocal at its handoff does not cancel scheduled a
   } finally { f.layers.dispose(); }
 });
 
+test("replaying a saved vocal restores the lead until the cue, even after changing speed", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    await f.layers.replace("vocals", "/saved", 1, undefined, 0.25, 0,
+      { savedPassageStartSeconds: 4, fittedGain: 0.8 });
+    const initial = f.sources.at(-1)!;
+    f.media.currentTime = 1;
+    f.layers.sync(["vocals"]);
+    const replay = f.sources.at(-1)!;
+    assert.ok(initial.stopped);
+    assert.equal(replay.when, 8);
+    assert.equal(replay.offset, 1.25, "donor starts from the saved offset at four seconds");
+    assert.ok(f.channel.inputGain.automation.some(e => e.type === "set" && e.value === 1 && e.time === 5));
+    assert.ok(f.channel.inputGain.automation.some(e => e.type === "ramp" && e.value === 0 && e.time === 8.04));
+
+    f.media.playbackRate = 1.2;
+    f.layers.setPlaybackRate(1.2);
+    assert.ok(replay.stopped);
+    assert.equal(f.sources.at(-1)!.when, 7.5);
+    assert.equal(f.sources.at(-1)!.offset, 1.25);
+    f.media.currentTime = 5;
+    f.layers.sync(["vocals"]);
+    assert.equal(f.sources.at(-1)!.when, 0);
+    assert.equal(f.channel.inputGain.gain.value, 0);
+    assert.equal(f.decodeCount, 1);
+  } finally { f.layers.dispose(); }
+});
+
+test("paused rewind and Bass restore leave the saved vocal scheduled exactly once", async () => {
+  const f = fixture(undefined, undefined, undefined, ["vocals", "bass"]);
+  globalThis.fetch = async () => response();
+  try {
+    const saved = { savedPassageStartSeconds: 4 };
+    await f.layers.replace("vocals", "/saved", 1, undefined, 0, 0, saved);
+    await f.layers.replace("bass", "/bass");
+    f.media.paused = true;
+    f.layers.pause();
+    f.media.currentTime = 0;
+    f.layers.sync(["vocals"]);
+    assert.equal(f.channel.inputGain.gain.value, 1);
+    f.media.paused = false;
+    f.layers.sync(["vocals"]);
+    const replay = f.sources.at(-1)!;
+    assert.equal(replay.when, 9);
+    await f.layers.replace("bass", null);
+    await f.layers.replace("vocals", "/saved", 1, undefined, 0, 0, saved);
+    assert.equal(f.sources.at(-1), replay);
+    assert.equal(replay.stopped, false);
+    await f.layers.replace("vocals", null);
+    assert.equal(f.channel.inputGain.gain.value, 1);
+  } finally { f.layers.dispose(); }
+});
+
+test("a seek past an already armed entry joins the donor at the new lead time", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    const pending = f.layers.replace("vocals", "/saved", 1, undefined, 0.25, 0, {
+      savedPassageStartSeconds: 9,
+      snapRequested: true,
+      resolveActivationTime: () => {
+        if (f.media.currentTime >= 9) throw new Error("entry passed");
+        return 7;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    f.media.currentTime = 10;
+    f.layers.sync(["vocals"]);
+    await pending;
+    assert.ok(f.sources[0]!.stopped);
+    assert.equal(f.sources.at(-1)!.when, 0);
+    assert.equal(f.sources.at(-1)!.offset, 1.25);
+    assert.equal(f.decodeCount, 1);
+    await assert.rejects(f.layers.replace("vocals", "/different", 1, undefined, 0, 0, {
+      savedPassageStartSeconds: 9,
+      snapRequested: true,
+      resolveActivationTime: () => { throw new Error("entry passed during preparation"); },
+    }), /entry passed during preparation/);
+  } finally { f.layers.dispose(); }
+});
+
+test("pausing before a saved handoff keeps its decoded vocal for resume", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    const pending = f.layers.replace("vocals", "/saved", 1, undefined, 0, 0, {
+      savedPassageStartSeconds: 9,
+      snapRequested: true,
+      resolveActivationTime: () => {
+        if (f.media.paused) throw new Error("no running clock");
+        return 7;
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    f.media.paused = true;
+    f.layers.pause();
+    // The paused deck can request preload before the pending handoff
+    // finishes moving its ready layer into the installed set.
+    const warm = f.layers.preload("/saved", 1, undefined, false, "vocals");
+    assert.deepEqual(await pending, { installed: true, snap: "paused" });
+    await warm;
+    await f.layers.preload("/saved", 1, undefined, false, "vocals");
+    assert.equal(f.decodeCount, 1);
+    f.media.paused = false;
+    f.layers.sync(["vocals"]);
+    assert.equal(f.sources.at(-1)!.when, 7);
+    await f.layers.preload("/saved", 1, undefined, false, "other");
+    assert.equal(f.decodeCount, 2, "a different recipient still needs its own preparation");
+  } finally { f.layers.dispose(); }
+});
+
 test("choosing a different saved handoff still replaces the pending schedule", async () => {
   const f = fixture();
   globalThis.fetch = async () => response();
