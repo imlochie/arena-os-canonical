@@ -1608,3 +1608,20 @@
 }
 
 .mashup-bed-warning{margin:8px 0 0;padding:8px 10px;border:1px solid #6b5a2a;background:#1d1a10;color:var(--orange);font-size:12px;line-height:1.45}
+
+.wy-ab{display:flex;align-items:center;gap:12px 24px;flex-wrap:wrap;margin:12px 0;padding:14px 18px;border:1px solid var(--line);border-radius:16px}
+.wy-ab>div{display:grid;gap:4px;min-width:0;flex:1 1 150px}
+.wy-ab>div strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wy-ab small,.wy-ab li strong{color:var(--wy-a);font-weight:700}
+.wy-ab ul{display:flex;flex-wrap:wrap;gap:6px;padding:0;margin:0;list-style:none}
+.wy-ab li{font-size:12px;border:1px solid var(--line);padding:5px 8px;border-radius:8px}
+.wy-ab [role=alert]{flex-basis:100%;color:var(--danger,#e48a76)}
+.wy-ab dialog{width:min(440px,91vw);max-height:90dvh;margin:auto;overflow:auto;overflow-wrap:anywhere;padding:24px;color:var(--ink);background:var(--panel,#181a21);border:1px solid var(--line);border-radius:18px}
+.wy-ab dialog::backdrop{background:#060810b8;backdrop-filter:blur(6px)}
+.wy-ab dialog button{margin-top:10px;width:100%;white-space:normal}
+.wy-ab dialog p{line-height:1.45;font-size:14px;margin:10px 0}
+.wy-ab dialog h2{margin:6px 0;font-size:22px;font-weight:650;line-height:1.25}
+.wy-ab dialog ul{margin:16px 0}
+.wy-ab dialog [data-role=lead-preview]{border-top:1px solid var(--line);margin-top:16px;padding-top:4px}
+.wy-ab dialog [data-role=lead-preview] p:first-of-type{font-variant-numeric:tabular-nums}
+.wy-ab dialog output{font-variant-numeric:tabular-nums}

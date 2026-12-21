@@ -9,7 +9,7 @@ three-layer phrase in both directions. Crossing a saved vocal cue no longer rest
 same in-flight source. The next priorities are held-out musical coverage, separation tone,
 and the two-song lead A/B and editable render. Listening parity is still open.
 Track the release gates in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
-See also the [sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md).
+See also the [sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md).\nPaused lead A/B is now a verified phrase preview; alternate-lead saving and the exact Studio bridge are separate.
 Use **Fit at this cue** to prepare a stem while paused. A fitted drum layer follows
 the lead clock rather than setting the whole mix tempo. Fit bass, instruments, and
 vocals against the other verified fitted layers; unverified manual routes still block
