@@ -1892,17 +1892,17 @@ export async function sendSessionToStudio(
         keySyncEnabled,
       };
     });
-    const vocalReplacement = replacements.get("vocals");
-    const vocalPrepared = preparedStems.find((prepared) => prepared.stem.stemType === "vocals");
-    const vocalEntryTimelineMs = vocalReplacement
-      ? Math.max(0, Math.round(vocalReplacement.atSeconds * 1000))
-      : 0;
     const preparedTrackDurationMs = Math.max(
       0,
-      ...preparedStems.map((prepared) => prepared.outputDurationMs),
-      vocalReplacement && vocalPrepared
-        ? vocalEntryTimelineMs + vocalPrepared.outputDurationMs
-        : 0,
+      ...preparedStems.map((prepared) => (
+        (
+          prepared.replacement
+          && (prepared.stem.stemType === "vocals" || prepared.replacement.passageShift !== null)
+            ? Math.max(0, Math.round(prepared.replacement.atSeconds * 1000))
+            : 0
+        )
+        + prepared.outputDurationMs
+      )),
     );
     // The session's lead owns the timeline. A fitted donor may contain a
     // longer playable tail than the lead track, but must not lengthen the
@@ -2037,8 +2037,11 @@ export async function sendSessionToStudio(
     const bindableStart = bindable.length;
     for (const prepared of preparedStems) {
       const { stem, replacement } = prepared;
-      if (stem.stemType === "vocals" && replacement) {
-        const localEntryTimelineMs = Math.max(0, vocalEntryTimelineMs - sourceOffsetMs);
+      if (replacement) {
+        const entryTimelineMs = stem.stemType === "vocals" || replacement.passageShift !== null
+          ? Math.max(0, Math.round(replacement.atSeconds * 1000))
+          : 0;
+        const localEntryTimelineMs = Math.max(0, entryTimelineMs - sourceOffsetMs);
         const originalSourceDurationMs = Number.isFinite(stem.durationSeconds) && stem.durationSeconds > 0
           ? Math.round(stem.durationSeconds * 1000)
           : trackDurationMs;
@@ -2052,7 +2055,7 @@ export async function sendSessionToStudio(
             sessionTrack,
             stemId: stem.id,
             stemType: stem.stemType,
-            trackName: `${sessionTrack.track.title} — vocals · before live swap`,
+            trackName: `${sessionTrack.track.title} — ${stem.stemType} · before live swap`,
             timelineStartMs,
             sourceOffsetMs,
             durationMs: originalDurationMs,
@@ -2066,7 +2069,7 @@ export async function sendSessionToStudio(
         }
 
         const donorSourceOffsetMs = prepared.sourceOffsetMs
-          + Math.max(0, sourceOffsetMs - vocalEntryTimelineMs) * prepared.tempoRatio;
+          + Math.max(0, sourceOffsetMs - entryTimelineMs) * prepared.tempoRatio;
         const donorOutputDurationMs = prepared.sourceDurationMs > donorSourceOffsetMs
           ? Math.floor((prepared.sourceDurationMs - donorSourceOffsetMs) / prepared.tempoRatio)
           : 0;
@@ -2074,7 +2077,10 @@ export async function sendSessionToStudio(
         const donorTimelineRoomMs = Math.max(0, timelineStartMs + remainingTrackDurationMs - donorTimelineStartMs);
         const donorClipDurationMs = Math.min(donorOutputDurationMs, donorTimelineRoomMs);
         if (donorClipDurationMs <= 0) {
-          refused.push({ title: sessionTrack.track.title, reason: "The saved vocal entry is beyond the available audio." });
+          refused.push({
+            title: sessionTrack.track.title,
+            reason: `The saved ${stem.stemType} entry is beyond the available audio.`,
+          });
           continue;
         }
         const explicitPitchShift = replacement.resolvedTransform?.pitchShiftSemitones
@@ -2083,7 +2089,7 @@ export async function sendSessionToStudio(
           sessionTrack,
           stemId: replacement.stemId,
           stemType: stem.stemType,
-          trackName: `${sessionTrack.track.title} — vocals · ${replacement.donorTitle}`,
+          trackName: `${sessionTrack.track.title} — ${stem.stemType} · ${replacement.donorTitle}`,
           timelineStartMs: donorTimelineStartMs,
           sourceOffsetMs: donorSourceOffsetMs,
           durationMs: donorClipDurationMs,
@@ -2117,25 +2123,21 @@ export async function sendSessionToStudio(
       }
       bindable.push({
         sessionTrack,
-        stemId: replacement?.stemId ?? stem.id,
+        stemId: stem.id,
         stemType: stem.stemType,
-        trackName: replacement
-          ? `${sessionTrack.track.title} — ${stem.stemType} · ${replacement.donorTitle}`
-          : `${sessionTrack.track.title} — ${stem.stemType}`,
+        trackName: `${sessionTrack.track.title} — ${stem.stemType}`,
         timelineStartMs,
         sourceOffsetMs: clipSourceOffsetMs,
         durationMs: clipDurationMs,
         fadeInMs: Math.min(fadeInMs, clipDurationMs),
         fadeOutMs: 0,
         tempoSyncEnabled: prepared.tempoSyncEnabled,
-        keySyncEnabled: replacement?.resolvedTransform === null || replacement === undefined
-          ? prepared.keySyncEnabled : false,
-        pitchShiftSemitones: replacement?.resolvedTransform?.pitchShiftSemitones ?? null,
-        sourceRate: replacement?.resolvedTransform?.sourceRate ?? null,
+        keySyncEnabled: prepared.keySyncEnabled,
+        pitchShiftSemitones: null,
+        sourceRate: null,
       });
       if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
       if (prepared.keySyncEnabled) keySyncedClipCount += 1;
-      if (replacement !== undefined) preservedSwapCount += 1;
     }
     if (bindable.length === bindableStart) continue;
     if (previousPlacement && boundaryOverlapMs > 0) {

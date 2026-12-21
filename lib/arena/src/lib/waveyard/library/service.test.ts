@@ -112,7 +112,7 @@ function freePort(): Promise<number> {
 async function runStudioHandoffBrowserAcceptance(
   sessionId: string,
   directory: string,
-  expectedStems: Record<"vocals" | "drums" | "bass" | "other", string>,
+  expectedStems: Record<"vocals" | "drums" | "bass" | "other", string> & { originalOther: string },
   expectedTransforms: Array<{
     stemType: "vocals" | "drums" | "bass" | "other";
     stemAssetId: string;
@@ -226,12 +226,32 @@ async function runStudioHandoffBrowserAcceptance(
     });
     const page = await context.newPage();
     const browserErrors: string[] = [];
+    const browserRequestFailures: string[] = [];
     page.on("pageerror", (error: Error) => browserErrors.push(error.message));
+    page.on("requestfailed", (request: { url(): string; failure(): { errorText?: string } | null }) => {
+      browserRequestFailures.push(`${request.url()}: ${request.failure()?.errorText ?? "failed"}`);
+    });
     await page.goto(`${webOrigin}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === 4 && audio.every((element) => element.readyState >= 2);
     }, undefined, { timeout: 30_000 });
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      let previous = "";
+      const observer = new MutationObserver(() => {
+        const current = document.querySelector('[data-testid="session-status"]')?.textContent?.trim() ?? "";
+        if (current && current !== previous) {
+          root.dataset.handoffStatusHistory = `${root.dataset.handoffStatusHistory ?? ""}\n${current}`;
+          previous = current;
+        }
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    });
     await page.getByTestId("session-play").click();
     await page.waitForFunction(() =>
       [...document.querySelectorAll('[data-role="current"] audio')].length === 4
@@ -248,7 +268,20 @@ async function runStudioHandoffBrowserAcceptance(
         && response.request().method() === "POST",
     { timeout: 60_000 },
     );
-    await page.getByTestId("session-handoff").click();
+    const handoffButton = page.getByTestId("session-handoff");
+    await handoffButton.click();
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="session-handoff"]')?.textContent
+        ?.includes("Creating Studio arrangement"),
+    undefined, { timeout: 5_000 }).catch(async (error: unknown) => {
+      const [label, status] = await Promise.all([
+        handoffButton.innerText(),
+        page.getByTestId("session-status").textContent().catch(() => null),
+      ]);
+      throw new Error(`The browser click did not enter handoff state; label=${label}, status=${status}.`, {
+        cause: error,
+      });
+    });
     const handoffResponse = await handoffResponsePromise.catch(async (error: unknown) => {
       const button = page.getByTestId("session-handoff");
       const [disabled, label, status] = await Promise.all([
@@ -256,9 +289,13 @@ async function runStudioHandoffBrowserAcceptance(
         button.innerText(),
         page.getByTestId("session-status").textContent().catch(() => null),
       ]);
-      throw new Error(`No Studio handoff request was sent; button disabled=${disabled}, label=${label}, status=${status}.`, {
+      const history = await page.locator("html").getAttribute("data-handoff-status-history");
+      throw new Error(
+        `No Studio handoff request was sent; button disabled=${disabled}, label=${label}, status=${status}, history=${history}, requestFailures=${browserRequestFailures.join("; ")}.`,
+        {
         cause: error,
-      });
+        },
+      );
     });
     const handoffBody = await handoffResponse.text();
     const requestBody = JSON.parse(handoffResponse.request().postData() ?? "null") as {
@@ -324,8 +361,8 @@ async function runStudioHandoffBrowserAcceptance(
         }>;
       }>;
     };
-    assert.equal(reopened.tracks.length, 5,
-      "Studio reopens the original vocal prefix, fitted donor vocal, drums, bass, and Instruments");
+    assert.equal(reopened.tracks.length, 6,
+      "Studio reopens original and donor clips for vocals and Instruments, plus drums and bass");
     const clips = reopened.tracks.flatMap((track) =>
       track.clips.map((clip) => ({ track, clip })),
     );
@@ -354,10 +391,28 @@ async function runStudioHandoffBrowserAcceptance(
     assert.ok(Math.abs((donorBass.clip.sourceRate ?? 0) - 1.024492) < 1e-6,
       `Studio reopens the bass's exact resolved player source rate (${donorBass.clip.sourceRate})`);
     assert.equal(donorBass.track.volume, 0.7);
+    const originalInstruments = clips.find(({ clip }) => clip.stemAssetId === expectedStems.originalOther);
+    const donorInstruments = clips.find(({ clip }) => clip.stemAssetId === expectedStems.other);
+    assert.ok(originalInstruments, "the original Instruments clip remains in Studio");
+    assert.equal(originalInstruments.clip.timelineStartMs, 0);
+    assert.equal(originalInstruments.clip.durationMs, 9_000);
+    assert.equal(originalInstruments.track.volume, 0.55);
+    assert.ok(donorInstruments, "Studio reopens the selected Instruments donor");
+    assert.equal(donorInstruments.clip.timelineStartMs, 9_000);
+    assert.equal(donorInstruments.clip.sourceOffsetMs, 4_000);
+    assert.equal(donorInstruments.clip.durationMs, 3_000);
+    assert.equal(donorInstruments.clip.pitchShiftSemitones, 2);
+    assert.equal(donorInstruments.clip.sourceRate, 0.8);
+    assert.equal(donorInstruments.track.volume, 0.55);
     const retainedOtherStems = reopened.tracks
-      .filter((track) => track.id !== originalVocal.track.id && track.id !== donorVocal.track.id)
+      .filter((track) => ![
+        originalVocal.track.id,
+        donorVocal.track.id,
+        originalInstruments.track.id,
+        donorInstruments.track.id,
+      ].includes(track.id))
       .map((track) => track.stemAssetId).sort();
-    assert.deepEqual(retainedOtherStems, [expectedStems.drums, expectedStems.bass, expectedStems.other].sort());
+    assert.deepEqual(retainedOtherStems, [expectedStems.drums, expectedStems.bass].sort());
     assert.equal(Math.max(...clips.map(({ clip }) => clip.timelineStartMs + clip.durationMs)), 12_000,
       "a donor longer than the lead cannot extend the saved arrangement");
     assert.deepEqual(browserErrors, [], "the browser handoff and Studio reopen raise no page errors");
@@ -3051,7 +3106,7 @@ test("Studio handoff persists a confident drum tempo master and complete-bed voc
     `exported vocal follows the persisted +3 semitone bed correction (${shiftedVocalMagnitude} vs ${sourceVocalMagnitude})`);
 });
 
-test("saved player vocal and bass fits survive Studio handoff, reopen, and exact-range exports", async () => {
+test("saved player vocal, bass, and staggered Instruments fits survive Studio handoff and exports", async () => {
   const routeOwner = (await import("../local-context")).LOCAL_OWNER_ID;
   const createdSourceProjectIds: string[] = [];
   let sessionId: string | null = null;
@@ -3114,7 +3169,8 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       bpm,
       bpmConfidence: 0.95,
       beatConfidence: 0.95,
-      musicalKey: name === "Fitted donor" ? "A major" : "C major",
+      musicalKey: name === "Fitted donor" ? "A major"
+        : name === "Instruments donor" ? "D major" : "C major",
       keyConfidence: 0.95,
       beatGrid: JSON.stringify(Array.from({ length: 20 }, (_, index) => index * 60_000 / bpm)),
     });
@@ -3158,15 +3214,18 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     const baseSourcePath = path.join(root!, "saved-player-base-source.wav");
     const donorSourcePath = path.join(root!, "saved-player-donor-source.wav");
     const bassDonorSourcePath = path.join(root!, "saved-player-bass-donor-source.wav");
+    const instrumentsDonorSourcePath = path.join(root!, "saved-player-instruments-donor-source.wav");
     writeWav(baseSourcePath, 12, 180);
     writeWav(donorSourcePath, 18, 240);
     writeWav(bassDonorSourcePath, 18, 270);
+    writeWav(instrumentsDonorSourcePath, 18, 300);
     const baseVocalPath = path.join(root!, "saved-player-base-vocal.wav");
     const drumsPath = path.join(root!, "saved-player-drums.wav");
     const bassPath = path.join(root!, "saved-player-bass.wav");
     const otherPath = path.join(root!, "saved-player-other.wav");
     const donorVocalPath = path.join(root!, "saved-player-donor-vocal.wav");
     const donorBassPath = path.join(root!, "saved-player-donor-bass.wav");
+    const donorInstrumentsPath = path.join(root!, "saved-player-donor-instruments.wav");
     writeWav(baseVocalPath, 12, 311);
     writeWav(drumsPath, 12, 733);
     writeWav(bassPath, 12, 110);
@@ -3183,6 +3242,11 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       { startMs: 12_500, endMs: 14_000, frequency: 330 },
       { startMs: 14_000, endMs: 18_000, frequency: 440 },
     ]);
+    writeWavToneSegments(donorInstrumentsPath, 18, [
+      { startMs: 4_000, endMs: 5_600, frequency: 1_400 },
+      { startMs: 5_600, endMs: 6_400, frequency: 1_600 },
+      { startMs: 6_400, endMs: 18_000, frequency: 1_800 },
+    ]);
     const base = await seedTrack("Fitted lead", baseSourcePath, {
       vocals: baseVocalPath, drums: drumsPath, bass: bassPath, other: otherPath,
     });
@@ -3192,6 +3256,12 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       bassDonorSourcePath,
       { bass: donorBassPath },
       120 / 1.024492,
+    );
+    const instrumentsDonor = await seedTrack(
+      "Instruments donor",
+      instrumentsDonorSourcePath,
+      { other: donorInstrumentsPath },
+      150,
     );
 
     const session = await sessions.createSession(routeOwner, "Saved fitted vocal blend");
@@ -3205,10 +3275,10 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       shifts: {},
     });
     const mixed = await sessions.updateSessionTrack(routeOwner, session.id, sessionTrackId, {
-      stemMix: { vocals: 0.6, drums: 0.8, bass: 0.7, other: 0.9 },
+      stemMix: { vocals: 0.6, drums: 0.8, bass: 0.7, other: 0.55 },
     });
     assert.deepEqual(mixed.tracks[0]!.stemMix, {
-      vocals: 0.6, drums: 0.8, bass: 0.7, other: 0.9,
+      vocals: 0.6, drums: 0.8, bass: 0.7, other: 0.55,
     });
     await sessions.recordStemSwap({
       ownerId: routeOwner,
@@ -3230,6 +3300,16 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       donorEntryOffsetMs: 2_000,
       passageShift: -3,
     });
+    const instrumentsPlayerState = await sessions.recordStemSwap({
+      ownerId: routeOwner,
+      sessionId: session.id,
+      sessionTrackId,
+      stemType: "other",
+      toTrackId: instrumentsDonor.track.id,
+      atSeconds: 9,
+      donorEntryOffsetMs: 4_000,
+      passageShift: 2,
+    });
     const savedSwap = savedPlayerState.swaps.find((swap) => swap.stemType === "vocals");
     assert.ok(savedSwap);
     assert.equal(savedSwap.atSeconds, 8);
@@ -3239,12 +3319,18 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     assert.ok(savedBassSwap);
     assert.equal(savedBassSwap.donorEntryOffsetMs, 2_000);
     assert.equal(savedBassSwap.passageShift, -3);
+    const savedInstrumentsSwap = instrumentsPlayerState.swaps.find((swap) => swap.stemType === "other");
+    assert.ok(savedInstrumentsSwap);
+    assert.equal(savedInstrumentsSwap.atSeconds, 9);
+    assert.equal(savedInstrumentsSwap.donorEntryOffsetMs, 4_000);
+    assert.equal(savedInstrumentsSwap.passageShift, 2);
 
     const handoff = await runStudioHandoffBrowserAcceptance(session.id, root!, {
       vocals: base.stems.get("vocals")!,
       drums: base.stems.get("drums")!,
       bass: bassDonor.stems.get("bass")!,
-      other: base.stems.get("other")!,
+      other: instrumentsDonor.stems.get("other")!,
+      originalOther: base.stems.get("other")!,
     }, [
       {
         stemType: "vocals",
@@ -3258,10 +3344,16 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
         sourceRate: 1.024492,
         pitchShiftSemitones: -3,
       },
+      {
+        stemType: "other",
+        stemAssetId: instrumentsDonor.stems.get("other")!,
+        sourceRate: 0.8,
+        pitchShiftSemitones: 2,
+      },
     ]);
     studioProjectId = handoff.projectId;
     studioRemixSessionId = handoff.remixSessionId;
-    assert.equal(handoff.preservedSwapCount, 2);
+    assert.equal(handoff.preservedSwapCount, 3);
 
     const remixRoute = await import(new URL(
       "../../../../../../artifacts/api-server/src/imported/remixes/[id]/route.ts",
@@ -3303,8 +3395,14 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     const initialClips = allClips(initial);
     const originalVocal = initialClips.find(({ clip }) => clip.stemAssetId === base.stems.get("vocals"));
     const donorVocal = initialClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    const originalInstruments = initialClips.find(({ clip }) =>
+      clip.stemAssetId === base.stems.get("other"));
+    const donorInstruments = initialClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
     assert.ok(originalVocal, "the original vocal is retained before its saved entry");
     assert.ok(donorVocal, "the exact selected donor asset is preserved");
+    assert.ok(originalInstruments, "the original Instruments stay through their own later handoff");
+    assert.ok(donorInstruments, "the exact selected Instruments donor is preserved");
     assert.equal(originalVocal.clip.timelineStartMs, 0);
     assert.equal(originalVocal.clip.sourceOffsetMs, 0);
     assert.equal(originalVocal.clip.durationMs, 8_000);
@@ -3315,13 +3413,21 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     assert.equal(donorVocal.clip.pitchShiftSemitones, -3);
     assert.ok(Math.abs((donorVocal.clip.sourceRate ?? 0) - 1.2) < 1e-9);
     assert.equal(donorVocal.track.volume, 0.6);
+    assert.equal(originalInstruments.clip.timelineStartMs, 0);
+    assert.equal(originalInstruments.clip.durationMs, 9_000);
+    assert.equal(donorInstruments.clip.timelineStartMs, 9_000);
+    assert.equal(donorInstruments.clip.sourceOffsetMs, 4_000);
+    assert.equal(donorInstruments.clip.durationMs, 3_000);
+    assert.equal(donorInstruments.clip.sourceRate, 0.8);
+    assert.equal(donorInstruments.clip.pitchShiftSemitones, 2);
+    assert.equal(donorInstruments.track.volume, 0.55);
     assert.equal(initial.remix.tempoBpm, 120);
     const maxSavedEndMs = Math.max(...initialClips.map(({ clip }) =>
       clip.timelineStartMs + clip.durationMs,
     ));
     assert.equal(maxSavedEndMs, 12_000,
       "the fitted donor must not extend the lead's 12-second timeline");
-    for (const [stemType, volume] of [["drums", 0.8], ["bass", 0.7], ["other", 0.9]] as const) {
+    for (const [stemType, volume] of [["drums", 0.8], ["bass", 0.7]] as const) {
       const stemId = stemType === "bass" ? bassDonor.stems.get("bass")! : base.stems.get(stemType)!;
       const entry = initialClips.find(({ clip }) => clip.stemAssetId === stemId);
       assert.ok(entry, `the original ${stemType} choice remains in Studio`);
@@ -3332,9 +3438,7 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
         assert.equal(entry.clip.sourceOffsetMs, 2_000);
         assert.equal(entry.clip.pitchShiftSemitones, -3);
         assert.ok(Math.abs((entry.clip.sourceRate ?? 0) - 1.024492) < 1e-6);
-      } else {
-        assert.equal(entry.clip.sourceOffsetMs, 0);
-      }
+      } else assert.equal(entry.clip.sourceOffsetMs, 0);
     }
 
     const { handleExportJob } = await import("../worker-local/export");
@@ -3412,6 +3516,12 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
               durationMs: 6_000,
             }];
           }
+          if (clip.stemAssetId === base.stems.get("other")) {
+            return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 6_000, durationMs: 3_000 }];
+          }
+          if (clip.stemAssetId === instrumentsDonor.stems.get("other")) {
+            return [{ ...clip, timelineStartMs: 3_000, sourceOffsetMs: 4_000, durationMs: 3_000 }];
+          }
           return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 6_000, durationMs: 6_000 }];
         }),
       })),
@@ -3421,8 +3531,13 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     const savedOriginal = sixSecondClips.find(({ clip }) => clip.stemAssetId === base.stems.get("vocals"));
     const savedDonor = sixSecondClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
     const savedBassDonor = sixSecondClips.find(({ clip }) => clip.stemAssetId === bassDonor.stems.get("bass"));
+    const savedOriginalInstruments = sixSecondClips.find(({ clip }) =>
+      clip.stemAssetId === base.stems.get("other"));
+    const savedDonorInstruments = sixSecondClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
     assert.ok(savedOriginal && savedDonor);
     assert.ok(savedBassDonor);
+    assert.ok(savedOriginalInstruments && savedDonorInstruments);
     assert.equal(savedOriginal.clip.sourceOffsetMs, 6_000);
     assert.equal(savedOriginal.clip.durationMs, 2_000);
     assert.equal(savedDonor.clip.timelineStartMs, 2_000);
@@ -3433,6 +3548,13 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     assert.equal(savedBassDonor.clip.durationMs, 6_000);
     assert.equal(savedBassDonor.clip.pitchShiftSemitones, -3);
     assert.ok(Math.abs((savedBassDonor.clip.sourceRate ?? 0) - 1.024492) < 1e-6);
+    assert.equal(savedOriginalInstruments.clip.durationMs, 3_000,
+      "the original Instruments remain for lead times 6–9 s before their own handoff");
+    assert.equal(savedDonorInstruments.clip.timelineStartMs, 3_000);
+    assert.equal(savedDonorInstruments.clip.sourceOffsetMs, 4_000);
+    assert.equal(savedDonorInstruments.clip.durationMs, 3_000);
+    assert.equal(savedDonorInstruments.clip.pitchShiftSemitones, 2);
+    assert.equal(savedDonorInstruments.clip.sourceRate, 0.8);
     const unityAmplitude = (12_000 / 32_768) * Math.SQRT1_2 * Math.SQRT1_2;
     const expectedDonor1 = 523 * 2 ** (-3 / 12);
     const expectedEntryMarker = 1_300 * 2 ** (-3 / 12);
@@ -3465,13 +3587,47 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
         "the original vocal does not continue after its two-second prefix");
       for (const [stemType, frequency, volume] of [
         ["drums", 733, 0.8],
-        ["other", 997, 0.9],
       ] as const) {
         const retained = pcmWavToneMagnitude(sixSeconds.outputPath, frequency, 200, 5_800, channel);
         const expected = unityAmplitude * volume;
         assert.ok(Math.abs(retained - expected) < expected * 0.05,
           `the original ${stemType} choice and ${volume} fader remain audible (${retained} vs ${expected})`);
       }
+      assert.equal(savedDonorInstruments.track.volume, 0.55,
+        "the Instruments fader remains distinct from its saved fit trim");
+      const instrumentsGain = unityAmplitude
+        * savedDonorInstruments.track.volume
+        * savedDonorInstruments.clip.gain;
+      const originalInstrumentsBeforeEntry = pcmWavToneMagnitude(
+        sixSeconds.outputPath, 997, 200, 2_800, channel,
+      );
+      assert.ok(Math.abs(originalInstrumentsBeforeEntry - instrumentsGain) < instrumentsGain * 0.05,
+        `the original Instruments remain at the saved fader until lead time 9 s (${originalInstrumentsBeforeEntry})`);
+      assert.ok(pcmWavToneMagnitude(sixSeconds.outputPath, 997, 3_200, 5_800, channel) < 0.001,
+        "the original Instruments stop exactly at their own 9 s handoff");
+      const shiftedInstrumentsFirst = 1_400 * 2 ** (2 / 12);
+      const shiftedInstrumentsMarker = 1_600 * 2 ** (2 / 12);
+      const shiftedInstrumentsLater = 1_800 * 2 ** (2 / 12);
+      const instrumentsBeforeMarker = pcmWavToneMagnitude(
+        sixSeconds.outputPath, shiftedInstrumentsFirst, 3_200, 4_800, channel,
+      );
+      const unshiftedInstrumentsBeforeMarker = pcmWavToneMagnitude(
+        sixSeconds.outputPath, 1_400, 3_200, 4_800, channel,
+      );
+      assert.ok(Math.abs(instrumentsBeforeMarker - instrumentsGain) < instrumentsGain * 0.3,
+        `the Instruments donor begins at its own 9 s entry with the 0.55 fader `
+          + `(actual ${instrumentsBeforeMarker}, expected ${instrumentsGain}, clip gain ${savedDonorInstruments.clip.gain})`);
+      assert.ok(instrumentsBeforeMarker > unshiftedInstrumentsBeforeMarker * 3,
+        "the Instruments donor keeps its +2 semitone fit");
+      const instrumentsSourceMarker = pcmWavToneMagnitude(
+        sixSeconds.outputPath, shiftedInstrumentsMarker, 5_100, 5_800, channel,
+      );
+      assert.ok(Math.abs(instrumentsSourceMarker - instrumentsGain) < instrumentsGain * 0.15,
+        `the later Instruments marker maps from source 5.6 s at the saved 0.8 rate (${instrumentsSourceMarker})`);
+      assert.ok(pcmWavToneMagnitude(
+        sixSeconds.outputPath, shiftedInstrumentsLater, 5_100, 5_800, channel,
+      ) < instrumentsGain * 0.2,
+      "the later source marker has not been played early");
       const expectedBassBody = unityAmplitude * 0.7;
       const shiftedBassBeforeMarker = pcmWavToneMagnitude(
         sixSeconds.outputPath, 330 * 2 ** (-3 / 12), 5_000, 5_500, channel,
@@ -3504,6 +3660,10 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
           if (clip.stemAssetId === donor.stems.get("vocals")) {
             return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 5_400, durationMs: 2_000 }];
           }
+          if (clip.stemAssetId === base.stems.get("other")) return [];
+          if (clip.stemAssetId === instrumentsDonor.stems.get("other")) {
+            return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 4_800, durationMs: 2_000 }];
+          }
           if (clip.stemAssetId === bassDonor.stems.get("bass")) {
             return [{
               ...clip,
@@ -3521,8 +3681,11 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       clip.stemAssetId === donor.stems.get("vocals"));
     const twoSecondBass = twoSeconds.versionClips.find(({ clip }) =>
       clip.stemAssetId === bassDonor.stems.get("bass"));
+    const twoSecondInstruments = twoSeconds.versionClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
     assert.ok(twoSecondDonor);
     assert.ok(twoSecondBass);
+    assert.ok(twoSecondInstruments);
     assert.equal(twoSecondDonor.clip.timelineStartMs, 0);
     assert.equal(twoSecondDonor.clip.sourceOffsetMs, 5_400,
       "the output beginning at lead time 10 seconds uses the donor's 5.4-second source position");
@@ -3530,6 +3693,12 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
     assert.equal(twoSecondBass.clip.sourceOffsetMs, Math.round(2_000 + 10_000 * 1.024492));
     assert.equal(twoSecondBass.clip.pitchShiftSemitones, -3);
     assert.ok(Math.abs((twoSecondBass.clip.sourceRate ?? 0) - 1.024492) < 1e-6);
+    assert.equal(twoSecondInstruments.clip.timelineStartMs, 0);
+    assert.equal(twoSecondInstruments.clip.sourceOffsetMs, 4_800,
+      "the after-both-entries span begins 1 s into the fitted Instruments donor");
+    assert.equal(twoSecondInstruments.clip.durationMs, 2_000);
+    assert.equal(twoSecondInstruments.clip.pitchShiftSemitones, 2);
+    assert.equal(twoSecondInstruments.clip.sourceRate, 0.8);
     for (const channel of [0, 1]) {
       const donorAtStart = pcmWavToneMagnitude(twoSeconds.outputPath, expectedEntryMarker, 30, 130, channel);
       const originalLeak = pcmWavToneMagnitude(twoSeconds.outputPath, 311, 100, 1_800, channel);
@@ -3547,13 +3716,35 @@ test("saved player vocal and bass fits survive Studio handoff, reopen, and exact
       assert.ok(originalLeak < 0.001, `the original vocal prefix is absent (${originalLeak})`);
       for (const [stemType, frequency, volume] of [
         ["drums", 733, 0.8],
-        ["other", 997, 0.9],
       ] as const) {
         const retained = pcmWavToneMagnitude(twoSeconds.outputPath, frequency, 100, 1_800, channel);
         const expected = unityAmplitude * volume;
         assert.ok(Math.abs(retained - expected) < expected * 0.05,
           `the ${stemType} lane remains unchanged in the 10–12 second render`);
       }
+      const instrumentsGain = unityAmplitude
+        * twoSecondInstruments.track.volume
+        * twoSecondInstruments.clip.gain;
+      const noOriginalInstruments = pcmWavToneMagnitude(twoSeconds.outputPath, 997, 100, 1_800, channel);
+      assert.ok(noOriginalInstruments < 0.001,
+        `the original Instruments do not leak after their 9 s handoff (${noOriginalInstruments})`);
+      const shiftedInstrumentsFirst = 1_400 * 2 ** (2 / 12);
+      const shiftedInstrumentsMarker = 1_600 * 2 ** (2 / 12);
+      const instrumentsBeforeMarker = pcmWavToneMagnitude(
+        twoSeconds.outputPath, shiftedInstrumentsFirst, 100, 800, channel,
+      );
+      const unshiftedInstruments = pcmWavToneMagnitude(
+        twoSeconds.outputPath, 1_400, 100, 800, channel,
+      );
+      assert.ok(Math.abs(instrumentsBeforeMarker - instrumentsGain) < instrumentsGain * 0.15,
+        `the later span starts at donor source 4.8 s with the retained fader (${instrumentsBeforeMarker})`);
+      assert.ok(instrumentsBeforeMarker > unshiftedInstruments * 3,
+        "the Instruments pitch shift remains after the second save and render");
+      const instrumentsMarkerInLaterSpan = pcmWavToneMagnitude(
+        twoSeconds.outputPath, shiftedInstrumentsMarker, 1_100, 1_800, channel,
+      );
+      assert.ok(Math.abs(instrumentsMarkerInLaterSpan - instrumentsGain) < instrumentsGain * 0.3,
+        `the source 5.6 s marker appears at the correct point after the later span starts (${instrumentsMarkerInLaterSpan})`);
       const bassBody = unityAmplitude * 0.7;
       const bassAtMappedSource = pcmWavToneMagnitude(
         twoSeconds.outputPath, 440 * 2 ** (-3 / 12), 1_740, 1_820, channel,

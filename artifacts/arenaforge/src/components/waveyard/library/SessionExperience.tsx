@@ -4615,7 +4615,7 @@ export default function SessionExperience({
       ]);
       const fresh = sessionPayload.session as SessionDetail;
       const tracks = (Array.isArray(libraryPayload.tracks) ? libraryPayload.tracks : []) as LibraryTrackOption[];
-      if (requestId !== sessionRequestVersion.current || fresh.id !== sessionId) return null;
+      if (fresh.id !== sessionId) return null;
       const previous = sessionRef.current;
       if (previous === null || previous.id !== sessionId) return null;
       const audible = new Set<string>();
@@ -4632,9 +4632,15 @@ export default function SessionExperience({
           : item;
       });
       const next = { ...previous, ...fresh, tracks: merged };
-      sessionRef.current = next;
-      setSession(next);
-      setLibrary(tracks);
+      // A background poll may advance this shared request counter while the
+      // explicit handoff revalidation is in flight. Keep that fresh snapshot
+      // for the handoff even when a newer poll owns React state updates; do not
+      // abort the user's Send to Studio action because of unrelated polling.
+      if (requestId === sessionRequestVersion.current) {
+        sessionRef.current = next;
+        setSession(next);
+        setLibrary(tracks);
+      }
       return { session: next, library: tracks };
     } catch {
       /* The next queue update or tab resume will retry the refresh. */

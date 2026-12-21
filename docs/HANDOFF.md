@@ -5877,3 +5877,32 @@ skips**; library typecheck, API typecheck, and frontend typecheck passed. These
 are synthetic transform and routing checks, not a musical-quality judgment.
 The Set Me Free / Let It Happen sources and stems are not available in this
 worktree or the attached files, so no real Mote pair was replayed.
+
+## Staggered Instruments handoff — 2026-12-21
+
+The browser acceptance now exercises three fitted roles with different
+entrances: vocal at 8 s, Instruments at 9 s, and bass active from the lead
+start. It first reproduced that Studio omitted the original Instruments before
+the donor entry. Fitted non-vocal roles now retain their original clip up to
+their saved entry and then use the pinned donor, offset, source rate and pitch.
+Unfitted non-vocal swaps remain immediate. Send to Studio also keeps its fresh
+snapshot if a background poll advances the UI request counter while the read is
+in flight; stale reads still cannot overwrite newer rendered state.
+
+Actual Chromium click → Studio reopen → WAV export with synthetic audio:
+
+- Vocal: lead entry 8 s, donor source 3 s, source rate 1.2, −3 semitones,
+  fader 0.6.
+- Instruments: lead entry 9 s, donor source 4 s, source rate 0.8, +2 semitones,
+  fader 0.55. Original Instruments were audible through 9 s and absent after;
+  distinct donor markers confirmed source 5.6 s at the expected mapped points.
+- Bass: source rate 1.024492, −3 semitones, fader 0.7; drums and bass markers
+  remained unchanged. The donor did not extend the 12 s lead.
+- Exports: 6–12 s = exactly 264,600 frames; 10–12 s = exactly 88,200 frames,
+  both 44.1 kHz stereo PCM. The later range starts vocal donor at 5.4 s and
+  Instruments donor at 4.8 s, with no original prefixes.
+
+The full sequential service suite passed **56 tests, 0 failed, 6 optional
+skips**. Library, API and frontend typechecks passed. Mote is handling the
+real-song replay locally; these synthetic markers do not establish musical
+quality.
