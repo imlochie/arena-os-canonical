@@ -304,6 +304,35 @@ function instrumentContinuationIsMeasured(
   return expected >= 8 && confirmed >= 8 && confirmed >= expected * .75;
 }
 
+// Presence and consonance do not guarantee that a replacement can carry
+// an audible part: a quiet tone can still produce a confident chroma row.
+function instrumentRunway(
+  lead: Beat[], donor: Beat[], aligned: boolean[], leadGrid: number[], donorGrid: number[],
+  match: LivePassage, tolerance: number,
+) {
+  const u = nearest(leadGrid, match.entryMs), v = nearest(donorGrid, match.donorMs);
+  if (u + 32 >= leadGrid.length || v + 32 >= donorGrid.length) return null;
+  const gaps: number[] = [], supported = new Set<number>();
+  let run: number[] = [];
+  const flush = () => {
+    if (run.length >= 3) gaps.push(...run);
+    run = [];
+  };
+  for (let k = 16; k <= 32; k++) {
+    if (!aligned[u + k] || Math.abs(donorGrid[v + k]! * match.stretch - leadGrid[u + k]! - match.offsetMs) > tolerance) return null;
+    if (k === 32) break;
+    const host = lead[u + k]?.other?.level, guest = donor[v + k]?.other?.level;
+    if (host !== undefined && guest !== undefined && host >= -38 && guest <= -42 && host - guest >= 12) {
+      run.push(k);
+    } else {
+      flush();
+      if (host !== undefined && guest !== undefined && host >= -38 && guest >= -38 && guest >= host - 6) supported.add(k);
+    }
+  }
+  flush();
+  return { gaps, supported };
+}
+
 // A whole bar of verified absent bass over an active lead is not a clean fit.
 // Silence is established by its own level measurement, not missing chroma.
 function bassDrops(lead: ReadonlyMap<number, number>, donor: ReadonlyMap<number, number>,
@@ -693,7 +722,7 @@ export function findLivePassages(
       }
     }
   }
-  return results.sort(
+  results.sort(
     (a, b) =>
       a.entryMs - b.entryMs ||
       Number(!!a.tonalContinuationClash) - Number(!!b.tonalContinuationClash) ||
@@ -708,6 +737,22 @@ export function findLivePassages(
       Math.abs(a.shift) - Math.abs(b.shift) ||
       a.maxDriftMs - b.maxDriftMs,
   );
+  if (role === "other" && results.length > 1) {
+    const first = results[0]!;
+    const runway = (match: LivePassage) =>
+      instrumentRunway(A, B, aligned, a, b, match, Math.min(65, period / 8));
+    const original = runway(first);
+    if (original?.gaps.length) {
+      const index = results.findIndex((match, i) => {
+        if (!i || match.entryMs !== first.entryMs || !match.instrumentContinuationVerified
+          || (match.tonalContinuationClash && !first.tonalContinuationClash)) return false;
+        const alt = runway(match);
+        return alt !== null && !alt.gaps.length && original.gaps.every(beat => alt.supported.has(beat));
+      });
+      if (index > 0) results.unshift(results.splice(index, 1)[0]!);
+    }
+  }
+  return results;
 }
 
 type DrumRunway = {

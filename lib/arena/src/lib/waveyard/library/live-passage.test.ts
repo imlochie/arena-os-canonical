@@ -628,3 +628,29 @@ test("instrument Fit favors evidence through the next phrase without calling unk
   notes(a,"other").fill(null, 24, 40);
   assert.equal(at(48)?.instrumentContinuationVerified, undefined, "a lead break does not call for more instrumentation");
 });
+
+test("instrument Fit prefers measured level through the next phrase, not just chroma", () => {
+  const a = song(500, 8, "", 110), b = song(600, 16, "", 110);
+  const tone = (db: number) => [db, 255, ...Array(11).fill(0)];
+  function notes(part: typeof a, role: string) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw Error("Missing measurement");
+    return activity.value.find(stem => stem.stemType === role)!.beatTones!;
+  }
+  for (const role of ["bass", "vocals", "other"]) notes(a, role).fill(tone(-28), 8, 40);
+  const donor = notes(b, "other");
+  donor.fill(tone(-28), 16, 49);
+  donor.fill(tone(-29), 60, 100);
+  const fit = () => findLivePassages(a, b, clock(500, 110), clock(600, 110), "other", 4000, 5/6);
+  assert.equal(fit()[0]?.donorMs, 9600);
+  donor.fill(tone(-46), 32, 45);
+  const ranked = fit(), first = ranked[0];
+  assert.ok(first && first.donorMs >= 35000, "audible measured alternative outranks the thin passage");
+  assert.ok(ranked.some(m => m.donorMs === 9600), "the original remains an option");
+  donor.fill(null, 32, 36);
+  donor.fill(tone(-28), 36, 45);
+  assert.equal(fit()[0]?.donorMs, 9600, "unknown rows do not trigger the quiet-run rule");
+  donor.fill(tone(-46), 32, 45);
+  notes(a, "other").fill(tone(-56), 24, 40);
+  assert.equal(fit()[0]?.donorMs, 9600, "a quiet lead does not require extra instrumentation");
+});
