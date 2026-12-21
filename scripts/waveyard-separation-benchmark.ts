@@ -481,7 +481,15 @@ export async function runStandardBank(corpusRoot: string, outputRoot: string): P
 }
 
 /** Run only the production Deep engine; does not probe or require Standard. */
-export async function runDeepBank(corpusRoot: string, outputRoot: string): Promise<void> {
+type DeepDevice = "auto" | "cpu" | "cuda";
+
+function parseDeepDevice(value: string | undefined): DeepDevice {
+  if (value === undefined || value === "auto") return "auto";
+  if (value === "cpu" || value === "cuda") return value;
+  throw new Error("Deep --device must be auto, cpu, or cuda");
+}
+
+export async function runDeepBank(corpusRoot: string, outputRoot: string, requestedDevice: DeepDevice = "auto"): Promise<void> {
   const corpus = await loadVerifiedCorpus(corpusRoot);
   const { probeDeepEngine, runDeepSeparation } = await import("../lib/arena/src/lib/waveyard/separation/deep.ts");
   const deepStatus = probeDeepEngine({ modelId: "deep_6s", force: true });
@@ -494,7 +502,7 @@ export async function runDeepBank(corpusRoot: string, outputRoot: string): Promi
     const inputPath = join(corpusRoot, passage.id, "mix.wav");
     const outputDirectory = join(engineOutputRoot, passage.id);
     const result = await runDeepSeparation({
-      inputPath, outputDirectory, modelId: "deep_6s", requestedDevice: "auto", env: process.env,
+      inputPath, outputDirectory, modelId: "deep_6s", requestedDevice, env: process.env,
     });
     if (!result.checkpointSha256) throw new Error("Deep runner did not report the verified checkpoint SHA-256; refusing to label an unidentified bank complete");
     const currentIdentity = {
@@ -502,6 +510,8 @@ export async function runDeepBank(corpusRoot: string, outputRoot: string): Promi
       modelName: result.modelName,
       modelVersion: result.modelVersion,
       checkpointSha256: result.checkpointSha256,
+      requestedDevice,
+      resolvedDevice: result.resolvedDevice,
     };
     if (modelIdentity && JSON.stringify(modelIdentity) !== JSON.stringify(currentIdentity)) {
       throw new Error("Deep checkpoint/model identity changed while generating this bank");
@@ -528,11 +538,11 @@ export async function runDeepBank(corpusRoot: string, outputRoot: string): Promi
   }
 }
 
-export async function runProductionModels(out: string) {
+export async function runProductionModels(out: string, deepDevice: DeepDevice = "auto") {
   const corpus = join(out, "corpus");
   await writeCorpus(corpus);
   await runStandardBank(corpus, join(out, "standard"));
-  await runDeepBank(corpus, join(out, "deep"));
+  await runDeepBank(corpus, join(out, "deep"), deepDevice);
   const report = await compareBanks(corpus, join(out, "standard"), join(out, "deep"));
   await writeFile(join(out, "report.json"), `${JSON.stringify({ ...report, status: "production-inference" }, null, 2)}\n`);
   return report;
@@ -561,13 +571,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (command === "run-deep") {
     if (!options.corpus || !options["out-bank"]) throw new Error("run-deep requires --corpus and --out-bank");
     const bank = resolve(options["out-bank"]);
-    await runDeepBank(resolve(options.corpus), bank);
+    await runDeepBank(resolve(options.corpus), bank, parseDeepDevice(options.device));
     console.log(JSON.stringify({ bank, engine: "demucs-deep_6s", status: "complete" }, null, 2));
     return;
   }
   if (command === "run") {
     const out = resolve(options.out ?? "generated-artifacts/waveyard-standard-deep-production");
-    const report = await runProductionModels(out);
+    const report = await runProductionModels(out, parseDeepDevice(options.device));
     console.log(JSON.stringify({ output: out, report: join(out, "report.json"), status: report.status }, null, 2));
     return;
   }
@@ -602,7 +612,7 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  throw new Error("Usage: waveyard-separation-benchmark.ts generate --out CORPUS_DIR | run-standard --corpus DIR --out-bank BANK_DIR | run-deep --corpus DIR --out-bank BANK_DIR | compare --corpus DIR --standard BANK_DIR --deep BANK_DIR [--report FILE] | demo --out DIR");
+  throw new Error("Usage: waveyard-separation-benchmark.ts generate --out CORPUS_DIR | run-standard --corpus DIR --out-bank BANK_DIR | run-deep --corpus DIR --out-bank BANK_DIR [--device auto|cpu|cuda] | compare --corpus DIR --standard BANK_DIR --deep BANK_DIR [--report FILE] | demo --out DIR");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

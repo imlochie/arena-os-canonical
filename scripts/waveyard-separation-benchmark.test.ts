@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   compareBanks,
+  main,
   writeCorpus,
   writeSyntheticBank,
 } from "./waveyard-separation-benchmark.ts";
@@ -87,4 +88,11 @@ test("refuses partial banks and never silently reuses an existing output directo
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("Deep CLI rejects an invalid device before opening the corpus or model files", async () => {
+  await assert.rejects(
+    main(["run-deep", "--corpus", "missing-corpus", "--out-bank", "missing-bank", "--device", "gpu"]),
+    /Deep --device must be auto, cpu, or cuda/,
+  );
 });

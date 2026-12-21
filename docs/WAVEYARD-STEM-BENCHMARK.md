@@ -18,6 +18,8 @@ pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run-standard -
 pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run-deep --corpus generated-artifacts/waveyard-standard-deep-corpus --out-bank generated-artifacts/waveyard-deep-bank
 ```
 
+On a machine where automatic device detection times out, append `--device cpu` to `run-deep` (or `run`). Deep records the requested and resolved device in the completed bank; the default is still automatic.
+
 `run-standard` calls the production MDX `stems_4` recipe via `demixMdx` and
 `openMdxEngine`; it does not probe Deep. `run-deep` calls production `runDeepSeparation`;
 it does not require Standard weights. Both write a separate bank with corpus SHA identity,
