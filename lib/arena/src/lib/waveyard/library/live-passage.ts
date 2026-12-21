@@ -798,6 +798,79 @@ export function findLivePassages(
   return results;
 }
 
+type BassRunway = {
+  recipient: Part;
+  donor: Part;
+  host: Clock;
+  guest: Clock;
+  recipientAssetId: string;
+  donorAssetId: string;
+};
+
+/** A well-fit entry can still run out of donor and loop into its quiet intro.
+ * Re-rank only a known, measured gap; keep safe loops and unknown audio alone. */
+export function chooseLiveBassPassage(
+  passages: readonly LivePassage[],
+  nowMs: number,
+  donorDurationMs: number,
+  priorOffsetMs?: number,
+  runway?: BassRunway,
+): { match: LivePassage; entryMs: number } | undefined {
+  if (!Number.isFinite(nowMs) || nowMs < 0 || !Number.isFinite(donorDurationMs) || donorDurationMs <= 0) return;
+  const fits = passages.flatMap(match => {
+    if (priorOffsetMs !== undefined && Math.abs(match.offsetMs - priorOffsetMs) <= 1000) return [];
+    const entryMs = Math.round((nowMs + match.offsetMs) / match.stretch);
+    return Number.isSafeInteger(entryMs) && entryMs >= 0 && entryMs < donorDurationMs ? [{ match, entryMs }] : [];
+  });
+  const first = fits[0];
+  if (!first || !runway || fits.length < 2 || !validClock(runway.host) || !validClock(runway.guest)) return first;
+  const grid = runway.host.beatGridMs!, donorGrid = runway.guest.beatGridMs!;
+  const cue = nearest(grid, nowMs);
+  const endOfRun = (fit: NonNullable<typeof first>) => nowMs + (donorDurationMs - fit.entryMs) * fit.match.stretch;
+  const wrap = endOfRun(first);
+  if (cue + 32 >= grid.length || wrap >= grid[cue + 32]!) return first;
+
+  const lead = new Map<number, number>(), donor = new Map<number, number>();
+  project(runway.recipient, grid, runway.recipientAssetId, undefined, lead);
+  project(runway.donor, donorGrid, runway.donorAssetId, undefined, donor);
+  const donorLevel = (time: number) => {
+    if (time < donorGrid[0]! || time >= donorGrid.at(-1)!) return undefined;
+    const closest = nearest(donorGrid, time);
+    return donor.get(donorGrid[closest]! > time ? closest - 1 : closest);
+  };
+  // Use complete lead beats after the known wrap. A few ms of fitted
+  // renderer padding should not turn a borderline beat into evidence.
+  let firstBeat = nearest(grid, wrap);
+  if (grid[firstBeat]! < wrap + 35) firstBeat++;
+  if (firstBeat + 8 >= grid.length) return first;
+  const window = Array.from({ length: 8 }, (_, k) => {
+    const beat = firstBeat + k;
+    const at = (grid[beat]! + grid[beat + 1]!) / 2;
+    return { at, lead: lead.get(beat), looped: donorLevel((at - wrap) / first.match.stretch) };
+  });
+  let gap = 0, marked = false;
+  for (const beat of window) {
+    gap = beat.lead !== undefined && beat.lead >= -42 && beat.looped !== undefined
+      && beat.looped <= -50 && beat.lead - beat.looped >= 12 ? gap + 1 : 0;
+    if (gap >= 3) marked = true;
+  }
+  if (!marked) return first;
+  const steadyEnd = grid[firstBeat + 8]!;
+  return fits.find((fit, i) =>
+    i > 0 && fit.match.shift === first.match.shift && endOfRun(fit) >= steadyEnd
+    && !fit.match.bassContinuationDropout
+    && (!fit.match.tonalContinuationClash || first.match.tonalContinuationClash)
+    && window.every(beat => {
+      const level = donorLevel(fit.entryMs + (beat.at - nowMs) / fit.match.stretch);
+      if (beat.lead !== undefined && beat.lead >= -42) return level !== undefined && level >= -42;
+      if (beat.lead !== undefined && beat.lead <= -50 && beat.looped !== undefined && beat.looped <= -50) {
+        return level !== undefined && level <= -42; // Preserve measured shared rests.
+      }
+      return true;
+    })
+  ) ?? first;
+}
+
 type DrumRunway = {
   recipient: Part;
   donor: Part;

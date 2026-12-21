@@ -29,6 +29,13 @@ All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean
 
 Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
 
+### Bass Fit: avoid looping into a proven silent intro
+
+- Base d40bb3bb. The placement scan found near-end fits that passed their first phrase, but the playback buffer then wrapped to the donor intro. Bass Fit now re-ranks only when the first eligible passage wraps within 32 lead beats and that wrap would put a measured quiet donor over at least three consecutive measured active lead beats. An alternative must use the same pitch shift, carry the measured active beats, preserve measured shared rests, and have enough source remaining without a new flagged clash or continuation dropout. No change to renderer looping, files, faders or saved fits.
+- Actual Chrome picker, disposable DB, Under My Skin leading and Set Me Free bass, cue 1.5 s. Before: saved donor offset 137.521 s at -2 semitones, prepared buffer wrapped at lead 14.0687 s into a nearly silent donor intro. After: offset 11.125 s, same donor, pitch and lead cue; no wrap until lead 120.4168 s. At lead 14.25?15.75 s the isolated routed bass measured -94.92 then -17.70 dBFS. Bass Restore removed just the one saved swap in both runs. No new listening verdict or sound quality claim beyond the measured dropout.
+- Analysis replay found 14 same-pitch candidates with a possible early wrap across six directions; 11 changed and three Tame-led quiet-lead cases stayed unchanged. Focused live-passage/session-logic tests: 106 passed. Strict no-emit TypeScript for the matcher passed. Before/after player rerun used the private single-role capture harness with WAVEYARD_LIVE_SET=under-my-skin-full,set-me-free-full, WAVEYARD_LIVE_CASES=[["forward","bass",0,0,0]] and cue 1.5 s. Keep audio and runner off Git.
+- Next: verify a contrasting four-role fit and rerun the exact fitted export once Replit's separate bridge commit is available. Do not conflate the two patches.
+
 ### Reliable baseline for the Studio branch work
 
 - Starting commit: 6cabd011. Fixed the stateful library service test fixture, not the analyzer: it seeded isolated drum tempo at outdated 1.1.0, which the current 1.2.0 reader correctly refused. The positive fixture uses the exported production engine/version; stale source and stem checksum tests still run. No change to trust gates, matching, playback or the Studio handoff.

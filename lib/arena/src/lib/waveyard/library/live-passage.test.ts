@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, sameVocalTakePitch, suggestLaterInstrumentCueMs, type FittedBacking } from "./live-passage";
+import { chooseLiveBassPassage, chooseLiveDrumPassage, findLivePassages, fittedLevelGain, sameVocalTakePitch, suggestLaterInstrumentCueMs, type FittedBacking, type LivePassage } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number, beats = 45) => ({
@@ -454,6 +454,39 @@ test("bass fit avoids a measured empty bar, not an intended break or missing ana
     "no continuation claim when the later beat mapping is unreliable");
 });
 
+
+
+test("bass Fit avoids a proven quiet loop without changing pitch or filling shared rests", () => {
+  const a = song(500, 8, "", 120), b = song(600, 16, "", 120);
+  const levels = (part: typeof a) => {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing fixture");
+    const row = activity.value.find(x => x.stemType === "bass")!;
+    row.bassBeatRmsDb = Array.from({length:120}, () => -22);
+    return row;
+  };
+  const original = levels(a), donor = levels(b);
+  donor.bassBeatRmsDb!.fill(-80, 0, 12);
+  const runway = { recipient: a, donor: b, host: clock(500, 120), guest: clock(600, 120),
+    recipientAssetId: original.stemAssetId, donorAssetId: donor.stemAssetId };
+  const entry = (at: number, shift = -2): LivePassage => ({
+    fromMs: 4000, entryMs: 4000, donorMs: at, offsetMs: at * (5/6) - 4000,
+    stretch: 5/6, shift, maxDriftMs: 0, activeBeats: 16, consonance: .9, clash: 0,
+    rhythm: 1, drumAccentFit: null, bassMovementFit: null,
+  });
+  const first = entry(53160), longer = entry(12000);
+  const choose = (fits = [first, longer], context = runway) =>
+    chooseLiveBassPassage(fits, 4000, 66000, undefined, context)?.entryMs;
+  assert.equal(choose(), 12000);
+  assert.equal(choose([first, entry(12000, 0)]), 53160, "do not change the pitch to avoid a wrap");
+  assert.equal(choose([first, {...longer, bassContinuationDropout: true}]), 53160);
+  assert.equal(choose([first, longer], {...runway, donorAssetId:"stale-donor"}), 53160);
+  original.bassBeatRmsDb!.fill(-80, 29, 31);
+  assert.equal(choose(), 53160, "do not fill the measured shared break");
+  original.bassBeatRmsDb!.fill(-22, 29, 31);
+  donor.bassBeatRmsDb!.fill(-22, 0, 12);
+  assert.equal(choose(), 53160, "a loop with active bass does not trigger the preference");
+});
 
 test("vocal Fit catches a verified future drum dropout on the selected route only", () => {
   const a = song(500, 8, "", 80), b = song(600, 16, "", 80), drum = song(600, 0, "", 80);

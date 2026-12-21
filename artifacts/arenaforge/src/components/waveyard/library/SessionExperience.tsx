@@ -75,6 +75,7 @@ import {
   liveStemCandidateDonorEntryMs,
   liveStemAutomaticEntryChoice,
   matchUpcomingVocalEntry,
+  chooseLiveBassPassage,
   chooseLiveDrumPassage,
   findLivePassages,
   fittedLevelGain,
@@ -5866,6 +5867,13 @@ export default function SessionExperience({
         }
         const matches = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio,
           shifts, backing, lookAhead || pitchOnly, currentAudioMix, drumBacking, () => { drumDropout = true; });
+        if (stemType === "bass") {
+          const fit = chooseLiveBassPassage(matches, now, incoming.durationSeconds * 1000, priorMs, {
+            recipient: host, donor: guest, host: recipientTempo, guest: donorTempo,
+            recipientAssetId: source.id, donorAssetId: incoming.id,
+          });
+          return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
+        }
         if (pinnedVoice) {
           const shift = sameVocalTakePitch(matches, now, pinnedVoice);
           return shift === null ? undefined : { ...pinnedVoice, shift };
