@@ -1,6 +1,7 @@
 # Waveyard: resume here
 
 Track pass/fail/unverified release evidence in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
+See the [branch reuse notes](WAVEYARD-BRANCH-LESSONS.md) before changing the Studio bridge or rebuilding a benchmark.
 
 ## Start here in either agent
 
