@@ -44,7 +44,7 @@ No media, credentials or local authoring work are in this branch.
 
 ## Player-to-Studio export integrity — 2026-12-21
 
-On current shared base `6024a57a`, the saved player blend now survives the actual
+On current shared base `1c7a3bd3`, the saved player blend now survives the actual
 Chromium handoff button, production session-handoff route, Studio reopen and WAV
 exports. Synthetic acceptance checked an 8 s vocal entry, donor source at 3 s,
 1.2× stretch, −3 semitones and 0.6 gain. The original prefix, other three stems,
