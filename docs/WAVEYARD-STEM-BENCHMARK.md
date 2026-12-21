@@ -1,5 +1,42 @@
 # Waveyard: repeatable Stem.fm benchmark
 
+## Standard vs Deep mashup-start benchmark
+
+Run the generated-control benchmark without model weights or downloads:
+
+```sh
+node scripts/node_modules/tsx/dist/cli.mjs scripts/waveyard-separation-benchmark.ts demo --out generated-artifacts/waveyard-standard-deep-demo
+node scripts/node_modules/tsx/dist/cli.mjs --test scripts/waveyard-separation-benchmark.test.ts
+```
+
+It generates three original exact-truth passages (bass/keys register crossover, kick-heavy
+bass rest, sustained vocal over dense instruments), their full stereo inputs, references,
+and explicitly *degraded synthetic controls*. The report distinguishes active-stem level
+loss from leakage into reference-quiet windows and includes existing SI-SDR by stem and
+passage. Synthetic `Standard`/`Deep` banks are labeled controls, never inference results.
+
+To compare real banks from the production separation runner, each bank must contain
+`<bank>/<passage-id>/{vocals,drums,bass,other}.wav`, same sample rate and full duration as
+the corpus mix. Generate the corpus once, run the production Standard and Deep jobs on
+each generated `mix.wav`, copy/export those four outputs to the corresponding bank paths,
+then run:
+
+```sh
+node scripts/node_modules/tsx/dist/cli.mjs scripts/waveyard-separation-benchmark.ts compare \\
+  --corpus generated-artifacts/waveyard-standard-deep-corpus \\
+  --standard generated-artifacts/waveyard-standard-bank \\
+  --deep generated-artifacts/waveyard-deep-bank \\
+  --report generated-artifacts/waveyard-standard-deep-real-report.json
+```
+
+`compare` checks the exact reference banks are aligned to the full mix before evaluating
+estimates; it refuses unverified alignment or length/rate mismatches. Findings include
+model, passage, stem, and exact one-second audio interval. `summary.nextFix` exposes level
+mismatches and bleed; `issueDifference` shows where one bank improves or regresses versus
+the other, making trade-offs visible. Use `demo` as a tool self-check, not a substitute for
+running both production models. The generated demo in this checkout is intentionally not
+an actual model comparison because no model checkpoints are installed here.
+
 ## What this is for
 
 Waveyard should replace the way Lochie uses Stem.fm: find a musical match, swap an individual stem during playback, keep the other stems moving, then audition, restore or save. Studio is optional for adding layers, sounds and effects. This is a comparison of observable product behavior, not a reconstruction of Stem.fm's internals. The controlled demo is a regression check, not the target.
