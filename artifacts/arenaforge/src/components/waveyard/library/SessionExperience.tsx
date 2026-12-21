@@ -2367,6 +2367,9 @@ export default function SessionExperience({
     }
   });
   const [positions, setPositions] = useState<[number, number]>([0, 0]);
+  const [laterInstrumentFit, setLaterInstrumentFit] = useState<{
+    trackId: string; stemType: string; donorId: string; alternative: boolean; fromMs: number; cueMs: number;
+  } | null>(null);
   const [remoteTransport, setRemoteTransport] = useState<WaveyardRemoteTransport | null>(null);
   /** Items whose stems finished while their source was audible: held until the user switches. */
   const [stemsReady, setStemsReady] = useState<Record<string, SessionTrackItem>>({});
@@ -5271,6 +5274,7 @@ export default function SessionExperience({
     setTransition({ keepStems: [...kept] });
   };
   const seekCurrent = (value: number) => {
+    setLaterInstrumentFit(null);
     cancelPendingPerformance("Pending stem changes cancelled by seek.");
     endTemporaryIsolation();
     const api = decksRef.current[activeDeck];
@@ -5825,7 +5829,11 @@ export default function SessionExperience({
     };
     // Fit the incoming role to the parts that will remain audible. Leave the
     // manual picker and deck key controls independent of this per-stem action.
-    const fitPassage = async (donorId: string, alternative: boolean, searchLater = false, pitchOnly = false) => {
+    const fitPassage = async (
+      donorId: string, alternative: boolean, searchLater = false, pitchOnly = false,
+      goToCue?: NonNullable<typeof laterInstrumentFit>,
+    ) => {
+      setLaterInstrumentFit(null);
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
       const deck = decksRef.current[activeDeck];
@@ -5882,6 +5890,20 @@ export default function SessionExperience({
         }, entry, shift, anchor / 1000, clickedAt);
       };
 
+      if (goToCue) {
+        const remote = remoteTransportRef.current;
+        if (deck.transport.playing || (remote?.sessionId === sessionId && remote.playing)
+          || activeDeckRef.current !== activeDeck || goToCue.trackId !== currentItem.id
+          || goToCue.stemType !== stemType || goToCue.donorId !== donorId
+          || Math.abs(deck.transport.currentPosition() * 1000 - goToCue.fromMs) > 30
+          || !fitAt(goToCue.cueMs)) {
+          setStatus("This suggestion changed. Refit at the current cue to check again.");
+          return false;
+        }
+        seekCurrent(goToCue.cueMs / 1000);
+        setStatus("Cue ready. Fit here to apply the donor. Your stem choices are unchanged.");
+        return false; // Moving to a cue never saves or applies a stem.
+      }
       if (!deck.transport.playing) {
         const cueMs = deck.transport.currentPosition() * 1000;
         const fit = fitAt(cueMs);
@@ -5901,6 +5923,9 @@ export default function SessionExperience({
           } else {
             const later = suggestLaterInstrumentCueMs(cueMs,
               currentItem.track.durationSeconds * 1000, recipientTempo.bpm, (cue) => !!fitAt(cue));
+            if (later !== null) setLaterInstrumentFit({
+              trackId: currentItem.id, stemType, donorId, alternative, fromMs: cueMs, cueMs: later,
+            });
             setStatus(later === null
               ? "No verified four-bar fit at this cue. Try another source or section. Your blend is unchanged."
               : `No fit here. Try Fit at ${formatClock(later / 1000)} for this same donor. Your blend is unchanged.`);
@@ -6108,6 +6133,7 @@ export default function SessionExperience({
         pending={pendingSwap !== undefined}
         busy={savingSwapKeys.has(`${currentItem.id}:${stemType}`)}
         onToggle={() => {
+          setLaterInstrumentFit(null);
           vocalChoiceRef.current++;
           if (openSwapStem !== stemType && stemType === "vocals") {
             // A shared rest can be shorter than decode + time stretching.
@@ -6170,6 +6196,15 @@ export default function SessionExperience({
           });
         }}
         onFitPassage={fitAvailable ? fitPassage : undefined}
+        suggestedFitCue={laterInstrumentFit && fitAvailable && openSwapStem === stemType
+          && !playingByDeck[activeDeck] && currentItem.id === laterInstrumentFit.trackId
+          && stemType === laterInstrumentFit.stemType
+          && Math.abs(positions[activeDeck] * 1000 - laterInstrumentFit.fromMs) <= 30
+          ? {
+            label: formatClock(laterInstrumentFit.cueMs / 1000),
+            donorId: laterInstrumentFit.donorId,
+            go: () => void fitPassage(laterInstrumentFit.donorId, laterInstrumentFit.alternative, false, false, laterInstrumentFit),
+          } : undefined}
         onFitSameVocalPitch={fitAvailable && stemType === "vocals" && swap?.passageShift != null
           && swap.donorEntryOffsetMs != null && shifts.length > 1
           ? donorId => fitPassage(donorId, false, false, true) : undefined}

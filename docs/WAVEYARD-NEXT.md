@@ -26,6 +26,14 @@ All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean
 
 Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
 
+### Move directly to a later verified cue
+
+- Base: f14b6047. If a paused instrumental Fit finds a later qualifying cue, the donor row offers Go to that exact second. The click rechecks the same selected donor and current backing, seeks while paused, and does not apply any stem. Fit remains a separate action. A changed lead, playhead or unverifiable suggestion is never applied implicitly.
+- Checked mapped source against the routed bass and Instruments during the captured reverse Tame / Under My Skin and forward Under My Skin / Set Me Free passages. No half-second dropout met the active-lead test. Instruments after accounting for the intentional fit trim ran roughly 1.6?1.8 dB lower at the median of the checked windows; this did not establish a missing part or justify a blanket gain boost.
+- The Radiohead excerpt has measured 77.134 BPM on its source and isolated drums. Screening both roles against Tame, Set Me Free and Under My Skin found no current allowable automatic stretch. Testing the 154 BPM hypothesis across four frequency ranges on the source and isolated drums did not establish a reliable faster grid. Keep the measured 77 BPM result; do not double it simply to make one pairing pass.
+
+- Chrome with the real picker and disposable database: Let It Happen leading at 0:00, Under My Skin Instruments returned 0:47. Go to 0:47 moved only the paused playhead (zero swap writes); a separate Fit saved exactly 47 s lead, 24.164 s donor and +1 semitone. Local command: WAVEYARD_LIVE_SET=tame-held,under-my-skin-full with WAVEYARD_LIVE_CASES=[["forward","other",0,0,0]], node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/jump-to-fit-cue.local.mjs (1 passed). The live-passage and session-logic focused suites passed 105. Next: find a source-measured alternate pulse or paired track, rather than relaxing automatic stretch. No playback-audio or listening claim for the seek UI.
+
 ### Faster harmonic search without different picks
 
 - Starting checkpoint: e619f6be. The live-passage matcher now indexes the active pitch bins once per projected beat and iterates only those bins when it measures harmony. The interval weights, arithmetic order, prerequisites, candidate ranking and saved settings are unchanged. This speeds up the CPU search, not audio download, decode or separation.
