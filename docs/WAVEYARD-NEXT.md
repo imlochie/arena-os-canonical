@@ -26,6 +26,12 @@ All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean
 
 Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
 
+### A failed cue is not necessarily a failed pairing
+
+- Stem.fm surfaced candidate songs in a live cross-genre test. Waveyard now distinguishes a bad section from an unusable donor: when a paused drum, bass or Instruments Fit fails at the current cue, Waveyard tries the same measured fit at a bounded set of whole-second cues for the next minute. If one qualifies, it gives the exact cue without seeking, saving, or changing the chosen donor. No thresholds, vocal behavior, or saved audio are changed.
+- On the real Chrome picker and API with Let It Happen leading and Under My Skin as donor, Instruments Fit at 0:00 found nothing there. It suggested 0:47, left the playhead and database untouched, and then saved the same donor from 24.164 s (+1 semitone) only after deliberately seeking and fitting at 0:47. 104 focused checks passed. This validates a playable placement selection, not an audible or listening verdict for this new cue.
+- The [cross-genre benchmark](WAVEYARD-STEM-BENCHMARK.md#cross-genre-session-and-source-selection-control-2026-12-21-aest) records Beach House with Pet Shop Boys and Daft Punk, and keeps lead versus source selection separate. Do not infer the reference app's hidden algorithm or copy a lead shortcut that rewrites every part.
+
 ### Third pair, forward: keep Instruments present through the vocal
 
 - With Under My Skin leading at 77 s, the first Let It Happen Instruments passage was already thin in the independently separated, decoded source. At lead 83.60?84.70 s the original Instruments mono reference was -32.8 dBFS, the old mapped donor -48.21, and the routed replacement -51.01 after preparation and trim. The transform contributed a smaller difference; it did not cause the main drop. Turning up the old passage would also turn up its leakage and other dynamics.

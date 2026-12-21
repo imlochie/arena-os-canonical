@@ -60,6 +60,22 @@ export type LivePassage = {
   vocalBalanceFit?: number;
 };
 
+/** A paused cue suggestion only: replay the actual role fit at a bounded
+ * set of seekable whole seconds. It never moves the clock or saves a route. */
+export function suggestLaterInstrumentCueMs(
+  nowMs: number, durationMs: number, leadBpm: number | null,
+  fitsAt: (cueMs: number) => boolean,
+): number | null {
+  if (!Number.isFinite(nowMs) || nowMs < 0 || !Number.isFinite(durationMs)
+    || leadBpm === null || !Number.isFinite(leadBpm) || leadBpm <= 0) return null;
+  const hop = Math.max(2, Math.round(240 / leadBpm)) * 1000;
+  const stop = Math.min(durationMs, nowMs + 60_000);
+  for (let cue = (Math.floor(nowMs / 1000) + 1) * 1000; cue < stop; cue += hop) {
+    if (fitsAt(cue)) return cue;
+  }
+  return null;
+}
+
 // Quantized BPM estimates can fall in adjacent bins even at the same
 // speed. Verify each complete pulse train independently of beat zero.
 function stablePulseMs(grid: readonly number[], bpm: number): number | null {

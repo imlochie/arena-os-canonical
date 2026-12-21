@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, type FittedBacking } from "./live-passage";
+import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, suggestLaterInstrumentCueMs, type FittedBacking } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number, beats = 45) => ({
@@ -653,4 +653,20 @@ test("instrument Fit prefers measured level through the next phrase, not just ch
   donor.fill(tone(-46), 32, 45);
   notes(a, "other").fill(tone(-56), 24, 40);
   assert.equal(fit()[0]?.donorMs, 9600, "a quiet lead does not require extra instrumentation");
+});
+
+test("a failed paused fit suggests only a verified later cue on the same clock", () => {
+  const seen: number[] = [];
+  const found = suggestLaterInstrumentCueMs(2_600, 90_000, 120, cue => {
+    seen.push(cue);
+    return cue === 7_000;
+  });
+  assert.equal(found, 7_000);
+  assert.deepEqual(seen, [3_000, 5_000, 7_000]);
+  seen.length = 0;
+  assert.equal(suggestLaterInstrumentCueMs(0, 200_000, 300, cue => { seen.push(cue); return false; }), null);
+  assert.equal(seen.length, 30);
+  assert.equal(seen.at(-1), 59_000);
+  assert.equal(suggestLaterInstrumentCueMs(0, 6_900, 120, cue => cue === 7_000), null);
+  assert.equal(suggestLaterInstrumentCueMs(0, 30_000, null, () => true), null);
 });

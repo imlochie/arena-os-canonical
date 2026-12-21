@@ -78,6 +78,7 @@ import {
   chooseLiveDrumPassage,
   findLivePassages,
   fittedLevelGain,
+  suggestLaterInstrumentCueMs,
   planRecipientDrumRests,
   type FittedBacking,
   resolveLiveStemDonorOffset,
@@ -5879,7 +5880,11 @@ export default function SessionExperience({
               : drumDropout ? noVocalOverDrumsStatus
                 : "No verified vocal fit in the next minute. Your blend is unchanged.");
           } else {
-            setStatus("No four-bar fit at this cue. Try another cue or source.");
+            const later = suggestLaterInstrumentCueMs(cueMs,
+              currentItem.track.durationSeconds * 1000, recipientTempo.bpm, (cue) => !!fitAt(cue));
+            setStatus(later === null
+              ? "No verified four-bar fit at this cue. Try another source or section. Your blend is unchanged."
+              : `No fit here. Try Fit at ${formatClock(later / 1000)} for this same donor. Your blend is unchanged.`);
           }
           return false;
         }
