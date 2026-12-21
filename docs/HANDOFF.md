@@ -42,6 +42,18 @@ song. Current stems stay playable during processing and after a failed retry.
 No automatic model switch or reimport is required.
 No media, credentials or local authoring work are in this branch.
 
+## Player-to-Studio export integrity — 2026-12-21
+
+On current shared base `6024a57a`, the saved player blend now survives the actual
+Chromium handoff button, production session-handoff route, Studio reopen and WAV
+exports. Synthetic acceptance checked an 8 s vocal entry, donor source at 3 s,
+1.2× stretch, −3 semitones and 0.6 gain. The original prefix, other three stems,
+12 s lead bound and exact 6 s / 2 s export frame counts all matched. Playback
+continued across navigation. Run
+`pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/service.test.ts`
+(56 passed, 6 optional skips). This proves transfer and export behavior with
+synthetic audio, not subjective quality of real-song blends.
+
 ## Live duet on different backings — 2026-12-19
 
 Base `b9d09a13` on `agent-a-waveyard-donor-stem-integrity`, isolated in `waveyard-b9`.
