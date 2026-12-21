@@ -22,6 +22,9 @@ export function withArrangementPreviewKeySync<
     tracks: state.tracks.map((track) => ({
       ...track,
       clips: track.clips.map((clip) => {
+        if (clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null) {
+          return { ...clip, previewKeyShiftSemitones: clip.pitchShiftSemitones };
+        }
         if (!clip.keySyncEnabled) return clip;
         const sourceKey = normaliseMusicalKey(sourceKeyByStemId.get(clip.stemAssetId));
         const semitones = sourceKey && targetKey ? semitoneShift(sourceKey, targetKey) : null;

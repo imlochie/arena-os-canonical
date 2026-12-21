@@ -786,6 +786,8 @@ export const remixClips = pgTable("remix_clips", {
   tempoSyncEnabled: boolean("tempo_sync_enabled").notNull().default(false),
   // Intent only. The worker derives source/target semitones while rendering.
   keySyncEnabled: boolean("key_sync_enabled").notNull().default(false),
+  // Explicit player-fit pitch wins over key-sync derivation; null keeps legacy behavior.
+  pitchShiftSemitones: integer("pitch_shift_semitones"),
   // Source-editing intent; snapping resolves metadata only and adds no DSP.
   beatSnapEnabled: boolean("beat_snap_enabled").notNull().default(false),
   /** Pad-grid identity for generated vocal-chop clips; null for ordinary clips. */

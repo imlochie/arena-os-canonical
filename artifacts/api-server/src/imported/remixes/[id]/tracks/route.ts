@@ -104,6 +104,7 @@ export async function POST(
             fadeOutMs: clip.fadeOutMs,
             tempoSyncEnabled: clip.tempoSyncEnabled,
             keySyncEnabled: clip.keySyncEnabled,
+            pitchShiftSemitones: clip.pitchShiftSemitones,
             beatSnapEnabled: clip.beatSnapEnabled,
             chopStepIndex: null,
             chopSampleDurationMs: null,
