@@ -8,7 +8,9 @@
  * not claim to run inference. Replace either bank with outputs from the
  * production separation runner to measure actual models.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { decodeWav16, encodeWav16 } from "../lib/arena/src/lib/waveyard/mixer/synth.ts";
@@ -70,9 +72,52 @@ export function makePassage(id: string): FourStemSamples {
   return result;
 }
 
+type CorpusPassageManifest = Passage & { sampleRate: number; frameCount: number; files: Record<string, string> };
+type CorpusManifest = {
+  schemaVersion: 1;
+  corpusId: string;
+  sampleRate: number;
+  provenance: string;
+  passages: CorpusPassageManifest[];
+};
+type BankPassageManifest = { id: string; sampleRate: number; frameCount: number; stems: string[]; files: Record<string, string> };
+type BankManifest = {
+  schemaVersion: 1;
+  status: "complete";
+  corpusId: string;
+  sampleRate: number;
+  engine: string;
+  modelIdentity: Record<string, unknown>;
+  provenance: string;
+  passages: BankPassageManifest[];
+};
+
+async function sha256(path: string): Promise<string> {
+  return createHash("sha256").update(await readFile(path)).digest("hex");
+}
+
+async function createFreshDirectory(path: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  let exists = false;
+  try {
+    await stat(path);
+    exists = true;
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+  if (exists) throw new Error(`Refusing to reuse existing output (possibly partial): ${path}. Choose a new path or remove it explicitly.`);
+  await mkdir(path);
+}
+
+function identityFor(files: Array<{ passage: string; path: string; sha256: string }>): string {
+  const canonical = JSON.stringify({ schemaVersion: 1, sampleRate: SAMPLE_RATE, files });
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
 export async function writeCorpus(root: string): Promise<void> {
-  await mkdir(root, { recursive: true });
-  const manifest = { schemaVersion: 1, sampleRate: SAMPLE_RATE, provenance: "locally generated exact source stems; no downloads", passages: PASSAGES };
+  await createFreshDirectory(root);
+  const passages: CorpusPassageManifest[] = [];
+  const hashRows: Array<{ passage: string; path: string; sha256: string }> = [];
   for (const passage of PASSAGES) {
     const directory = join(root, passage.id);
     await mkdir(join(directory, "reference"), { recursive: true });
@@ -80,10 +125,71 @@ export async function writeCorpus(root: string): Promise<void> {
     const mix = new Float32Array(stems.bass.length);
     for (const role of ROLES) {
       for (let index = 0; index < mix.length; index += 1) mix[index] += stems[role][index];
-      await writeFile(join(directory, "reference", `${role}.wav`), encodeWav16(stems[role], SAMPLE_RATE));
+      const path = join(directory, "reference", `${role}.wav`);
+      await writeFile(path, encodeWav16(stems[role], SAMPLE_RATE));
+      hashRows.push({ passage: passage.id, path: `reference/${role}.wav`, sha256: await sha256(path) });
     }
-    await writeFile(join(directory, "mix.wav"), encodeWav16(mix, SAMPLE_RATE));
+    const mixPath = join(directory, "mix.wav");
+    await writeFile(mixPath, encodeWav16(mix, SAMPLE_RATE));
+    hashRows.push({ passage: passage.id, path: "mix.wav", sha256: await sha256(mixPath) });
+    passages.push({ ...passage, sampleRate: SAMPLE_RATE, frameCount: mix.length / 2, files: Object.fromEntries(hashRows.filter((row) => row.passage === passage.id).map((row) => [row.path, row.sha256])) });
   }
+  const manifest: CorpusManifest = {
+    schemaVersion: 1,
+    corpusId: identityFor(hashRows),
+    sampleRate: SAMPLE_RATE,
+    provenance: "locally generated exact source stems; no downloads",
+    passages,
+  };
+  await writeFile(join(root, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+async function loadVerifiedCorpus(root: string): Promise<CorpusManifest> {
+  const manifest = JSON.parse(await readFile(join(root, "manifest.json"), "utf8")) as CorpusManifest;
+  if (manifest.schemaVersion !== 1 || !/^[a-f0-9]{64}$/.test(manifest.corpusId) || !Array.isArray(manifest.passages)
+    || manifest.sampleRate !== SAMPLE_RATE || manifest.passages.length !== PASSAGES.length
+    || manifest.passages.some((passage, index) => passage.id !== PASSAGES[index]?.id)) {
+    throw new Error(`Invalid or incomplete generated corpus manifest: ${root}`);
+  }
+  const rows: Array<{ passage: string; path: string; sha256: string }> = [];
+  for (const passage of manifest.passages) {
+    const expectedFiles = ["mix.wav", ...ROLES.map((role) => `reference/${role}.wav`)].sort();
+    if (JSON.stringify(Object.keys(passage.files).sort()) !== JSON.stringify(expectedFiles)) {
+      throw new Error(`Corpus passage ${passage.id} is missing exact reference evidence; refusing incomplete corpus reuse`);
+    }
+    if (passage.sampleRate !== manifest.sampleRate || !Number.isSafeInteger(passage.frameCount) || passage.frameCount <= 0) {
+      throw new Error(`Invalid sample rate/frame count for corpus passage ${passage.id}`);
+    }
+    for (const [relative, expected] of Object.entries(passage.files)) {
+      const path = join(root, passage.id, relative);
+      const actual = await sha256(path);
+      if (actual !== expected) throw new Error(`Corpus file changed since generation: ${passage.id}/${relative}`);
+      rows.push({ passage: passage.id, path: relative, sha256: actual });
+    }
+  }
+  if (identityFor(rows) !== manifest.corpusId) throw new Error("Corpus identity does not match its exact mix/reference WAV bytes");
+  return manifest;
+}
+
+async function writeBankManifest(root: string, corpus: CorpusManifest, engine: string, modelIdentity: Record<string, unknown>, provenance: string) {
+  const passages: BankPassageManifest[] = [];
+  for (const passage of corpus.passages) {
+    const directory = join(root, passage.id);
+    const entries = await readdir(directory);
+    const roleFiles = entries.filter((entry) => entry.endsWith(".wav")).map((entry) => entry.slice(0, -4)).sort();
+    if (roleFiles.length === 0) throw new Error(`No stem outputs for passage ${passage.id}`);
+    const fileHashes: Record<string, string> = {};
+    for (const role of roleFiles) {
+      const path = join(directory, `${role}.wav`);
+      const decoded = await readPcm(path);
+      if (decoded.sampleRate !== passage.sampleRate || decoded.samples.length / 2 !== passage.frameCount) {
+        throw new Error(`${passage.id}/${role} output is not full-length and sample-aligned to corpus ${corpus.corpusId}`);
+      }
+      fileHashes[`${role}.wav`] = await sha256(path);
+    }
+    passages.push({ id: passage.id, sampleRate: passage.sampleRate, frameCount: passage.frameCount, stems: roleFiles, files: fileHashes });
+  }
+  const manifest: BankManifest = { schemaVersion: 1, status: "complete", corpusId: corpus.corpusId, sampleRate: corpus.sampleRate, engine, modelIdentity, provenance, passages };
   await writeFile(join(root, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -91,37 +197,54 @@ function clone(stems: FourStemSamples): FourStemSamples {
   return Object.fromEntries(ROLES.map((role) => [role, Float32Array.from(stems[role])])) as FourStemSamples;
 }
 
-/** Honest negative controls; explicitly synthetic, never presented as model output. */
-export async function writeDegradedBanks(root: string): Promise<void> {
-  for (const passage of PASSAGES) {
+/** Write one explicitly synthetic bank so tests can model different machines. */
+export async function writeSyntheticBank(corpusRoot: string, outputRoot: string, model: "standard" | "deep"): Promise<void> {
+  const corpus = await loadVerifiedCorpus(corpusRoot);
+  await createFreshDirectory(outputRoot);
+  for (const passage of corpus.passages) {
     const truth = makePassage(passage.id);
-    const standard = clone(truth);
-    const deep = clone(truth);
-    if (passage.id === "bass-register-crossover") {
-      // Standard keeps the bass shape but loses usable level by 24 dB.
-      for (let i = 0; i < standard.bass.length; i += 1) standard.bass[i] *= 10 ** (-24 / 20);
+    const bank = clone(truth);
+    if (model === "standard" && passage.id === "bass-register-crossover") {
+      for (let i = 0; i < bank.bass.length; i += 1) bank.bass[i] *= 10 ** (-24 / 20);
     }
-    if (passage.id === "kick-heavy-bass-rest") {
-      // A plausible-looking loud bass estimate that fills the rest with kick.
+    if (model === "standard" && passage.id === "kick-heavy-bass-rest") {
       const drums = truth.drums;
       for (let frame = 2 * SAMPLE_RATE; frame < 4 * SAMPLE_RATE; frame += 1) {
-        standard.bass[frame * 2] = drums[frame * 2];
-        standard.bass[frame * 2 + 1] = drums[frame * 2 + 1];
+        bank.bass[frame * 2] = drums[frame * 2];
+        bank.bass[frame * 2 + 1] = drums[frame * 2 + 1];
       }
     }
-    if (passage.id === "vocal-dense-instruments") {
-      // Trade: Deep loses vocal level in the dense passage while other roles stay exact.
+    if (model === "deep" && passage.id === "vocal-dense-instruments") {
       for (let frame = 2 * SAMPLE_RATE; frame < 5 * SAMPLE_RATE; frame += 1) {
-        deep.vocals[frame * 2] *= 10 ** (-18 / 20);
-        deep.vocals[frame * 2 + 1] *= 10 ** (-18 / 20);
+        bank.vocals[frame * 2] *= 10 ** (-18 / 20);
+        bank.vocals[frame * 2 + 1] *= 10 ** (-18 / 20);
       }
     }
-    for (const [model, bank] of [["standard", standard], ["deep", deep]] as const) {
-      const directory = join(root, model, passage.id);
-      await mkdir(directory, { recursive: true });
-      for (const role of ROLES) await writeFile(join(directory, `${role}.wav`), encodeWav16(bank[role], SAMPLE_RATE));
+    const directory = join(outputRoot, passage.id);
+    await mkdir(directory, { recursive: true });
+    for (const role of ROLES) await writeFile(join(directory, `${role}.wav`), encodeWav16(bank[role], SAMPLE_RATE));
+    if (model === "deep") {
+      // The output `other` is the playback Instruments target; two extra
+      // independently routed Deep layers complete a healthy full bed.
+      const fullOther = bank.other;
+      const residual = Float32Array.from(fullOther, (sample) => sample * 0.05);
+      const guitar = Float32Array.from(fullOther, (sample) => sample * 0.45);
+      const piano = Float32Array.from(fullOther, (sample) => sample * 0.50);
+      await writeFile(join(directory, "other.wav"), encodeWav16(residual, SAMPLE_RATE));
+      await writeFile(join(directory, "guitar.wav"), encodeWav16(guitar, SAMPLE_RATE));
+      await writeFile(join(directory, "piano.wav"), encodeWav16(piano, SAMPLE_RATE));
     }
   }
+  const modelIdentity = model === "standard"
+    ? { kind: "deliberately-degraded-control", recipe: "synthetic-standard-control-v1" }
+    : { kind: "deliberately-degraded-control", modelId: "synthetic-deep-control-v1" };
+  await writeBankManifest(outputRoot, corpus, `synthetic-${model}`, modelIdentity, "synthetic deterministic control; not model inference");
+}
+
+export async function writeDegradedBanks(root: string, corpusRoot: string): Promise<void> {
+  await mkdir(root, { recursive: true });
+  await writeSyntheticBank(corpusRoot, join(root, "standard"), "standard");
+  await writeSyntheticBank(corpusRoot, join(root, "deep"), "deep");
 }
 
 async function readPcm(path: string): Promise<{ samples: Float32Array; sampleRate: number }> {
@@ -134,13 +257,56 @@ function issueKey(passage: string, issue: StemWindowIssue, kind: string): string
   return `${passage}:${kind}:${issue.stem}:${issue.startSeconds.toFixed(3)}-${issue.endSeconds.toFixed(3)}`;
 }
 
+async function loadVerifiedBank(root: string, corpus: CorpusManifest, label: string): Promise<BankManifest> {
+  const bank = JSON.parse(await readFile(join(root, "manifest.json"), "utf8")) as BankManifest;
+  if (bank.schemaVersion !== 1 || bank.status !== "complete" || !Array.isArray(bank.passages)
+    || typeof bank.engine !== "string" || !bank.engine || typeof bank.provenance !== "string" || !bank.provenance
+    || !bank.modelIdentity || Object.keys(bank.modelIdentity).length === 0) {
+    throw new Error(`${label} bank is incomplete or unsupported; refusing partial-bank reuse: ${root}`);
+  }
+  if (bank.corpusId !== corpus.corpusId) {
+    throw new Error(`${label} bank belongs to corpus ${bank.corpusId}, not ${corpus.corpusId}; refusing to pair different corpora`);
+  }
+  if (bank.sampleRate !== corpus.sampleRate || bank.passages.length !== corpus.passages.length) {
+    throw new Error(`${label} bank sample rate/passage count does not match corpus ${corpus.corpusId}`);
+  }
+  for (let index = 0; index < corpus.passages.length; index += 1) {
+    const source = corpus.passages[index]!;
+    const result = bank.passages[index]!;
+    if (result.id !== source.id || result.sampleRate !== source.sampleRate || result.frameCount !== source.frameCount) {
+      throw new Error(`${label} bank passage ${result.id} does not match corpus passage ${source.id} (${source.sampleRate} Hz, ${source.frameCount} frames)`);
+    }
+    const lanes = new Set(result.stems);
+    const allowed = label === "Deep" ? [...ROLES, "guitar", "piano"] : [...ROLES];
+    if (lanes.size !== result.stems.length || !ROLES.every((role) => lanes.has(role))
+      || result.stems.some((role) => !allowed.includes(role as Role | "guitar" | "piano"))
+      || (lanes.has("guitar") !== lanes.has("piano"))) {
+      throw new Error(`${label} bank passage ${source.id} has an incomplete or unsupported stem set`);
+    }
+    const files = (await readdir(join(root, source.id))).filter((name) => name.endsWith(".wav")).map((name) => name.slice(0, -4)).sort();
+    if (JSON.stringify(files) !== JSON.stringify([...result.stems].sort())
+      || JSON.stringify(Object.keys(result.files).sort()) !== JSON.stringify(result.stems.map((stem) => `${stem}.wav`).sort())) {
+      throw new Error(`${label} bank passage ${source.id} is partial or contains unmanifested WAVs`);
+    }
+    for (const [filename, expectedHash] of Object.entries(result.files)) {
+      if (await sha256(join(root, source.id, filename)) !== expectedHash) {
+        throw new Error(`${label} bank output changed after completion: ${source.id}/${filename}`);
+      }
+    }
+  }
+  return bank;
+}
+
 export async function compareBanks(corpusRoot: string, standardRoot: string, deepRoot: string) {
-  const manifest = JSON.parse(await readFile(join(corpusRoot, "manifest.json"), "utf8")) as { schemaVersion: number; sampleRate: number; passages: Passage[] };
-  if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.passages)) throw new Error("Unsupported corpus manifest");
+  const manifest = await loadVerifiedCorpus(corpusRoot);
+  const standardBank = await loadVerifiedBank(standardRoot, manifest, "Standard");
+  const deepBank = await loadVerifiedBank(deepRoot, manifest, "Deep");
   const passages = [];
   const issueSets = { standard: new Set<string>(), deep: new Set<string>() };
   const aggregateSdr = { standard: {} as Record<string, number>, deep: {} as Record<string, number> };
   for (const passage of manifest.passages) {
+    const standardPassageBank = standardBank.passages.find((entry) => entry.id === passage.id)!;
+    const deepPassageBank = deepBank.passages.find((entry) => entry.id === passage.id)!;
     const ref = {} as FourStemSamples;
     const standard = {} as FourStemSamples;
     const deep = {} as FourStemSamples;
@@ -166,16 +332,13 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
     // Deep htdemucs_6s has separate guitar and piano lanes. Fold them into
     // the four-role reference's `other` target for a fair full-instrument score.
     for (const extra of ["guitar", "piano"] as const) {
-      try {
-        const decoded = await readPcm(join(deepRoot, passage.id, `${extra}.wav`));
-        if (decoded.sampleRate !== mix.sampleRate || decoded.samples.length !== mix.samples.length) {
-          throw new Error(`${passage.id}/${extra}: Deep lane is not sample-aligned with the full input`);
-        }
-        deepExtras[extra] = decoded.samples;
-        for (let index = 0; index < deep.other.length; index += 1) deep.other[index] += decoded.samples[index]!;
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      if (!deepPassageBank.stems.includes(extra)) continue;
+      const decoded = await readPcm(join(deepRoot, passage.id, `${extra}.wav`));
+      if (decoded.sampleRate !== mix.sampleRate || decoded.samples.length !== mix.samples.length) {
+        throw new Error(`${passage.id}/${extra}: Deep lane is not sample-aligned with the full input`);
       }
+      deepExtras[extra] = decoded.samples;
+      for (let index = 0; index < deep.other.length; index += 1) deep.other[index] += decoded.samples[index]!;
     }
     const stdMetrics = evaluateFourStemSeparation(mix.samples, ref, standard, 0, mix.sampleRate);
     const deepMetrics = evaluateFourStemSeparation(mix.samples, ref, deep, 0, mix.sampleRate);
@@ -231,7 +394,16 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
     schemaVersion: 1,
     status: "measured-bank-comparison",
     inferenceClaim: "None: the supplied banks are scored as-is; inspect provenance to distinguish production inference from synthetic controls.",
-    input: { corpus: resolve(corpusRoot), standardBank: resolve(standardRoot), deepBank: resolve(deepRoot) },
+    corpus: {
+      path: resolve(corpusRoot),
+      corpusId: manifest.corpusId,
+      sampleRate: manifest.sampleRate,
+      passages: manifest.passages.map(({ id, frameCount }) => ({ id, frameCount })),
+    },
+    banks: {
+      standard: { path: resolve(standardRoot), engine: standardBank.engine, modelIdentity: standardBank.modelIdentity, provenance: standardBank.provenance },
+      deep: { path: resolve(deepRoot), engine: deepBank.engine, modelIdentity: deepBank.modelIdentity, provenance: deepBank.provenance },
+    },
     passages,
     summary: {
       windowIssueCounts: { standard: issueSets.standard.size, deep: issueSets.deep.size },
@@ -269,70 +441,101 @@ function interleave(channels: Float32Array[]): Float32Array {
   return result;
 }
 
-/** Run the production MDX four-model recipe and the production Demucs runner. */
-export async function runProductionModels(out: string) {
-  const [{ demixMdx, findMdxModel, findSeparationRecipe }, { openMdxEngine, verifyModelFile }, { probeDeepEngine, runDeepSeparation }] = await Promise.all([
+/** Run only the production Standard recipe; does not probe or require Deep. */
+export async function runStandardBank(corpusRoot: string, outputRoot: string): Promise<void> {
+  const corpus = await loadVerifiedCorpus(corpusRoot);
+  const [{ demixMdx, findMdxModel, findSeparationRecipe }, { openMdxEngine, verifyModelFile }] = await Promise.all([
     import("../lib/arena/src/lib/waveyard/separation/mdx.ts"),
     import("../lib/arena/src/lib/waveyard/separation/session.ts"),
-    import("../lib/arena/src/lib/waveyard/separation/deep.ts"),
   ]);
   const recipe = findSeparationRecipe("stems_4");
   if (!recipe) throw new Error("Production Standard recipe stems_4 is unavailable");
-  for (const run of recipe.runs) {
+  const models = recipe.runs.map((run) => {
     const spec = findMdxModel(run.model);
     if (!spec) throw new Error(`Production Standard model is not registered: ${run.model}`);
-    await verifyModelFile(spec);
-  }
-  const deepStatus = probeDeepEngine({ modelId: "deep_6s", force: true });
-  if (!deepStatus.prepared) throw new Error(`Production Deep model is unavailable: ${deepStatus.reason}`);
-
-  const corpus = join(out, "corpus");
-  const standardRoot = join(out, "standard");
-  const deepRoot = join(out, "deep");
-  await writeCorpus(corpus);
-  const inference = { standard: recipe.runs.map((run) => run.model), deep: "deep_6s" as const, deepVersion: deepStatus.demucsVersion };
-  for (const passage of PASSAGES) {
-    const mixPath = join(corpus, passage.id, "mix.wav");
-    const mix = await readPcm(mixPath);
-    if (mix.sampleRate !== 44_100) throw new Error("Production separation inputs must be 44.1 kHz");
-    const leftRight = planar(mix.samples);
-    for (const run of recipe.runs) {
-      const spec = findMdxModel(run.model)!;
+    return { run, spec };
+  });
+  for (const { spec } of models) await verifyModelFile(spec);
+  await createFreshDirectory(outputRoot);
+  for (const passage of corpus.passages) {
+    const mix = await readPcm(join(corpusRoot, passage.id, "mix.wav"));
+    if (mix.sampleRate !== passage.sampleRate || mix.samples.length / 2 !== passage.frameCount) {
+      throw new Error(`Corpus mix metadata mismatch for ${passage.id}`);
+    }
+    for (const { run, spec } of models) {
       const engine = await openMdxEngine(spec, { executionProviders: ["cpu"] });
       try {
-        const separated = await demixMdx(leftRight, spec, engine.infer);
-        const dir = join(standardRoot, passage.id);
+        const separated = await demixMdx(planar(mix.samples), spec, engine.infer);
+        const dir = join(outputRoot, passage.id);
         await mkdir(dir, { recursive: true });
         await writeFile(join(dir, `${run.stemType}.wav`), encodeWav16(interleave(separated.primary), mix.sampleRate));
       } finally {
         await engine.release();
       }
     }
-    const outputDirectory = join(out, "deep-intermediate", passage.id);
+  }
+  await writeBankManifest(outputRoot, corpus, "mdx-stems_4", {
+    recipeId: recipe.id,
+    models: models.map(({ spec }) => ({ id: spec.id, sha256: spec.sha256 })),
+  }, "production inference through demixMdx/openMdxEngine");
+}
+
+/** Run only the production Deep engine; does not probe or require Standard. */
+export async function runDeepBank(corpusRoot: string, outputRoot: string): Promise<void> {
+  const corpus = await loadVerifiedCorpus(corpusRoot);
+  const { probeDeepEngine, runDeepSeparation } = await import("../lib/arena/src/lib/waveyard/separation/deep.ts");
+  const deepStatus = probeDeepEngine({ modelId: "deep_6s", force: true });
+  if (!deepStatus.prepared) throw new Error(`Production Deep model is unavailable: ${deepStatus.reason}`);
+  await createFreshDirectory(outputRoot);
+  const engineOutputRoot = await mkdtemp(join(tmpdir(), "waveyard-deep-bank-"));
+  try {
+  let modelIdentity: Record<string, unknown> | null = null;
+  for (const passage of corpus.passages) {
+    const inputPath = join(corpusRoot, passage.id, "mix.wav");
+    const outputDirectory = join(engineOutputRoot, passage.id);
     const result = await runDeepSeparation({
-      inputPath: mixPath, outputDirectory, modelId: "deep_6s", requestedDevice: "auto", env: process.env,
+      inputPath, outputDirectory, modelId: "deep_6s", requestedDevice: "auto", env: process.env,
     });
-    const dir = join(deepRoot, passage.id);
+    if (!result.checkpointSha256) throw new Error("Deep runner did not report the verified checkpoint SHA-256; refusing to label an unidentified bank complete");
+    const currentIdentity = {
+      modelId: result.model,
+      modelName: result.modelName,
+      modelVersion: result.modelVersion,
+      checkpointSha256: result.checkpointSha256,
+    };
+    if (modelIdentity && JSON.stringify(modelIdentity) !== JSON.stringify(currentIdentity)) {
+      throw new Error("Deep checkpoint/model identity changed while generating this bank");
+    }
+    modelIdentity = currentIdentity;
+    const dir = join(outputRoot, passage.id);
     await mkdir(dir, { recursive: true });
     for (const role of ["vocals", "drums", "bass", "other", "guitar", "piano"] as const) {
       const stem = result.stems.find((candidate) => candidate.stemType === role);
       if (!stem) throw new Error(`Deep output bank is missing ${role} in ${passage.id}`);
       const decoded = await readPcm(stem.path);
-      if (decoded.sampleRate !== mix.sampleRate || decoded.samples.length !== mix.samples.length) {
-        throw new Error(`Production Deep ${role} output is not full-length/aligned for ${passage.id}`);
+      const source = await readPcm(inputPath);
+      const expected = corpus.passages.find((entry) => entry.id === passage.id)!;
+      if (decoded.sampleRate !== expected.sampleRate || decoded.samples.length / 2 !== expected.frameCount
+        || source.sampleRate !== expected.sampleRate || source.samples.length / 2 !== expected.frameCount) {
+        throw new Error(`Production Deep ${role} output is not full-length/aligned for corpus ${corpus.corpusId}/${passage.id}`);
       }
       await writeFile(join(dir, `${role}.wav`), encodeWav16(decoded.samples, decoded.sampleRate));
     }
   }
-  const report = await compareBanks(corpus, standardRoot, deepRoot);
-  const result = {
-    ...report,
-    status: "production-inference",
-    inferenceClaim: "Production inference run: MDX stems_4 recipe and Deep htdemucs_6s via the repository runners.",
-    modelProvenance: inference,
-  };
-  await writeFile(join(out, "report.json"), `${JSON.stringify(result, null, 2)}\n`);
-  return result;
+  await writeBankManifest(outputRoot, corpus, "demucs-deep_6s", modelIdentity ?? {}, "production inference through runDeepSeparation");
+  } finally {
+    await rm(engineOutputRoot, { recursive: true, force: true });
+  }
+}
+
+export async function runProductionModels(out: string) {
+  const corpus = join(out, "corpus");
+  await writeCorpus(corpus);
+  await runStandardBank(corpus, join(out, "standard"));
+  await runDeepBank(corpus, join(out, "deep"));
+  const report = await compareBanks(corpus, join(out, "standard"), join(out, "deep"));
+  await writeFile(join(out, "report.json"), `${JSON.stringify({ ...report, status: "production-inference" }, null, 2)}\n`);
+  return report;
 }
 
 function parseArgs(argv: string[]) {
@@ -348,6 +551,20 @@ function parseArgs(argv: string[]) {
 
 export async function main(argv = process.argv.slice(2)) {
   const { command, options } = parseArgs(argv);
+  if (command === "run-standard") {
+    if (!options.corpus || !options["out-bank"]) throw new Error("run-standard requires --corpus and --out-bank");
+    const bank = resolve(options["out-bank"]);
+    await runStandardBank(resolve(options.corpus), bank);
+    console.log(JSON.stringify({ bank, engine: "mdx-stems_4", status: "complete" }, null, 2));
+    return;
+  }
+  if (command === "run-deep") {
+    if (!options.corpus || !options["out-bank"]) throw new Error("run-deep requires --corpus and --out-bank");
+    const bank = resolve(options["out-bank"]);
+    await runDeepBank(resolve(options.corpus), bank);
+    console.log(JSON.stringify({ bank, engine: "demucs-deep_6s", status: "complete" }, null, 2));
+    return;
+  }
   if (command === "run") {
     const out = resolve(options.out ?? "generated-artifacts/waveyard-standard-deep-production");
     const report = await runProductionModels(out);
@@ -356,9 +573,10 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (command === "demo") {
     const out = resolve(options.out ?? "generated-artifacts/waveyard-standard-deep-demo");
+    await createFreshDirectory(out);
     const corpus = join(out, "corpus");
     await writeCorpus(corpus);
-    await writeDegradedBanks(out);
+    await writeDegradedBanks(out, corpus);
     const report = await compareBanks(corpus, join(out, "standard"), join(out, "deep"));
     await writeFile(join(out, "report.json"), `${JSON.stringify({ ...report, bankProvenance: "deliberately degraded synthetic controls, not model inference" }, null, 2)}\n`);
     console.log(JSON.stringify({ output: out, report: join(out, "report.json"), status: "synthetic-controls-only" }, null, 2));
@@ -384,7 +602,7 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  throw new Error("Usage: waveyard-separation-benchmark.ts run --out DIR | demo --out DIR | generate --out CORPUS_DIR | compare --corpus DIR --standard BANK_DIR --deep BANK_DIR [--report FILE]");
+  throw new Error("Usage: waveyard-separation-benchmark.ts generate --out CORPUS_DIR | run-standard --corpus DIR --out-bank BANK_DIR | run-deep --corpus DIR --out-bank BANK_DIR | compare --corpus DIR --standard BANK_DIR --deep BANK_DIR [--report FILE] | demo --out DIR");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

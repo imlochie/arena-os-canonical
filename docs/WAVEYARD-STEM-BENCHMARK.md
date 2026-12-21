@@ -9,17 +9,35 @@ pnpm --filter @workspace/scripts waveyard-separation-benchmark -- demo --out gen
 pnpm --filter @workspace/scripts waveyard-separation-benchmark-test
 ```
 
-On a machine with the registry-pinned Standard ONNX weights and prepared local Deep
-checkpoint/runtime, the one-command production run is:
+Generate the exact corpus once. Then run either model independently on its own machine;
+these commands require only the corresponding model family and never download weights:
 
 ```sh
-pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run --out generated-artifacts/waveyard-standard-deep-production
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- generate --out generated-artifacts/waveyard-standard-deep-corpus
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run-standard --corpus generated-artifacts/waveyard-standard-deep-corpus --out-bank generated-artifacts/waveyard-standard-bank
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run-deep --corpus generated-artifacts/waveyard-standard-deep-corpus --out-bank generated-artifacts/waveyard-deep-bank
 ```
 
-This calls the existing MDX `stems_4` runner (`demixMdx`/`openMdxEngine`) and existing
-Deep `runDeepSeparation` runner; missing or invalid weights cause an explicit error. It
-then compares the generated-source references and writes the measured report. It never
-downloads weights or substitutes synthetic output for inference.
+`run-standard` calls the production MDX `stems_4` recipe via `demixMdx` and
+`openMdxEngine`; it does not probe Deep. `run-deep` calls production `runDeepSeparation`;
+it does not require Standard weights. Both write a separate bank with corpus SHA identity,
+engine/model/checkpoint identity, per-passage sample rate/frame count, and hashes of every
+output stem. Transfer the generated corpus and completed bank folders between machines;
+compare later without rerunning either engine:
+
+```sh
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- compare \\
+  --corpus generated-artifacts/waveyard-standard-deep-corpus \\
+  --standard generated-artifacts/waveyard-standard-bank \\
+  --deep generated-artifacts/waveyard-deep-bank \\
+  --report generated-artifacts/waveyard-standard-deep-real-report.json
+```
+
+Comparison refuses a bank with a different corpus identity, changed output WAV, missing
+passage/stem, or sample-rate/frame mismatch. A runner creates a fresh destination only; it
+will not resume or silently reuse an existing/partial bank. If inference stops mid-bank,
+keep it for diagnosis and choose a new output folder after deliberately removing the
+partial one. No model weights are downloaded or replaced by synthetic output.
 
 It generates three original exact-truth passages (bass/keys register crossover, kick-heavy
 bass rest, sustained vocal over dense instruments), their full stereo inputs, references,
@@ -27,25 +45,14 @@ and explicitly *degraded synthetic controls*. The report distinguishes active-st
 loss from leakage into reference-quiet windows and includes existing SI-SDR by stem and
 passage. Synthetic `Standard`/`Deep` banks are labeled controls, never inference results.
 
-To compare real banks from the production separation runner, each bank must contain
-`<bank>/<passage-id>/{vocals,drums,bass,other}.wav`, same sample rate and full duration as
-the corpus mix. A native Deep `htdemucs_6s` bank may additionally provide `guitar.wav` and
-`piano.wav`. The report keeps two distinct Deep results: playback-equivalent **Instruments**
-uses persisted `other` alone (the Library/player's `other` fit/swap target), while the
-full Deep `Other` comparison aggregates aligned `other + guitar + piano` against the
-four-role reference. This avoids claiming the separate guitar/piano channels are inside
-an Instruments swap while still measuring the whole Deep melodic bed. Generate the corpus
-once, run the production
-Standard (`stems_4`) and Deep (`deep_6s`) jobs on each generated `mix.wav`, copy/export
-those outputs to the corresponding bank paths, then run:
-
-```sh
-node scripts/node_modules/tsx/dist/cli.mjs scripts/waveyard-separation-benchmark.ts compare \\
-  --corpus generated-artifacts/waveyard-standard-deep-corpus \\
-  --standard generated-artifacts/waveyard-standard-bank \\
-  --deep generated-artifacts/waveyard-deep-bank \\
-  --report generated-artifacts/waveyard-standard-deep-real-report.json
-```
+A completed bank contains `<bank>/<passage-id>/{vocals,drums,bass,other}.wav`, at the
+corpus sample rate and full duration. Native Deep `htdemucs_6s` banks also contain
+`guitar.wav` and `piano.wav`. The report keeps two distinct Deep results: playback-equivalent
+**Instruments** uses persisted `other` alone (the Library/player's `other` fit/swap target),
+while the full Deep `Other` comparison aggregates aligned `other + guitar + piano` against
+the four-role reference. Thus the separate guitar/piano channels aren't incorrectly
+claimed inside one Instruments swap, but their contribution to the full Deep melodic bed
+is still measured.
 
 `compare` checks the exact reference banks are aligned to the full mix before evaluating
 estimates; it refuses unverified alignment or length/rate mismatches. Findings include
