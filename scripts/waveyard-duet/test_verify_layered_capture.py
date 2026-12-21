@@ -14,10 +14,12 @@ spec.loader.exec_module(checker)
 
 class CaptureChecks(unittest.TestCase):
     def fixture(self, *, empty_fill=False, second_voice=False, restored=True, clipped=False, brief_voice=False,
-                instruments=False, missing_instruments=False, doubled_instruments=False, moved_instruments=False):
+                instruments=False, missing_instruments=False, doubled_instruments=False, moved_instruments=False,
+                instrument_gap=False, bass_gap=False, expected_levels=()):
         rate = 8000
         capture = {
             "start": 0,
+            "restore": 5.9,
             "obs": {
                 "rate": rate, "began": 0,
                 "traces": [["d", 0, True], ["b", 1, True], ["v", 2, True]],
@@ -45,10 +47,14 @@ class CaptureChecks(unittest.TestCase):
             drums = sound if 1.25 <= i / rate < 1.5 and not empty_fill else 0
             mix = 1 if clipped and 1.25 <= i / rate < 2.5 else sound
             voice = sound if not brief_voice or 1.25 <= i / rate < 1.45 else 0
-            data.extend([mix, mix, 0, 0, sound if second_voice else 0, drums, sound, voice, sound])
+            gap = 3 <= i / rate < 3.5
+            bass = 0 if bass_gap and gap else sound
+            data.extend([mix, mix, 0, 0, sound if second_voice else 0, drums, bass, voice, sound])
             if instruments:
-                data.extend([sound if doubled_instruments else 0, 0 if missing_instruments else sound])
-        return checker.verify(capture, data, (1.25, 5.75), [(1.25, 1.5)], [(1.5, 2.25)], True)
+                other = 0 if missing_instruments or (instrument_gap and gap) else sound
+                data.extend([sound if doubled_instruments else 0, other])
+        return checker.verify(capture, data, (1.25, 5.75), [(1.25, 1.5)], [(1.5, 2.25)], True,
+                              expected_levels=expected_levels)
 
     def test_reference_clock_uses_frame_stamps_and_the_immediate_donor_not_the_vocal(self):
         def make(context):
@@ -79,6 +85,32 @@ class CaptureChecks(unittest.TestCase):
                 result = self.fixture(instruments=True, **options)
                 self.assertFalse(result["technical_pass"])
                 self.assertTrue(any(error.startswith(expected) for error in result["errors"]), result["errors"])
+
+    def test_a_short_supported_window_cannot_hide_in_a_passing_phrase_average(self):
+        for role, gap in (("bass", "bass_gap"), ("instruments", "instrument_gap")):
+            with self.subTest(role=role):
+                self.assertTrue(self.fixture(instruments=True, **{gap: True})["technical_pass"])
+                level = checker.parse_level_window(f"{role}:3:3.5:-40:0")
+                good = self.fixture(instruments=True, expected_levels=[level])
+                self.assertTrue(good["technical_pass"], good["errors"])
+                bad = self.fixture(instruments=True, expected_levels=[level], **{gap: True})
+                self.assertFalse(bad["technical_pass"])
+                self.assertFalse(bad["expected_role_windows"][0]["pass"])
+                self.assertIn(f"Expected {role}", bad["errors"][0])
+
+    def test_a_measured_rest_is_not_a_required_note(self):
+        level = checker.parse_level_window("bass:3:3.5:-140:-52")
+        self.assertTrue(self.fixture(bass_gap=True, expected_levels=[level])["technical_pass"])
+        self.assertFalse(self.fixture(expected_levels=[level])["technical_pass"])
+        with self.assertRaises(ValueError):
+            self.fixture(expected_levels=[checker.parse_level_window("instruments:3:3.5:-40:0")])
+        with self.assertRaises(checker.argparse.ArgumentTypeError):
+            checker.parse_level_window("bass:3:3.5:nan:0")
+
+    def test_role_window_cannot_count_audio_outside_the_saved_route(self):
+        for value in ("vocals:0.25:0.5:-140:-52", "bass:5.8:5.95:-40:0"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "saved cue and before Restore"):
+                self.fixture(expected_levels=[checker.parse_level_window(value)])
 
     def test_a_brief_vocal_tick_is_not_a_sustained_phrase(self):
         result = self.fixture(brief_voice=True)

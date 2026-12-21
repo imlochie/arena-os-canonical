@@ -18,6 +18,7 @@ LANES = 9
 MAX_CAPTURE_BYTES = 160 * 1024 * 1024
 ROLES = {"drums", "bass", "vocals"}
 INSTRUMENT_LANES = 11
+ROUTED_LANES = {"drums": 5, "bass": 6, "vocals": 7, "instruments": 10}
 
 
 def capture_lane_count(capture):
@@ -35,6 +36,22 @@ def parse_interval(value):
     except ValueError:
         pass
     raise argparse.ArgumentTypeError("Use increasing source times, in seconds: START:END")
+
+
+def parse_level_window(value):
+    try:
+        role, start, end, low, high = value.split(":")
+        if role not in ROUTED_LANES:
+            raise ValueError(role)
+        interval = parse_interval(f"{start}:{end}")
+        low, high = float(low), float(high)
+        if not -140 <= low <= high <= 0:
+            raise ValueError("bounds")
+        return role, interval, low, high
+    except (ValueError, argparse.ArgumentTypeError):
+        raise argparse.ArgumentTypeError(
+            "Use ROLE:START:END:MIN_DBFS:MAX_DBFS, with bounds between -140 and 0."
+        ) from None
 
 
 def audio_clock_origin(capture):
@@ -66,7 +83,7 @@ def relative_capture_correction(capture, reference):
     return correction
 
 
-def verify(capture, samples, phrase, fills, rests, restore_required, reference=None):
+def verify(capture, samples, phrase, fills, rests, restore_required, reference=None, expected_levels=()):
     obs = capture["obs"]
     rate, began = obs["rate"], obs["began"]
     correction = relative_capture_correction(capture, reference) if reference is not None else 0
@@ -171,6 +188,22 @@ def verify(capture, samples, phrase, fills, rests, restore_required, reference=N
         errors.append("An expected active drum window was effectively missing")
     if any(w["dbfs"] > -52 for w in quiet):
         errors.append("The donor filled an expected drum rest")
+    level_windows = []
+    for role, interval, low, high in expected_levels:
+        channel = ROUTED_LANES[role]
+        route = before.get("other" if role == "instruments" else role)
+        if channel >= lanes or route is None:
+            raise ValueError(f"Expected level window needs an isolated routed {role} lane")
+        anchor = route.get("atSeconds", capture["start"])
+        if interval[0] < anchor or interval[1] > capture.get("restore", math.inf):
+            raise ValueError(f"Expected {role} window must be after its saved cue and before Restore")
+        measured_db = dbfs(interval, channel)
+        ok = low <= measured_db <= high
+        if not ok:
+            errors.append(f"Expected {role} at {interval[0]:g}-{interval[1]:g} s: "
+                          f"{measured_db:g} dBFS outside {low:g} to {high:g} dBFS")
+        level_windows.append({"role": role, "interval": interval, "min_dbfs": low,
+                              "max_dbfs": high, "dbfs": measured_db, "pass": ok})
     after = {row["stemType"]: row for row in capture["after"]}
     keep = roles - {"bass"}
     saved_fields = ("id", "toTrackId", "toStemAssetId", "atSeconds", "donorEntryOffsetMs", "passageShift")
@@ -192,6 +225,7 @@ def verify(capture, samples, phrase, fills, rests, restore_required, reference=N
         "phrase": measured,
         "drum_fills": filled,
         "drum_rests": quiet,
+        "expected_role_windows": level_windows,
         "restore_preserved_other_choices": confirmed and preserved,
         "errors": errors,
     }
@@ -205,6 +239,8 @@ def main():
     parser.add_argument("--drum-fill", action="append", default=[], type=parse_interval)
     parser.add_argument("--drum-rest", action="append", default=[], type=parse_interval)
     parser.add_argument("--require-restore", action="store_true")
+    parser.add_argument("--expect-level", action="append", default=[], type=parse_level_window,
+                        help="Check one source-annotated routed lane: ROLE:START:END:MIN_DBFS:MAX_DBFS")
     parser.add_argument("--clock-reference", type=Path,
                         help="Capture JSON for the same lead cue used to annotate these windows")
     args = parser.parse_args()
@@ -224,7 +260,7 @@ def main():
     try:
         reference = json.loads(args.clock_reference.read_text(encoding="utf-8")) if args.clock_reference else None
         result = verify(capture, samples, args.phrase,
-                        args.drum_fill, args.drum_rest, args.require_restore, reference)
+                        args.drum_fill, args.drum_rest, args.require_restore, reference, args.expect_level)
     except (ValueError, TypeError, KeyError, IndexError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))
