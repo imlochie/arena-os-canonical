@@ -5,9 +5,21 @@
 Run the generated-control benchmark without model weights or downloads:
 
 ```sh
-node scripts/node_modules/tsx/dist/cli.mjs scripts/waveyard-separation-benchmark.ts demo --out generated-artifacts/waveyard-standard-deep-demo
-node scripts/node_modules/tsx/dist/cli.mjs --test scripts/waveyard-separation-benchmark.test.ts
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- demo --out generated-artifacts/waveyard-standard-deep-demo
+pnpm --filter @workspace/scripts waveyard-separation-benchmark-test
 ```
+
+On a machine with the registry-pinned Standard ONNX weights and prepared local Deep
+checkpoint/runtime, the one-command production run is:
+
+```sh
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run --out generated-artifacts/waveyard-standard-deep-production
+```
+
+This calls the existing MDX `stems_4` runner (`demixMdx`/`openMdxEngine`) and existing
+Deep `runDeepSeparation` runner; missing or invalid weights cause an explicit error. It
+then compares the generated-source references and writes the measured report. It never
+downloads weights or substitutes synthetic output for inference.
 
 It generates three original exact-truth passages (bass/keys register crossover, kick-heavy
 bass rest, sustained vocal over dense instruments), their full stereo inputs, references,

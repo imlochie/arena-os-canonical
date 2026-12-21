@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 import { decodeWav16, encodeWav16 } from "../lib/arena/src/lib/waveyard/mixer/synth.ts";
 import { evaluateFourStemSeparation, type FourStemSamples, type StemWindowIssue } from "../lib/arena/src/lib/waveyard/separation/quality.ts";
 
-export const SAMPLE_RATE = 8_000;
+export const SAMPLE_RATE = 44_100;
 export const ROLES = ["vocals", "drums", "bass", "other"] as const;
 export type Role = (typeof ROLES)[number];
 export type Passage = { id: string; description: string; durationSeconds: number };
@@ -226,6 +226,92 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
   };
 }
 
+function planar(stereo: Float32Array): Float32Array[] {
+  const left = new Float32Array(stereo.length / 2);
+  const right = new Float32Array(stereo.length / 2);
+  for (let frame = 0; frame < left.length; frame += 1) {
+    left[frame] = stereo[frame * 2]!;
+    right[frame] = stereo[frame * 2 + 1]!;
+  }
+  return [left, right];
+}
+
+function interleave(channels: Float32Array[]): Float32Array {
+  if (channels.length !== 2 || channels[0]!.length !== channels[1]!.length) throw new Error("Expected aligned planar stereo output");
+  const result = new Float32Array(channels[0]!.length * 2);
+  for (let frame = 0; frame < channels[0]!.length; frame += 1) {
+    result[frame * 2] = channels[0]![frame]!;
+    result[frame * 2 + 1] = channels[1]![frame]!;
+  }
+  return result;
+}
+
+/** Run the production MDX four-model recipe and the production Demucs runner. */
+export async function runProductionModels(out: string) {
+  const [{ demixMdx, findMdxModel, findSeparationRecipe }, { openMdxEngine, verifyModelFile }, { probeDeepEngine, runDeepSeparation }] = await Promise.all([
+    import("../lib/arena/src/lib/waveyard/separation/mdx.ts"),
+    import("../lib/arena/src/lib/waveyard/separation/session.ts"),
+    import("../lib/arena/src/lib/waveyard/separation/deep.ts"),
+  ]);
+  const recipe = findSeparationRecipe("stems_4");
+  if (!recipe) throw new Error("Production Standard recipe stems_4 is unavailable");
+  for (const run of recipe.runs) {
+    const spec = findMdxModel(run.model);
+    if (!spec) throw new Error(`Production Standard model is not registered: ${run.model}`);
+    await verifyModelFile(spec);
+  }
+  const deepStatus = probeDeepEngine({ modelId: "deep_6s", force: true });
+  if (!deepStatus.prepared) throw new Error(`Production Deep model is unavailable: ${deepStatus.reason}`);
+
+  const corpus = join(out, "corpus");
+  const standardRoot = join(out, "standard");
+  const deepRoot = join(out, "deep");
+  await writeCorpus(corpus);
+  const inference = { standard: recipe.runs.map((run) => run.model), deep: "deep_6s" as const, deepVersion: deepStatus.demucsVersion };
+  for (const passage of PASSAGES) {
+    const mixPath = join(corpus, passage.id, "mix.wav");
+    const mix = await readPcm(mixPath);
+    if (mix.sampleRate !== 44_100) throw new Error("Production separation inputs must be 44.1 kHz");
+    const leftRight = planar(mix.samples);
+    for (const run of recipe.runs) {
+      const spec = findMdxModel(run.model)!;
+      const engine = await openMdxEngine(spec, { executionProviders: ["cpu"] });
+      try {
+        const separated = await demixMdx(leftRight, spec, engine.infer);
+        const dir = join(standardRoot, passage.id);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, `${run.stemType}.wav`), encodeWav16(interleave(separated.primary), mix.sampleRate));
+      } finally {
+        await engine.release();
+      }
+    }
+    const outputDirectory = join(out, "deep-intermediate", passage.id);
+    const result = await runDeepSeparation({
+      inputPath: mixPath, outputDirectory, modelId: "deep_6s", requestedDevice: "auto", env: process.env,
+    });
+    const dir = join(deepRoot, passage.id);
+    await mkdir(dir, { recursive: true });
+    for (const role of ["vocals", "drums", "bass", "other", "guitar", "piano"] as const) {
+      const stem = result.stems.find((candidate) => candidate.stemType === role);
+      if (!stem) throw new Error(`Deep output bank is missing ${role} in ${passage.id}`);
+      const decoded = await readPcm(stem.path);
+      if (decoded.sampleRate !== mix.sampleRate || decoded.samples.length !== mix.samples.length) {
+        throw new Error(`Production Deep ${role} output is not full-length/aligned for ${passage.id}`);
+      }
+      await writeFile(join(dir, `${role}.wav`), encodeWav16(decoded.samples, decoded.sampleRate));
+    }
+  }
+  const report = await compareBanks(corpus, standardRoot, deepRoot);
+  const result = {
+    ...report,
+    status: "production-inference",
+    inferenceClaim: "Production inference run: MDX stems_4 recipe and Deep htdemucs_6s via the repository runners.",
+    modelProvenance: inference,
+  };
+  await writeFile(join(out, "report.json"), `${JSON.stringify(result, null, 2)}\n`);
+  return result;
+}
+
 function parseArgs(argv: string[]) {
   const [command, ...rest] = argv;
   const options: Record<string, string> = {};
@@ -239,6 +325,12 @@ function parseArgs(argv: string[]) {
 
 export async function main(argv = process.argv.slice(2)) {
   const { command, options } = parseArgs(argv);
+  if (command === "run") {
+    const out = resolve(options.out ?? "generated-artifacts/waveyard-standard-deep-production");
+    const report = await runProductionModels(out);
+    console.log(JSON.stringify({ output: out, report: join(out, "report.json"), status: report.status }, null, 2));
+    return;
+  }
   if (command === "demo") {
     const out = resolve(options.out ?? "generated-artifacts/waveyard-standard-deep-demo");
     const corpus = join(out, "corpus");
@@ -269,7 +361,7 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  throw new Error("Usage: waveyard-separation-benchmark.ts demo --out DIR | generate --out CORPUS_DIR | compare --corpus DIR --standard BANK_DIR --deep BANK_DIR [--report FILE]");
+  throw new Error("Usage: waveyard-separation-benchmark.ts run --out DIR | demo --out DIR | generate --out CORPUS_DIR | compare --corpus DIR --standard BANK_DIR --deep BANK_DIR [--report FILE]");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
