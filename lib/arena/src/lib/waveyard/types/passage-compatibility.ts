@@ -17,6 +17,8 @@ export const DRUM_LEVEL_CELLS_PER_BEAT = 12;
 
 export type PassageStemActivity = {
   /** Independent level evidence: a missing tone does not necessarily mean silence. */
+  /** Isolated Instruments level, including measured rests without usable pitch. */
+  otherBeatRmsDb?: Array<number | null>;
   bassBeatRmsDb?: Array<number | null>;
   /** Isolated drum level, including quiet beats below the tone detector. */
   drumBeatRmsDb?: Array<number | null>;
@@ -391,6 +393,11 @@ export function parsePassageFingerprint(
           && item.bassBeatRmsDb.length <= 4096
           && item.bassBeatRmsDb.every((db) => db === null || (typeof db === "number" && Number.isFinite(db) && db >= -120 && db <= 6))
           ? { bassBeatRmsDb: item.bassBeatRmsDb } : {}),
+        ...(item.stemType === "other" && Array.isArray(item.otherBeatRmsDb)
+          && item.otherBeatRmsDb.length === Number(value.endBeatIndex) - Number(value.startBeatIndex)
+          && item.otherBeatRmsDb.length <= 4096
+          && item.otherBeatRmsDb.every((db) => db === null || (typeof db === "number" && Number.isFinite(db) && db >= -120 && db <= 6))
+          ? { otherBeatRmsDb: item.otherBeatRmsDb } : {}),
         ...((item.stemType === "drums" || item.stemType === "percussion") && Array.isArray(item.drumBeatRmsDb)
           && item.drumBeatRmsDb.length === Number(value.endBeatIndex) - Number(value.startBeatIndex)
           && item.drumBeatRmsDb.length <= 4096

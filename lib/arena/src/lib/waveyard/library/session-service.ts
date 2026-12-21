@@ -2543,6 +2543,7 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
         if (!detail.stems.some(s => s.id === role.stemAssetId && s.stemType === role.stemType)) {
           delete role.beatTones;
           delete role.bassBeatRmsDb;
+          delete role.otherBeatRmsDb;
           delete role.drumBeatRmsDb;
           delete role.drumSubBeatRmsDb;
         }
