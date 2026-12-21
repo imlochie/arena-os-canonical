@@ -57,7 +57,9 @@ export async function POST(
     if (!analysis || analysis.projectId !== remix.projectId || analysis.status !== "complete")
       return Response.json({ errorCode: "beat_grid_unavailable", error: "Beat slicing requires complete source beat analysis." }, { status: 422 });
     let ratio = 1;
-    if (clip.tempoSyncEnabled) {
+    if (clip.sourceRate !== null) {
+      ratio = clip.sourceRate;
+    } else if (clip.tempoSyncEnabled) {
       ratio = tempoRatioForBpm(remix.tempoBpm, analysis.bpm ?? Number.NaN) ?? 0;
       if (!ratio || analysis.bpm! < 40 || analysis.bpm! > 300)
         return Response.json({ errorCode: "tempo_sync_bpm_unavailable", error: "Tempo-synced slicing requires a usable source BPM." }, { status: 422 });
@@ -88,6 +90,7 @@ export async function POST(
         tempoSyncEnabled: result.clip.tempoSyncEnabled,
         keySyncEnabled: result.clip.keySyncEnabled,
         pitchShiftSemitones: clip.pitchShiftSemitones,
+        sourceRate: clip.sourceRate,
         beatSnapEnabled: result.clip.beatSnapEnabled,
       }).returning();
       await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));

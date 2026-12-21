@@ -22,7 +22,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     if (!isUuid(id)) return Response.json({ error: "Invalid id parameter." }, { status: 400 });
     let selectedSessionTrackIds: string[] | undefined;
-    let trackEdits: Array<{ sessionTrackId: string; stemMix: Record<string, number> }> | undefined;
+    let trackEdits: Array<{
+      sessionTrackId: string;
+      stemMix: Record<string, number>;
+      fittedTransforms?: Array<{
+        stemType: string;
+        stemAssetId: string;
+        sourceRate: number;
+        pitchShiftSemitones: number;
+      }>;
+    }> | undefined;
     const rawBody = await request.text();
     if (rawBody.trim().length > 0) {
       let body: unknown;
@@ -46,12 +55,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if (!Array.isArray(requestBody.trackEdits) || requestBody.trackEdits.length > 500) {
           return Response.json({ error: "trackEdits must be an array with at most 500 entries." }, { status: 400 });
         }
-        const parsedEdits: Array<{ sessionTrackId: string; stemMix: Record<string, number> }> = [];
+        const parsedEdits: NonNullable<typeof trackEdits> = [];
         for (const entry of requestBody.trackEdits) {
           if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
             return Response.json({ error: "Each track edit must include a session track ID and mixer values." }, { status: 400 });
           }
-          const edit = entry as { sessionTrackId?: unknown; stemMix?: unknown };
+          const edit = entry as { sessionTrackId?: unknown; stemMix?: unknown; fittedTransforms?: unknown };
           if (typeof edit.sessionTrackId !== "string" || !isUuid(edit.sessionTrackId)) {
             return Response.json({ error: "Each track edit must include a valid session track ID." }, { status: 400 });
           }
@@ -65,7 +74,43 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             }
             stemMix[stemType] = value;
           }
-          parsedEdits.push({ sessionTrackId: edit.sessionTrackId, stemMix });
+          let fittedTransforms: NonNullable<NonNullable<typeof trackEdits>[number]["fittedTransforms"]> | undefined;
+          if (edit.fittedTransforms !== undefined) {
+            if (!Array.isArray(edit.fittedTransforms) || edit.fittedTransforms.length > 32) {
+              return Response.json({ error: "Fitted transforms must be an array with at most 32 entries." }, { status: 400 });
+            }
+            const seenRoles = new Set<string>();
+            fittedTransforms = [];
+            for (const rawFit of edit.fittedTransforms) {
+              if (rawFit === null || typeof rawFit !== "object" || Array.isArray(rawFit)) {
+                return Response.json({ error: "Each fitted transform must identify one saved donor stem." }, { status: 400 });
+              }
+              const fit = rawFit as {
+                stemType?: unknown;
+                stemAssetId?: unknown;
+                sourceRate?: unknown;
+                pitchShiftSemitones?: unknown;
+              };
+              if (typeof fit.stemType !== "string" || fit.stemType.length === 0 || fit.stemType.length > 64
+                || seenRoles.has(fit.stemType)
+                || typeof fit.stemAssetId !== "string" || !isUuid(fit.stemAssetId)
+                || typeof fit.sourceRate !== "number" || !Number.isFinite(fit.sourceRate)
+                || fit.sourceRate < 0.5 || fit.sourceRate > 2
+                || typeof fit.pitchShiftSemitones !== "number"
+                || !Number.isSafeInteger(fit.pitchShiftSemitones)
+                || Math.abs(fit.pitchShiftSemitones) > 11) {
+                return Response.json({ error: "A fitted transform has invalid stem, source rate, or pitch values." }, { status: 400 });
+              }
+              seenRoles.add(fit.stemType);
+              fittedTransforms.push({
+                stemType: fit.stemType,
+                stemAssetId: fit.stemAssetId,
+                sourceRate: fit.sourceRate,
+                pitchShiftSemitones: fit.pitchShiftSemitones,
+              });
+            }
+          }
+          parsedEdits.push({ sessionTrackId: edit.sessionTrackId, stemMix, fittedTransforms });
         }
         trackEdits = parsedEdits;
       }

@@ -18,6 +18,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { extname } from "node:path";
+import { isUuid } from "../../api/ids";
 
 import { db } from "@workspace/db";
 import {
@@ -1494,6 +1495,15 @@ export interface StudioHandoffResult {
 export interface StudioHandoffTrackEdit {
   sessionTrackId: string;
   stemMix: unknown;
+  fittedTransforms?: StudioHandoffFittedTransform[];
+}
+
+export interface StudioHandoffFittedTransform {
+  stemType: string;
+  stemAssetId: string;
+  /** Exact source seconds consumed per output second by the live player. */
+  sourceRate: number;
+  pitchShiftSemitones: number;
 }
 
 interface SessionStudioTransformPlan {
@@ -1650,6 +1660,7 @@ export async function sendSessionToStudio(
     ? deriveSessionStudioTransformPlan(detail, transformTrack)
     : null;
   const mixEdits = new Map<string, StemMix>();
+  const fittedTransformsByTrack = new Map<string, Map<string, StudioHandoffFittedTransform>>();
   for (const edit of trackEdits ?? []) {
     if (!selectedTrackIds.has(edit.sessionTrackId)) {
       throw new StudioHandoffSelectionError("Mixer values were provided for an entry not selected for Studio.");
@@ -1662,6 +1673,24 @@ export async function sendSessionToStudio(
       edit.sessionTrackId,
       normalizeStemMix(withUnityDefaults(normalizeStemMix(edit.stemMix), sessionTrack.stems.map((stem) => stem.stemType))),
     );
+    const fitsByRole = new Map<string, StudioHandoffFittedTransform>();
+    for (const fit of edit.fittedTransforms ?? []) {
+      if (!fit || typeof fit.stemType !== "string" || fit.stemType.length === 0 || fit.stemType.length > 64
+        || !isUuid(fit.stemAssetId)
+        || !Number.isFinite(fit.sourceRate) || fit.sourceRate < 0.5 || fit.sourceRate > 2
+        || !Number.isSafeInteger(fit.pitchShiftSemitones) || Math.abs(fit.pitchShiftSemitones) > 11
+        || fitsByRole.has(fit.stemType)) {
+        throw new StudioHandoffSelectionError("A fitted stem transform is invalid. Refresh the session and send it again.");
+      }
+      const savedSwap = detail.swaps.find((swap) =>
+        swap.sessionTrackId === edit.sessionTrackId && swap.stemType === fit.stemType,
+      );
+      if (!savedSwap || savedSwap.passageShift === null || savedSwap.toStemAssetId !== fit.stemAssetId) {
+        throw new StudioHandoffSelectionError("A fitted transform no longer matches the saved donor stem. Refresh the session and send it again.");
+      }
+      fitsByRole.set(fit.stemType, fit);
+    }
+    fittedTransformsByTrack.set(edit.sessionTrackId, fitsByRole);
   }
 
   const bindable: Array<{
@@ -1676,7 +1705,8 @@ export async function sendSessionToStudio(
     fadeOutMs: number;
     tempoSyncEnabled: boolean;
     keySyncEnabled: boolean;
-      pitchShiftSemitones: number | null;
+    pitchShiftSemitones: number | null;
+    sourceRate: number | null;
   }> = [];
   const refused: Array<{ title: string; reason: string }> = [];
   const transitionWarnings: NonNullable<StudioHandoffResult["transitionWarnings"]> = [];
@@ -1749,10 +1779,20 @@ export async function sendSessionToStudio(
       donorEntryOffsetMs: number;
       atSeconds: number;
       passageShift: number | null;
+      resolvedTransform: StudioHandoffFittedTransform | null;
       analysis: SessionTrackAnalysis | null;
     }>();
     let invalidSwapReason: string | null = null;
     for (const swap of detail.swaps.filter((entry) => entry.sessionTrackId === sessionTrack.id)) {
+      const resolvedTransform = fittedTransformsByTrack.get(sessionTrack.id)?.get(swap.stemType) ?? null;
+      if (swap.passageShift !== null && resolvedTransform === null) {
+        invalidSwapReason = `The saved ${swap.stemType} fit has no resolved player transform. Refresh the session and send the live fit again.`;
+        break;
+      }
+      if (resolvedTransform !== null && resolvedTransform.stemAssetId !== swap.toStemAssetId) {
+        invalidSwapReason = `The saved ${swap.stemType} transform no longer matches its donor stem. Refresh the session and send it again.`;
+        break;
+      }
       if (swap.fromTrackId !== sessionTrack.track.id || swap.fromStemAssetId === null || swap.toStemAssetId === null) {
         invalidSwapReason = `The saved ${swap.stemType} swap has no pinned audio version. Reapply that live swap in the session before sending this entry to Studio.`;
         break;
@@ -1785,6 +1825,7 @@ export async function sendSessionToStudio(
         donorEntryOffsetMs: swap.donorEntryOffsetMs ?? 0,
         atSeconds: swap.atSeconds,
         passageShift: swap.passageShift ?? null,
+        resolvedTransform,
         // `getTrack` only returns BPM/key. Use the checksum-validated session
         // analysis so the donor's beat, section and vocal evidence survives the
         // live-swap-to-Studio handoff rather than silently disappearing here.
@@ -1819,9 +1860,11 @@ export async function sendSessionToStudio(
         && hasReliableLiveStemTempoEvidence(tempoEvidence)
         ? liveStemTempoStretchRatio(analysis.bpm, trackTransform.tempoBpm, tempoEvidence)
         : null;
-      const tempoSyncEnabled = proposedTempoRatio !== null
-        && Math.abs(proposedTempoRatio - 1) > 0.0001;
-      const tempoRatio = tempoSyncEnabled ? proposedTempoRatio : 1;
+      const sourceRate = replacement?.resolvedTransform?.sourceRate ?? null;
+      const tempoSyncEnabled = sourceRate !== null
+        ? Math.abs(sourceRate - 1) > 0.0001
+        : proposedTempoRatio !== null && Math.abs(proposedTempoRatio - 1) > 0.0001;
+      const tempoRatio = sourceRate ?? (tempoSyncEnabled ? proposedTempoRatio! : 1);
       const vocalKeyCorrection = trackTransform?.key !== null && trackTransform?.key !== undefined
         && stem.stemType === "vocals"
         ? resolveInstrumentalBedVocalCorrection(
@@ -2018,6 +2061,7 @@ export async function sendSessionToStudio(
             tempoSyncEnabled: false,
             keySyncEnabled: false,
             pitchShiftSemitones: null,
+            sourceRate: null,
           });
         }
 
@@ -2033,9 +2077,8 @@ export async function sendSessionToStudio(
           refused.push({ title: sessionTrack.track.title, reason: "The saved vocal entry is beyond the available audio." });
           continue;
         }
-        const explicitPitchShift = trackTransform?.keyMode === "preserve"
-          ? 0
-          : replacement.passageShift;
+        const explicitPitchShift = replacement.resolvedTransform?.pitchShiftSemitones
+          ?? (trackTransform?.keyMode === "preserve" ? 0 : replacement.passageShift);
         bindable.push({
           sessionTrack,
           stemId: replacement.stemId,
@@ -2049,6 +2092,7 @@ export async function sendSessionToStudio(
           tempoSyncEnabled: prepared.tempoSyncEnabled,
           keySyncEnabled: explicitPitchShift === null && prepared.keySyncEnabled,
           pitchShiftSemitones: explicitPitchShift,
+          sourceRate: replacement.resolvedTransform?.sourceRate ?? null,
         });
         if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
         if (explicitPitchShift === null && prepared.keySyncEnabled) keySyncedClipCount += 1;
@@ -2084,8 +2128,10 @@ export async function sendSessionToStudio(
         fadeInMs: Math.min(fadeInMs, clipDurationMs),
         fadeOutMs: 0,
         tempoSyncEnabled: prepared.tempoSyncEnabled,
-        keySyncEnabled: prepared.keySyncEnabled,
-        pitchShiftSemitones: null,
+        keySyncEnabled: replacement?.resolvedTransform === null || replacement === undefined
+          ? prepared.keySyncEnabled : false,
+        pitchShiftSemitones: replacement?.resolvedTransform?.pitchShiftSemitones ?? null,
+        sourceRate: replacement?.resolvedTransform?.sourceRate ?? null,
       });
       if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
       if (prepared.keySyncEnabled) keySyncedClipCount += 1;
@@ -2166,6 +2212,7 @@ export async function sendSessionToStudio(
       tempoSyncEnabled: entry.tempoSyncEnabled,
       keySyncEnabled: entry.keySyncEnabled,
       pitchShiftSemitones: entry.pitchShiftSemitones,
+      sourceRate: entry.sourceRate,
     })));
   });
 

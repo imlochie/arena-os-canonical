@@ -46,6 +46,7 @@ function editable(clip: typeof remixClips.$inferSelect) {
     tempoSyncEnabled: clip.tempoSyncEnabled,
     keySyncEnabled: clip.keySyncEnabled,
     pitchShiftSemitones: clip.pitchShiftSemitones,
+    sourceRate: clip.sourceRate,
     beatSnapEnabled: clip.beatSnapEnabled,
     chopStepIndex: clip.chopStepIndex,
     chopSampleDurationMs: clip.chopSampleDurationMs,
@@ -64,6 +65,7 @@ function values(clip: RemixClipInput & { id?: string }) {
     tempoSyncEnabled: clip.tempoSyncEnabled,
     keySyncEnabled: clip.keySyncEnabled,
     pitchShiftSemitones: clip.pitchShiftSemitones ?? null,
+    sourceRate: clip.sourceRate ?? null,
     beatSnapEnabled: clip.beatSnapEnabled,
     chopStepIndex: clip.chopStepIndex ?? null,
     chopSampleDurationMs: clip.chopSampleDurationMs ?? null,
@@ -133,8 +135,10 @@ export async function POST(
     for (const clip of selected) {
       const stem = stemById.get(clip.stemAssetId)!;
       const analysis = analysisBySourceId.get(stem.sourceAssetId);
-      const ratio = clip.tempoSyncEnabled
-        ? tempoRatioForBpm(remix.tempoBpm, analysis?.status === "complete" && analysis.projectId === remix.projectId ? analysis.bpm ?? Number.NaN : Number.NaN)
+      const ratio = clip.sourceRate !== null
+        ? clip.sourceRate
+        : clip.tempoSyncEnabled
+          ? tempoRatioForBpm(remix.tempoBpm, analysis?.status === "complete" && analysis.projectId === remix.projectId ? analysis.bpm ?? Number.NaN : Number.NaN)
         : 1;
       if (!ratio || !clipWindowIsValid(
         editable(clip),

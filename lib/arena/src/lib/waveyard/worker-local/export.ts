@@ -58,6 +58,7 @@ type SnapshotClip = {
   tempoSyncEnabled: boolean;
   keySyncEnabled: boolean;
   pitchShiftSemitones: number | null;
+  sourceRate: number | null;
   beatSnapEnabled: boolean;
   localTempoMap?: PersistedClipTempoMap;
 };
@@ -190,6 +191,11 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
           && (!Number.isSafeInteger(pitchShiftSemitones) || Math.abs(pitchShiftSemitones as number) > 11)) {
           throw new ExportFailure("invalid_snapshot", "Persisted remix clip pitch shift is invalid.");
         }
+        const sourceRate = item.sourceRate === undefined || item.sourceRate === null ? null : item.sourceRate;
+        if (sourceRate !== null
+          && (typeof sourceRate !== "number" || !Number.isFinite(sourceRate) || sourceRate < 0.5 || sourceRate > 2)) {
+          throw new ExportFailure("invalid_snapshot", "Persisted remix clip source rate is invalid.");
+        }
         const snapshotClip: SnapshotClip = {
           id: typeof item.id === "string" ? item.id : null,
           stemAssetId: item.stemAssetId,
@@ -203,6 +209,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
           tempoSyncEnabled: item.tempoSyncEnabled === true,
           keySyncEnabled: item.keySyncEnabled === true,
           pitchShiftSemitones: pitchShiftSemitones as number | null,
+          sourceRate: sourceRate as number | null,
           beatSnapEnabled: item.beatSnapEnabled === true,
         };
         const map = snapshotClip.id ? mapByClipId.get(snapshotClip.id) : undefined;
@@ -495,6 +502,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   const actualStemChecksumById = new Map<string, string>();
   let nextInputIndex = stems.length;
   for (const [index, clip] of clips.entries()) {
+    if (clip.sourceRate !== null) continue;
     const map = clip.localTempoMap;
     if (!map || !clip.tempoSyncEnabled) continue;
     const stem = stemById.get(clip.stemAssetId);
@@ -554,52 +562,61 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   }
 
   const transformedSourceIds = [...new Set(clips.flatMap((clip, index) =>
-    (clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)
+    (clip.sourceRate === null && clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)
       || clip.pitchShiftSemitones === null && clip.keySyncEnabled)
       ? [stemById.get(clip.stemAssetId)!.sourceAssetId]
       : [],
   ))];
-    const analyses = transformedSourceIds.length ? await db.select().from(sourceAnalyses).where(inArray(sourceAnalyses.sourceAssetId, transformedSourceIds)) : [];
-    const analysisBySourceId = new Map(analyses.map((analysis) => [analysis.sourceAssetId, analysis]));
-    const tempoByClip = new Map<number, { ratio: number; sourceDurationMs: number }>();
-    const keyShiftByClip = new Map<number, number>();
-    for (const [index, clip] of clips.entries()) {
-      const stem = stemById.get(clip.stemAssetId)!;
-      let sourceDurationMs = clip.durationMs;
-    if (clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)) {
+  const analyses = transformedSourceIds.length
+    ? await db.select().from(sourceAnalyses).where(inArray(sourceAnalyses.sourceAssetId, transformedSourceIds))
+    : [];
+  const analysisBySourceId = new Map(analyses.map((analysis) => [analysis.sourceAssetId, analysis]));
+  const tempoByClip = new Map<number, { ratio: number; sourceDurationMs: number }>();
+  const keyShiftByClip = new Map<number, number>();
+  for (const [index, clip] of clips.entries()) {
+    const stem = stemById.get(clip.stemAssetId)!;
+    let sourceDurationMs = clip.durationMs;
+    const usesResolvedSourceRate = clip.sourceRate !== null
+      && Math.abs(clip.sourceRate - 1) >= 0.001;
+    if ((usesResolvedSourceRate || clip.sourceRate === null && clip.tempoSyncEnabled)
+      && !mappedInputByClipIndex.has(index)) {
+      let ratio = clip.sourceRate;
+      if (ratio === null) {
         const analysis = analysisBySourceId.get(stem.sourceAssetId);
         if (!analysis || analysis.projectId !== stem.projectId || analysis.status !== "complete") throw new ExportFailure("tempo_sync_analysis_missing", "Tempo sync requires complete source BPM analysis.");
         if (!Number.isFinite(analysis.bpm) || analysis.bpm! < 40 || analysis.bpm! > 300) throw new ExportFailure("tempo_sync_bpm_unavailable", "Tempo sync requires a usable source BPM.");
-        const ratio = tempoRatio(snapshot.tempoBpm, analysis.bpm!);
-        sourceDurationMs = requiredSourceDurationMs(clip.durationMs, ratio);
-        tempoByClip.set(index, { ratio, sourceDurationMs });
+        ratio = tempoRatio(snapshot.tempoBpm, analysis.bpm!);
       }
-      if (clip.pitchShiftSemitones !== null) {
-        if (clip.pitchShiftSemitones !== 0) keyShiftByClip.set(index, clip.pitchShiftSemitones);
-      } else if (clip.keySyncEnabled) {
-        const analysis = analysisBySourceId.get(stem.sourceAssetId);
-        const resolution = resolveKeySync(analysis?.projectId === stem.projectId ? analysis.status : undefined, normaliseMusicalKey(analysis?.musicalKey), snapshot.targetKey);
-        if ("errorCode" in resolution)
-          throw new ExportFailure(
-            resolution.errorCode,
-            resolution.errorCode === "key_sync_analysis_missing" ? "Key sync requires complete source key analysis." : "Key sync requires usable source and target keys.",
-          );
-        keyShiftByClip.set(index, resolution.semitones);
-      }
+      sourceDurationMs = requiredSourceDurationMs(clip.durationMs, ratio);
+      tempoByClip.set(index, { ratio, sourceDurationMs });
+    }
+    if (clip.pitchShiftSemitones !== null) {
+      if (clip.pitchShiftSemitones !== 0) keyShiftByClip.set(index, clip.pitchShiftSemitones);
+    } else if (clip.keySyncEnabled) {
+      const analysis = analysisBySourceId.get(stem.sourceAssetId);
+      const resolution = resolveKeySync(analysis?.projectId === stem.projectId ? analysis.status : undefined, normaliseMusicalKey(analysis?.musicalKey), snapshot.targetKey);
+      if ("errorCode" in resolution)
+        throw new ExportFailure(
+          resolution.errorCode,
+          resolution.errorCode === "key_sync_analysis_missing" ? "Key sync requires complete source key analysis." : "Key sync requires usable source and target keys.",
+        );
+      keyShiftByClip.set(index, resolution.semitones);
+    }
     if (!mappedInputByClipIndex.has(index) && !sourceDurationFits(
       clip.sourceOffsetMs,
       clip.durationMs,
-      clip.tempoSyncEnabled ? tempoByClip.get(index)!.ratio : 1,
+      tempoByClip.get(index)?.ratio ?? 1,
       stem.durationSeconds * 1000,
       SOURCE_DURATION_ROUNDING_TOLERANCE_MS,
-    ))
-        throw new ExportFailure(
-          "invalid_snapshot",
-          clip.tempoSyncEnabled ? "A tempo-synced clip requires more source audio than its stem contains." : "A persisted remix clip extends beyond its source stem.",
-        );
+    )) {
+      throw new ExportFailure(
+        "invalid_snapshot",
+        clip.sourceRate !== null || clip.tempoSyncEnabled ? "A tempo-synced clip requires more source audio than its stem contains." : "A persisted remix clip extends beyond its source stem.",
+      );
     }
+  }
 
-    await updateJob(job.id, { status: "processing", stage: "rendering" });
+  await updateJob(job.id, { status: "processing", stage: "rendering" });
 
     const inputIndex = new Map(stems.map((stem, index) => [stem.id, index]));
     const automationByTrackId = new Map(snapshot.automation.map((lane) => [`${lane.remixTrackId}:${lane.parameter}`, lane.points]));

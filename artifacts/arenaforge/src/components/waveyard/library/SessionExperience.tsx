@@ -4746,10 +4746,36 @@ export default function SessionExperience({
             sessionTrackIds: handoffTrackIds,
             trackEdits: latest.session.tracks
               .filter((item) => handoffTrackIds.includes(item.id))
-              .map((item) => ({
-                sessionTrackId: item.id,
-                stemMix: effectiveMix(item, mixes[item.id] ?? item.stemMix),
-              })),
+              .map((item) => {
+                const setup = getPersistedSwapSetup(
+                  latest.session,
+                  item,
+                  latest.library,
+                  cancelledSwapIds,
+                  manualTempoCorrections,
+                  keyMode,
+                  savedKeyShiftFor(item, validKeyShifts),
+                  playbackRate,
+                );
+                const fittedTransforms = latest.session.swaps
+                  .filter((swap) => swap.sessionTrackId === item.id
+                    && !cancelledSwapIds.has(swap.id)
+                    && swap.passageShift !== null
+                    && setup.swaps[swap.stemType] === swap.toStemAssetId)
+                  .map((swap) => ({
+                    stemType: swap.stemType,
+                    stemAssetId: swap.toStemAssetId,
+                    // The player fit ratio is output-duration / source-duration;
+                    // Studio stores source seconds consumed per output second.
+                    sourceRate: 1 / (setup.tempoStretchRatios[swap.stemType] ?? 1),
+                    pitchShiftSemitones: setup.keyCorrections[swap.stemType] ?? 0,
+                  }));
+                return {
+                  sessionTrackId: item.id,
+                  stemMix: effectiveMix(item, mixes[item.id] ?? item.stemMix),
+                  fittedTransforms,
+                };
+              }),
           }),
         });
         if (!response.ok) {
@@ -4795,7 +4821,18 @@ export default function SessionExperience({
         setSendingToStudio(false);
       }
     })();
-  }, [session, selectedStudioTrackIds, savingSwap, mixes, refreshSessionFromOtherTab]);
+  }, [
+    session,
+    selectedStudioTrackIds,
+    savingSwap,
+    mixes,
+    refreshSessionFromOtherTab,
+    cancelledSwapIds,
+    manualTempoCorrections,
+    keyMode,
+    validKeyShifts,
+    playbackRate,
+  ]);
 
   // ------------------------------------- hardware media keys
   useHardwareMediaKeys({

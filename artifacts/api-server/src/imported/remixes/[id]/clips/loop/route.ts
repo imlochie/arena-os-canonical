@@ -39,7 +39,9 @@ export async function POST(
     if (!stem || stem.projectId !== remix.projectId)
       return Response.json({ error: "Clip source stem is unavailable." }, { status: 409 });
     let sourceConsumedMs = clip.durationMs;
-    if (clip.tempoSyncEnabled) {
+    if (clip.sourceRate !== null) {
+      sourceConsumedMs = Math.ceil(clip.durationMs * clip.sourceRate);
+    } else if (clip.tempoSyncEnabled) {
       const [analysis] = await db.select().from(sourceAnalyses).where(eq(sourceAnalyses.sourceAssetId, stem.sourceAssetId)).limit(1);
       const ratio = analysis?.status === "complete" && analysis.projectId === remix.projectId
         ? tempoRatioForBpm(remix.tempoBpm, analysis.bpm ?? Number.NaN)
@@ -72,6 +74,7 @@ export async function POST(
         tempoSyncEnabled: loop.tempoSyncEnabled,
         keySyncEnabled: loop.keySyncEnabled,
         pitchShiftSemitones: clip.pitchShiftSemitones,
+        sourceRate: clip.sourceRate,
         beatSnapEnabled: loop.beatSnapEnabled,
       }))).returning();
       await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));

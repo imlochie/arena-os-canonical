@@ -32,6 +32,8 @@ export type RemixClipInput = {
   keySyncEnabled: boolean;
   // A saved player fit is an explicit per-clip shift; null derives key sync as before.
   pitchShiftSemitones?: number | null;
+  /** Exact player fit: source seconds consumed per output second. */
+  sourceRate?: number | null;
   // Missing on historical snapshots retains freehand source editing.
   beatSnapEnabled: boolean;
   /** Zero-based sixteenth-note position for a Vocal Chop Sequencer hit. */
@@ -134,6 +136,11 @@ export function normaliseRemixState(raw: unknown): RemixStateInput | null {
         : clip.pitchShiftSemitones;
       if (pitchShiftSemitones !== null
         && (!Number.isSafeInteger(pitchShiftSemitones) || Math.abs(pitchShiftSemitones) > 11)) return null;
+      const sourceRate = clip.sourceRate === undefined || clip.sourceRate === null
+        ? null
+        : clip.sourceRate;
+      if (sourceRate !== null
+        && (!Number.isFinite(sourceRate) || sourceRate < 0.5 || sourceRate > 2)) return null;
       const noChopMetadata = clip.chopStepIndex === undefined && clip.chopSampleDurationMs === undefined;
       const detachedChopMetadata = clip.chopStepIndex === null && clip.chopSampleDurationMs === null;
       const hasChopMetadata = typeof clip.chopStepIndex === "number"
@@ -174,6 +181,7 @@ export function normaliseRemixState(raw: unknown): RemixStateInput | null {
         tempoSyncEnabled: clip.tempoSyncEnabled === true,
         keySyncEnabled: clip.keySyncEnabled === true,
         pitchShiftSemitones,
+        sourceRate,
         beatSnapEnabled: clip.beatSnapEnabled === true,
         ...(detachedChopMetadata
           ? { chopStepIndex: null, chopSampleDurationMs: null }

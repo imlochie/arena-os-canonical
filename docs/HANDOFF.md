@@ -5853,3 +5853,27 @@ typecheck clean.
 **Real audio still not evaluated** (pinned stems absent, no substitution).
 **Listener count 0** — nobody listened. "Complementary" means different beat
 positions on a shared pulse, not "sounds good". See ledger §25.
+
+## Send-to-Studio fitted transforms — 2026-12-21
+
+The live player handoff now carries a resolved source rate and pitch shift for
+each saved fitted donor, bound to its exact stem asset. Studio stores the source
+rate on the clip, keeps the user's mixer fader separate, and reuses it through
+save, reopen, version snapshots, edit operations, and WAV export. A fitted clip
+does not silently recalculate its stretch from track BPM.
+
+The synthetic browser regression clicked **Send to Studio**, reopened the
+arrangement, saved two versions, and rendered 6–12 s and 10–12 s WAVs. It
+verified the delayed vocal's 8 s lead entry, 3 s donor offset, 1.2 source rate,
+-3 semitones, and 0.6 fader; independently fitted bass retained its 1.024492
+source rate, -3 semitones, 2 s donor offset, and 0.7 fader. WAV tone markers
+verified the bass source clock and pitch, the vocal prefix appeared only in the
+first two seconds of 6–12 s, and 10–12 s began at the vocal donor's 5.4 s point.
+Both files had exact requested PCM frame counts; the donor did not extend the
+12 s lead, and drums and Instruments stayed unchanged.
+
+The sequential library service suite passed **56 tests, 0 failed, 6 optional
+skips**; library typecheck, API typecheck, and frontend typecheck passed. These
+are synthetic transform and routing checks, not a musical-quality judgment.
+The Set Me Free / Let It Happen sources and stems are not available in this
+worktree or the attached files, so no real Mote pair was replayed.

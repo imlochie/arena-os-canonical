@@ -48,6 +48,7 @@ function clipValues(clip: typeof remixClips.$inferSelect) {
     tempoSyncEnabled: clip.tempoSyncEnabled,
     keySyncEnabled: clip.keySyncEnabled,
     pitchShiftSemitones: clip.pitchShiftSemitones,
+    sourceRate: clip.sourceRate,
     beatSnapEnabled: clip.beatSnapEnabled,
     chopStepIndex: clip.chopStepIndex,
     chopSampleDurationMs: clip.chopSampleDurationMs,
@@ -66,6 +67,7 @@ function persistedValues(clip: RemixClipInput) {
     tempoSyncEnabled: clip.tempoSyncEnabled,
     keySyncEnabled: clip.keySyncEnabled,
     pitchShiftSemitones: clip.pitchShiftSemitones ?? null,
+    sourceRate: clip.sourceRate ?? null,
     beatSnapEnabled: clip.beatSnapEnabled,
     chopStepIndex: clip.chopStepIndex ?? null,
     chopSampleDurationMs: clip.chopSampleDurationMs ?? null,
@@ -105,8 +107,10 @@ export async function POST(
     const sourceDurationMs = Math.round(stem.durationSeconds * 1000);
     const [analysis] = await db.select().from(sourceAnalyses).where(eq(sourceAnalyses.sourceAssetId, stem.sourceAssetId)).limit(1);
     const sourceBpm = analysis?.status === "complete" && analysis.projectId === remix.projectId ? analysis.bpm : null;
-    const tempoRatio = clip.tempoSyncEnabled
-      ? tempoRatioForBpm(remix.tempoBpm, sourceBpm ?? Number.NaN)
+    const tempoRatio = clip.sourceRate !== null
+      ? clip.sourceRate
+      : clip.tempoSyncEnabled
+        ? tempoRatioForBpm(remix.tempoBpm, sourceBpm ?? Number.NaN)
       : 1;
     if (!tempoRatio)
       return Response.json({ error: "Tempo-synced editing requires usable source BPM analysis." }, { status: 422 });

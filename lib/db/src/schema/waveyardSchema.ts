@@ -10,7 +10,7 @@
  * from "@/db/waveyardSchema" directly. drizzle.config.ts points at both files.
  */
 import { sql, type SQL } from "drizzle-orm";
-import { boolean, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -782,12 +782,14 @@ export const remixClips = pgTable("remix_clips", {
   gain: real("gain").notNull().default(1),
   fadeInMs: integer("fade_in_ms").notNull().default(0),
   fadeOutMs: integer("fade_out_ms").notNull().default(0),
-  // Intent only. The worker derives source BPM and the effective ratio at render time.
+  // Intent only for legacy clips; fitted clips can carry their resolved source rate below.
   tempoSyncEnabled: boolean("tempo_sync_enabled").notNull().default(false),
   // Intent only. The worker derives source/target semitones while rendering.
   keySyncEnabled: boolean("key_sync_enabled").notNull().default(false),
   // Explicit player-fit pitch wins over key-sync derivation; null keeps legacy behavior.
   pitchShiftSemitones: integer("pitch_shift_semitones"),
+  // Exact player fit: source seconds consumed per output second. Null uses legacy BPM derivation.
+  sourceRate: doublePrecision("source_rate"),
   // Source-editing intent; snapping resolves metadata only and adds no DSP.
   beatSnapEnabled: boolean("beat_snap_enabled").notNull().default(false),
   /** Pad-grid identity for generated vocal-chop clips; null for ordinary clips. */
