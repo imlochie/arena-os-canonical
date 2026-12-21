@@ -762,6 +762,35 @@ export function chooseLiveDrumPassage(
     return { dropout, supported: !dropout && supported >= 8 && supported >= active * .75 };
   });
   const original = evidence(first);
+  // A decoded donor cannot cover beats past its known end. This is not
+  // missing analysis: keep an observed active lead groove from falling
+  // back to the old drums halfway through the next four bars.
+  const lead = validClock(runway.clock) && drumLevelReader(runway.recipient, runway.recipientAssetId);
+  if (lead) {
+    const grid = runway.clock.beatGridMs!;
+    const at = nearest(grid, nowMs);
+    const active = grid.slice(at + 16, Math.min(at + 32, grid.length - 1)).flatMap((start, k) => {
+      const mid = (start + grid[at + 17 + k]!) / 2;
+      const db = lead(mid);
+      return db !== undefined && db >= ACTIVE_LEAD_DRUM_DB ? [mid] : [];
+    });
+    const end = nowMs + (donorDurationMs - first.entryMs) * first.match.stretch;
+    const uncovered = active.filter(mid => mid >= end);
+    if (uncovered.length >= 3) {
+      const replacement = fits.slice(1).find(fit => {
+        if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;
+        if (active.at(-1)! >= nowMs + (donorDurationMs - fit.entryMs) * fit.match.stretch) return false;
+        const verified = uncovered.filter(mid => {
+          const level = donor(fit.entryMs + (mid - nowMs) / fit.match.stretch);
+          return level !== undefined && level > QUIET_DONOR_DRUM_DB;
+        }).length;
+        return verified >= Math.ceil(uncovered.length * .75)
+          && evidence(fit).every((window, i) => !window.dropout
+            && (!original[i]!.dropout || window.supported));
+      });
+      if (replacement) return replacement;
+    }
+  }
   if (original.some(window => window.dropout)) {
     return fits.slice(1).find(fit => {
       if (fit.match.drumContinuationDropout && !first.match.drumContinuationDropout) return false;

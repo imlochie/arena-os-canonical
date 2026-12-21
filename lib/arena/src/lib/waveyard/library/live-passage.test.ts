@@ -519,6 +519,30 @@ test("drum Fit chooses an already-qualified route that can support a later vocal
     "preserve ordinary Fit if there is no verified better option");
 });
 
+test("drum Fit prefers verified runway over a donor that ends during the lead groove", () => {
+  const lead = song(500, 8, "", 85), donor = song(600, 16, "", 85);
+  function levels(part: typeof lead, id: string, db: number) {
+    const activity = part.sections[0]!.passageFingerprint!.stemActivity;
+    if (activity.status !== "measured") throw new Error("Missing measured drums");
+    const stem = activity.value.find(s => s.stemType === "drums")!;
+    stem.stemAssetId = id;
+    return stem.drumBeatRmsDb = Array<number | null>(part.beatGridMs.length - 1).fill(db);
+  }
+  const leadLevels = levels(lead, "lead", -22);
+  const donorLevels = levels(donor, "donor", -24);
+  const base = findLivePassages(song(500, 8), song(600, 16), host, guest, "drums", 4000, 5/6)[0]!;
+  const routes = [36_000, 600].map(offset => ({ ...base, offsetMs: offset * base.stretch - 1000 }));
+  const runway = { recipient: lead, donor, clock: clock(500, 85), recipientAssetId: "lead", donorAssetId: "donor" };
+  const fit = (sourceLength = 49_200) => chooseLiveDrumPassage(routes, 1000, sourceLength, undefined, runway)?.entryMs;
+  assert.equal(fit(), 600, "choose already-eligible drums with measured activity past the first donor's end");
+  assert.equal(fit(60_000), 36_000, "do not reorder when the ordinary choice lasts");
+  donorLevels.fill(null, 24, 34);
+  assert.equal(fit(), 36_000, "unknown alternate drums are not evidence");
+  donorLevels.fill(-24);
+  leadLevels.fill(-67, 24, 35);
+  assert.equal(fit(), 36_000, "a quiet lead tail does not require more drums");
+});
+
 test("drum Fit preserves recurring fills separated by quiet beats", () => {
   const lead = song(500, 8, "", 85), donor = song(600, 16, "", 85);
   function levels(part: typeof lead, id: string, db: number) {
