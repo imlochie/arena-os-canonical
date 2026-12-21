@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "@/routing/Link";
+import { LeadComparison, leadTime, type LeadPreview } from "./LeadComparison";
+import { planLeadGroove, type GrooveRoute } from "@workspace/arena/lib/waveyard/library/lead-groove";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LibraryTrackSummary } from "@workspace/api-client-react";
 import {
@@ -974,7 +976,10 @@ function effectiveMix(item: SessionTrackItem | null, levels: Record<string, numb
 // role change (current ↔ next) never remounts audio elements or the graph.
 // ---------------------------------------------------------------------------
 
+const ignorePreviewEvent = () => {};
+
 function SessionDeck({
+  preview,
   deckIndex,
   outputGroup,
   item,
@@ -1040,6 +1045,7 @@ function SessionDeck({
   audioAssetPool,
   mixCorrectionEnabled,
 }: {
+  preview?: LeadPreview;
   deckIndex: 0 | 1;
   outputGroup: string;
   item: SessionTrackItem | null;
@@ -1143,7 +1149,13 @@ function SessionDeck({
   // the replacement is ready. In particular, a failed donor load must not
   // pause the source that is currently audible.
   const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool);
-  const effectivePlaybackRate = normalizeSessionPlaybackRate(playbackRate * tempoMasterRate);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const comparing = !!preview;
+  const leadRate = preview?.groove.rateAt(transport.position * 1000) ?? tempoMasterRate;
+  const effectivePlaybackRate = normalizeSessionPlaybackRate(playbackRate * leadRate);
+  useEffect(() => {
+    if (comparing) void transport.setPitchPreserving(true).catch(() => setPreviewError("Pitch lock is unavailable."));
+  }, [comparing, transport.setPitchPreserving]);
   const [cuePosition, setCuePosition] = useState(0);
   const [selectedLoopBeats, setSelectedLoopBeats] = useState<number | null>(null);
   const [selectedLoopBars, setSelectedLoopBars] = useState<number | null>(null);
@@ -1157,7 +1169,8 @@ function SessionDeck({
         if (keyShiftSemitones !== 0 && assetIds.length > 0) transport.prepareChannels(assetIds);
         await transport.setKeyShiftSemitones(keyShiftSemitones);
       } catch (error) {
-        if (!stale) onKeyShiftFailure(
+        if (comparing) setPreviewError("The saved key shift could not be applied.");
+        else if (!stale) onKeyShiftFailure(
           item?.id ?? null,
           error instanceof Error ? error.message : "Live key matching could not be applied.",
         );
@@ -1165,7 +1178,7 @@ function SessionDeck({
     };
     void applyKeyShift();
     return () => { stale = true; };
-  }, [assetIds, item?.id, keyShiftSemitones, onKeyShiftFailure, transport.prepareChannels, transport.setKeyShiftSemitones]);
+  }, [assetIds, comparing, item?.id, keyShiftSemitones, onKeyShiftFailure, transport.prepareChannels, transport.setKeyShiftSemitones]);
   useEffect(() => {
     setCuePosition(0);
     setSelectedLoopBeats(null);
@@ -1381,6 +1394,7 @@ function SessionDeck({
           // The engine returns false for cancellation. Any rejection here is a
           // real preparation failure; roll back only this pending stem.
           const message = error instanceof Error ? error.message : "Live stem loading failed.";
+          if (comparing) setPreviewError("Could not prepare " + stemType + ". Original blend kept.");
           onLiveLayerFailed?.(item.id, stemType, `${stemType} switch failed: ${message} The previous layer was kept.`, selectedAt);
         }
         throw error;
@@ -1406,6 +1420,7 @@ function SessionDeck({
     return () => { stale = true; release?.(); };
   }, [
     transport.playReadiness,
+    comparing,
     swapKey,
     recipientRestPlans,
     stemTypeByAsset,
@@ -1647,15 +1662,7 @@ function SessionDeck({
   const mixChanged = (item?.stems ?? []).some((stem) => Math.abs((levels[stem.stemType] ?? 1) - 1) > 0.001)
     || anySolo;
 
-  return (
-    <section
-      className={`sess-deck wy-deck${active ? " sess-deck-active" : ""}`}
-      style={{ order: active ? 1 : 3 }}
-      aria-label={`Deck ${deckIndex === 0 ? "A" : "B"} · ${active ? "current" : "next"} · ${item?.track.title ?? "empty"}`}
-      data-testid={`session-deck-${deckIndex === 0 ? "a" : "b"}`}
-      data-role={active ? "current" : "next"}
-    >
-      {transportIds.map((assetId) => {
+  const mediaNodes = transportIds.map((assetId) => {
         const stemType = stemTypeByAsset.get(assetId) ?? "source";
         const donorAssetId = swaps[stemType];
         const isStaged = stagedIds.includes(assetId);
@@ -1714,7 +1721,44 @@ function SessionDeck({
             }}
           />
         );
-      })}
+      });
+  const previewEnd = preview ? preview.groove.phraseEndMs / 1000 : null;
+  useEffect(() => {
+    if (previewEnd !== null && transport.playing && (transport.position >= previewEnd || previewError || mediaError)) {
+      transport.pause();
+    }
+  }, [previewEnd, previewError, mediaError, transport.playing, transport.position, transport.pause]);
+
+  if (preview && previewEnd !== null) {
+    const toLead = (time: number) => preview.groove.leadAt(time * 1000) / 1000;
+    const ended = transport.position >= previewEnd;
+    const error = transport.error ?? mediaError ?? previewError;
+    return <div data-role="lead-preview">
+      {mediaNodes}
+      <p><output data-testid="lead-time">{leadTime(toLead(transport.position))}</output> / {leadTime(toLead(previewEnd))}
+        {" · "}{effectivePlaybackRate.toFixed(3)}× · Pitch locked</p>
+      {error && <p role="alert">{error}</p>}
+      <button type="button" className="button" data-testid="play-preview"
+        disabled={!!previewError || !!mediaError || (!transport.playing && !transport.starting && loadingLayers)}
+        onClick={() => {
+          if (transport.playing || transport.starting) { transport.pause(); return; }
+          if (ended) transport.seek(preview.start);
+          void transport.play();
+        }}>
+        {transport.starting ? "Cancel" : transport.playing ? "Pause" : loadingLayers ? "Preparing…" : ended ? "Replay B" : "Play with B leading"}
+      </button>
+    </div>;
+  }
+
+  return (
+    <section
+      className={`sess-deck wy-deck${active ? " sess-deck-active" : ""}`}
+      style={{ order: active ? 1 : 3 }}
+      aria-label={`Deck ${deckIndex === 0 ? "A" : "B"} · ${active ? "current" : "next"} · ${item?.track.title ?? "empty"}`}
+      data-testid={`session-deck-${deckIndex === 0 ? "a" : "b"}`}
+      data-role={active ? "current" : "next"}
+    >
+      {mediaNodes}
       {loadingLayers && <p className="wy-deck-note" role="status">Preparing live layers — the current audio keeps playing.</p>}
       {stagingTarget?.playback?.kind === "source" && (
         <p className="wy-deck-note" role="status" data-testid="source-handoff-status">Preparing the full track — the stem mix keeps playing.</p>
@@ -6331,6 +6375,55 @@ export default function SessionExperience({
     );
   };
 
+  const pairTrack = session.tracks.length === 2 && currentItem?.playback?.kind === "stems"
+    ? session.tracks.find(item => item.track.id !== currentItem.track.id && item.stems.length > 0) : undefined;
+  const planComparison = (): LeadPreview | string => {
+    const deck = decksRef.current[activeDeck];
+    if (!deck || !currentItem || !pairTrack || deck.transport.playing || deck.transport.starting) {
+      return "Pause both decks to compare.";
+    }
+    for (const role of ["drums", "bass", "vocals", "other"]) {
+      if (!currentItem.stems.some(stem => stem.stemType === role && currentItem.playback?.assetIds.includes(stem.id))) {
+        return "The " + role + " channel is unavailable on this deck.";
+      }
+      if (pendingSwaps.some(p => p.sessionTrackId === currentItem.id && p.stemType === role && p.savePending)
+        || failedLiveSwaps.some(p => p.sessionTrackId === currentItem.id && p.stemType === role)) {
+        return "Finish the " + role + " change before comparing.";
+      }
+    }
+    const host = tempoForTrack(currentItem.track.id, currentItem.analysis, manualTempoCorrections);
+    const guest = tempoForTrack(pairTrack.track.id, pairTrack.analysis, manualTempoCorrections);
+    if (!host.bpm || !guest.bpm || !host.beatGridMs || !guest.beatGridMs
+      || [host, guest].some(clock => clock.corrected || (clock.confidence ?? 0) < .5 || (clock.beatConfidence ?? 0) < .5)) {
+      return "Both songs need reliable measured beats.";
+    }
+    if (!pitchModesAvailable || currentSwapSetup.tempoMasterRate !== 1) {
+      return "This blend needs pitch lock and the original lead clock.";
+    }
+    const start = deck.transport.currentPosition();
+    const routes: GrooveRoute[] = [];
+    let vocal: LeadPreview["vocal"];
+    for (const saved of session.swaps) {
+      if (saved.sessionTrackId !== currentItem.id || cancelledSwapIds.has(saved.id)) continue;
+      const role = saved.stemType;
+      const stem = pairTrack.stems.find(s => s.id === saved.toStemAssetId && s.stemType === role);
+      const stretch = currentSwapSetup.tempoStretchRatios[role];
+      const offset = currentSwapSetup.beatOffsets[role];
+      if (saved.toTrackId !== pairTrack.track.id || !stem || activeSwaps[role] !== stem.id
+        || saved.passageShift == null || saved.donorEntryOffsetMs == null || stretch == null || offset == null
+        || Math.abs((saved.atSeconds + offset) * 1000 / stretch - saved.donorEntryOffsetMs) > 2) {
+        return "The saved " + role + " placement cannot be verified. Fit that part first.";
+      }
+      if (role === "vocals") vocal = { source: saved.donorEntryOffsetMs / 1000, at: saved.atSeconds };
+      routes.push({ role, stretch, offsetMs: offset * 1000, startMs: saved.atSeconds * 1000,
+        durationMs: stem.durationSeconds * 1000 });
+    }
+    const plan = planLeadGroove(host.beatGridMs, guest.beatGridMs, start * 1000, guest.bpm / host.bpm, routes,
+      SESSION_PLAYBACK_RATE_MIN / playbackRate, SESSION_PLAYBACK_RATE_MAX / playbackRate, [host.bpm, guest.bpm]);
+    if (!plan.groove) return plan.problem;
+    return { groove: plan.groove, start, vocal, speed: playbackRate };
+  };
+
   const deckProps = (deckIndex: 0 | 1) => {
     const item = deckItems[deckIndex];
     const isActive = deckIndex === activeDeck;
@@ -6582,6 +6675,26 @@ export default function SessionExperience({
           <Link className="wy-open" href={`/waveyard/session/${session.id}`}>Open mixer</Link>
         )}
       </div>
+      {variant === "full" && pairTrack && currentItem && (
+        <LeadComparison
+          key={JSON.stringify([currentItem.id, pairTrack.id, session.swaps.map(s => s.id)])}
+          original={currentItem.track.title} partner={pairTrack.track.title}
+          disabled={playing || startingByDeck.some(Boolean) || phase !== "idle" || playingByDeck[standbyDeckIndex]}
+          parts={["vocals", "drums", "bass", "other"].map(role => ({
+            name: role === "other" ? "Instruments" : role[0]!.toUpperCase() + role.slice(1),
+            fromPartner: pairTrack.stems.some(s => s.id === activeSwaps[role]),
+          }))}
+          plan={planComparison}
+          renderDeck={preview => (
+            <SessionDeck {...deckProps(activeDeck)} preview={preview}
+              startAt={preview.start} playbackRate={preview.speed} autoPlay={false} pitchPreserving={true}
+              onApi={ignorePreviewEvent} onProgress={ignorePreviewEvent} onPlaying={ignorePreviewEvent}
+              onStarting={ignorePreviewEvent} onEnded={ignorePreviewEvent}
+              onLiveLayerReady={undefined} onLiveLayerFailed={undefined} onKeyShiftFailure={ignorePreviewEvent}
+            />
+          )}
+        />
+      )}
       {compactStemItem !== null && compactStemItem.stems.length > 0 && (
         <section className="wy-compact-stems" aria-label="Compact stem controls" data-testid="compact-stem-controls">
           {compactStemItem.sourceAssetId === null && (
