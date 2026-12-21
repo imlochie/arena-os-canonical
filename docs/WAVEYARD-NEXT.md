@@ -18,6 +18,18 @@ Use the current shared branch for all three agents. It includes the better drum 
 - **Codex:** isolate the bass defect at the boundary between separation and rendering. Compare raw Bass and Instruments, rendered solo bass, then bass in the mix at the exact same placement. Use this passing two-direction signal test as the transport control.
 - **Replit Free:** focus on the lead A/B, save/reopen and the selected-span export. Inspect the existing Codex lead preview before rewriting it; keep the shared playback code intact while the patch is reconciled. A polished ending isn't a release gate.
 
+### Active queue: one outcome per agent
+
+All lanes start from the current \`origin/waveyard/shared-handoff\` tip in a clean worktree. The verified four-stem playback baseline is \`b18b6a1c\`; don't restart from \`b9d09a1\` or reapply the Standard correction. This queue supersedes the initial assignments in the parity plan.
+
+| Lane | Next concrete outcome | What to hand back |
+| --- | --- | --- |
+| **Codex: ready on Play** | Own the renderer readiness barrier on cold reopen under load. Use the exact same persisted choices before and after; keep silence/rests and an intentionally later vocal intact. Separate cold preparation time from delay between lead and fitted drums/bass/Other. Don't fix a late start by moving the cue, lowering a fit gate, or changing the separator. | Scoped commit; loaded and idle Chrome captures showing actual lead-relative first starts, or the first remaining blocker. |
+| **Replit Free: player blend to export** | Exercise the existing **Send to Studio** action, not a fresh Studio mashup. With licensed/synthetic audio, save a delayed vocal and nonzero pitch change; preserve the original before the handoff, fitted source/offset/stretch/pitch/gain after it, and the chosen span. Test spans that cross the handoff and start after it. Verify the actual reopened arrangement and WAV. | Scoped commit; exact synthetic replay and WAV checks. No music upload, paid upgrade, or production deployment. |
+| **Mote: fit, then integrate** | Test the third pairing (Under My Skin with the authorized Tame Impala Soulwax excerpt) with both leads, including original parts as controls; preserve the four-role baseline and report measured misses, not listening claims. Then review the two scoped commits and run a single real picker ? reopen ? selected-span export regression. | Individual fit evidence, followed by one combined run once both product patches exist. Keep all private media local. |
+
+Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
+
 ### Four fitted stems: preserve the accents inside a drum break
 
 - Full authorized Under My Skin and Set Me Free, independently Waveyard Deep separated, through the production browser picker/API and a disposable database. Before Play, explicitly fit drums, bass, Instruments, then vocal. At Under My Skin lead 77 s and Set Me Free lead 58.5 s, all four routes played and restoring just Bass preserved the other exact saved choices. This checks sustained phrases, not whole-song listening parity or the Studio bridge.
