@@ -87,6 +87,7 @@ export async function POST(
         fadeOutMs: result.clip.fadeOutMs,
         tempoSyncEnabled: result.clip.tempoSyncEnabled,
         keySyncEnabled: result.clip.keySyncEnabled,
+        pitchShiftSemitones: clip.pitchShiftSemitones,
         beatSnapEnabled: result.clip.beatSnapEnabled,
       }).returning();
       await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));

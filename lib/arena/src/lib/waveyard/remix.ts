@@ -30,6 +30,8 @@ export type RemixClipInput = {
   tempoSyncEnabled: boolean;
   // Missing on historical snapshots means preserve the original, untransformed behavior.
   keySyncEnabled: boolean;
+  // A saved player fit is an explicit per-clip shift; null derives key sync as before.
+  pitchShiftSemitones?: number | null;
   // Missing on historical snapshots retains freehand source editing.
   beatSnapEnabled: boolean;
   /** Zero-based sixteenth-note position for a Vocal Chop Sequencer hit. */
@@ -127,6 +129,11 @@ export function normaliseRemixState(raw: unknown): RemixStateInput | null {
       const fadeInMs = Math.round(clamp(clip.fadeInMs ?? 0, 0, durationMs));
       const fadeOutMs = Math.round(clamp(clip.fadeOutMs ?? 0, 0, durationMs));
       if (fadeInMs + fadeOutMs > durationMs) return null;
+      const pitchShiftSemitones = clip.pitchShiftSemitones === undefined || clip.pitchShiftSemitones === null
+        ? null
+        : clip.pitchShiftSemitones;
+      if (pitchShiftSemitones !== null
+        && (!Number.isSafeInteger(pitchShiftSemitones) || Math.abs(pitchShiftSemitones) > 11)) return null;
       const noChopMetadata = clip.chopStepIndex === undefined && clip.chopSampleDurationMs === undefined;
       const detachedChopMetadata = clip.chopStepIndex === null && clip.chopSampleDurationMs === null;
       const hasChopMetadata = typeof clip.chopStepIndex === "number"
@@ -166,6 +173,7 @@ export function normaliseRemixState(raw: unknown): RemixStateInput | null {
         // Missing in historical snapshots preserves prior, untransformed export behavior.
         tempoSyncEnabled: clip.tempoSyncEnabled === true,
         keySyncEnabled: clip.keySyncEnabled === true,
+        pitchShiftSemitones,
         beatSnapEnabled: clip.beatSnapEnabled === true,
         ...(detachedChopMetadata
           ? { chopStepIndex: null, chopSampleDurationMs: null }

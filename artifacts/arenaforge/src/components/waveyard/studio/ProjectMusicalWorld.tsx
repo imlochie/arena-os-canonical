@@ -5,7 +5,8 @@ export function ProjectMusicalWorld({ remix, stems }: { remix: Remix; stems: Ste
   const clips = remix.tracks.flatMap((track) => track.clips);
   const sourceCount = new Set(remix.tracks.map((track) => sourceByStem.get(track.stemAssetId)).filter(Boolean)).size;
   const tempoCount = clips.filter((clip) => clip.tempoSyncEnabled).length;
-  const keyCount = clips.filter((clip) => clip.keySyncEnabled).length;
+  const keyCount = clips.filter((clip) => clip.keySyncEnabled
+    || clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null && clip.pitchShiftSemitones !== 0).length;
   const tempoLabel = tempoCount > 0
     ? `${remix.tempoBpm.toFixed(1)} BPM`
     : `${remix.tempoBpm.toFixed(1)} BPM grid`;

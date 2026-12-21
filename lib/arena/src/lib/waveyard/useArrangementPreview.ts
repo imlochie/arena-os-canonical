@@ -256,17 +256,21 @@ export function useArrangementPreview(
     generation: number,
   ): Promise<ReadySegment | null> => {
     if (generation !== playbackGeneration.current) return null;
-    const keyShift = segment.clip.keySyncEnabled
-      ? segment.clip.previewKeyShiftSemitones
-      : 0;
-    if (segment.clip.keySyncEnabled
+    const hasExplicitPitchShift = segment.clip.pitchShiftSemitones !== undefined
+      && segment.clip.pitchShiftSemitones !== null;
+    const keyShift = hasExplicitPitchShift
+      ? segment.clip.pitchShiftSemitones
+      : segment.clip.keySyncEnabled
+        ? segment.clip.previewKeyShiftSemitones
+        : 0;
+    if (!hasExplicitPitchShift && segment.clip.keySyncEnabled
       && (keyShift === null || keyShift === undefined || !Number.isInteger(keyShift) || Math.abs(keyShift) > 11)) {
       throw new Error("Studio cannot preview key sync until this clip has current source-key analysis and a target key.");
     }
     const header = await ensurePcmWavHeader(segment.assetId, generation);
     if (!header || generation !== playbackGeneration.current) return null;
     if (keyShift && header.channels !== 2) {
-      throw new Error("Studio key-sync preview requires a stereo PCM16 WAV stem. Re-separate this stem before previewing.");
+      throw new Error("Studio pitch-shift preview requires a stereo PCM16 WAV stem. Re-separate this stem before previewing.");
     }
     const localMap = segment.clip.tempoSyncEnabled ? segment.clip.localTempoMap : undefined;
     if (localMap) {
@@ -428,7 +432,9 @@ export function useArrangementPreview(
             plan.durationMs,
           )
         : null;
-      const keyShift = plan.clip.keySyncEnabled ? plan.clip.previewKeyShiftSemitones ?? 0 : 0;
+      const keyShift = plan.clip.pitchShiftSemitones !== undefined && plan.clip.pitchShiftSemitones !== null
+        ? plan.clip.pitchShiftSemitones
+        : plan.clip.keySyncEnabled ? plan.clip.previewKeyShiftSemitones ?? 0 : 0;
       const outputFloatBytes = Math.ceil(
         plan.durationMs / 1_000 * Math.max(audio.sampleRate, asset.sampleRate)
           * asset.channels * Float32Array.BYTES_PER_ELEMENT,
@@ -791,21 +797,24 @@ export function useArrangementPreview(
       [...supplementalAssets, ...(state.previewAssets ?? [])].map((asset) => [asset.id, asset]),
     );
     const metadata = [...metadataById.values()];
-    const keySyncClips = audibleTracks.flatMap((track) => track.clips)
-      .filter((clip) => clip.keySyncEnabled);
-    for (const clip of keySyncClips) {
-      const shift = clip.previewKeyShiftSemitones;
-      if (shift === null || shift === undefined || !Number.isInteger(shift) || Math.abs(shift) > 11) {
+    const pitchShiftClips = audibleTracks.flatMap((track) => track.clips)
+      .filter((clip) => clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null || clip.keySyncEnabled);
+    for (const clip of pitchShiftClips) {
+      const hasExplicitPitchShift = clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null;
+      const shift = hasExplicitPitchShift ? clip.pitchShiftSemitones : clip.previewKeyShiftSemitones;
+      if (!hasExplicitPitchShift && (shift === null || shift === undefined || !Number.isInteger(shift) || Math.abs(shift) > 11)) {
         throw new Error("Studio cannot preview key sync until each enabled clip has current source-key analysis and a target key.");
       }
     }
-    const hasPreviewPitchShift = keySyncClips.some((clip) => clip.previewKeyShiftSemitones !== 0);
+    const hasPreviewPitchShift = pitchShiftClips.some((clip) =>
+      (clip.pitchShiftSemitones ?? clip.previewKeyShiftSemitones) !== 0,
+    );
     if (hasPreviewPitchShift) {
-      for (const clip of keySyncClips) {
-        if (clip.previewKeyShiftSemitones === 0) continue;
+      for (const clip of pitchShiftClips) {
+        if ((clip.pitchShiftSemitones ?? clip.previewKeyShiftSemitones) === 0) continue;
         const asset = metadataById.get(clip.stemAssetId);
         if (asset && (asset.channels !== 2 || !asset.codec || !/(pcm|wav)/i.test(asset.codec.trim()))) {
-          throw new Error("Studio key-sync preview requires stereo PCM16 WAV stems. Re-separate this stem before previewing.");
+          throw new Error("Studio pitch-shift preview requires stereo PCM16 WAV stems. Re-separate this stem before previewing.");
         }
       }
     }

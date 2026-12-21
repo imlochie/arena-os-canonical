@@ -1676,6 +1676,7 @@ export async function sendSessionToStudio(
     fadeOutMs: number;
     tempoSyncEnabled: boolean;
     keySyncEnabled: boolean;
+      pitchShiftSemitones: number | null;
   }> = [];
   const refused: Array<{ title: string; reason: string }> = [];
   const transitionWarnings: NonNullable<StudioHandoffResult["transitionWarnings"]> = [];
@@ -1746,6 +1747,8 @@ export async function sendSessionToStudio(
       donorTrackId: string;
       durationSeconds: number;
       donorEntryOffsetMs: number;
+      atSeconds: number;
+      passageShift: number | null;
       analysis: SessionTrackAnalysis | null;
     }>();
     let invalidSwapReason: string | null = null;
@@ -1780,6 +1783,8 @@ export async function sendSessionToStudio(
         donorTrackId: donorDetail.id,
         durationSeconds: donorStem.durationSeconds,
         donorEntryOffsetMs: swap.donorEntryOffsetMs ?? 0,
+        atSeconds: swap.atSeconds,
+        passageShift: swap.passageShift ?? null,
         // `getTrack` only returns BPM/key. Use the checksum-validated session
         // analysis so the donor's beat, section and vocal evidence survives the
         // live-swap-to-Studio handoff rather than silently disappearing here.
@@ -1844,13 +1849,27 @@ export async function sendSessionToStudio(
         keySyncEnabled,
       };
     });
-    const trackDurationMs = Math.max(
+    const vocalReplacement = replacements.get("vocals");
+    const vocalPrepared = preparedStems.find((prepared) => prepared.stem.stemType === "vocals");
+    const vocalEntryTimelineMs = vocalReplacement
+      ? Math.max(0, Math.round(vocalReplacement.atSeconds * 1000))
+      : 0;
+    const preparedTrackDurationMs = Math.max(
       0,
       ...preparedStems.map((prepared) => prepared.outputDurationMs),
-      Number.isFinite(trackDetail.durationSeconds) && trackDetail.durationSeconds > 0 && preparedStems.length === 0
-        ? Math.round(trackDetail.durationSeconds * 1000)
+      vocalReplacement && vocalPrepared
+        ? vocalEntryTimelineMs + vocalPrepared.outputDurationMs
         : 0,
     );
+    // The session's lead owns the timeline. A fitted donor may contain a
+    // longer playable tail than the lead track, but must not lengthen the
+    // arrangement or push the original backing past its actual end.
+    const sourceTrackDurationMs = Number.isFinite(trackDetail.durationSeconds) && trackDetail.durationSeconds > 0
+      ? Math.round(trackDetail.durationSeconds * 1000)
+      : 0;
+    const trackDurationMs = sourceTrackDurationMs > 0
+      ? sourceTrackDurationMs
+      : preparedTrackDurationMs;
     if (trackDurationMs <= 0) {
       refused.push({ title: sessionTrack.track.title, reason: "Audio duration is unavailable for Studio placement." });
       continue;
@@ -1975,6 +1994,67 @@ export async function sendSessionToStudio(
     const bindableStart = bindable.length;
     for (const prepared of preparedStems) {
       const { stem, replacement } = prepared;
+      if (stem.stemType === "vocals" && replacement) {
+        const localEntryTimelineMs = Math.max(0, vocalEntryTimelineMs - sourceOffsetMs);
+        const originalSourceDurationMs = Number.isFinite(stem.durationSeconds) && stem.durationSeconds > 0
+          ? Math.round(stem.durationSeconds * 1000)
+          : trackDurationMs;
+        const originalDurationMs = Math.min(
+          localEntryTimelineMs,
+          Math.max(0, originalSourceDurationMs - sourceOffsetMs),
+          remainingTrackDurationMs,
+        );
+        if (originalDurationMs > 0) {
+          bindable.push({
+            sessionTrack,
+            stemId: stem.id,
+            stemType: stem.stemType,
+            trackName: `${sessionTrack.track.title} — vocals · before live swap`,
+            timelineStartMs,
+            sourceOffsetMs,
+            durationMs: originalDurationMs,
+            fadeInMs: Math.min(fadeInMs, originalDurationMs),
+            fadeOutMs: 0,
+            tempoSyncEnabled: false,
+            keySyncEnabled: false,
+            pitchShiftSemitones: null,
+          });
+        }
+
+        const donorSourceOffsetMs = prepared.sourceOffsetMs
+          + Math.max(0, sourceOffsetMs - vocalEntryTimelineMs) * prepared.tempoRatio;
+        const donorOutputDurationMs = prepared.sourceDurationMs > donorSourceOffsetMs
+          ? Math.floor((prepared.sourceDurationMs - donorSourceOffsetMs) / prepared.tempoRatio)
+          : 0;
+        const donorTimelineStartMs = timelineStartMs + localEntryTimelineMs;
+        const donorTimelineRoomMs = Math.max(0, timelineStartMs + remainingTrackDurationMs - donorTimelineStartMs);
+        const donorClipDurationMs = Math.min(donorOutputDurationMs, donorTimelineRoomMs);
+        if (donorClipDurationMs <= 0) {
+          refused.push({ title: sessionTrack.track.title, reason: "The saved vocal entry is beyond the available audio." });
+          continue;
+        }
+        const explicitPitchShift = trackTransform?.keyMode === "preserve"
+          ? 0
+          : replacement.passageShift;
+        bindable.push({
+          sessionTrack,
+          stemId: replacement.stemId,
+          stemType: stem.stemType,
+          trackName: `${sessionTrack.track.title} — vocals · ${replacement.donorTitle}`,
+          timelineStartMs: donorTimelineStartMs,
+          sourceOffsetMs: donorSourceOffsetMs,
+          durationMs: donorClipDurationMs,
+          fadeInMs: Math.min(Math.max(0, fadeInMs - localEntryTimelineMs), donorClipDurationMs),
+          fadeOutMs: 0,
+          tempoSyncEnabled: prepared.tempoSyncEnabled,
+          keySyncEnabled: explicitPitchShift === null && prepared.keySyncEnabled,
+          pitchShiftSemitones: explicitPitchShift,
+        });
+        if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
+        if (explicitPitchShift === null && prepared.keySyncEnabled) keySyncedClipCount += 1;
+        preservedSwapCount += 1;
+        continue;
+      }
       const clipSourceOffsetMs = sourceOffsetMs + prepared.sourceOffsetMs;
       const clipOutputDurationMs = prepared.sourceDurationMs > clipSourceOffsetMs
         ? Math.floor((prepared.sourceDurationMs - clipSourceOffsetMs) / prepared.tempoRatio)
@@ -2005,6 +2085,7 @@ export async function sendSessionToStudio(
         fadeOutMs: 0,
         tempoSyncEnabled: prepared.tempoSyncEnabled,
         keySyncEnabled: prepared.keySyncEnabled,
+        pitchShiftSemitones: null,
       });
       if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
       if (prepared.keySyncEnabled) keySyncedClipCount += 1;
@@ -2084,6 +2165,7 @@ export async function sendSessionToStudio(
       fadeOutMs: entry.fadeOutMs,
       tempoSyncEnabled: entry.tempoSyncEnabled,
       keySyncEnabled: entry.keySyncEnabled,
+      pitchShiftSemitones: entry.pitchShiftSemitones,
     })));
   });
 

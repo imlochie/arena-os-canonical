@@ -57,6 +57,7 @@ type SnapshotClip = {
   fadeShape: ClipFadeShape;
   tempoSyncEnabled: boolean;
   keySyncEnabled: boolean;
+  pitchShiftSemitones: number | null;
   beatSnapEnabled: boolean;
   localTempoMap?: PersistedClipTempoMap;
 };
@@ -182,6 +183,13 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
         if (fadeInMs + fadeOutMs > durationMs) throw new ExportFailure("invalid_snapshot", "Persisted remix clip fades exceed its duration.");
         const fadeShape = item.fadeShape === undefined ? "linear" : item.fadeShape;
         if (!isClipFadeShape(fadeShape)) throw new ExportFailure("invalid_snapshot", "Persisted remix clip fade shape is invalid.");
+        const pitchShiftSemitones = item.pitchShiftSemitones === undefined || item.pitchShiftSemitones === null
+          ? null
+          : item.pitchShiftSemitones;
+        if (pitchShiftSemitones !== null
+          && (!Number.isSafeInteger(pitchShiftSemitones) || Math.abs(pitchShiftSemitones as number) > 11)) {
+          throw new ExportFailure("invalid_snapshot", "Persisted remix clip pitch shift is invalid.");
+        }
         const snapshotClip: SnapshotClip = {
           id: typeof item.id === "string" ? item.id : null,
           stemAssetId: item.stemAssetId,
@@ -194,6 +202,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
           fadeShape,
           tempoSyncEnabled: item.tempoSyncEnabled === true,
           keySyncEnabled: item.keySyncEnabled === true,
+          pitchShiftSemitones: pitchShiftSemitones as number | null,
           beatSnapEnabled: item.beatSnapEnabled === true,
         };
         const map = snapshotClip.id ? mapByClipId.get(snapshotClip.id) : undefined;
@@ -545,7 +554,8 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   }
 
   const transformedSourceIds = [...new Set(clips.flatMap((clip, index) =>
-    (clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index) || clip.keySyncEnabled)
+    (clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)
+      || clip.pitchShiftSemitones === null && clip.keySyncEnabled)
       ? [stemById.get(clip.stemAssetId)!.sourceAssetId]
       : [],
   ))];
@@ -564,7 +574,9 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
         sourceDurationMs = requiredSourceDurationMs(clip.durationMs, ratio);
         tempoByClip.set(index, { ratio, sourceDurationMs });
       }
-      if (clip.keySyncEnabled) {
+      if (clip.pitchShiftSemitones !== null) {
+        if (clip.pitchShiftSemitones !== 0) keyShiftByClip.set(index, clip.pitchShiftSemitones);
+      } else if (clip.keySyncEnabled) {
         const analysis = analysisBySourceId.get(stem.sourceAssetId);
         const resolution = resolveKeySync(analysis?.projectId === stem.projectId ? analysis.status : undefined, normaliseMusicalKey(analysis?.musicalKey), snapshot.targetKey);
         if ("errorCode" in resolution)

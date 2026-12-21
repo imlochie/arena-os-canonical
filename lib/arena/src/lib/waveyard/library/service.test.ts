@@ -134,6 +134,93 @@ function writeWav(filePath: string, seconds: number, frequency = 220): void {
   writeFileSync(filePath, buffer);
 }
 
+function writeWavToneWindow(filePath: string, seconds: number, frequency: number, startMs: number): void {
+  const sampleRate = 44100;
+  const samples = Math.floor(seconds * sampleRate);
+  const dataSize = samples * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  const firstAudibleSample = Math.floor((startMs / 1_000) * sampleRate);
+  for (let index = firstAudibleSample; index < samples; index += 1) {
+    buffer.writeInt16LE(Math.round(12_000 * Math.sin(2 * Math.PI * frequency * index / sampleRate)), 44 + index * 2);
+  }
+  writeFileSync(filePath, buffer);
+}
+
+function writeWavToneSegments(
+  filePath: string,
+  seconds: number,
+  segments: Array<{ startMs: number; endMs: number; frequency: number }>,
+): void {
+  const sampleRate = 44_100;
+  const samples = Math.floor(seconds * sampleRate);
+  const dataSize = samples * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  for (let index = 0; index < samples; index += 1) {
+    const timeMs = index * 1_000 / sampleRate;
+    const segment = segments.find(({ startMs, endMs }) => timeMs >= startMs && timeMs < endMs);
+    if (segment) {
+      buffer.writeInt16LE(
+        Math.round(12_000 * Math.sin(2 * Math.PI * segment.frequency * index / sampleRate)),
+        44 + index * 2,
+      );
+    }
+  }
+  writeFileSync(filePath, buffer);
+}
+
+function pcmWavFrameCount(filePath: string): { sampleRate: number; frames: number } {
+  const wav = readFileSync(filePath);
+  let sampleRate = 0;
+  let channels = 0;
+  let bitsPerSample = 0;
+  let dataBytes = -1;
+  for (let offset = 12; offset + 8 <= wav.length;) {
+    const chunkName = wav.toString("ascii", offset, offset + 4);
+    const chunkBytes = wav.readUInt32LE(offset + 4);
+    const body = offset + 8;
+    if (chunkName === "fmt ") {
+      channels = wav.readUInt16LE(body + 2);
+      sampleRate = wav.readUInt32LE(body + 4);
+      bitsPerSample = wav.readUInt16LE(body + 14);
+    } else if (chunkName === "data") {
+      dataBytes = chunkBytes;
+      break;
+    }
+    offset = body + chunkBytes + (chunkBytes % 2);
+  }
+  assert.ok(dataBytes >= 0, "rendered WAV has a data chunk");
+  assert.ok(sampleRate > 0 && channels > 0 && bitsPerSample > 0, "rendered WAV has valid PCM metadata");
+  const bytesPerFrame = channels * bitsPerSample / 8;
+  assert.equal(dataBytes % bytesPerFrame, 0, "rendered WAV has complete PCM frames");
+  return { sampleRate, frames: dataBytes / bytesPerFrame };
+}
+
 function pcmWavToneMagnitude(filePath: string, frequency: number, startMs: number, endMs: number, channel = 0): number {
   const wav = readFileSync(filePath);
   let sampleRate = 0;
@@ -2325,7 +2412,7 @@ test("session stem swaps: distinct donors round-trip into Studio; impossible swa
     sessionTrackId: sessionTrackB,
     stemType: "vocals",
     toTrackId: trackA.id,
-    atSeconds: 16,
+    atSeconds: 1,
     donorEntryOffsetMs: 1_000,
   });
   assert.equal(swappedWithVocals.swaps.length, 2, "distinct stem swaps stay active together");
@@ -2345,7 +2432,7 @@ test("session stem swaps: distinct donors round-trip into Studio; impossible swa
   assert.equal(swapHandoff.preservedSwapCount, 2, "both saved live swaps are reported as carried into Studio");
   const swappedStudioTracks = await db.db.select().from(schema.remixTracks)
     .where(eq(schema.remixTracks.remixSessionId, swapHandoff.remixSessionId));
-  assert.equal(swappedStudioTracks.length, 2, "Studio contains both real stem lanes");
+  assert.equal(swappedStudioTracks.length, 3, "Studio retains the original pre-cue vocal plus both donor stem lanes");
   for (const [stemType, donorSwap] of [["drums", drumSwap], ["vocals", vocalSwap]] as const) {
     const studioTrack = swappedStudioTracks.find((entry) => entry.stemAssetId === donorSwap.toStemAssetId);
     assert.ok(studioTrack, `Studio binds the exact ${stemType} donor audio asset`);
@@ -2357,8 +2444,16 @@ test("session stem swaps: distinct donors round-trip into Studio; impossible swa
   const vocalStudioTrack = swappedStudioTracks.find((entry) => entry.stemAssetId === vocalSwap.toStemAssetId)!;
   const [vocalStudioClip] = await db.db.select().from(schema.remixClips)
     .where(eq(schema.remixClips.remixTrackId, vocalStudioTrack.id));
+  assert.equal(vocalStudioClip.timelineStartMs, 1_000,
+    "the donor vocal begins at the saved player time rather than the arrangement start");
   assert.equal(vocalStudioClip.sourceOffsetMs, 1_000,
     "the explicitly chosen donor vocal cue survives the Studio handoff as the exact source offset");
+  const originalVocalStemId = detail.tracks[0]!.stems.find((stem) => stem.stemType === "vocals")!.id;
+  const originalVocalStudioTrack = swappedStudioTracks.find((entry) => entry.stemAssetId === originalVocalStemId);
+  assert.ok(originalVocalStudioTrack, "the original vocal remains available before its replacement cue");
+  const [originalVocalStudioClip] = await db.db.select().from(schema.remixClips)
+    .where(eq(schema.remixClips.remixTrackId, originalVocalStudioTrack!.id));
+  assert.equal(originalVocalStudioClip.durationMs, 1_000);
 
   // Refusal: B has no real "other" layer to replace.
   await assert.rejects(
@@ -2690,6 +2785,434 @@ test("Studio handoff persists a confident drum tempo master and complete-bed voc
   const sourceVocalMagnitude = pcmWavToneMagnitude(exportPath, 220, 350, 1_400, 0);
   assert.ok(shiftedVocalMagnitude > sourceVocalMagnitude * 3,
     `exported vocal follows the persisted +3 semitone bed correction (${shiftedVocalMagnitude} vs ${sourceVocalMagnitude})`);
+});
+
+test("saved player vocal handoff keeps the fitted blend through Studio save, reopen, and exact-range exports", async () => {
+  const routeOwner = (await import("../local-context")).LOCAL_OWNER_ID;
+  const createdSourceProjectIds: string[] = [];
+  let sessionId: string | null = null;
+  let studioProjectId: string | null = null;
+
+  const seedTrack = async (
+    name: string,
+    sourcePath: string,
+    stemFiles: Partial<Record<"vocals" | "drums" | "bass" | "other", string>>,
+  ) => {
+    const { track } = await service.addTrackFromAudioFile({
+      ownerId: routeOwner,
+      filePath: sourcePath,
+      filename: `${name}.wav`,
+      mimeType: "audio/wav",
+    });
+    createdSourceProjectIds.push(track.studioProjectId);
+    const [row] = await db.db.select().from(schema.tracks)
+      .where(eq(schema.tracks.id, track.id)).limit(1);
+    const [job] = await db.db.select().from(schema.processingJobs)
+      .where(eq(schema.processingJobs.sourceAssetId, row.sourceAssetId)).limit(1);
+    assert.ok(job);
+    const stems = new Map<string, string>();
+    for (const [stemType, filePath] of Object.entries(stemFiles)) {
+      if (!filePath) continue;
+      const storageKey = `saved-player-handoff/${track.id}/${stemType}.wav`;
+      await getStorage().putFile(storageKey, filePath, "audio/wav");
+      const [stem] = await db.db.insert(schema.stemAssets).values({
+        projectId: track.studioProjectId,
+        sourceAssetId: row.sourceAssetId,
+        separationJobId: job.id,
+        stemType,
+        engine: "demucs",
+        model: "saved-player-handoff-fixture",
+        modelVersion: "1",
+        storageKey,
+        checksumSha256: await checksumFile(filePath),
+        durationSeconds: 12,
+        sampleRate: 44_100,
+        channels: 1,
+        codec: "wav",
+        format: "wav",
+        fileSizeBytes: statSync(filePath).size,
+      }).returning();
+      stems.set(stemType, stem.id);
+    }
+    const [source] = await db.db.select().from(schema.sourceAssets)
+      .where(eq(schema.sourceAssets.id, row.sourceAssetId)).limit(1);
+    await db.db.insert(schema.sourceAnalyses).values({
+      projectId: track.studioProjectId,
+      sourceAssetId: row.sourceAssetId,
+      status: "complete",
+      stage: "complete",
+      analysisEngine: "arena-js-dsp",
+      analysisEngineVersion: DESKTOP_ANALYSIS_ENGINE_VERSION,
+      sourceChecksumSha256: source.checksumSha256,
+      idempotencyKey: `saved-player-handoff:${row.sourceAssetId}`,
+      bpm: name === "Fitted donor" ? 100 : 120,
+      bpmConfidence: 0.95,
+      beatConfidence: 0.95,
+      musicalKey: name === "Fitted donor" ? "A major" : "C major",
+      keyConfidence: 0.95,
+      beatGrid: JSON.stringify(Array.from({ length: 20 }, (_, index) => index * 500)),
+    });
+    return { track, stems };
+  };
+
+  type TestClip = {
+    id: string;
+    stemAssetId: string;
+    timelineStartMs: number;
+    sourceOffsetMs: number;
+    durationMs: number;
+    gain: number;
+    fadeInMs: number;
+    fadeOutMs: number;
+    fadeShape: string;
+    tempoSyncEnabled: boolean;
+    keySyncEnabled: boolean;
+    pitchShiftSemitones: number | null;
+    beatSnapEnabled: boolean;
+  };
+  type StudioTrack = {
+    id: string;
+    stemAssetId: string;
+    name: string;
+    sortOrder: number;
+    volume: number;
+    pan: number;
+    muted: boolean;
+    inserts: unknown;
+    clips: TestClip[];
+  };
+  type StudioState = {
+    remix: Record<string, unknown> & { version: number; tempoBpm: number };
+    tracks: StudioTrack[];
+    automation: unknown[];
+  };
+
+  try {
+    const baseSourcePath = path.join(root!, "saved-player-base-source.wav");
+    const donorSourcePath = path.join(root!, "saved-player-donor-source.wav");
+    writeWav(baseSourcePath, 12, 180);
+    writeWav(donorSourcePath, 12, 240);
+    const baseVocalPath = path.join(root!, "saved-player-base-vocal.wav");
+    const drumsPath = path.join(root!, "saved-player-drums.wav");
+    const bassPath = path.join(root!, "saved-player-bass.wav");
+    const otherPath = path.join(root!, "saved-player-other.wav");
+    const donorVocalPath = path.join(root!, "saved-player-donor-vocal.wav");
+    writeWav(baseVocalPath, 12, 311);
+    writeWav(drumsPath, 12, 733);
+    writeWav(bassPath, 12, 110);
+    writeWav(otherPath, 12, 997);
+    writeWavToneSegments(donorVocalPath, 12, [
+      { startMs: 3_000, endMs: 5_400, frequency: 523 },
+      { startMs: 5_400, endMs: 5_600, frequency: 1_300 },
+      { startMs: 5_600, endMs: 6_000, frequency: 784 },
+      { startMs: 6_000, endMs: 12_000, frequency: 880 },
+    ]);
+    const base = await seedTrack("Fitted lead", baseSourcePath, {
+      vocals: baseVocalPath, drums: drumsPath, bass: bassPath, other: otherPath,
+    });
+    const donor = await seedTrack("Fitted donor", donorSourcePath, { vocals: donorVocalPath });
+
+    const session = await sessions.createSession(routeOwner, "Saved fitted vocal blend");
+    sessionId = session.id;
+    const added = await sessions.addTrackToSession({
+      ownerId: routeOwner, sessionId, trackId: base.track.id,
+    });
+    const sessionTrackId = added.tracks[0]!.id;
+    await sessions.saveSessionState(routeOwner, session.id, sessionTrackId, 0, {
+      mode: "match",
+      shifts: {},
+    });
+    const mixed = await sessions.updateSessionTrack(routeOwner, session.id, sessionTrackId, {
+      stemMix: { vocals: 0.6, drums: 0.8, bass: 0.7, other: 0.9 },
+    });
+    assert.deepEqual(mixed.tracks[0]!.stemMix, {
+      vocals: 0.6, drums: 0.8, bass: 0.7, other: 0.9,
+    });
+    const savedPlayerState = await sessions.recordStemSwap({
+      ownerId: routeOwner,
+      sessionId: session.id,
+      sessionTrackId,
+      stemType: "vocals",
+      toTrackId: donor.track.id,
+      atSeconds: 8,
+      donorEntryOffsetMs: 3_000,
+      passageShift: -3,
+    });
+    const savedSwap = savedPlayerState.swaps.find((swap) => swap.stemType === "vocals");
+    assert.ok(savedSwap);
+    assert.equal(savedSwap.atSeconds, 8);
+    assert.equal(savedSwap.donorEntryOffsetMs, 3_000);
+    assert.equal(savedSwap.passageShift, -3);
+
+    const handoffRoute = await import(new URL(
+      "../../../../../../artifacts/api-server/src/imported/library/sessions/[id]/studio-handoff/route.ts",
+      import.meta.url,
+    ).href);
+    const handoffResponse = await handoffRoute.POST(new Request(
+      `http://localhost/api/library/sessions/${session.id}/studio-handoff`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sessionTrackIds: [sessionTrackId],
+          trackEdits: [{ sessionTrackId, stemMix: mixed.tracks[0]!.stemMix }],
+        }),
+      },
+    ), { params: Promise.resolve({ id: session.id }) });
+    assert.equal(handoffResponse.status, 201, await handoffResponse.clone().text());
+    const { handoff } = await handoffResponse.json() as {
+      handoff: { projectId: string; remixSessionId: string; preservedSwapCount: number };
+    };
+    studioProjectId = handoff.projectId;
+    assert.equal(handoff.preservedSwapCount, 1);
+
+    const remixRoute = await import(new URL(
+      "../../../../../../artifacts/api-server/src/imported/remixes/[id]/route.ts",
+      import.meta.url,
+    ).href);
+    const versionsRoute = await import(new URL(
+      "../../../../../../artifacts/api-server/src/imported/remixes/[id]/versions/route.ts",
+      import.meta.url,
+    ).href);
+    const remixParams = { params: Promise.resolve({ id: handoff.remixSessionId }) };
+    const reopen = async (): Promise<StudioState> => {
+      const response = await remixRoute.GET(new Request(
+        `http://localhost/api/remixes/${handoff.remixSessionId}`,
+      ), remixParams);
+      assert.equal(response.status, 200);
+      return await response.json() as StudioState;
+    };
+    const save = async (state: StudioState): Promise<StudioState> => {
+      const response = await remixRoute.PUT(new Request(
+        `http://localhost/api/remixes/${handoff.remixSessionId}`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            ...state.remix,
+            tracks: state.tracks,
+            automation: state.automation,
+            expectedVersion: state.remix.version,
+          }),
+        },
+      ), remixParams);
+      assert.equal(response.status, 200, await response.clone().text());
+      return reopen();
+    };
+    const allClips = (state: StudioState) => state.tracks.flatMap((track) =>
+      track.clips.map((clip) => ({ track, clip })),
+    );
+    const initial = await save(await reopen());
+    const initialClips = allClips(initial);
+    const originalVocal = initialClips.find(({ clip }) => clip.stemAssetId === base.stems.get("vocals"));
+    const donorVocal = initialClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    assert.ok(originalVocal, "the original vocal is retained before its saved entry");
+    assert.ok(donorVocal, "the exact selected donor asset is preserved");
+    assert.equal(originalVocal.clip.timelineStartMs, 0);
+    assert.equal(originalVocal.clip.sourceOffsetMs, 0);
+    assert.equal(originalVocal.clip.durationMs, 8_000);
+    assert.equal(donorVocal.clip.timelineStartMs, 8_000);
+    assert.equal(donorVocal.clip.sourceOffsetMs, 3_000);
+    assert.equal(donorVocal.clip.durationMs, 4_000);
+    assert.equal(donorVocal.clip.tempoSyncEnabled, true);
+    assert.equal(donorVocal.clip.pitchShiftSemitones, -3);
+    assert.equal(donorVocal.track.volume, 0.6);
+    assert.equal(initial.remix.tempoBpm, 120);
+    const maxSavedEndMs = Math.max(...initialClips.map(({ clip }) =>
+      clip.timelineStartMs + clip.durationMs,
+    ));
+    assert.equal(maxSavedEndMs, 12_000,
+      "the fitted donor must not extend the lead's 12-second timeline");
+    for (const [stemType, volume] of [["drums", 0.8], ["bass", 0.7], ["other", 0.9]] as const) {
+      const stemId = base.stems.get(stemType)!;
+      const entry = initialClips.find(({ clip }) => clip.stemAssetId === stemId);
+      assert.ok(entry, `the original ${stemType} choice remains in Studio`);
+      assert.equal(entry.track.volume, volume);
+      assert.equal(entry.clip.sourceOffsetMs, 0);
+      assert.equal(entry.clip.timelineStartMs, 0);
+      assert.equal(entry.clip.durationMs, 12_000);
+    }
+
+    const { handleExportJob } = await import("../worker-local/export");
+    const saveVersionAndRender = async (state: StudioState, name: string, expectedSeconds: number) => {
+      const savedState = await save(state);
+      const versionResponse = await versionsRoute.POST(new Request(
+        `http://localhost/api/remixes/${handoff.remixSessionId}/versions`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name }),
+        },
+      ), remixParams);
+      assert.equal(versionResponse.status, 201, await versionResponse.clone().text());
+      const { version } = await versionResponse.json() as { version: { id: string } };
+      const [persistedVersion] = await db.db.select().from(schema.remixVersions)
+        .where(eq(schema.remixVersions.id, version.id)).limit(1);
+      assert.ok(persistedVersion, "the saved Studio state is reopened from its immutable version");
+      const snapshot = JSON.parse(persistedVersion.snapshot);
+      const versionClips = snapshot.tracks.flatMap((track: { clips: TestClip[] }) =>
+        track.clips.map((clip) => ({ track, clip })),
+      );
+      const [job] = await db.db.insert(schema.exportJobs).values({
+        projectId: handoff.projectId,
+        remixSessionId: handoff.remixSessionId,
+        remixVersionId: persistedVersion.id,
+        requestedById: routeOwner,
+        idempotencyKey: `saved-player-vocal-handoff:${randomUUID()}`,
+        format: "wav",
+        sampleRate: 44_100,
+        channels: 2,
+      }).returning();
+      await handleExportJob({
+        exportJobId: job.id,
+        projectId: handoff.projectId,
+        remixSessionId: handoff.remixSessionId,
+        remixVersionId: persistedVersion.id,
+        format: "wav",
+      });
+      const [completed] = await db.db.select().from(schema.exportJobs)
+        .where(eq(schema.exportJobs.id, job.id));
+      assert.equal(completed.status, "complete", completed.errorMessage ?? "the saved Studio range exports");
+      const [exportAsset] = await db.db.select().from(schema.exportAssets)
+        .where(eq(schema.exportAssets.exportJobId, job.id));
+      assert.ok(exportAsset);
+      const outputPath = path.join(root!, `${name.replaceAll(" ", "-")}.wav`);
+      await getStorage().getToFile(exportAsset.storageKey, outputPath);
+      assert.equal(await checksumFile(outputPath), exportAsset.checksumSha256);
+      const audio = await probeAudio(outputPath);
+      assert.equal(audio.sampleRate, 44_100);
+      assert.equal(audio.channels, 2);
+      const pcm = pcmWavFrameCount(outputPath);
+      assert.equal(pcm.sampleRate, 44_100);
+      assert.equal(pcm.frames, expectedSeconds * pcm.sampleRate,
+        `the ${name} WAV has exactly ${expectedSeconds} seconds of PCM frames`);
+      return { outputPath, savedState, versionClips };
+    };
+
+    const sixSecondSpan: StudioState = {
+      ...initial,
+      tracks: initial.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.flatMap((clip) => {
+          if (clip.stemAssetId === base.stems.get("vocals")) {
+            return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 6_000, durationMs: 2_000 }];
+          }
+          if (clip.stemAssetId === donor.stems.get("vocals")) {
+            return [{ ...clip, timelineStartMs: 2_000, sourceOffsetMs: 3_000, durationMs: 4_000 }];
+          }
+          return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 6_000, durationMs: 6_000 }];
+        }),
+      })),
+    };
+    const sixSeconds = await saveVersionAndRender(sixSecondSpan, "saved vocal range 6 to 12", 6);
+    const sixSecondClips = sixSeconds.versionClips;
+    const savedOriginal = sixSecondClips.find(({ clip }) => clip.stemAssetId === base.stems.get("vocals"));
+    const savedDonor = sixSecondClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    assert.ok(savedOriginal && savedDonor);
+    assert.equal(savedOriginal.clip.sourceOffsetMs, 6_000);
+    assert.equal(savedOriginal.clip.durationMs, 2_000);
+    assert.equal(savedDonor.clip.timelineStartMs, 2_000);
+    assert.equal(savedDonor.clip.sourceOffsetMs, 3_000);
+    assert.equal(savedDonor.clip.durationMs, 4_000);
+    assert.equal(savedDonor.clip.pitchShiftSemitones, -3);
+    const unityAmplitude = (12_000 / 32_768) * Math.SQRT1_2 * Math.SQRT1_2;
+    const expectedDonor1 = 523 * 2 ** (-3 / 12);
+    const expectedEntryMarker = 1_300 * 2 ** (-3 / 12);
+    const expectedDonor2 = 784 * 2 ** (-3 / 12);
+    const expectedDonor3 = 880 * 2 ** (-3 / 12);
+    const donorTargetAmplitude = unityAmplitude * 0.6;
+    for (const channel of [0, 1]) {
+      const originalPrefix = pcmWavToneMagnitude(sixSeconds.outputPath, 311, 100, 1_900, channel);
+      assert.ok(Math.abs(originalPrefix - donorTargetAmplitude) < donorTargetAmplitude * 0.02,
+        `the first two seconds retain the original vocal at its saved 0.6 gain (${originalPrefix})`);
+      const donorFirst = pcmWavToneMagnitude(sixSeconds.outputPath, expectedDonor1, 2_200, 3_800, channel);
+      const donorFirstUnshifted = pcmWavToneMagnitude(sixSeconds.outputPath, 523, 2_200, 3_800, channel);
+      assert.ok(Math.abs(donorFirst - donorTargetAmplitude) < donorTargetAmplitude * 0.15,
+        `the donor begins after the original at its saved 0.6 gain (${donorFirst})`);
+      assert.ok(donorFirst > donorFirstUnshifted * 3,
+        `the exported donor is shifted down three semitones (${donorFirst} vs ${donorFirstUnshifted})`);
+      const donorEntry = pcmWavToneMagnitude(sixSeconds.outputPath, expectedEntryMarker, 4_030, 4_130, channel);
+      assert.ok(Math.abs(donorEntry - donorTargetAmplitude) < donorTargetAmplitude * 0.25,
+        `the distinct donor entry marker begins at lead time 10 s (${donorEntry})`);
+      const donorSecond = pcmWavToneMagnitude(sixSeconds.outputPath, expectedDonor2, 4_200, 4_450, channel);
+      const donorSecondUnshifted = pcmWavToneMagnitude(sixSeconds.outputPath, 784, 4_200, 4_450, channel);
+      assert.ok(Math.abs(donorSecond - donorTargetAmplitude) < donorTargetAmplitude * 0.15,
+        `the 5.6 s donor passage remains fitted at its saved gain (${donorSecond})`);
+      assert.ok(donorSecond > donorSecondUnshifted * 3,
+        `the later donor passage keeps the saved pitch shift (${donorSecond} vs ${donorSecondUnshifted})`);
+      const donorThird = pcmWavToneMagnitude(sixSeconds.outputPath, expectedDonor3, 4_700, 5_800, channel);
+      assert.ok(Math.abs(donorThird - donorTargetAmplitude) < donorTargetAmplitude * 0.15,
+        `the donor continues at the 6 s source marker with the same gain (${donorThird})`);
+      assert.ok(pcmWavToneMagnitude(sixSeconds.outputPath, 311, 2_200, 5_800, channel) < 0.001,
+        "the original vocal does not continue after its two-second prefix");
+      for (const [stemType, frequency, volume] of [
+        ["drums", 733, 0.8],
+        ["bass", 110, 0.7],
+        ["other", 997, 0.9],
+      ] as const) {
+        const retained = pcmWavToneMagnitude(sixSeconds.outputPath, frequency, 200, 5_800, channel);
+        const expected = unityAmplitude * volume;
+        assert.ok(Math.abs(retained - expected) < expected * 0.05,
+          `the original ${stemType} choice and ${volume} fader remain audible (${retained} vs ${expected})`);
+      }
+    }
+
+    const twoSecondSpan: StudioState = {
+      ...sixSeconds.savedState,
+      tracks: sixSeconds.savedState.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.flatMap((clip) => {
+          if (clip.stemAssetId === base.stems.get("vocals")) return [];
+          if (clip.stemAssetId === donor.stems.get("vocals")) {
+            return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 5_400, durationMs: 2_000 }];
+          }
+          return [{ ...clip, timelineStartMs: 0, sourceOffsetMs: 10_000, durationMs: 2_000 }];
+        }),
+      })),
+    };
+    const twoSeconds = await saveVersionAndRender(twoSecondSpan, "saved vocal range 10 to 12", 2);
+    const twoSecondDonor = twoSeconds.versionClips.find(({ clip }) =>
+      clip.stemAssetId === donor.stems.get("vocals"));
+    assert.ok(twoSecondDonor);
+    assert.equal(twoSecondDonor.clip.timelineStartMs, 0);
+    assert.equal(twoSecondDonor.clip.sourceOffsetMs, 5_400,
+      "the output beginning at lead time 10 seconds uses the donor's 5.4-second source position");
+    assert.equal(twoSecondDonor.clip.pitchShiftSemitones, -3);
+    for (const channel of [0, 1]) {
+      const donorAtStart = pcmWavToneMagnitude(twoSeconds.outputPath, expectedEntryMarker, 30, 130, channel);
+      const originalLeak = pcmWavToneMagnitude(twoSeconds.outputPath, 311, 100, 1_800, channel);
+      const donorAfterEntry = pcmWavToneMagnitude(twoSeconds.outputPath, expectedDonor2, 200, 450, channel);
+      const donorLater = pcmWavToneMagnitude(twoSeconds.outputPath, expectedDonor3, 700, 1_800, channel);
+      const donorUnshifted = pcmWavToneMagnitude(twoSeconds.outputPath, 784, 200, 450, channel);
+      assert.ok(Math.abs(donorAtStart - donorTargetAmplitude) < donorTargetAmplitude * 0.25,
+        `the 10–12 second range starts at the exact 5.4 s source marker (${donorAtStart})`);
+      assert.ok(Math.abs(donorAfterEntry - donorTargetAmplitude) < donorTargetAmplitude * 0.15,
+        `the donor keeps its saved gain after the entry marker (${donorAfterEntry})`);
+      assert.ok(donorAfterEntry > donorUnshifted * 3,
+        "the donor pitch shift survives the second save and render");
+      assert.ok(Math.abs(donorLater - donorTargetAmplitude) < donorTargetAmplitude * 0.15,
+        `the donor continues with consistent gain through the later passage (${donorLater})`);
+      assert.ok(originalLeak < 0.001, `the original vocal prefix is absent (${originalLeak})`);
+      for (const [stemType, frequency, volume] of [
+        ["drums", 733, 0.8],
+        ["bass", 110, 0.7],
+        ["other", 997, 0.9],
+      ] as const) {
+        const retained = pcmWavToneMagnitude(twoSeconds.outputPath, frequency, 100, 1_800, channel);
+        const expected = unityAmplitude * volume;
+        assert.ok(Math.abs(retained - expected) < expected * 0.05,
+          `the ${stemType} lane remains unchanged in the 10–12 second render`);
+      }
+    }
+  } finally {
+    if (studioProjectId !== null) {
+      await db.db.delete(schema.projects).where(eq(schema.projects.id, studioProjectId));
+    }
+    if (sessionId !== null) await sessions.deleteSession(routeOwner, sessionId);
+    for (const projectId of createdSourceProjectIds) {
+      await db.db.delete(schema.projects).where(eq(schema.projects.id, projectId));
+    }
+  }
 });
 
 test("Studio reload routes and exports preserve both saved donors and clip edits after blocked library deletion", async (t) => {

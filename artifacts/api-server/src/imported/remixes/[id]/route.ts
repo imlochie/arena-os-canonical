@@ -487,6 +487,7 @@ export async function PUT(
           fadeOutMs: clip.fadeOutMs,
           tempoSyncEnabled: clip.tempoSyncEnabled,
           keySyncEnabled: clip.keySyncEnabled,
+          pitchShiftSemitones: clip.pitchShiftSemitones,
           beatSnapEnabled: clip.beatSnapEnabled,
           chopStepIndex: clip.chopStepIndex ?? null,
           chopSampleDurationMs: clip.chopSampleDurationMs ?? null,

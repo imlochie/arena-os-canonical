@@ -18,6 +18,28 @@ Use the current shared branch for all three agents. It includes the better drum 
 - **Codex:** isolate the bass defect at the boundary between separation and rendering. Compare raw Bass and Instruments, rendered solo bass, then bass in the mix at the exact same placement. Use this passing two-direction signal test as the transport control.
 - **Replit Free:** focus on the lead A/B, save/reopen and the selected-span export. Inspect the existing Codex lead preview before rewriting it; keep the shared playback code intact while the patch is reconciled. A polished ending isn't a release gate.
 
+### Replit Free pass — synthetic Save → Reopen → Render acceptance (2026-12-21)
+
+- Starting commit: `c29ec5a7` (`origin/waveyard/shared-handoff`), in a clean detached worktree. The production mashup routes rendered a distinct-tone synthetic blend, saved it, reopened the persisted version, and exported WAV through the real export worker. Reopen retained the donor drum stem and excluded the replaced bed drums; rendered/exported audio checks verified donor vocal timing and pitch, retained bed bass/instruments, planned duration, and render/export agreement.
+- Test: `pnpm --filter @workspace/scripts run waveyard-mashup-route-acceptance` — 1 suite passed, 0 failed (138.2 s). No audio evidence files were retained. This is synthetic route/export evidence, not a browser-player or listening result.
+- The exact Set Me Free × Tame Impala pair was not available in the isolated test library: Set Me Free source/stems were missing, and the Tame files in attached assets were not imported into this clean worktree. No pair-specific player run was possible.
+- Next for this lane: cover the actual browser Send to Studio control with live player state. This earlier route test created a fresh Studio mashup, not a saved-player handoff.
+
+### Replit Free pass — saved player Send to Studio handoff (2026-12-21)
+
+- Starting commit: `c29ec5a7` (`origin/waveyard/shared-handoff`), in the clean detached shared worktree. The synthetic saved player session used an original 311 Hz vocal, a donor 523 Hz vocal whose signal starts at 250 ms, a saved player cue at 500 ms, and an exact +3 semitone fit.
+- The production session-handoff API retained the original vocal through 500 ms, placed the exact donor at 500 ms / source offset 250 ms, and preserved +3 semitones in the reopened Studio arrangement and immutable version snapshot. The real WAV export worker produced 2.25 s; signal checks found the original tone only before the cue and the shifted donor tone only after it. This verifies persisted routing and transform behavior, not musical quality.
+- Verification: the focused session/service, preview, and remix tests passed (7/7); `pnpm run typecheck` and `git diff --check` passed. The worktree stays detached; no merge, push, or deployment.
+- Not verified: a browser click through the player control, live playback continuity, or subjective musical quality. Next blocker: run a browser-level test that sends the currently saved player blend to Studio and confirms it carries the same cue and fit.
+
+### Replit Free follow-up — fitted vocal timeline and exact Studio exports (2026-12-21)
+
+- Reproduced the bridge defect through the production `POST /api/library/sessions/[id]/studio-handoff`: a donor with a 3 s source entry, 1.2× stretch, and an 8 s lead cue occupied 7.5 s and extended a 12 s lead arrangement to 15.5 s.
+- The bridge now caps placement to the lead track's duration while retaining the original vocal prefix and exact donor asset, source offset, stretch, −3 semitone shift, and saved fader. The export renderer now pads tempo-processed streams to the exact timeline sample count; `atempo` had otherwise left the 6 s WAV 78 frames short.
+- The regression exercises the real handoff POST, Studio PUT save and GET reopen, immutable versions, and the real export worker using local synthetic audio. The 6–12 s WAV has exactly 264,600 frames: original vocal for its first 2 s, then the donor from source 3 s at 1.2×. The 10–12 s WAV has exactly 88,200 frames, starts the donor at source 5.4 s, and contains no original-vocal prefix. PCM checks confirm the −3 semitone shift, 0.6 vocal fader, and unchanged drum, bass and other stems.
+- Test: `pnpm --filter @workspace/scripts exec tsx --test --test-name-pattern='saved player vocal handoff keeps' ../lib/arena/src/lib/waveyard/library/service.test.ts` — passed in the detached shared-handoff worktree. This proves handoff persistence and rendered synthetic PCM, not browser interaction or musical quality.
+- Remaining blocker: the browser click path and subjective sound on real songs are not verified by this route-level synthetic test.
+
 ### Latest pass: fitted Instruments can carry the next phrase
 
 - Instruments Fit now ranks an already-eligible replacement higher when the measured donor and lead still carry the part through the next four bars. Missing measurements, a quiet lead section or an unverified continuation are not treated as silence or grounds to reject the fit. The existing harmony checks, explicit stem choices, guitar/piano routes and renderer stay unchanged.
