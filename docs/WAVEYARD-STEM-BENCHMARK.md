@@ -30,9 +30,12 @@ passage. Synthetic `Standard`/`Deep` banks are labeled controls, never inference
 To compare real banks from the production separation runner, each bank must contain
 `<bank>/<passage-id>/{vocals,drums,bass,other}.wav`, same sample rate and full duration as
 the corpus mix. A native Deep `htdemucs_6s` bank may additionally provide `guitar.wav` and
-`piano.wav`; the comparator adds those aligned lanes into the shared `other` target before
-scoring. This keeps the four common mashup roles comparable while retaining the model's
-extra timbres in its actual saved bank. Generate the corpus once, run the production
+`piano.wav`. The report keeps two distinct Deep results: playback-equivalent **Instruments**
+uses persisted `other` alone (the Library/player's `other` fit/swap target), while the
+full Deep `Other` comparison aggregates aligned `other + guitar + piano` against the
+four-role reference. This avoids claiming the separate guitar/piano channels are inside
+an Instruments swap while still measuring the whole Deep melodic bed. Generate the corpus
+once, run the production
 Standard (`stems_4`) and Deep (`deep_6s`) jobs on each generated `mix.wav`, copy/export
 those outputs to the corresponding bank paths, then run:
 

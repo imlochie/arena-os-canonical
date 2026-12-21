@@ -16,9 +16,9 @@ test("synthetic separation benchmark distinguishes recovered bass from kick blee
     const trueStems = makePassage(sixStemPassage);
     const deepDir = join(root, "deep", sixStemPassage);
     const deepOtherWav = decodeWav16(new Uint8Array(await readFile(join(deepDir, "other.wav"))))!;
-    const residual = Float32Array.from(deepOtherWav.samples, (sample) => sample * 0.3);
-    const guitar = Float32Array.from(trueStems.other, (sample) => sample * 0.4);
-    const piano = Float32Array.from(trueStems.other, (sample) => sample * 0.3);
+    const residual = Float32Array.from(deepOtherWav.samples, (sample) => sample * 0.01);
+    const guitar = Float32Array.from(trueStems.other, (sample) => sample * 0.49);
+    const piano = Float32Array.from(trueStems.other, (sample) => sample * 0.49);
     await writeFile(join(deepDir, "other.wav"), encodeWav16(residual, SAMPLE_RATE));
     await writeFile(join(deepDir, "guitar.wav"), encodeWav16(guitar, SAMPLE_RATE));
     await writeFile(join(deepDir, "piano.wav"), encodeWav16(piano, SAMPLE_RATE));
@@ -37,6 +37,10 @@ test("synthetic separation benchmark distinguishes recovered bass from kick blee
     const vocalPassage = report.passages.find((item) => item.id === "vocal-dense-instruments")!;
     assert.deepEqual(vocalPassage.Deep.otherIncludes, ["other", "guitar", "piano"]);
     assert.ok(vocalPassage.Deep.tooQuietOrLevelMismatch.some((issue) => issue.stem === "vocals" && issue.startSeconds === 2 && issue.endSeconds === 3));
+    assert.deepEqual(vocalPassage.fullDeepInstrumentalSum.tooQuietOrLevelMismatch, []);
+    assert.ok(vocalPassage.playbackEquivalentInstruments.tooQuietOrLevelMismatch.some((issue) =>
+      issue.stem === "other" && issue.startSeconds === 0 && issue.endSeconds === 1,
+    ), "benchmark flags the under-level playback Instruments target despite a healthy full instrumental sum");
     assert.ok(report.summary.issueDifference.standardOnly.some((issue) => issue.includes("rest-bleed:bass:2.000-3.000")));
     assert.ok(report.summary.issueDifference.deepOnly.some((issue) => issue.includes("vocals:2.000-3.000")));
     assert.equal(report.inferenceClaim.startsWith("None"), true);

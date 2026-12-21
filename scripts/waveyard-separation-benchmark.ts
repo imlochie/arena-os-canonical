@@ -159,8 +159,12 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
       standard[role] = std.samples;
       deep[role] = d.samples;
     }
+    // The Library player's `other` role is its Instruments Fit/swap target.
+    // Preserve that exact persisted lane before separately aggregating Deep's
+    // guitar+piano for an all-melody `other` comparison.
+    const deepPlaybackOther = Float32Array.from(deep.other);
     // Deep htdemucs_6s has separate guitar and piano lanes. Fold them into
-    // the four-role reference's `other` target for a fair common-lane score.
+    // the four-role reference's `other` target for a fair full-instrument score.
     for (const extra of ["guitar", "piano"] as const) {
       try {
         const decoded = await readPcm(join(deepRoot, passage.id, `${extra}.wav`));
@@ -175,7 +179,11 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
     }
     const stdMetrics = evaluateFourStemSeparation(mix.samples, ref, standard, 0, mix.sampleRate);
     const deepMetrics = evaluateFourStemSeparation(mix.samples, ref, deep, 0, mix.sampleRate);
-    if (stdMetrics.referenceAlignment.status !== "verified" || deepMetrics.referenceAlignment.status !== "verified") {
+    const deepPlaybackMetrics = evaluateFourStemSeparation(
+      mix.samples, ref, { ...deep, other: deepPlaybackOther }, 0, mix.sampleRate,
+    );
+    if (stdMetrics.referenceAlignment.status !== "verified" || deepMetrics.referenceAlignment.status !== "verified"
+      || deepPlaybackMetrics.referenceAlignment.status !== "verified") {
       throw new Error(`${passage.id}: references do not have verified alignment; refusing to treat unknown evidence as silence`);
     }
     for (const kind of ["standard", "deep"] as const) {
@@ -193,6 +201,19 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
         otherIncludes: deepExtras.guitar || deepExtras.piano ? ["other", ...(deepExtras.guitar ? ["guitar"] : []), ...(deepExtras.piano ? ["piano"] : [])] : ["other"],
         tooQuietOrLevelMismatch: deepMetrics.windowChecks.levelIssues,
         restBleed: deepMetrics.windowChecks.bleedIssues,
+      },
+      playbackEquivalentInstruments: {
+        definition: "the persisted Deep `other` stem only, matching the Library/player `other` swap/Fit target rendered as Instruments; guitar and piano remain separate playback channels",
+        siSdr: deepPlaybackMetrics.perStem.other,
+        tooQuietOrLevelMismatch: deepPlaybackMetrics.windowChecks.levelIssues.filter((issue) => issue.stem === "other"),
+        restBleed: deepPlaybackMetrics.windowChecks.bleedIssues.filter((issue) => issue.stem === "other"),
+      },
+      fullDeepInstrumentalSum: {
+        definition: "Deep `other` residual + separate guitar + piano lanes, evaluated as an aggregate against reference Other",
+        sourceLanes: ["other", ...(deepExtras.guitar ? ["guitar"] : []), ...(deepExtras.piano ? ["piano"] : [])],
+        siSdr: deepMetrics.perStem.other,
+        tooQuietOrLevelMismatch: deepMetrics.windowChecks.levelIssues.filter((issue) => issue.stem === "other"),
+        restBleed: deepMetrics.windowChecks.bleedIssues.filter((issue) => issue.stem === "other"),
       },
     });
   }
@@ -221,6 +242,8 @@ export async function compareBanks(corpusRoot: string, standardRoot: string, dee
         ...passage.Standard.restBleed.map((x: StemWindowIssue) => ({ model: "Standard", kind: "bleed", passage: passage.id, ...x })),
         ...passage.Deep.tooQuietOrLevelMismatch.map((x: StemWindowIssue) => ({ model: "Deep", kind: "level", passage: passage.id, ...x })),
         ...passage.Deep.restBleed.map((x: StemWindowIssue) => ({ model: "Deep", kind: "bleed", passage: passage.id, ...x })),
+        ...passage.playbackEquivalentInstruments.tooQuietOrLevelMismatch.map((x: StemWindowIssue) => ({ model: "Deep playback-equivalent Instruments", kind: "level", passage: passage.id, ...x })),
+        ...passage.playbackEquivalentInstruments.restBleed.map((x: StemWindowIssue) => ({ model: "Deep playback-equivalent Instruments", kind: "bleed", passage: passage.id, ...x })),
       ]),
     },
   };
