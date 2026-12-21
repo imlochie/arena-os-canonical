@@ -73,7 +73,7 @@ export function makePassage(id: string): FourStemSamples {
 }
 
 type CorpusPassageManifest = Passage & { sampleRate: number; frameCount: number; files: Record<string, string> };
-type CorpusManifest = {
+export type CorpusManifest = {
   schemaVersion: 1;
   corpusId: string;
   sampleRate: number;
@@ -81,7 +81,7 @@ type CorpusManifest = {
   passages: CorpusPassageManifest[];
 };
 type BankPassageManifest = { id: string; sampleRate: number; frameCount: number; stems: string[]; files: Record<string, string> };
-type BankManifest = {
+export type BankManifest = {
   schemaVersion: 1;
   status: "complete";
   corpusId: string;
@@ -144,7 +144,7 @@ export async function writeCorpus(root: string): Promise<void> {
   await writeFile(join(root, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-async function loadVerifiedCorpus(root: string): Promise<CorpusManifest> {
+export async function loadVerifiedCorpus(root: string): Promise<CorpusManifest> {
   const manifest = JSON.parse(await readFile(join(root, "manifest.json"), "utf8")) as CorpusManifest;
   if (manifest.schemaVersion !== 1 || !/^[a-f0-9]{64}$/.test(manifest.corpusId) || !Array.isArray(manifest.passages)
     || manifest.sampleRate !== SAMPLE_RATE || manifest.passages.length !== PASSAGES.length
@@ -247,7 +247,7 @@ export async function writeDegradedBanks(root: string, corpusRoot: string): Prom
   await writeSyntheticBank(corpusRoot, join(root, "deep"), "deep");
 }
 
-async function readPcm(path: string): Promise<{ samples: Float32Array; sampleRate: number }> {
+export async function readPcm(path: string): Promise<{ samples: Float32Array; sampleRate: number }> {
   const decoded = decodeWav16(new Uint8Array(await readFile(path)));
   if (!decoded) throw new Error(`Expected a supported stereo PCM WAV: ${path}`);
   return { samples: decoded.samples, sampleRate: decoded.sampleRate };
@@ -257,7 +257,7 @@ function issueKey(passage: string, issue: StemWindowIssue, kind: string): string
   return `${passage}:${kind}:${issue.stem}:${issue.startSeconds.toFixed(3)}-${issue.endSeconds.toFixed(3)}`;
 }
 
-async function loadVerifiedBank(root: string, corpus: CorpusManifest, label: string): Promise<BankManifest> {
+export async function loadVerifiedBank(root: string, corpus: CorpusManifest, label: string): Promise<BankManifest> {
   const bank = JSON.parse(await readFile(join(root, "manifest.json"), "utf8")) as BankManifest;
   if (bank.schemaVersion !== 1 || bank.status !== "complete" || !Array.isArray(bank.passages)
     || typeof bank.engine !== "string" || !bank.engine || typeof bank.provenance !== "string" || !bank.provenance
