@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { awaitStemPreroll, MEDIA_START_TIMEOUT_MS, startMediaWithin } from "./media-play-start";
+import { awaitStemPreroll, canStartPreparedLayers, MEDIA_START_TIMEOUT_MS, startMediaWithin, StemPlayReadiness } from "./media-play-start";
 
 test("preroll waits for the last seek, releases on timeout and never stalls active media", async () => {
   const stem = (seeking: boolean) => Object.assign(new EventTarget(), {
@@ -43,6 +43,24 @@ function fakeElement(overrides: Partial<Record<"paused" | "error" | "readyState"
     ...overrides,
   } as unknown as HTMLMediaElement;
 }
+
+test("prepared layers can start with the lead before playing events settle", async () => {
+  let finish!: () => void;
+  const media = Object.assign(fakeElement({ paused: true }), {
+    play() {
+      Object.assign(this, { paused: false });
+      return new Promise<void>((resolve) => { finish = resolve; });
+    },
+  });
+  assert.equal(canStartPreparedLayers([media]), false);
+  const started = startMediaWithin(media);
+  assert.equal(canStartPreparedLayers([media, fakeElement()]), true);
+  for (const state of [{ seeking: true }, { ended: true }, { paused: true }, { readyState: 2 }, { error: { code: 4 } }]) {
+    assert.equal(canStartPreparedLayers([media, Object.assign(fakeElement(), state)]), false);
+  }
+  finish();
+  assert.deepEqual(await started, { status: "started" });
+});
 
 test("a play() that never settles releases playback when the media is audible", async () => {
   const element = fakeElement();
@@ -128,4 +146,49 @@ test("a play() that settles after the bound fired does not resolve twice", async
   release?.();
   // A double resolve or an unhandled rejection would fail the test process.
   await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
+test("cold Play waits for every selected preparation, independent of completion order", async () => {
+  const gate = new StemPlayReadiness();
+  const parts = ["drums", "bass", "other", "vocal preload"].map(() => {
+    let finish!: () => void;
+    const ready = new Promise<void>((resolve) => { finish = resolve; });
+    return { ready, finish };
+  });
+  gate.track(Promise.allSettled(parts.map((part) => part.ready)));
+  let started = false;
+  const play = gate.wait(1000).then(() => { started = true; });
+  for (const index of [2, 0, 3]) parts[index]!.finish();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(started, false, "lead must not escape before bass");
+  parts[1]!.finish();
+  await play;
+  assert.equal(started, true, "no audio clock is needed for the later vocal");
+});
+
+test("Restore releases a stale preparation and Play follows the new selection", async () => {
+  const gate = new StemPlayReadiness();
+  assert.equal(gate.hasSelection, false);
+  const restore = gate.track(Promise.allSettled([new Promise<void>(() => {})]));
+  assert.equal(gate.hasSelection, true);
+  const playing = gate.wait(1000);
+  restore();
+  const retry = gate.track(Promise.allSettled([Promise.reject(new Error("failed to decode bass"))]));
+  await assert.rejects(playing, /failed to decode bass/);
+  await assert.rejects(gate.wait(1000), /failed to decode bass/);
+  retry();
+  assert.equal(gate.hasSelection, false);
+  await gate.wait(1000);
+});
+
+test("cancelled and stuck preparations do not launch a partial blend", async () => {
+  const gate = new StemPlayReadiness();
+  const cancel = gate.track(Promise.allSettled([Promise.resolve(false)]));
+  await assert.rejects(gate.wait(1000), /cancelled/);
+  cancel();
+  let finish!: () => void;
+  gate.track(Promise.allSettled([new Promise<void>((resolve) => { finish = resolve; })]));
+  await assert.rejects(gate.wait(10), /still preparing/);
+  finish();
+  await gate.wait(1000);
 });

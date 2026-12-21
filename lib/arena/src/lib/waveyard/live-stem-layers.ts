@@ -189,6 +189,7 @@ type Channel = {
 };
 type Layer = {
   channelId: string;
+  savedPassageStartSeconds?: number;
   url: string;
   tempoStretchRatio: number;
   beatOffsetSeconds: number;
@@ -389,6 +390,7 @@ type PendingSwap = {
   key: string;
   activationTime?: number;
   reschedule?: () => void;
+  preparedPassage?: Layer;
   promise: Promise<void | false | LiveStemSwapResult>;
 };
 
@@ -575,6 +577,7 @@ export class LiveStemLayers {
 
   setPlaybackRate(value: number) {
     if (this.disposed) return;
+    const before = this.playbackRate;
     this.playbackRate = normalizeSessionPlaybackRate(value);
     const layers = [...this.layers.values(), ...this.retired];
     if (layers.some((layer) => layer.source !== null)) {
@@ -590,6 +593,15 @@ export class LiveStemLayers {
       }
     }
     this.reschedulePending([...this.pending.keys()]);
+    if (before !== this.playbackRate) {
+      for (const [id, layer] of this.layers) {
+        if (layer.savedPassageStartSeconds === undefined || this.pending.has(id)) continue;
+        const media = this.channel(id)?.source.mediaElement;
+        if (media && !media.paused && media.currentTime < layer.savedPassageStartSeconds) {
+          this.sync([id]);
+        }
+      }
+    }
   }
 
   private reschedulePending(ids: readonly string[]) {
@@ -1568,11 +1580,23 @@ export class LiveStemLayers {
    * decoded (and, when needed, tempo-matched) buffer is short-lived and never
    * becomes audible until replace() installs it.
    */
-  preload(url: string, tempoStretchRatio = 1, selectedAt = performance.now(), fittedBass = false): Promise<void> {
+  preload(url: string, tempoStretchRatio = 1, selectedAt = performance.now(), fittedBass = false, recipientId?: string): Promise<void> {
     if (!Number.isFinite(tempoStretchRatio) || tempoStretchRatio < 0.5 || tempoStretchRatio > 2) {
       return Promise.reject(new Error("The live stem tempo ratio must be between 0.5× and 2×."));
     }
     if (this.disposed) return Promise.resolve();
+    // A paused deck can already own this vocal. Its next sync reuses
+    // that layer, so preparing a second copy would only delay Play.
+    if (recipientId && !fittedBass) {
+      const pending = this.pending.get(recipientId);
+      // Pause can re-render the deck before the reschedule promise settles.
+      // Only a fully prepared passage can stand in for the installed layer.
+      const ready = pending && !pending.controller.signal.aborted
+        ? pending.preparedPassage
+        : this.layers.get(recipientId);
+      if (ready?.savedPassageStartSeconds !== undefined && ready.url === url
+        && ready.tempoStretchRatio === tempoStretchRatio) return Promise.resolve();
+    }
     const key = this.preparedKey(url, tempoStretchRatio, fittedBass);
     if (this.getRecentBuffer(key, selectedAt)) return Promise.resolve();
     const existing = this.prepared.get(key);
@@ -1691,6 +1715,10 @@ export class LiveStemLayers {
     if (previous?.url === url && Math.abs(previous.tempoStretchRatio - tempoStretchRatio) < 0.001
       && previous.beatOffsetSeconds === beatOffsetSeconds && previous.keyShiftSemitones === keyShiftSemitones) {
       previous.recipientDrumRests = options.recipientDrumRests ?? null;
+      if (previous.savedPassageStartSeconds !== passage) {
+        previous.savedPassageStartSeconds = passage;
+        this.sync([id]);
+      }
       if (previous.fittedGain !== fittedGain) {
         previous.fittedGain = fittedGain;
         this.ramp(previous.input, fittedGain);
@@ -1863,6 +1891,7 @@ export class LiveStemLayers {
       }
       const layer: Layer = {
         channelId: id,
+        savedPassageStartSeconds: options.savedPassageStartSeconds,
         url,
         tempoStretchRatio,
         beatOffsetSeconds,
@@ -1895,7 +1924,12 @@ export class LiveStemLayers {
       scheduledPrevious = previous;
       while (true) {
         if (options.snapRequested) snapResult = "unavailable";
-        const resolved = options.snapRequested
+        // Only an already armed handoff can resume this way. On initial
+        // preparation the resolver must still reject a genuinely missed cue.
+        const media = channel.source.mediaElement;
+        const resumeSaved = scheduledAt !== undefined && layer.savedPassageStartSeconds !== undefined
+          && (media.paused || media.ended || media.currentTime >= layer.savedPassageStartSeconds);
+        const resolved = options.snapRequested && !resumeSaved
           ? (options.resolveActivationTime ? options.resolveActivationTime() : options.activationTime)
           : undefined;
         const requestedActivation = typeof resolved === "number" && Number.isFinite(resolved)
@@ -1904,7 +1938,10 @@ export class LiveStemLayers {
         scheduledAt = requestedActivation !== undefined && requestedActivation > ctx.currentTime + 0.01
           ? requestedActivation
           : undefined;
-        if (options.snapRequested && requestedActivation !== undefined && scheduledAt === undefined) {
+        if (resumeSaved) {
+          operation.activationTime = undefined;
+          snapResult = media.paused || media.ended ? "paused" : null;
+        } else if (options.snapRequested && requestedActivation !== undefined && scheduledAt === undefined) {
           snapResult = "missed";
         } else if (scheduledAt !== undefined) {
           snapResult = "scheduled";
@@ -1914,7 +1951,6 @@ export class LiveStemLayers {
         }
         const scheduled = await this.start(layer, channel, scheduledAt, operation.controller.signal);
         if (scheduledAt !== undefined && !scheduled) {
-          const media = channel.source.mediaElement;
           const paused = media.paused || media.ended;
           scheduledAt = undefined;
           operation.activationTime = undefined;
@@ -1938,6 +1974,7 @@ export class LiveStemLayers {
         // for a context that stalls before the planned activation.
         const untilActivationMs = Math.min(90_000, Math.max(0, (scheduledAt - ctx.currentTime) * 1_000));
         armDeadline!(untilActivationMs + LIVE_STEM_SWITCH_TIMEOUT_MS);
+        if (layer.savedPassageStartSeconds !== undefined) operation.preparedPassage = layer;
         const outcome = await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal, (trigger) => {
           operation.reschedule = trigger;
         });
@@ -2098,7 +2135,25 @@ export class LiveStemLayers {
       const layer = this.layers.get(id);
       const channel = layer && this.channel(id);
       if (layer && channel) {
-        void this.start(layer, channel).then(() => {
+        // A saved vocal remains installed after its first handoff. On a
+        // rewind, keep its prepared buffer but reopen the lead until the
+        // original cue. A later seek must also cancel both scheduled fades.
+        let activation: number | undefined;
+        const cue = layer.savedPassageStartSeconds;
+        if (cue !== undefined && Number.isFinite(cue)) {
+          const media = channel.source.mediaElement;
+          const now = this.context().currentTime;
+          const remaining = cue - media.currentTime;
+          const waiting = remaining > 0;
+          this.cancelFutureRamp(channel.inputGain, now, waiting ? 1 : 0);
+          this.cancelFutureRamp(layer.input, now, waiting ? 0 : layer.fittedGain);
+          if (waiting && !media.paused && !media.ended) {
+            activation = now + remaining / (media.playbackRate || this.playbackRate);
+            this.rampAt(channel.inputGain, 0, activation);
+            this.rampAt(layer.input, layer.fittedGain, activation);
+          }
+        }
+        void this.start(layer, channel, activation).then(() => {
           if (layer.source) this.reportAudible(layer);
         }).catch(() => undefined);
       }

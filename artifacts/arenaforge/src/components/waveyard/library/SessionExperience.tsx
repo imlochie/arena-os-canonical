@@ -1334,8 +1334,7 @@ function SessionDeck({
       const futureVocal = donor && stemType === "vocals" && passageStart != null
         && passageStart > transport.currentPosition() ? passageStart : null;
       if (donor && futureVocal !== null && !transport.playing) {
-        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined, keyCorrection !== 0)
-          .catch(() => undefined);
+        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined, keyCorrection !== 0);
       }
       return transport.replaceStem(
         id,
@@ -1373,6 +1372,7 @@ function SessionDeck({
             typeof installed === "object" ? installed : null,
           );
         }
+        return installed;
       }).catch((error: unknown) => {
         if (!stale && donor !== null && item !== null) {
           // The engine returns false for cancellation. Any rejection here is a
@@ -1385,7 +1385,14 @@ function SessionDeck({
     });
     // One rejected donor must not mark other preparations complete or cancel
     // their independent audio layers.
-    void Promise.allSettled(replacements).then((results) => {
+    const prepared = Promise.allSettled(replacements);
+    // On a cold reopen, the media elements can be ready well before a
+    // selected stem finishes decoding, stretching or pitching. A future
+    // vocal contributes only its preload here, never its musical wait.
+    const release = !transport.playing && layers.some(([, donor]) => donor !== null)
+      ? transport.playReadiness.track(prepared)
+      : undefined;
+    void prepared.then((results) => {
       if (stale) return;
       const failure = results.find((result) => result.status === "rejected");
       setMediaError(failure?.status === "rejected"
@@ -1393,8 +1400,9 @@ function SessionDeck({
         : null);
       setLoadingLayers(false);
     });
-    return () => { stale = true; };
+    return () => { stale = true; release?.(); };
   }, [
+    transport.playReadiness,
     swapKey,
     recipientRestPlans,
     stemTypeByAsset,
