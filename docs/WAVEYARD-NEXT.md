@@ -14,13 +14,9 @@ Build the blend before playback: pick the track that carries the groove, fit ind
 
 Use the current shared branch for all three agents. It includes the better drum passage from the review branch and the scheduled-vocal handoff fix. The review branch is now historical; don't use it as a base. Start at [the three-agent plan](WAVEYARD-PARITY-PLAN.md) for ownership and release gates.
 
-- **Mote:** repeat the four-role phrase gate on another pairing (Under My Skin with the authorized Tame Impala Soulwax excerpt is available locally). Check perceptual quality separately; the four-role case below now catches a real missing fill.
-- **Codex:** isolate the bass defect at the boundary between separation and rendering. Compare raw Bass and Instruments, rendered solo bass, then bass in the mix at the exact same placement. Use this passing two-direction signal test as the transport control.
-- **Replit Free:** focus on the lead A/B, save/reopen and the selected-span export. Inspect the existing Codex lead preview before rewriting it; keep the shared playback code intact while the patch is reconciled. A polished ending isn't a release gate.
-
 ### Active queue: one outcome per agent
 
-All lanes start from the current \`origin/waveyard/shared-handoff\` tip in a clean worktree. The verified four-stem playback baseline is \`b18b6a1c\`; don't restart from \`b9d09a1\` or reapply the Standard correction. This queue supersedes the initial assignments in the parity plan.
+All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean worktree. The verified four-stem playback baseline is `b18b6a1c`; don't restart from `b9d09a1` or reapply the Standard correction. This queue supersedes the initial assignments in the parity plan.
 
 | Lane | Next concrete outcome | What to hand back |
 | --- | --- | --- |
