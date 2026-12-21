@@ -79,6 +79,7 @@ import {
   findLivePassages,
   fittedLevelGain,
   suggestLaterInstrumentCueMs,
+  sameVocalTakePitch,
   planRecipientDrumRests,
   type FittedBacking,
   resolveLiveStemDonorOffset,
@@ -5824,7 +5825,7 @@ export default function SessionExperience({
     };
     // Fit the incoming role to the parts that will remain audible. Leave the
     // manual picker and deck key controls independent of this per-stem action.
-    const fitPassage = async (donorId: string, alternative: boolean, searchLater = false) => {
+    const fitPassage = async (donorId: string, alternative: boolean, searchLater = false, pitchOnly = false) => {
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
       const deck = decksRef.current[activeDeck];
@@ -5837,6 +5838,15 @@ export default function SessionExperience({
         || (searchLater && (stemType !== "vocals" || deck.transport.playing))) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
+      const pinnedVoice = pitchOnly && stemType === "vocals" && swap?.toTrackId === donorId
+        && swap.fromStemAssetId === source.id && swap.toStemAssetId === incoming.id
+        && swap.donorEntryOffsetMs != null && swap.passageShift != null
+        ? { entry: swap.donorEntryOffsetMs, anchor: swap.atSeconds * 1000, shift: swap.passageShift } : null;
+      if (pitchOnly && (!pinnedVoice || deck.transport.playing)) return false;
+      if (pinnedVoice && deck.transport.currentPosition() * 1000 >= pinnedVoice.anchor) {
+        setStatus("Pause before the saved vocal entry to check another pitch. Your blend is unchanged.");
+        return false;
+      }
       const prior = alternative ? currentSwapSetup.beatOffsets[stemType] : undefined;
       const priorMs = prior === undefined ? undefined : prior * 1000;
 
@@ -5846,8 +5856,13 @@ export default function SessionExperience({
           const fit = drumFitAt(donor, now, priorMs);
           return fit ? { entry: fit.entryMs, anchor: now, shift: fit.match.shift } : undefined;
         }
-        for (const match of findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio,
-          shifts, backing, lookAhead, currentAudioMix, drumBacking, () => { drumDropout = true; })) {
+        const matches = findLivePassages(host, guest, recipientTempo, donorTempo, stemType, now, ratio,
+          shifts, backing, lookAhead || pitchOnly, currentAudioMix, drumBacking, () => { drumDropout = true; });
+        if (pinnedVoice) {
+          const shift = sameVocalTakePitch(matches, now, pinnedVoice);
+          return shift === null ? undefined : { ...pinnedVoice, shift };
+        }
+        for (const match of matches) {
           if (priorMs !== undefined && Math.abs(match.offsetMs - priorMs) <= 1000) continue;
           if (stemType === "vocals" && match.entryMs - now <= 800) continue;
           const anchor = stemType === "vocals" ? Math.max(now, match.fromMs + 15, match.entryMs - 200) : now;
@@ -5871,6 +5886,10 @@ export default function SessionExperience({
         const cueMs = deck.transport.currentPosition() * 1000;
         const fit = fitAt(cueMs);
         if (!fit) {
+          if (pinnedVoice) {
+            setStatus("No other verified pitch for this vocal take over your current backing. Your blend is unchanged.");
+            return false;
+          }
           // Only offer the longer search when the same checks actually find
           // a later entry over the saved backing. Don't stage it implicitly.
           if (stemType === "vocals") {
@@ -6151,6 +6170,9 @@ export default function SessionExperience({
           });
         }}
         onFitPassage={fitAvailable ? fitPassage : undefined}
+        onFitSameVocalPitch={fitAvailable && stemType === "vocals" && swap?.passageShift != null
+          && swap.donorEntryOffsetMs != null && shifts.length > 1
+          ? donorId => fitPassage(donorId, false, false, true) : undefined}
         instrumentalFitWarmup={instrumentalWarmupDonor
           ? { donorId: instrumentalWarmupDonor.track.id, prepare: prepareInstrumentalFit }
           : undefined}

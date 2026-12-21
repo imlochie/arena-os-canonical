@@ -26,6 +26,12 @@ All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean
 
 Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
 
+### Compare pitches without changing the vocal take
+
+- On four recorded full-backing cases, compared native pitch, small shifts, bass-only backing, Instruments-only backing, and both fitted parts at the same lead cue. Under My Skin ? Let It Happen needed the larger shifts in both directions to pass the existing fit; native pitch or the isolated backings were not equivalent controls. Under My Skin ? Set Me Free supported two pitches for the same source phrase. This is why global pitch softening or a bundled change of cue/pitch would be misleading.
+- The paused vocal picker now has **Try another pitch, same take** for a fitted vocal. It uses the same timing/harmony checks against the current backing; it pins the existing original/donor assets, lead entry and donor offset. It changes only the saved vocal pitch when an alternative checks out and leaves the blend unchanged if none does. This is explicit auditioning, not automatic retuning or a new definition of musical fit.
+- Real browser and API, Under My Skin leading at 77 s with Set Me Free's vocal: -2 to -4 semitones, same 81.305 s lead handoff and 2.694 s donor source offset. The other three saved routes were identical; the four-lane phrase and independent Bass Restore passed. Under My Skin with the Tame Soulwax excerpt refused the pitch-only action at the same cue with no saved writes. Focused tests: 105. No listening or match-to-Stem.fm verdict.
+
 ### A failed cue is not necessarily a failed pairing
 
 - Stem.fm surfaced candidate songs in a live cross-genre test. Waveyard now distinguishes a bad section from an unusable donor: when a paused drum, bass or Instruments Fit fails at the current cue, Waveyard tries the same measured fit at a bounded set of whole-second cues for the next minute. If one qualifies, it gives the exact cue without seeking, saving, or changing the chosen donor. No thresholds, vocal behavior, or saved audio are changed.

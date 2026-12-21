@@ -78,6 +78,7 @@ interface LiveStemSwapPickerProps {
   onToggle: () => void;
   onClose: () => void;
   onFitPassage?: (donorId: string, alternative: boolean, searchLater?: boolean) => Promise<boolean>;
+  onFitSameVocalPitch?: (donorId: string) => Promise<boolean>;
   instrumentalFitWarmup?: { donorId: string; prepare: (donorId: string) => boolean };
   passageDonors?: string[];
   onChoose: (
@@ -359,6 +360,7 @@ export default function LiveStemSwapPicker({
   onClose,
   onChoose,
   onFitPassage,
+  onFitSameVocalPitch,
   instrumentalFitWarmup,
   passageDonors,
   onPauseForEntryReview,
@@ -965,6 +967,17 @@ export default function LiveStemSwapPicker({
               if (await onFitPassage(candidate.id, selected, true)) closeAndReturnFocus();
             }}>
             Fit vocal within next minute
+          </button>
+        )}
+        {selected && !currentPlaying && onFitSameVocalPitch && passageDonors?.includes(candidate.id) && (
+          <button type="button" className="wy-vocal-entry-compare"
+            disabled={tempoMatchUnavailable || busy}
+            data-testid="fit-same-vocal-pitch"
+            onClick={async () => {
+              stopEntryPreview();
+              if (await onFitSameVocalPitch(candidate.id)) closeAndReturnFocus();
+            }}>
+            Try another pitch, same take
           </button>
         )}
         {stemType === "vocals" && (

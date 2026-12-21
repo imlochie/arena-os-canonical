@@ -60,6 +60,21 @@ export type LivePassage = {
   vocalBalanceFit?: number;
 };
 
+/** Only compare pitch on the exact saved take. Recheck the full fit first,
+ * then pin both timestamps; a later phrase is a different musical decision. */
+export function sameVocalTakePitch(
+  matches: readonly LivePassage[], cueMs: number,
+  saved: { anchor: number; entry: number; shift: number },
+): number | null {
+  for (const match of matches) {
+    if (match.shift === saved.shift || match.entryMs - cueMs <= 800) continue;
+    const anchor = Math.max(cueMs, match.fromMs + 15, match.entryMs - 200);
+    if (Math.abs(anchor - saved.anchor) > .001) continue;
+    if (Math.round((anchor + match.offsetMs) / match.stretch) === saved.entry) return match.shift;
+  }
+  return null;
+}
+
 /** A paused cue suggestion only: replay the actual role fit at a bounded
  * set of seekable whole seconds. It never moves the clock or saves a route. */
 export function suggestLaterInstrumentCueMs(

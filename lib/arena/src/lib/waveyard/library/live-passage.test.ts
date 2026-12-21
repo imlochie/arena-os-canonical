@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, suggestLaterInstrumentCueMs, type FittedBacking } from "./live-passage";
+import { chooseLiveDrumPassage, findLivePassages, fittedLevelGain, sameVocalTakePitch, suggestLaterInstrumentCueMs, type FittedBacking } from "./live-passage";
 import type { SourceSection } from "../types/source-sections";
 
 const clock = (period: number, beats = 45) => ({
@@ -669,4 +669,17 @@ test("a failed paused fit suggests only a verified later cue on the same clock",
   assert.equal(seen.at(-1), 59_000);
   assert.equal(suggestLaterInstrumentCueMs(0, 6_900, 120, cue => cue === 7_000), null);
   assert.equal(suggestLaterInstrumentCueMs(0, 30_000, null, () => true), null);
+});
+
+test("pitch-only vocal fit keeps the exact saved entry and source offset", () => {
+  const candidates = findLivePassages(song(500,8), song(600,16),
+    host,guest,"vocals",2300,5/6,[0,-1,1,-2,2,-3,3,-4,4]);
+  const first = candidates.find(m => m.entryMs > 3100)!;
+  assert.ok(first);
+  const anchor = Math.max(2300, first.fromMs+15, first.entryMs-200);
+  const saved = { anchor, entry:Math.round((anchor+first.offsetMs)/first.stretch),shift:first.shift };
+  const variant = first.shift === -4 ? -2 : -4;
+  assert.equal(sameVocalTakePitch([first,{...first,shift:variant}],2300,saved),variant);
+  assert.equal(sameVocalTakePitch([first,{...first,shift:variant,offsetMs:first.offsetMs+50}],2300,saved),null);
+  assert.equal(sameVocalTakePitch([first,{...first,shift:variant,entryMs:first.entryMs+150}],2300,saved),null);
 });
