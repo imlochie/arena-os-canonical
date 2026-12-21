@@ -6,11 +6,27 @@ export type StemQualityMetrics = {
   siSdrImprovementDb: number;
 };
 
+export type StemWindowIssue = {
+  stem: keyof FourStemSamples;
+  startSeconds: number;
+  endSeconds: number;
+  referenceRmsDbfs: number;
+  estimateRmsDbfs: number;
+  differenceDb?: number;
+  otherPartsRmsDbfs?: number;
+};
+
 export type SeparationQualityMetrics = {
   evaluatedFrames: number;
   edgeTrimFrames: number;
   referenceAlignment: ReferenceAlignment;
   perStem: Record<keyof FourStemSamples, StemQualityMetrics>;
+  windowChecks: {
+    status: "verified" | "unverified";
+    windowSeconds: number;
+    levelIssues: StemWindowIssue[];
+    bleedIssues: StemWindowIssue[];
+  };
   recombinedMixSiSdrDb: number;
   recombinedMixResidualSdrDb: number;
   recombinedMixResidualRmsDbfs: number;
@@ -33,6 +49,13 @@ const ALIGNMENT_SEARCH_RANGE_SECONDS = 5;
 const ALIGNMENT_LAG_STEP_SECONDS = 0.02;
 const ALIGNMENT_MAX_COMPARISON_FRAMES = 4096;
 const ALIGNMENT_SAMPLES_PER_WINDOW = 8;
+const STEM_CHECK_WINDOW_SECONDS = 1;
+const STEM_ACTIVE_FLOOR_DBFS = -55;
+const STEM_QUIET_CEILING_DBFS = -60;
+const LEVEL_TOLERANCE_DB = 12;
+const BLEED_FLOOR_DBFS = -55;
+const BLEED_OVER_OTHER_MAX_DB = -30;
+const OTHER_PARTS_ACTIVE_FLOOR_DBFS = -45;
 
 function sumSquares(samples: Float32Array, start: number, end: number): number {
   let total = 0;
@@ -192,6 +215,69 @@ function roundDb(value: number): number {
   return Number(value.toFixed(2));
 }
 
+function rmsDbfs(samples: Float32Array, start: number, end: number): number {
+  const rms = Math.sqrt(sumSquares(samples, start, end) / Math.max(1, end - start));
+  return 20 * Math.log10(Math.max(rms, 1e-12));
+}
+
+function inspectStemWindows(
+  references: FourStemSamples,
+  estimates: FourStemSamples,
+  sampleRate: number,
+  startFrame: number,
+  endFrame: number,
+): SeparationQualityMetrics["windowChecks"] {
+  const windowFrames = Math.max(1, Math.round(sampleRate * STEM_CHECK_WINDOW_SECONDS));
+  const levelIssues: StemWindowIssue[] = [];
+  const bleedIssues: StemWindowIssue[] = [];
+  const names = ["vocals", "drums", "bass", "other"] as const;
+  for (let from = startFrame; from < endFrame; from += windowFrames) {
+    const to = Math.min(endFrame, from + windowFrames);
+    const rangeStart = from * 2;
+    const rangeEnd = to * 2;
+    const others = {} as Record<keyof FourStemSamples, number>;
+    for (const name of names) {
+      const otherNames = names.filter((candidate) => candidate !== name);
+      let otherEnergy = 0;
+      for (const other of otherNames) {
+        otherEnergy += sumSquares(references[other], rangeStart, rangeEnd);
+      }
+      const otherRms = Math.sqrt(otherEnergy / Math.max(1, rangeEnd - rangeStart));
+      others[name] = 20 * Math.log10(Math.max(otherRms, 1e-12));
+    }
+
+    for (const name of names) {
+      const referenceDbfs = rmsDbfs(references[name], rangeStart, rangeEnd);
+      const estimateDbfs = rmsDbfs(estimates[name], rangeStart, rangeEnd);
+      const startSeconds = Number((from / sampleRate).toFixed(3));
+      const endSeconds = Number((to / sampleRate).toFixed(3));
+      if (referenceDbfs >= STEM_ACTIVE_FLOOR_DBFS) {
+        const differenceDb = estimateDbfs - referenceDbfs;
+        if (Math.abs(differenceDb) > LEVEL_TOLERANCE_DB) {
+          levelIssues.push({
+            stem: name, startSeconds, endSeconds,
+            referenceRmsDbfs: roundDb(referenceDbfs), estimateRmsDbfs: roundDb(estimateDbfs),
+            differenceDb: roundDb(differenceDb),
+          });
+        }
+      } else if (
+        referenceDbfs <= STEM_QUIET_CEILING_DBFS &&
+        others[name] >= OTHER_PARTS_ACTIVE_FLOOR_DBFS &&
+        estimateDbfs >= BLEED_FLOOR_DBFS &&
+        estimateDbfs - others[name] > BLEED_OVER_OTHER_MAX_DB
+      ) {
+        bleedIssues.push({
+          stem: name, startSeconds, endSeconds,
+          referenceRmsDbfs: roundDb(referenceDbfs), estimateRmsDbfs: roundDb(estimateDbfs),
+          otherPartsRmsDbfs: roundDb(others[name]),
+          differenceDb: roundDb(estimateDbfs - others[name]),
+        });
+      }
+    }
+  }
+  return { status: "verified", windowSeconds: STEM_CHECK_WINDOW_SECONDS, levelIssues, bleedIssues };
+}
+
 /**
  * Compare the production estimates to aligned reference stems and evaluate
  * whether their unmodified sum reconstructs the supplied mixture.
@@ -248,11 +334,16 @@ export function evaluateFourStemSeparation(
   const residualEnergy = sumSquares(residual, 0, length);
   const residualRms = Math.sqrt(residualEnergy / length);
 
+  const windowChecks = referenceAlignment.status === "verified"
+    ? inspectStemWindows(references, estimates, sampleRate, edgeTrimFrames, length / 2 - edgeTrimFrames)
+    : { status: "unverified" as const, windowSeconds: STEM_CHECK_WINDOW_SECONDS, levelIssues: [], bleedIssues: [] };
+
   return {
     evaluatedFrames: (endSample - startSample) / 2,
     edgeTrimFrames,
     referenceAlignment,
     perStem,
+    windowChecks,
     recombinedMixSiSdrDb: roundDb(siSdrDb(mixture, recombined)),
     recombinedMixResidualSdrDb: roundDb(10 * Math.log10(Math.max(mixtureEnergy, 1e-20) / Math.max(residualEnergy, 1e-20))),
     recombinedMixResidualRmsDbfs: roundDb(20 * Math.log10(Math.max(residualRms, 1e-12))),
