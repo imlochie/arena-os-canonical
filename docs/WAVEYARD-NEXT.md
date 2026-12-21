@@ -26,6 +26,13 @@ All lanes start from the current `origin/waveyard/shared-handoff` tip in a clean
 
 Keep renderer, matcher and Studio fixes separate. If two agents need the same file, mark the exact function you intend to change in your handoff before integrating; don't broadly merge branches. For each return, include the base commit, scoped commit, exact repro, observed before/after and one open issue. Existing local lead-switch work is a separate follow-up, not a reason to rebuild the player during these fixes.
 
+### Faster harmonic search without different picks
+
+- Starting checkpoint: e619f6be. The live-passage matcher now indexes the active pitch bins once per projected beat and iterates only those bins when it measures harmony. The interval weights, arithmetic order, prerequisites, candidate ranking and saved settings are unchanged. This speeds up the CPU search, not audio download, decode or separation.
+- On local independently analyzed Under My Skin, Set Me Free and Let It Happen (Soulwax excerpt), replayed 112 role/cue requests over both directions of two pairs with 24 cue cases allowing the already-fitted bass in the backing. The complete lists (22,856 candidate rows across the requests, including order, times and scores) were identical before/after. On five alternating timed runs, median 2,918 ms to 1,876 ms for the whole batch. Keep raw audio and local runners out of Git.
+- Chrome replay against the production picker and disposable database: Under My Skin at 77 seconds with Set Me Free as donor, all four fits saved before Play, the scheduled vocal landed on its saved cue, and restoring Bass left the other three saved routes intact. Ran the local four-role player capture harness with WAVEYARD_LIVE_SET=under-my-skin-full,set-me-free-full and WAVEYARD_LIVE_CASES=[["forward","bass",0,0,0]]; passed. This is playback regression coverage, not a listening or quality comparison.
+- Focused command: `node scripts/node_modules/tsx/dist/cli.mjs --test lib/arena/src/lib/waveyard/library/live-passage.test.ts lib/arena/src/lib/waveyard/library/session-logic.test.ts` (105 passed). Next fit check: compare the exact mapped source and rendered bass or Instruments on a held-out pair before changing quality rankings. Finished remixes are Studio taste references, not automatic-mashup evidence.
+
 ### Local listening preparation and audibility controls
 
 - The assistant audio-input probe returned no audio modality. No private audio was uploaded. Use the new local [phrase audibility comparison](../scripts/waveyard-duet/compare-phrase-audibility.py) to narrow down what should be listened to, not as an automated taste score.

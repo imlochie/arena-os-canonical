@@ -14,7 +14,18 @@ type Clock = {
   beatConfidence?: number | null;
   confidence?: number | null;
 };
-type Point = { level: number; pitch: number[] };
+type Point = { level: number; pitch: number[]; pitchMask: number; hasStrongPitch: boolean };
+
+function tonePoint(level: number, pitch: number[]): Point {
+  let pitchMask = 0;
+  for (let i = 0; i < 12; i++) {
+    if (!(pitch[i]! < 32)) pitchMask |= 1 << i;
+  }
+  return { level, pitch, pitchMask, hasStrongPitch: !(Math.max(...pitch) < 64) };
+}
+
+// Same interval weights as the dense scorer: one table lookup per active pair.
+const FIT_INTERVAL = [1, -1, 0, 1, 1, 1, -1, 1, 1, 1, 0, -1];
 type Beat = Partial<Record<string, Point>>;
 
 /** The exact saved route that will play beside a new fitted stem. */
@@ -167,7 +178,7 @@ function project(part: Part, grid: number[], selectedAsset?: string, measuredDru
             // A measured quiet beat is different from a missing fingerprint.
             if (stem.stemType === "drums" && row !== undefined) measuredDrums?.add(i);
             if (!row || row[0]! < -50) continue;
-            timeline[i]![stem.stemType] = { level: row[0]!, pitch: row.slice(1) };
+            timeline[i]![stem.stemType] = tonePoint(row[0]!, row.slice(1));
           }
         }
         i++;
@@ -237,19 +248,20 @@ function phrases(part: Part, grid: number[], period: number) {
 // Count clean unisons, thirds, fourths, fifths and sixths separately from
 // semitones and tritones. A passing tone cannot compensate for a held clash.
 function harmonicFit(voice: Point, bed: Point[], shift: number) {
-  if (!bed.length || Math.max(...voice.pitch) < 64) return null;
+  if (!bed.length || !voice.hasStrongPitch) return null;
   let good = 0,
     bad = 0,
     total = 0;
   for (const part of bed) {
-    for (let a = 0; a < 12; a++) {
-      if (voice.pitch[a]! < 32) continue;
-      for (let b = 0; b < 12; b++) {
-        if (part.pitch[b]! < 32) continue;
+    // Clear the lowest set bit each time to keep the dense loop's order.
+    for (let voiceBins = voice.pitchMask; voiceBins; voiceBins &= voiceBins - 1) {
+      const a = 31 - Math.clz32(voiceBins & -voiceBins);
+      for (let bedBins = part.pitchMask; bedBins; bedBins &= bedBins - 1) {
+        const b = 31 - Math.clz32(bedBins & -bedBins);
         const w = voice.pitch[a]! * part.pitch[b]!;
-        const interval = (a + shift - b + 24) % 12;
-        if ([0, 3, 4, 5, 7, 8, 9].includes(interval)) good += w;
-        if ([1, 6, 11].includes(interval)) bad += w;
+        const interval = FIT_INTERVAL[(a + shift - b + 24) % 12];
+        if (interval === 1) good += w;
+        if (interval === -1) bad += w;
         total += w;
       }
     }
@@ -442,10 +454,10 @@ function fitBacking(timeline: Beat[], host: Clock, layers: readonly FittedBackin
       const note = notes[i]![role];
       delete timeline[i]![role];
       if (note && note.pitch.length === 12) {
-        timeline[i]![role] = {
-          level: note.level + (Number.isFinite(levelGain) && levelGain > 0 ? 20 * Math.log10(levelGain) : 0),
-          pitch: note.pitch.map((_, p) => note.pitch[(p - shift + 12) % 12]!),
-        };
+        timeline[i]![role] = tonePoint(
+          note.level + (Number.isFinite(levelGain) && levelGain > 0 ? 20 * Math.log10(levelGain) : 0),
+          note.pitch.map((_, p) => note.pitch[(p - shift + 12) % 12]!),
+        );
       }
     }
   }
