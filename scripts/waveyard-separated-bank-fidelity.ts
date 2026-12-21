@@ -152,7 +152,7 @@ export function benchmarkPassage(input: {
   return { passageId: input.passageId, windowSeconds, thresholds: { activeBassDbfs: ACTIVE_BASS_DBFS, activeDrumsDbfs: ACTIVE_DRUMS_DBFS, missedNoteDropDb: MISSED_NOTE_DROP_DB }, summary: { standard: summarize("standard"), deep: summarize("deep") }, windows: rows };
 }
 
-async function run(corpusRoot: string, standardRoot: string, deepRoot: string, outputRoot: string) {
+export async function runBenchmark(corpusRoot: string, standardRoot: string, deepRoot: string, outputRoot: string) {
   const corpus: CorpusManifest = await loadVerifiedCorpus(corpusRoot);
   const standard = await loadVerifiedBank(standardRoot, corpus, "Standard"), deep = await loadVerifiedBank(deepRoot, corpus, "Deep");
   if (standard.engine !== "mdx-stems_4") throw new Error(`Standard output engine mismatch: ${standard.engine}`);
@@ -188,7 +188,7 @@ export async function main(argv = process.argv.slice(2)) {
   const [command, ...args] = argv, options: Record<string, string> = {};
   for (let i = 0; i < args.length; i += 2) { const key = args[i]; if (!key?.startsWith("--") || !args[i + 1]) throw new Error(`Expected --option VALUE, got ${key ?? "end of arguments"}`); options[key.slice(2)] = args[i + 1]!; }
   if (command !== "compare" || !options.corpus || !options.standard || !options.deep || !options.out) throw new Error("Usage: waveyard-separated-bank-fidelity.ts compare --corpus VERIFIED_CORPUS --standard VERIFIED_STANDARD_BANK --deep VERIFIED_DEEP_BANK --out NEW_REPORT_DIR");
-  const report = await run(resolve(options.corpus), resolve(options.standard), resolve(options.deep), resolve(options.out));
+  const report = await runBenchmark(resolve(options.corpus), resolve(options.standard), resolve(options.deep), resolve(options.out));
   console.log(JSON.stringify({ status: report.status, corpusId: report.provenance.corpusId, output: resolve(options.out) }, null, 2));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(error => { console.error(error); process.exitCode = 1; });
