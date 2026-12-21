@@ -152,6 +152,72 @@ export function benchmarkPassage(input: {
   return { passageId: input.passageId, windowSeconds, thresholds: { activeBassDbfs: ACTIVE_BASS_DBFS, activeDrumsDbfs: ACTIVE_DRUMS_DBFS, missedNoteDropDb: MISSED_NOTE_DROP_DB }, summary: { standard: summarize("standard"), deep: summarize("deep") }, windows: rows };
 }
 
+export type MissingBassDestination = {
+  startSeconds: number;
+  endSeconds: number;
+  estimatedLostBassDb: number;
+  status: "destination-lane" | "none-detected" | "ambiguous" | "reference-overlap-unavailable";
+  destinationLane: string | null;
+  confidence: number;
+  laneEvidence: Array<{ lane: string; bassWaveformSimilarity: number; outputRmsDbfs: number }>;
+  referenceOverlaps: Array<{ referenceLane: string; bassWaveformSimilarity: number }>;
+};
+
+function waveformSimilarity(reference: Float32Array, estimate: Float32Array, start: number, end: number) {
+  let dot = 0, refPower = 0, estimatePower = 0;
+  for (let frame = start; frame < end; frame++) for (let ch = 0; ch < 2; ch++) {
+    const i = frame * 2 + ch, x = reference[i]!, y = estimate[i]!;
+    dot += x * y; refPower += x * x; estimatePower += y * y;
+  }
+  return refPower > 1e-20 && estimatePower > 1e-20 ? Math.min(1, (dot * dot) / (refPower * estimatePower)) : 0;
+}
+
+/** Attribute only clear waveform matches. Truth overlap is an ambiguity veto, never a destination guess. */
+export function diagnoseMissingBassDestinations(input: {
+  sampleRate: number;
+  referenceBass: Float32Array;
+  referenceParts: Record<string, Float32Array | undefined>;
+  bassEstimate: Float32Array;
+  outputLanes: Record<string, Float32Array>;
+  windowSeconds?: number;
+}) {
+  const { sampleRate, referenceBass, referenceParts, bassEstimate, outputLanes } = input;
+  const laneArrays = [referenceBass, bassEstimate, ...Object.values(referenceParts).filter((x): x is Float32Array => Boolean(x)), ...Object.values(outputLanes)];
+  if (!Number.isInteger(sampleRate) || sampleRate < 8_000 || !referenceBass.length || referenceBass.length % 2 || laneArrays.some(x => x.length !== referenceBass.length || x.length % 2)) throw new Error("Missing-note attribution requires aligned equal-length stereo stems");
+  const windowFrames = Math.max(1, Math.round(sampleRate * (input.windowSeconds ?? WINDOW_SECONDS))), frames = referenceBass.length / 2;
+  const laneNames = Object.keys(outputLanes);
+  const availableOverlapReferences = Object.entries(referenceParts).filter(([name, samples]) => name !== "bass" && samples).map(([name]) => name);
+  const completeOverlapReferences = ["drums", "vocals", "other"].every(name => availableOverlapReferences.includes(name));
+  const rows: MissingBassDestination[] = [];
+  for (let start = 0; start < frames; start += windowFrames) {
+    const end = Math.min(frames, start + windowFrames);
+    const truthBass = windowScore(referenceBass, referenceBass, start, end).rmsDbfs;
+    if (truthBass <= ACTIVE_BASS_DBFS) continue;
+    const bassOut = windowScore(referenceBass, bassEstimate, start, end).rmsDbfs;
+    if (bassOut >= truthBass - MISSED_NOTE_DROP_DB) continue;
+    const laneEvidence = laneNames.map(lane => ({
+      lane,
+      bassWaveformSimilarity: +waveformSimilarity(referenceBass, outputLanes[lane]!, start, end).toFixed(4),
+      outputRmsDbfs: windowScore(referenceBass, outputLanes[lane]!, start, end).rmsDbfs,
+    })).sort((a, b) => b.bassWaveformSimilarity - a.bassWaveformSimilarity);
+    const referenceOverlaps = availableOverlapReferences.map(referenceLane => ({
+      referenceLane,
+      bassWaveformSimilarity: +waveformSimilarity(referenceBass, referenceParts[referenceLane]!, start, end).toFixed(4),
+    })).filter(item => item.bassWaveformSimilarity >= 0.75);
+    const best = laneEvidence[0], runnerUp = laneEvidence[1];
+    let status: MissingBassDestination["status"], destinationLane: string | null = null, confidence = 0;
+    if (!best || best.bassWaveformSimilarity < 0.35) status = "none-detected";
+    else if (!completeOverlapReferences) { status = "reference-overlap-unavailable"; confidence = best.bassWaveformSimilarity; }
+    else if (referenceOverlaps.length || best.bassWaveformSimilarity < 0.75 || (runnerUp && best.bassWaveformSimilarity - runnerUp.bassWaveformSimilarity < 0.15)) {
+      status = "ambiguous"; confidence = best.bassWaveformSimilarity;
+    } else {
+      status = "destination-lane"; destinationLane = best.lane; confidence = best.bassWaveformSimilarity;
+    }
+    rows.push({ startSeconds: +(start / sampleRate).toFixed(3), endSeconds: +(end / sampleRate).toFixed(3), estimatedLostBassDb: +(truthBass - bassOut).toFixed(2), status, destinationLane, confidence: +confidence.toFixed(4), laneEvidence, referenceOverlaps });
+  }
+  return { missedBassWindowCount: rows.length, destinationReports: rows, overlapReferenceLanes: availableOverlapReferences };
+}
+
 export async function runBenchmark(corpusRoot: string, standardRoot: string, deepRoot: string, outputRoot: string) {
   const corpus: CorpusManifest = await loadVerifiedCorpus(corpusRoot);
   const standard = await loadVerifiedBank(standardRoot, corpus, "Standard"), deep = await loadVerifiedBank(deepRoot, corpus, "Deep");
@@ -171,8 +237,23 @@ export async function runBenchmark(corpusRoot: string, standardRoot: string, dee
     ]);
     if ([referenceBass, referenceDrums, standardBass, deepBass].some(audio => audio.sampleRate !== mix.sampleRate || audio.samples.length !== mix.samples.length)
       || mix.sampleRate !== corpus.sampleRate || mix.samples.length / 2 !== passage.frameCount) throw new Error(`${id}: mix, aligned references, and verified banks do not share sample alignment`);
-    passages.push(benchmarkPassage({ passageId: id, sampleRate: mix.sampleRate, mix: mix.samples, referenceBass: referenceBass.samples,
-      referenceDrums: referenceDrums.samples, standardBass: standardBass.samples, deepBass: deepBass.samples }));
+    const baseline = benchmarkPassage({ passageId: id, sampleRate: mix.sampleRate, mix: mix.samples, referenceBass: referenceBass.samples,
+      referenceDrums: referenceDrums.samples, standardBass: standardBass.samples, deepBass: deepBass.samples });
+    const optionalReference = async (stem: string) => passage.files[`reference/${stem}.wav`] ? await readVerifiedPcm(join(corpusRoot, id, "reference", `${stem}.wav`)) : undefined;
+    const [referenceVocals, referenceOther] = await Promise.all([optionalReference("vocals"), optionalReference("other")]);
+    const readBankLane = async (root: string, stem: string) => readVerifiedPcm(join(root, id, `${stem}.wav`));
+    const [standardDrums, standardVocals, standardOther, deepDrums, deepVocals, deepOther] = await Promise.all([
+      readBankLane(standardRoot, "drums"), readBankLane(standardRoot, "vocals"), readBankLane(standardRoot, "other"),
+      readBankLane(deepRoot, "drums"), readBankLane(deepRoot, "vocals"), readBankLane(deepRoot, "other"),
+    ]);
+    const deepManifestPassage = deep.passages.find(item => item.id === id)!;
+    const deepExtraLanes = await Promise.all(deepManifestPassage.stems.filter(stem => stem === "guitar" || stem === "piano").map(async stem => [stem, (await readBankLane(deepRoot, stem)).samples] as const));
+    const referenceParts = { drums: referenceDrums.samples, vocals: referenceVocals?.samples, other: referenceOther?.samples };
+    const standardMissingBassDestinations = diagnoseMissingBassDestinations({ sampleRate: mix.sampleRate, referenceBass: referenceBass.samples, referenceParts,
+      bassEstimate: standardBass.samples, outputLanes: { drums: standardDrums.samples, vocals: standardVocals.samples, "Instruments (other)": standardOther.samples } });
+    const deepMissingBassDestinations = diagnoseMissingBassDestinations({ sampleRate: mix.sampleRate, referenceBass: referenceBass.samples, referenceParts,
+      bassEstimate: deepBass.samples, outputLanes: { drums: deepDrums.samples, vocals: deepVocals.samples, other: deepOther.samples, ...Object.fromEntries(deepExtraLanes) } });
+    passages.push({ ...baseline, missingBassDestinationAnalysis: { standard: standardMissingBassDestinations, deep: deepMissingBassDestinations, deepUnavailableOutputLanes: ["guitar", "piano"].filter(stem => !deepManifestPassage.stems.includes(stem)) } });
   }
   const report = {
     schemaVersion: 1, status: "offline-separated-bank-fidelity-benchmark",
