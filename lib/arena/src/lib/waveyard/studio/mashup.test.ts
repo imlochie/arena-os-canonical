@@ -1691,26 +1691,38 @@ test("render: bed ducks under active vocals, crossfades, and is limited rather t
   }
   assert.equal(atFullScale, 0, "hard-clipped samples must not appear in a limited mix");
 
-  // Ducking still behaves: the bed at the top, before the vocal crossfade
-  // completes, is louder than the ducked bed under the vocal once the
-  // vocal's own contribution is removed by rendering the bed alone.
-  // Loudness matching is disabled here so the bed-only render is comparable
-  // with the mixed render: otherwise the vocal (silence) would measure no
-  // loudness and a real vocal would be gain-matched, changing absolute gain.
-  const bedOnly = renderMashupWithBus(result.plan, {
-    vocals: new Float32Array(10 * RATE * 2),
+  // Ducking follows the VOCAL, not the plan's segment window.
+  //
+  // The unlimited, unmatched render is used so the arithmetic is exact:
+  //   mixed = bed * bedGain + vocal * trapezoidGain
+  // With a constant 0.9 bed and a constant 0.9 vocal whose trapezoid gain
+  // is 1 away from the segment edges, the bed's gain is recoverable as
+  //   bedGain = mixed / 0.9 - 1
+  // A silent stretch of vocal must leave the bed at unity: ducking the bed
+  // across a whole segment scoops the instrumental out of every rest.
+  const silentFirstHalf = new Float32Array(10 * RATE * 2).fill(0.9);
+  for (let index = 0; index < 5 * RATE * 2; index += 1) silentFirstHalf[index] = 0;
+  const unlimited = { limit: false as const, matchVocalLoudness: false as const };
+  const mixed = renderMashupWithBus(result.plan, {
+    vocals: silentFirstHalf,
     bed: loudBed,
     sampleRate: RATE,
-    mix: { matchVocalLoudness: false },
+    mix: unlimited,
   });
-  const staticGain = 10 ** (bedOnly.mix.staticGainDb / 20);
-  const bedMid = bedOnly.pcm[5 * RATE * 2]!;
-  const expectedDuckedBed = 0.9 * staticGain * (1 - 0.28);
-  assert.ok(Math.abs(bedMid - expectedDuckedBed) < 0.01,
-    `bed must sit 28% down under the vocal: ${bedMid.toFixed(3)} vs ${expectedDuckedBed.toFixed(3)}`);
-  const bedEarly = bedOnly.pcm[Math.round(0.05 * RATE) * 2]!;
-  assert.ok(bedEarly > bedMid * 1.15,
-    `bed starts unducked and drops into the vocal pocket: ${bedEarly.toFixed(3)} → ${bedMid.toFixed(3)}`);
+  const bedGainUnder = (frame: number, vocalPresent: boolean): number => {
+    const value = mixed.pcm[frame * 2]!;
+    return vocalPresent ? value / 0.9 - 1 : value / 0.9;
+  };
+  // Where the vocal is loud (second half of the segment) the bed sits 28% down.
+  const loudFrame = Math.round(8 * RATE);
+  const ducked = bedGainUnder(loudFrame, true);
+  assert.ok(Math.abs(ducked - 0.72) < 0.02,
+    `bed must sit 28% down under an active vocal: ${ducked.toFixed(3)} vs 0.72`);
+  // Where the vocal is silent the bed is left alone.
+  const quietFrame = Math.round(2 * RATE);
+  const unducked = bedGainUnder(quietFrame, false);
+  assert.ok(Math.abs(unducked - 1) < 0.02,
+    `bed must NOT be ducked where the vocal is silent: ${unducked.toFixed(3)} vs 1`);
 });
 
 // --- extension -------------------------------------------------------------

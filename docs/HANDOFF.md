@@ -1,5 +1,51 @@
 # Arena handoff — read this first
 
+## The mashup duck now follows the vocal, not the plan — 2026-12-22
+
+**What changed.** The mix bus ducks the instrumental bed under the vocal.
+The renderer ducked it with the **plan's segment window** — a time range —
+even though its own comment said "ducked ... under *active* vocals". A real
+vocal is not continuously loud across a segment: it has count-in silence,
+breaths, rests and a decaying tail, and the plan-driven duck held the bed
+at the full −2.85 dB through all of it. On the MTG Turkish-makam vocal over
+the CC0 `dangerous-voyage` bed, the bed sat ducked in **266 of the 423**
+measured 400 ms windows of the vocal segment — every window where the vocal
+was silent.
+
+**The fix.** `lib/arena/src/lib/waveyard/studio/mashup-duck.ts` (new) builds
+the duck from the vocal as the mix will play it: a short-window level
+follower, mapped to a depth relative to the segment's own peak (45 dB below
+the peak is silence, 12 dB below is full duck), smoothed with a 5 ms
+attack and a 160 ms release. `mashup.ts` uses that curve in the mix loop.
+The old behaviour is still reachable with `mix: { duck: "plan" }` so a
+controlled A/B render can reproduce it exactly.
+
+**Measured, on real audio** (`scripts/waveyard-real-audio-duck-ab.ts`, four
+real vocal/bed pairs, three performers, three beds — the bed's duck depth
+where the vocal is silent):
+
+| pair | before | after | change under the singing |
+|---|---|---|---|
+| `Sakin--Gec--Kalma` / `dangerous-voyage` | −2.85 dB | **0.00 dB** | +0.05 dB |
+| `goekhan 02_Kimseye` / `mushrooms` | −2.85 dB | **0.00 dB** | +0.24 dB |
+| `goekhan 02_Hicran_Part1_T1` / `busking-in-the-sunlight` | −2.86 dB | **−0.02 dB** | +0.10 dB |
+| `barbaros 02_Koklasam_3_zemin` / `dangerous-voyage` | −2.85 dB | **−0.09 dB** | 0.00 dB |
+
+Matched renders and manifests:
+`generated-artifacts/real-audio-fidelity/duck-ab/pair-*/01-duck-plan.wav`
+(before) and `02-duck-vocal.wav` (after). Full write-up:
+`docs/WAVEYARD-MASHUP-DUCK.md`.
+
+**Regressions.** `mashup-duck.test.ts` 5/5, `mashup.test.ts` 61/61 (the
+render test that asserted the old duck was rewritten to assert the
+behaviour its own name claims), Studio mashup glob 120 passed with the one
+known environment failure (`mashup-db-acceptance.test.ts` needs
+`DATABASE_URL`), workspace and scripts typecheck clean.
+
+**Scope.** The plan, the composition clock, swap selection and the routes
+are untouched; this is the mix stage only. No separation model ran and no
+listening claim is made — the numbers are measurements of rendered PCM.
+
 ## Instant Mashups clock authority and separation window diagnostics — 2026-12-21
 
 Branch `arena/02f23ba6-arena-os-canonical`, base `88ebc44`, candidate `e026b59`.

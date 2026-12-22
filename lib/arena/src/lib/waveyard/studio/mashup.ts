@@ -15,6 +15,7 @@
 
 import { pitchShift, timeStretch, type TimeStretchMapPoint } from "../elastic";
 import { donorClipTempoMap, type LocalTempoMap } from "./local-tempo-map";
+import { buildMashupDuckCurve, duckDepthAt } from "./mashup-duck";
 import {
   classifyCompositionClockConflict,
   type CompositionClockReading,
@@ -3430,6 +3431,17 @@ export type MashupPcmInput = {
   mix?: {
     matchVocalLoudness?: boolean;
     limit?: boolean;
+    /**
+     * How the bed is ducked under the vocal.
+     *
+     * - `"vocal"` (default): the duck follows the vocal's own level, so the
+     *   bed only gives way where something is actually sung.
+     * - `"plan"`: the duck follows the plan's segment window instead, so
+     *   the bed stays down for the whole segment. This is the behaviour
+     *   before the vocal-driven duck and is kept only so a controlled A/B
+     *   render can reproduce it exactly.
+     */
+    duck?: "vocal" | "plan";
   };
 };
 
@@ -3579,14 +3591,45 @@ export function renderMashupWithBus(
     }
   }
 
+  // The bed ducks under the VOCAL, not under the plan's segment window. A
+  // plan segment is a time range; a real vocal is loud in places and silent
+  // in others, and ducking the bed across the whole range scoops the
+  // instrumental out of every rest, breath and count-in. The curve is built
+  // from the vocal as the mix will play it — see mashup-duck.ts.
+  //
+  // `mix.duck: "plan"` reproduces the previous, plan-driven duck exactly;
+  // it exists so a controlled A/B render can measure the difference.
+  const planDrivenDuck = input.mix?.duck === "plan";
+  const duckCurve = planDrivenDuck
+    ? null
+    : buildMashupDuckCurve(
+      prepared.map(({ segment, pcm }) => ({
+        startFrame: Math.round((segment.mashupStartMs / 1000) * sampleRate),
+        pcm,
+        gainAt: (frame: number) => trapezoidGain(
+          (frame / sampleRate) * 1000,
+          segment.mashupStartMs,
+          segment.mashupEndMs,
+          segment.crossfadeMs,
+        ),
+      })),
+      totalFrames,
+      sampleRate,
+    );
+
   const bedFrames = Math.min(totalFrames, Math.floor(bedPcm.length / 2));
   for (let frame = 0; frame < totalFrames; frame += 1) {
     const atMs = (frame / sampleRate) * 1000;
 
-    // Bed gain: 1.0, ducked by a smoothed trapezoid under active vocals.
-    let duck = 0;
-    for (const { segment } of prepared) {
-      duck = Math.max(duck, trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs));
+    // Bed gain: 1.0, ducked by the vocal's own level.
+    let duck: number;
+    if (duckCurve) {
+      duck = duckDepthAt(duckCurve, frame);
+    } else {
+      duck = 0;
+      for (const { segment } of prepared) {
+        duck = Math.max(duck, trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs));
+      }
     }
     const bedGain = 1 - DUCK_DEPTH * duck;
 
