@@ -82,6 +82,8 @@ export type SourceAnalysis = {
   keyConfidence: number | null;
   beatGrid: number[] | null;
   beatConfidence: number | null;
+  downbeatGridMs?: number[] | null;
+  downbeatConfidence?: number | null;
   analysisError: string | null;
   analyzedAt: string | null;
 };

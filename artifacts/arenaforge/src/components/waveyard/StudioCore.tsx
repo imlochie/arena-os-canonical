@@ -9,6 +9,7 @@ import { AutomaticRemixPrompt } from "./remix/AutomaticRemixPrompt";
 import { AutomaticRemixEvidence } from "./remix/AutomaticRemixEvidence";
 import { ArrangementTimeline, type ClipSelection } from "./studio/ArrangementTimeline";
 import { ArrangementInspector } from "./studio/ArrangementInspector";
+import type { LeadGridCandidate } from "./studio/VocalPhraseEditor";
 import { ClipInspector } from "./studio/ClipInspector";
 import { MixerConsole } from "./studio/MixerConsole";
 import { CleanupStudio } from "./studio/CleanupStudio";
@@ -65,6 +66,7 @@ import { useArrangementPreview } from "@workspace/arena/lib/waveyard/useArrangem
 import { withArrangementPreviewKeySync } from "@workspace/arena/lib/waveyard/arrangement-preview-key-sync";
 import { snapTimelineMs, type GridDivision } from "@workspace/arena/lib/waveyard/timing";
 import { useReducedMotion } from "@workspace/arena/lib/waveyard/useReducedMotion";
+import { hasReliableSessionDownbeatEvidence } from "@workspace/arena/lib/waveyard/session-dj-controls";
 
 function controlsFor(stems: Stem[]) {
   return Object.fromEntries(stems.map((stem) => [stem.id, { volume: 1, pan: 0, muted: false, solo: false }])) as Record<string, MixerValues>;
@@ -236,6 +238,11 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
       status: analysis?.status ?? "unavailable",
       beatGrid,
       beatConfidence: beatGrid ? analysis?.beatConfidence ?? null : null,
+      downbeatGridMs: analysis?.status === "complete"
+        && hasReliableSessionDownbeatEvidence(analysis.downbeatConfidence, analysis.downbeatGridMs)
+        ? analysis.downbeatGridMs!
+        : null,
+      downbeatConfidence: analysis?.downbeatConfidence ?? null,
     }] as const;
   })), [sourceById, stems]);
   const sourceAlignmentByStemId = useMemo(() => new Map(stems.map((stem) => {
@@ -256,9 +263,35 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
       musicalKey,
       beatGrid,
       beatConfidence: beatGrid ? analysis?.beatConfidence ?? null : null,
+      downbeatGridMs: analysis?.status === "complete"
+        && hasReliableSessionDownbeatEvidence(analysis.downbeatConfidence, analysis.downbeatGridMs)
+        ? analysis.downbeatGridMs!
+        : null,
+      downbeatConfidence: analysis?.downbeatConfidence ?? null,
       sectionAnalysisStatus: source?.sectionAnalysis?.status ?? null,
     }] as const;
   })), [sourceById, stems]);
+  const vocalPhrasesByStemId = useMemo(
+    () => new Map(stems.map((stem) => [stem.id, stem.vocalPhrases ?? []] as const)),
+    [stems],
+  );
+  const stemTypeByStemId = useMemo(
+    () => new Map(stems.map((stem) => [stem.id, stem.stemType] as const)),
+    [stems],
+  );
+  const leadGridCandidates = useMemo<LeadGridCandidate[]>(() => (remix?.tracks ?? []).flatMap((track) => {
+    const stem = stems.find((candidate) => candidate.id === track.stemAssetId);
+    const beatEvidence = sourceBeatByStemId.get(track.stemAssetId);
+    if (!stem || !beatEvidence?.beatGrid?.length) return [];
+    return [{
+      trackId: track.id,
+      name: track.name,
+      beatGridMs: beatEvidence.beatGrid,
+      downbeatGridMs: beatEvidence.downbeatGridMs ?? null,
+      sourceBpm: sourceAlignmentByStemId.get(track.stemAssetId)?.bpm ?? null,
+      clips: track.clips,
+    }];
+  }), [remix, sourceAlignmentByStemId, sourceBeatByStemId, stems]);
   const selected = stems.find((stem) => stem.id === selectedId) ?? stems[0];
   const source = selected ? sourceById.get(selected.sourceAssetId) : undefined;
   const selectedSourceBpm = selected ? sourceBpmByStemId.get(selected.id) : null;
@@ -494,6 +527,154 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
       return false;
     }
   }, [projectId, reset]);
+
+  const savePhraseArrangement = useCallback(async (
+    phraseDraft: Remix,
+    mode: "move" | "layer",
+    sourceTrackId: string,
+    phraseClipId: string,
+  ): Promise<string | null> => {
+    const sessionId = phraseDraft.id;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    await saveQueue.current;
+    let current = remixRef.current;
+    if (!current || current.id !== sessionId)
+      return "The active Studio session changed. Reopen the phrase editor before saving.";
+    if (dirtyRef.current) {
+      await persist(current);
+      if (dirtyRef.current)
+        return "The existing arrangement has an unsaved change. Save it before saving this phrase edit.";
+      current = remixRef.current;
+      if (!current || current.id !== sessionId)
+        return "The active Studio session changed while saving.";
+    }
+
+    let next = { ...phraseDraft, version: current.version };
+    let selectedTrackId = sourceTrackId;
+    if (mode === "layer") {
+      const draftLayer = phraseDraft.tracks.find((track) =>
+        !current!.tracks.some((existing) => existing.id === track.id),
+      );
+      if (!draftLayer) return "The phrase layer could not be identified.";
+      const response = await fetch(`/api/remixes/${sessionId}/tracks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceTrackId }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) return body.error ?? "Studio could not create the phrase layer track.";
+      const expanded = remixFromResponse(body);
+      const newTrack = expanded.tracks.find((track) =>
+        !current!.tracks.some((existing) => existing.id === track.id)
+        && track.stemAssetId === draftLayer.stemAssetId,
+      );
+      if (!newTrack) return "Studio created a track but did not return its identity.";
+      selectedTrackId = newTrack.id;
+      next = {
+        ...phraseDraft,
+        version: expanded.version,
+        tracks: phraseDraft.tracks.map((track) => track.id !== draftLayer.id ? track : {
+          ...track,
+          id: newTrack.id,
+          clips: track.clips.map((clip) => ({
+            ...clip,
+            ...(clip.localTempoMap
+              ? { localTempoMap: { ...clip.localTempoMap, remixTrackId: newTrack.id } }
+              : {}),
+          })),
+        }),
+      };
+      serverVersionRef.current = expanded.version;
+    }
+
+    const revision = ++saveRevision.current;
+    setSaveState("saving");
+    let response: Response;
+    try {
+      response = await fetch(`/api/remixes/${sessionId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...remixState(next),
+          expectedVersion: serverVersionRef.current ?? current.version,
+        }),
+      });
+    } catch {
+      setSaveState("failed");
+      return "The phrase edit could not reach the Studio save service.";
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      setSaveState("failed");
+      return body.error ?? "Studio rejected the phrase edit.";
+    }
+    const persisted = remixFromResponse(body);
+    serverVersionRef.current = persisted.version;
+    const maps = next.tracks.flatMap((track) => track.clips.flatMap((clip) =>
+      clip.localTempoMap ? [clip.localTempoMap] : [],
+    ));
+    const versionResponse = await fetch(`/api/remixes/${sessionId}/versions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: mode === "layer" ? "Vocal phrase layer" : "Vocal phrase edit", clipTimingMaps: maps }),
+    });
+    const versionBody = await versionResponse.json().catch(() => ({}));
+    if (!versionResponse.ok) {
+      const recoverable = { ...next, version: persisted.version };
+      remixRef.current = recoverable;
+      dirtyRef.current = true;
+      setRemix(recoverable);
+      setRecoveryDraft(recoverable);
+      setLocalDraftUnavailable(!writeStudioRecoveryDraft(projectId, recoverable, persisted.version));
+      setSaveState("failed");
+      return versionBody.error ?? "The clips saved, but the fitted timing maps did not. The local recovery draft was retained.";
+    }
+    if (revision !== saveRevision.current || remixRef.current?.id !== sessionId)
+      return "The Studio session changed before the new version could be reopened.";
+    await loadRemix(sessionId);
+    const reopened = remixRef.current;
+    const reopenedTrack = reopened?.tracks.find((track) => track.id === selectedTrackId);
+    const reopenedClipIndex = reopenedTrack?.clips.findIndex((clip) => clip.id === phraseClipId) ?? -1;
+    if (reopenedClipIndex >= 0) setClipSelection({ trackId: selectedTrackId, clipIndex: reopenedClipIndex });
+    return null;
+  }, [loadRemix, persist, projectId]);
+
+  const auditionPhraseArrangement = useCallback((state: Remix, startMs: number, endMs: number) => {
+    const looped = {
+      ...state,
+      loopStartMs: Math.max(0, Math.round(startMs)),
+      loopEndMs: Math.max(Math.round(startMs) + 1, Math.round(endMs)),
+    };
+    void arrangementPreview.play(prepareArrangementPreview(looped), looped.loopStartMs);
+  }, [arrangementPreview, prepareArrangementPreview]);
+
+  const exportLatestPhraseVersion = useCallback(async (): Promise<{ url: string | null; error: string | null }> => {
+    if (dirtyRef.current) return { url: null, error: "Save the current Studio edits before exporting." };
+    const versionId = versions.at(-1)?.id;
+    if (!versionId) return { url: null, error: "Save a Studio version before exporting." };
+    const response = await fetch(`/api/remix-versions/${versionId}/exports`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ format: "wav" }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || typeof body.job?.id !== "string")
+      return { url: null, error: body.error ?? "The saved version could not be queued for WAV export." };
+    const jobId = body.job.id as string;
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const statusResponse = await fetch(`/api/exports/${jobId}`, { cache: "no-store" });
+      const statusBody = await statusResponse.json().catch(() => ({}));
+      if (!statusResponse.ok)
+        return { url: null, error: statusBody.error ?? "The WAV export status could not be read." };
+      if (statusBody.job?.status === "complete")
+        return { url: `/api/exports/${jobId}/media`, error: null };
+      if (statusBody.job?.status === "failed" || statusBody.job?.status === "cancelled")
+        return { url: null, error: statusBody.job?.errorMessage ?? "The WAV export did not complete." };
+      await new Promise((resolve) => setTimeout(resolve, 750));
+    }
+    return { url: null, error: "The WAV export is still processing. Check the export job again before downloading." };
+  }, [versions]);
 
   const restoreRecoveryDraft = useCallback(() => {
     if (!recoveryDraft) return;
@@ -1338,7 +1519,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
           <label>Zoom <input aria-label="Timeline zoom" type="range" min="40" max="180" step="10" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
         </div>
         <ArrangementTimeline remix={arrangementRemix ?? remix} duration={arrangementDuration} positionMs={transport.position * 1000} timing={timing} zoom={zoom} selection={clipSelection} selectedClipIds={selectedClipIds} sourceDurationById={sourceDurationById} sourceBeatByStemId={sourceBeatByStemId} sourceBpmByStemId={sourceBpmByStemId} onSelection={setClipSelection} onSelectedClipIds={setSelectedClipIds} onPreview={previewTimeline} onCommit={commitTimeline} onBatchCommit={batchEditClips} onAutomationEdit={editAutomation} onChange={changeRemix} onSeek={(milliseconds) => transport.seek(milliseconds / 1000)} onDuplicateTrack={(trackId) => void duplicateTrack(trackId)} />
-        <ArrangementInspector remix={arrangementRemix ?? remix} selection={clipSelection} positionMs={transport.position * 1000} timing={timing} sourceBpmByStemId={sourceBpmByStemId} sourceKeyByStemId={sourceKeyByStemId} sourceBeatByStemId={sourceBeatByStemId} sourceAssetIdByStemId={sourceAssetIdByStemId} sourceAlignmentByStemId={sourceAlignmentByStemId} comparisonSource={selected ? sourceAlignmentByStemId.get(selected.id) : null} slicePrefill={slicePrefill} onAlignBeat={alignClipBeat} onClipEdit={editClip} onAutomationEdit={(operation, payload) => editAutomation(remix, operation, payload)} onChange={changeRemix} onSelection={setClipSelection} onReload={() => void loadRemix(remix.id)} />
+        <ArrangementInspector remix={arrangementRemix ?? remix} selection={clipSelection} positionMs={transport.position * 1000} timing={timing} sourceBpmByStemId={sourceBpmByStemId} sourceKeyByStemId={sourceKeyByStemId} sourceBeatByStemId={sourceBeatByStemId} sourceAssetIdByStemId={sourceAssetIdByStemId} sourceAlignmentByStemId={sourceAlignmentByStemId} comparisonSource={selected ? sourceAlignmentByStemId.get(selected.id) : null} slicePrefill={slicePrefill} onAlignBeat={alignClipBeat} onClipEdit={editClip} onAutomationEdit={(operation, payload) => editAutomation(remix, operation, payload)} vocalPhrasesByStemId={vocalPhrasesByStemId} stemTypeByStemId={stemTypeByStemId} leadGridCandidates={leadGridCandidates} onSavePhraseEdit={savePhraseArrangement} onAuditionPhrase={auditionPhraseArrangement} onStopPhraseAudition={() => arrangementPreview.pause()} onExportPhraseWav={exportLatestPhraseVersion} onChange={changeRemix} onSelection={setClipSelection} onReload={() => void loadRemix(remix.id)} />
         <VersionHistory versions={versions} onRestore={(id) => void restoreVersion(id)} />
       </> : <p className="notice">Create a remix only after genuine separated stems exist. Waveyard will create tracks and clips that point to those existing assets.</p>}
     </section>

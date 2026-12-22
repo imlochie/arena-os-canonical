@@ -42,6 +42,10 @@ function parsedBeatGrid(value: string | null) {
   }
 }
 
+function parsedDownbeatGrid(value: string | null) {
+  return parsedBeatGrid(value);
+}
+
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser(); const { id } = await params;
@@ -106,7 +110,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const analysisBySource = new Map(
       analysisRows.map((analysis) => [
         analysis.sourceAssetId,
-        { ...analysis, beatGrid: parsedBeatGrid(analysis.beatGrid) },
+        {
+          ...analysis,
+          beatGrid: parsedBeatGrid(analysis.beatGrid),
+          downbeatGridMs: parsedDownbeatGrid(analysis.downbeatGrid),
+        },
       ]),
     );
     const sectionAnalysisBySource = new Map(sectionAnalysisRows.map((analysis) => [analysis.sourceAssetId, analysis]));

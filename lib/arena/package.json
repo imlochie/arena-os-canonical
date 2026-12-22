@@ -439,6 +439,8 @@
     "./lib/waveyard/studio/mashup.test": "./src/lib/waveyard/studio/mashup.test.ts",
     "./lib/waveyard/studio/local-tempo-map": "./src/lib/waveyard/studio/local-tempo-map.ts",
     "./lib/waveyard/studio/local-tempo-map.test": "./src/lib/waveyard/studio/local-tempo-map.test.ts",
+    "./lib/waveyard/studio/phrase-editing": "./src/lib/waveyard/studio/phrase-editing.ts",
+    "./lib/waveyard/studio/phrase-editing.test": "./src/lib/waveyard/studio/phrase-editing.test.ts",
     "./lib/waveyard/studio/automatic-remix-tempo-map": "./src/lib/waveyard/studio/automatic-remix-tempo-map.ts",
     "./lib/waveyard/studio/automatic-remix-tempo-map.test": "./src/lib/waveyard/studio/automatic-remix-tempo-map.test.ts",
     "./lib/waveyard/studio/composed-bed-sections": "./src/lib/waveyard/studio/composed-bed-sections.ts",

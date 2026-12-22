@@ -1625,3 +1625,26 @@
 .wy-ab dialog [data-role=lead-preview]{border-top:1px solid var(--line);margin-top:16px;padding-top:4px}
 .wy-ab dialog [data-role=lead-preview] p:first-of-type{font-variant-numeric:tabular-nums}
 .wy-ab dialog output{font-variant-numeric:tabular-nums}
+
+.phrase-editor{display:grid;gap:10px;margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--panel,#181a21) 88%,#2e5080)}
+.phrase-editor>p,.phrase-editor small{margin:0;color:var(--muted,#a8adba);font-size:12px;line-height:1.5}
+.phrase-editor label{display:grid;gap:5px;font-size:12px}
+.phrase-editor select,.phrase-editor input[type=number]{width:100%;min-height:36px;padding:6px 8px;color:var(--ink);background:var(--panel-deep,#11131a);border:1px solid var(--line);border-radius:7px}
+.phrase-evidence{display:grid;grid-template-columns:minmax(105px,.65fr) minmax(0,1.35fr);gap:5px 10px;margin:0;font-size:12px}
+.phrase-evidence dt{color:var(--muted,#a8adba)}
+.phrase-evidence dd{margin:0;font-variant-numeric:tabular-nums}
+.phrase-grid-readout{padding:8px;border-radius:8px;background:#10131bcc;font-variant-numeric:tabular-nums}
+.phrase-grid-ruler{display:flex;gap:6px;flex-wrap:wrap}
+.phrase-grid-ruler span{display:inline-flex;align-items:center;gap:5px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font-size:10px;font-variant-numeric:tabular-nums}
+.phrase-grid-ruler i{width:6px;height:13px;background:#729bce;border-radius:2px}
+.phrase-grid-ruler .is-bar{border-color:#b6884c;color:#f0c87f}
+.phrase-grid-ruler .is-bar i{background:#e0ad54}
+.phrase-edit-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.phrase-edit-row>span{font-size:12px;color:var(--muted,#a8adba)}
+.phrase-edit-row .button{min-height:34px;padding:6px 9px;font-size:12px}
+.phrase-edit-row label{flex:1 1 180px}
+.phrase-editor [role=status]{margin:0}
+.phrase-export-result{display:grid;gap:7px}
+.phrase-export-result audio{width:100%;min-height:36px}
+.phrase-export-result .button{justify-self:start}
+@media(max-width:720px){.phrase-editor{padding:10px}.phrase-edit-row .button{flex:1 1 calc(50% - 6px)}}

@@ -16,6 +16,7 @@ import type { RemixClipInput } from "@workspace/arena/lib/waveyard/remix";
 import { barMs, beatMs, formatMusicalPosition, snapTimelineMs, type MusicalTiming } from "@workspace/arena/lib/waveyard/timing";
 import type { Remix, SourceAlignmentInfo } from "./types";
 import type { ClipSelection } from "./ArrangementTimeline";
+import { VocalPhraseEditor, type LeadGridCandidate } from "./VocalPhraseEditor";
 
 function updateSelected(remix: Remix, selection: Exclude<ClipSelection, null>, update: (clip: RemixClipInput) => RemixClipInput) {
   return {
@@ -44,6 +45,13 @@ export function ArrangementInspector({
   onAlignBeat,
   onClipEdit,
   onAutomationEdit,
+  vocalPhrasesByStemId,
+  stemTypeByStemId,
+  leadGridCandidates,
+  onSavePhraseEdit,
+  onAuditionPhrase,
+  onStopPhraseAudition,
+  onExportPhraseWav,
   onReload,
 }: {
   remix: Remix;
@@ -54,7 +62,7 @@ export function ArrangementInspector({
   onSelection: (selection: ClipSelection) => void;
   sourceBpmByStemId?: Map<string, number | null>;
   sourceKeyByStemId?: Map<string, string | null>;
-  sourceBeatByStemId?: Map<string, { status: string; beatGrid: number[] | null; beatConfidence: number | null }>;
+  sourceBeatByStemId?: Map<string, { status: string; beatGrid: number[] | null; beatConfidence: number | null; downbeatGridMs?: number[] | null }>;
   sourceAssetIdByStemId?: Map<string, string>;
   sourceAlignmentByStemId?: Map<string, SourceAlignmentInfo>;
   comparisonSource?: SourceAlignmentInfo | null;
@@ -62,6 +70,13 @@ export function ArrangementInspector({
   onAlignBeat?: (clipId: string, sourceBeatIndex: number, timelineTargetMs: number) => Promise<string | null>;
   onClipEdit?: (clipId: string, operation: "move" | "nudge" | "trim-left" | "trim-right" | "slip" | "duplicate" | "split", payload: Record<string, unknown>) => Promise<string | null>;
   onAutomationEdit?: (operation: "upsert" | "delete", payload: Record<string, unknown>) => Promise<string | null>;
+  vocalPhrasesByStemId?: Map<string, Array<{ id: string; startMs: number; endMs: number; confidence: number }>>;
+  stemTypeByStemId?: Map<string, string>;
+  leadGridCandidates?: LeadGridCandidate[];
+  onSavePhraseEdit?: (state: Remix, mode: "move" | "layer", sourceTrackId: string, phraseClipId: string) => Promise<string | null>;
+  onAuditionPhrase?: (state: Remix, startMs: number, endMs: number) => void;
+  onStopPhraseAudition?: () => void;
+  onExportPhraseWav?: () => Promise<{ url: string | null; error: string | null }>;
   onReload: () => void;
 }) {
   const [enteredStartBeatIndex, setStartBeatIndex] = useState(0);
@@ -244,6 +259,19 @@ export function ArrangementInspector({
     })} /></label>
     <label>Source offset (ms)<input type="number" min="0" value={clip.sourceOffsetMs} onChange={(event) => update((item) => snapSourceOffset(item, Math.max(0, Number(event.target.value) || 0)))} /></label>
     <label>Clip gain<input type="range" min="0" max="4" step="0.01" value={clip.gain} onChange={(event) => update((item) => ({ ...item, gain: Number(event.target.value) }))} /><output>{clip.gain.toFixed(2)}×</output></label>
+    {clip.id && stemTypeByStemId?.get(clip.stemAssetId)?.toLowerCase().includes("vocal") && onSavePhraseEdit && onAuditionPhrase && onExportPhraseWav && <VocalPhraseEditor
+      remix={remix}
+      trackId={track.id}
+      clip={{ ...clip, id: clip.id }}
+      trackClips={track.clips}
+      phrases={vocalPhrasesByStemId?.get(clip.stemAssetId) ?? []}
+      leadGrids={leadGridCandidates ?? []}
+      sourceBpm={sourceBpm}
+      onPreview={onAuditionPhrase}
+      onStop={onStopPhraseAudition ?? (() => {})}
+      onSave={onSavePhraseEdit}
+      onExportWav={onExportPhraseWav}
+    />}
     <fieldset className="tempo-sync"><legend>Tempo sync</legend>
       <label><input aria-label="Tempo sync" type="checkbox" checked={clip.tempoSyncEnabled} onChange={(event) => update((item) => ({ ...item, tempoSyncEnabled: event.target.checked }))} /> {clip.tempoSyncEnabled ? "Sync to remix BPM" : "Off"}</label>
       {usableBpm

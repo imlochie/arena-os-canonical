@@ -42,6 +42,34 @@ song. Current stems stay playable during processing and after a failed retry.
 No automatic model switch or reimport is required.
 No media, credentials or local authoring work are in this branch.
 
+## Studio vocal phrase editing — 2026-12-23
+
+Studio now lets a user select a detector-marked vocal phrase and see its source
+range, mapped lead-timeline entry, measured beat/downbeat grid, fitted timing
+map, pitch and gain. The user can nudge only that phrase by one measured beat or
+bar, enter a millisecond offset, change the preceding breathing gap, compare
+short before/after loops, restore the unsaved edit, or deliberately add a
+separate phrase layer. Move mode keeps source ranges and unrelated clips intact;
+the original and saved edits remain in version history. The phrase editor can
+render and preview/download a WAV from the latest saved version after reopen.
+
+The actual Chromium workflow passed against a disposable local PostgreSQL
+database and the in-process renderer using generated tones: select a vocal
+phrase, nudge it by a measured 530 ms beat from the irregular lead grid, audition
+before/after, test 25 ms and measured one-bar nudges, change the later phrase's
+breathing gap by 100 ms, restore each unsaved draft, then save, cold reload,
+verify the saved piecewise map and −3 st / 0.60× transform, and export the WAV.
+Layer mode is implemented but was not part of this browser acceptance.
+The export retained 529,200 stereo frames at
+44.1 kHz for the exact 12 s lead, moved the 631 Hz shifted vocal marker to the
+new entry, left it quiet at the old entry, preserved the later vocal phrase, and
+kept drums, bass and Instruments unchanged. This is synthetic timing and
+save/reopen/export evidence only, not musical listening quality or a real-song
+parity claim.
+
+Run with the test-only API and Vite servers on an isolated local database:
+`API_BASE_URL=http://127.0.0.1:8091 TEST_BASE_URL=http://127.0.0.1:5191 DATABASE_URL=postgresql://runner@127.0.0.1:55432/postgres WAVEYARD_STORAGE_DIR=/tmp/waveyard-phrase-test-storage pnpm --filter @workspace/scripts exec tsx ../scripts/waveyard-studio-phrase-editing.e2e.ts`
+
 ## Player-to-Studio export integrity — 2026-12-21
 
 On current shared base `1c7a3bd3`, the saved player blend now survives the actual
