@@ -22,6 +22,7 @@ import {
 } from "./composition-clock";
 import { scoreStableNoteHarmony } from "./note-harmony";
 import type { StereoBuffer } from "../mixer/dsp";
+import { truePeakDb } from "../mixer/meters";
 import { keyCompatibility } from "../library/session-logic";
 import { semitoneShift } from "../types/musical-key";
 import { analysePcm, tempoCandidates, type AnalysisResult } from "../worker-local/analysis-engine";
@@ -3790,9 +3791,28 @@ export function renderSongExtension(
         }
       }
     }
+  }
 
-    out[frame * 2] = Math.max(-1, Math.min(1, out[frame * 2]));
-    out[frame * 2 + 1] = Math.max(-1, Math.min(1, out[frame * 2 + 1]));
+  // Never hard-clip. The extension's own sum is bounded by the source's
+  // peak — the original pass and the fading-in loop use complementary gains
+  // that sum to one, and consecutive loops never overlap — so the only way
+  // this render can leave full scale is the RECORDING itself. A lossy
+  // decode of a loud master routinely overshoots full scale, and measured
+  // on the CC0 corpus two of the three tracks peak above 1.0 before
+  // anything is done to them. A per-sample clamp turns those peaks into
+  // distortion in the ORIGINAL recording, which is the one thing an
+  // "additive" extension must not do.
+  //
+  // Instead the whole extension is attenuated once, by exactly as much as
+  // the true peak needs, so nothing is distorted and the level cost is the
+  // overshoot itself (0.02-0.5 dB on the corpus). This is the same policy
+  // the mashup mix bus uses: a static attenuation, never a clamp.
+  const ceiling = MASHUP_LIMITER_CEILING;
+  const peakDb = truePeakDb(out, sampleRate);
+  const ceilingDb = 20 * Math.log10(ceiling);
+  if (peakDb > ceilingDb) {
+    const gain = ceiling / 10 ** (peakDb / 20);
+    for (let index = 0; index < out.length; index += 1) out[index] = out[index]! * gain;
   }
   return out;
 }

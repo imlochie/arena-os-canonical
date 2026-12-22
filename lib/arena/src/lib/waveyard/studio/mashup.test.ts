@@ -1771,6 +1771,78 @@ test("extension: no sections → no plan (honest null)", () => {
   assert.equal(planSongExtension(profile({ bpm: 120, durationMs: 10_000, sections: [] })), null);
 });
 
+test("extension: a source that overshoots full scale is attenuated, never hard-clipped", () => {
+  // A lossy decode of a loud master routinely peaks above 1.0 (measured on
+  // the CC0 corpus: two of the three tracks). The extension used to clamp
+  // those peaks, which is distortion in the original recording.
+  const source = profile({
+    bpm: 100,
+    durationMs: 20_000,
+    sections: [section("chorus", 4000, 12_000)],
+  });
+  const plan = planSongExtension(source, { repeats: 2 });
+  assert.ok(plan !== null);
+  const pcm = new Float32Array(20 * RATE * 2);
+  for (let i = 0; i < pcm.length; i += 1) pcm[i] = 1.02 * Math.sin((2 * Math.PI * 220 * (i >> 1)) / RATE);
+
+  const out = renderSongExtension(plan, pcm, RATE);
+  let pinned = 0;
+  for (const value of out) if (Math.abs(value) >= 0.9999) pinned += 1;
+  assert.equal(pinned, 0, "no sample may be pinned at full scale — that is a hard clip");
+  let peak = 0;
+  for (const value of out) peak = Math.max(peak, Math.abs(value));
+  assert.ok(peak <= 1, `the extension must fit inside full scale, got ${peak}`);
+  // The level cost is the overshoot itself, not a round number: the
+  // extension still carries the material.
+  assert.ok(peak > 0.9, `the extension must not be squashed, got a peak of ${peak}`);
+  // A static attenuation lands on the ceiling, not on full scale: a clamp
+  // would have left the peak pinned at 1.0.
+  assert.ok(peak < 0.995, `the peak must sit on the ceiling, not on full scale, got ${peak}`);
+  assert.ok(windowPeak(out, 14_000, 15_000) > 0.2, "loop 1 is still audible");
+});
+
+test("extension: the render never exceeds the source's own peak", () => {
+  // The original pass and the fading-in loop use complementary gains that
+  // sum to one, and consecutive loops never overlap, so the extension's
+  // sum is bounded by the source's peak. That is why the only over-full
+  // path is the decoded recording itself — and it is the property the
+  // static attenuation depends on.
+  const source = profile({
+    bpm: 100,
+    durationMs: 20_000,
+    sections: [section("chorus", 4000, 12_000)],
+  });
+  const plan = planSongExtension(source, { repeats: 2 });
+  assert.ok(plan !== null);
+
+  // Deterministic broadband noise — out of phase with itself at the
+  // crossfade, which is the only way a sum could exceed a bound.
+  let seed = 20_260_122;
+  const next = () => {
+    seed = (seed * 1_103_515_245 + 12_345) >>> 0;
+    return seed / 0x1_0000_0000 - 0.5;
+  };
+  const pcm = new Float32Array(20 * RATE * 2);
+  for (let frame = 0; frame < 20 * RATE; frame += 1) {
+    pcm[frame * 2] = next() * 1.2;
+    pcm[frame * 2 + 1] = next() * 1.2;
+  }
+  let sourcePeak = 0;
+  for (const value of pcm) sourcePeak = Math.max(sourcePeak, Math.abs(value));
+  assert.ok(sourcePeak > 0.5 && sourcePeak <= 0.61, `unexpected source peak ${sourcePeak}`);
+
+  const out = renderSongExtension(plan, pcm, RATE);
+  let peak = 0;
+  for (const value of out) peak = Math.max(peak, Math.abs(value));
+  assert.ok(
+    peak <= sourcePeak + 1e-6,
+    `the extension must never exceed the source's own peak: ${peak} > ${sourcePeak}`,
+  );
+  // Nothing was over full scale, so nothing was attenuated.
+  assert.ok(peak > sourcePeak * 0.99, `the extension must not be attenuated when it fits: ${peak}`);
+  assert.ok(windowPeak(out, 14_000, 15_000) > 0.2, "loop 1 is still audible");
+});
+
 // --- full-track arrangement regressions (planner v10) ----------------------
 
 test("plan: whole-body placement preserves phrase gaps instead of snapping fragments independently", () => {

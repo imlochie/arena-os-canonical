@@ -1,5 +1,42 @@
 # Arena handoff — read this first
 
+## The song extension no longer hard-clips the original recording — 2026-12-22
+
+**What changed.** `renderSongExtension` clamped its sum per sample to
+`[-1, 1]`. A clamp is a hard clip, and it was distorting the **original
+recording**: a lossy decode of a loud master routinely overshoots full
+scale, and two of the three real CC0 tracks in the corpus already peak
+above 1.0 before anything is done to them (`busking-in-the-sunlight`
++0.08 dBFS with 1 528 over-full samples, `mushrooms` +0.16 dBFS with 298).
+Every one of those samples came from the recording, not from the
+extension's sum — the crossfade gains are complementary and consecutive
+loops never overlap, so the render is bounded by the source's peak, and
+the recording is the only over-full path. That bound is now a regression
+test. The extension's own rationale says *"the original audio is
+untouched — the extension is additive"*, and the "extend" route writes
+this render straight to a WAV, so nothing downstream could undo it.
+
+**The fix.** The clamp is gone. The sum is measured and, only if it
+exceeds the ceiling, the whole extension is attenuated once by exactly as
+much as the true peak needs — the same static-attenuation policy the mashup
+mix bus already uses, with the same 0.98 ceiling.
+
+**Measured, on real audio** (`scripts/waveyard-real-audio-extension-ab.ts`):
+
+| real recording | before (clamp) | after (attenuate) | level cost |
+|---|---|---|---|
+| `busking-in-the-sunlight.mp3` | 1 528 pinned samples, 2 611 clipped regions (0.140 s) | **0 / 0** | −0.23 dB |
+| `mushrooms.mp3` | 298 pinned samples, 462 clipped regions (0.014 s) | **0 / 0** | −0.56 dB |
+| `dangerous-voyage.mp3` | 0 / 0 | 0 / 0 | 0.00 dB |
+
+Matched renders and manifests:
+`generated-artifacts/real-audio-fidelity/extension-ab/*/01-extension-clamped.wav`
+(before) and `02-extension-limited.wav` (after). Full write-up:
+`docs/WAVEYARD-EXTENSION-FULL-SCALE.md`.
+
+**Scope.** One function in the mashup renderer. No planner, clock,
+swap-selection or route change. The route needs no change.
+
 ## The mashup duck now follows the vocal, not the plan — 2026-12-22
 
 **What changed.** The mix bus ducks the instrumental bed under the vocal.
