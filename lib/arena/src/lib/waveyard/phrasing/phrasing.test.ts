@@ -324,6 +324,23 @@ test("harmonic changes: a supplied timeline is used as given", () => {
   assert.equal(changes[1]?.timeMs, 6000);
 });
 
+test("subdivided backing: the grid stays on the beat, not on the hats", () => {
+  const control = controlById("subdivided-backing");
+  const report = fitPhraseToBacking(controlToInput(control));
+  const periodMs = report.backing.grid?.beatPeriodMs ?? 0;
+  // The beat is 500 ms and the hats are at 250 ms. A grid that falls onto
+  // the hats is on the wrong metrical level, and every phrase would read
+  // as displaced from a metre nobody is singing against.
+  assert.ok(
+    Math.abs(periodMs - 500) < 50,
+    `the grid stays on the 500 ms beat, got ${periodMs.toFixed(1)} ms`,
+  );
+  for (const entry of report.phrases) {
+    assert.equal(entry.verdict, "aligned", `phrase ${entry.phrase.index} is aligned`);
+  }
+  assert.deepEqual(report.recommendations, [], "nothing to recommend");
+});
+
 test("the module is fast enough for a complete song", () => {
   const control = controlById("dense-verse");
   const scale = 20;

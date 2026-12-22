@@ -364,6 +364,19 @@ function refineGridLocally(
   const periodSteps = 9;
   const phaseSteps = 64;
 
+  // The local period is anchored to the global one.
+  //
+  // Searching around the *previous window's* period lets the grid shrink:
+  // each window is free to pick a shorter period, so over a few hundred
+  // windows the period walks down onto the fastest pulse in the track. On
+  // a real recording that turned a 627 ms grid into a 241 ms one inside a
+  // minute — a period that is not a subdivision of the beat at all, so
+  // every vocal attack on the beat read as misplaced. The anchor keeps the
+  // metrical level — the level the singer is singing against — while still
+  // following a real tempo change.
+  const minPeriodMs = globalPeriodMs * 0.9;
+  const maxPeriodMs = globalPeriodMs * 1.1;
+
   type Sample = { centre: number; phase: number; period: number };
   const samples: Sample[] = [];
   let phase = globalBeats[0] ?? 0;
@@ -381,8 +394,8 @@ function refineGridLocally(
     let bestPeriod = period;
     let bestPhase = phase;
     for (let periodStep = 0; periodStep < periodSteps; periodStep += 1) {
-      const ratio = 0.94 + (0.12 * periodStep) / (periodSteps - 1);
-      const candidatePeriod = period * ratio;
+      const candidatePeriod =
+        minPeriodMs + ((maxPeriodMs - minPeriodMs) * periodStep) / (periodSteps - 1);
       for (let phaseStep = 0; phaseStep < phaseSteps; phaseStep += 1) {
         const offset = (phaseStep / phaseSteps - 0.5) * (candidatePeriod / 2);
         const candidatePhase = phase + offset;
@@ -515,7 +528,11 @@ function alignmentScore(
     const distance = Math.abs(onset - gridTime);
     if (distance > toleranceMs) continue;
     const strength = onsets.onsetStrengths[index] ?? 0;
-    score += strength * (1 - distance / toleranceMs);
+    // Squared, so a weak event cannot outvote a strong one. With a linear
+    // weight a finer grid always wins: it puts a slot nearer to every
+    // attack, including the weak ones, and the total grows even though the
+    // strong attacks have moved away from their slots.
+    score += strength * strength * (1 - distance / toleranceMs);
   }
   return score;
 }

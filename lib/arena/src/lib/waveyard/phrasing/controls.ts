@@ -189,6 +189,7 @@ export function buildControls(): PhrasingControl[] {
     crowdedPhraseControl(),
     pickupControl(),
     harmonicChangeControl(),
+    subdividedBackingControl(),
   ];
 }
 
@@ -296,6 +297,52 @@ function onGridControl(): PhrasingControl {
     id: "on-grid",
     question: "A vocal that lands exactly on the backing's beats must be reported as aligned, with nothing to change.",
     backing: buildBacking(CONTROL_SAMPLE_RATE, durationMs, beats),
+    vocal: buildVocal(CONTROL_SAMPLE_RATE, durationMs, notes),
+    sampleRate: CONTROL_SAMPLE_RATE,
+    durationMs,
+    truth: {
+      misplacedPhrases: [],
+      intentPhrases: [0, 1],
+      crowdedPhrases: [],
+      rushedPhrases: [],
+      gridUsable: true,
+      quietPhrases: [],
+    },
+  };
+}
+
+/**
+ * A backing whose fastest pulse is not its beat.
+ *
+ * A kick and a snare on the beat, with eighth-note hats on top of them.
+ * The hats are the most *numerous* events, and a grid that fits them
+ * instead of the beat is a grid on the wrong metrical level: every vocal
+ * phrase then reads as displaced from a metre nobody is singing against.
+ *
+ * This control exists because a real recording showed exactly that
+ * failure — a local grid refinement that searched around the previous
+ * window's period kept shrinking it, and a 627 ms beat became a 241 ms
+ * grid inside a minute. The grid must stay on the beat.
+ */
+function subdividedBackingControl(): PhrasingControl {
+  const periodMs = 500;
+  const beats = evenBeats(24, periodMs);
+  const durationMs = 12_000;
+  const backing = buildBacking(CONTROL_SAMPLE_RATE, durationMs, beats);
+  // Eighth-note hats, quieter than the beat they sit between.
+  for (let index = 0; index < beats.length; index += 1) {
+    renderClick(backing, CONTROL_SAMPLE_RATE, (beats[index] ?? 0) + periodMs / 2, 0.2, 6000);
+  }
+  const notes: ScoreNote[] = [];
+  for (const phraseStart of [0, 2500]) {
+    for (let index = 0; index < 4; index += 1) {
+      notes.push(note(phraseStart + index * periodMs, 300, 220 + index * 12, 0.6, 16));
+    }
+  }
+  return {
+    id: "subdivided-backing",
+    question: "A backing with eighth-note hats over the beat must still give a grid on the beat, and a vocal on that beat must be reported as aligned.",
+    backing,
     vocal: buildVocal(CONTROL_SAMPLE_RATE, durationMs, notes),
     sampleRate: CONTROL_SAMPLE_RATE,
     durationMs,

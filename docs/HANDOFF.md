@@ -40,6 +40,24 @@ its evidence, and its reason.
 
 **Cost.** A 4.8-minute song is analysed in 2.7 s on one core.
 
+**What real audio changed.** Running the module over the CC0 corpus
+(`scripts/waveyard-phrase-real-audio.ts`) found a defect the synthetic
+controls could not: the local grid refinement searched each window around
+the *previous* window's period, so the period shrank by a few percent per
+window — a finer grid always puts a slot nearer to every attack — and
+`busking-in-the-sunlight`'s 627 ms beat walked down to **241 ms** inside a
+minute. That is not a subdivision of anything, so every vocal phrase on the
+beat read as displaced. The local search is now anchored to the global
+estimate (±10%) and the alignment score weights an attack by the square of
+its strength, so a weak hi-hat cannot outvote a kick. The grid now sits
+within 3% of the estimated metrical level on all three tracks (ratios 1.02,
+0.99, 0.97; the unanchored grid was 0.31), and the script fails the build
+if it ever drifts off again. The same run measures the cost on real
+recordings: 2.4 s for three minutes, about the same as the repo's own beat
+tracker. The "vocal" it uses is the centre channel of the mix — an
+approximation, not a separated stem — so these are cost and metrical-level
+numbers, **not** a verdict-quality claim.
+
 **Scope.** The module is standalone: it does not touch the Instant Mashups
 planner, the mix bus, the Studio renderer, the composition clock or any
 route. It is exported as `@workspace/arena/lib/waveyard/phrasing`. **Mote

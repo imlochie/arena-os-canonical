@@ -69,7 +69,7 @@ The requirement was to tell these apart, and each has its own measurement:
 | **instrumental accents** | the backing's attacks, with their strength and whether they carry the downbeat. |
 | **harmonic changes** | supplied by the caller, or detected from the audio: whitened chroma per beat, compared with the beat before and the beat two before. A phrase that crosses one says so. |
 
-## The backing's grid is tracked locally
+## The backing's grid is tracked locally, and stays on the beat
 
 A global grid is wrong on a backing whose tempo moves: on a tempo ramp a
 global fit is hundreds of milliseconds out by the end, and every vocal
@@ -85,6 +85,29 @@ drum hit *is* the beat.
 The **variable-tempo funk control** exists to prove this: its backing drifts
 from 520 ms to 440 ms a beat while the vocal follows the real beats, and
 the module reports nothing at all.
+
+### The metrical level is anchored, and it matters
+
+The local search is anchored to the global estimate (±10%), and the
+alignment score weights an attack by the **square** of its strength.
+
+Both were added because real audio showed the alternative failing. On the
+CC0 corpus, `busking-in-the-sunlight` has a beat of **627 ms** (95.7 BPM)
+with a strong eighth-note pulse on top of it. The first implementation
+searched each window around the *previous* window's period, which let the
+period shrink by a few percent per window — a finer grid always puts a
+slot nearer to every attack, so the score always preferred a shorter
+period, and the grid walked from 627 ms down to **241 ms** inside a minute.
+That is not a subdivision of anything: every vocal phrase on the beat read
+as displaced from a metre nobody was singing against.
+
+Anchoring the period keeps the **metrical level** — the level the singer
+is actually singing against — while still following a real tempo change,
+and squaring the strength stops a weak hi-hat from outvoting a kick.
+
+Measured on the corpus, the grid now sits within **3%** of the level the
+tempo estimate finds on all three tracks (ratios 1.02, 0.99, 0.97), where
+the unanchored grid sat at 0.31 on one of them.
 
 ## Recommendations
 
@@ -139,6 +162,7 @@ module's own output. Each control asks one question.
 | `crowded-phrase` | a note held across the downbeat | `crowded` |
 | `pickup` | a short note that anticipates the downbeat | labelled a pickup, and the phrase stays aligned |
 | `harmonic-change` | a backing that changes chord | the change is measured, and the phrase that crosses it says so |
+| `subdivided-backing` | a beat with eighth-note hats over it | the grid stays on the beat, and a vocal on that beat is aligned |
 
 **205 ms** is not a subdivision of a 500 ms beat — the nearest are a quarter
 (125 ms) and a triplet (167 ms) — and the phrases around it sit on the beat.
@@ -151,6 +175,40 @@ signals (metricity, locality) tell them apart.
 A 4.8-minute song is analysed in **2.7 s** on one core (40 phrases, 2,698 ms). Every pass is
 linear in the number of samples; the grid search is per-second-window; the
 grid lookups are binary searches.
+
+## What it does on real recordings
+
+`scripts/waveyard-phrase-real-audio.ts` runs the module over the complete
+CC0 corpus and checks it against the repo's own, independent beat tracker
+(`worker-local/analysis-engine.ts`). The "vocal" it feeds the module is the
+**centre channel** of the stereo mix — a karaoke-style approximation, *not*
+a separated stem — so this is a robustness, cost and metrical-level
+measurement. **It is not a quality claim about the vocal analysis**: with no
+separated stems there is no ground truth for a verdict, and that is Mote's
+job with real tracks.
+
+| recording | length | module | tracker | grid level | level ratio | phrases |
+|---|---|---|---|---|---|---|
+| `dangerous-voyage.mp3` | 3:00 | 2,387 ms | 2,312 ms | 394.7 ms | 1.02 | 66 |
+| `mushrooms.mp3` | 3:16 | 2,377 ms | 2,427 ms | 685.0 ms | 0.99 | 39 |
+| `busking-in-the-sunlight.mp3` | 4:23 | 3,583 ms | 3,301 ms | 626.9 ms | 0.97 | 51 |
+
+Three things this shows:
+
+1. **The module is as cheap as the tracker it is checked against** — about
+   2.4 s for a three-minute recording, single core.
+2. **The grid it finds is a real beat grid.** On two of the three tracks
+   its period agrees with the independent tracker to within **3%**
+   (608.9 vs 627 ms, 678.5 vs 685 ms). On the third they differ by exactly
+   two — the module takes the 395 ms pulse (148 BPM), the tracker takes
+   its half-time 801 ms — and the tracker's own grid on that track runs
+   twice past the end of the audio, so it is not a clean reference either.
+   Both are the same music at two metrical levels; the module takes the
+   level the onset envelope's strongest periodicity sits on.
+3. **The grid keeps its metrical level for the whole track.** The script
+   fails if the grid drifts off the level the tempo estimate found, which
+   is exactly the failure the unanchored refinement had (ratio 0.31 on
+   `busking-in-the-sunlight`).
 
 ## Using it
 
@@ -185,3 +243,5 @@ stereo first.
 - **The controls are synthetic.** They are controls: generated so that a
   question has a known answer. They are not a claim about how the module
   behaves on commercial music — that is what Mote's real tracks are for.
+  The real-audio numbers above are a cost and metrical-level measurement,
+  not a verdict-quality measurement.
