@@ -37,6 +37,25 @@ Matched renders and manifests:
 **Scope.** One function in the mashup renderer. No planner, clock,
 swap-selection or route change. The route needs no change.
 
+## Separation checkpoints: what is missing, exactly — 2026-12-22
+
+The Standard and Deep weights cannot be obtained from this environment, and
+the reason is now measured rather than assumed. `docs/WAVEYARD-CHECKPOINT-AVAILABILITY.md`
+records the exact files, the SHA-256 pins the production code enforces, every
+host known to carry them, and which of those hosts is reachable.
+
+The short version: `huggingface.co` (the four MDX ONNX models),
+`dl.fbaipublicfiles.com` (the Demucs `htdemucs_6s` checkpoint) and
+`objects.githubusercontent.com` (Git LFS objects) all fail with HTTP 000.
+GitHub's own mirrors of the models were found and their LFS pointer oids
+match the production pins exactly, so the checksums in `mdx.ts` are
+confirmed authentic — but the bytes live on the one host that is blocked.
+PyPI and npm carry no package that bundles these weights.
+
+What that blocks: a genuine Standard-vs-Deep comparison, the Deep Bass
+patch A/B against real banks, and `windowChecks` on real stems. Unblocking
+needs a network change or a manual copy of the files — no code change.
+
 ## The mashup duck now follows the vocal, not the plan — 2026-12-22
 
 **What changed.** The mix bus ducks the instrumental bed under the vocal.
