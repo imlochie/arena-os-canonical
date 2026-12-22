@@ -85,6 +85,42 @@ test("no edit preserves existing evidence; legacy sessions without packets are i
   assert.equal(invalidateCompositionEvidence(legacy, ["other"]).beatGridMs, null);
 });
 
+test("keeping the source clock separates timing from the content the edit invalidated", () => {
+  const original = profile();
+  const changed = invalidateCompositionEvidence(original, ["drums", "bass"], { keepSourceClock: true });
+  // The retained stems are part of the same recording, so the source clock
+  // still describes when they play.
+  assert.equal(changed.bpm, original.bpm);
+  assert.equal(changed.bpmConfidence, original.bpmConfidence);
+  assert.deepEqual(changed.beatGridMs, original.beatGridMs);
+  assert.equal(changed.beatConfidence, original.beatConfidence);
+  assert.deepEqual(changed.downbeatGridMs, original.downbeatGridMs);
+  assert.equal(changed.evidence!.features.tempo.status, "measured");
+  assert.equal(changed.evidence!.features.beatGrid.status, "measured");
+  // The content of the mix is not the same mix any more.
+  assert.equal(changed.musicalKey, null);
+  assert.deepEqual(changed.sections, []);
+  assert.deepEqual(changed.harmonyEvents, []);
+  for (const feature of ["key", "sections", "harmony", "drumEvents", "bassAttacks"] as const) {
+    assert.equal(changed.evidence!.features[feature].status, "unavailable", feature);
+  }
+});
+
+test("a kept source clock is not a licence to restore the old mix's content", () => {
+  const original = profile();
+  const changed = invalidateCompositionEvidence(original, ["drums"], { keepSourceClock: true });
+  const donor: MashupSourceProfile = {
+    role: "vocals", durationMs: 10_000, bpm: null, musicalKey: null, sections: [],
+  };
+  const before = planMashup(donor, original, { strategy: "continuous" });
+  const after = planMashup(donor, changed, { strategy: "continuous" });
+  assert.ok(before.ok && after.ok);
+  assert.notEqual(after.plan.segments[0]!.mashupStartMs, 6_000,
+    "the original-mix verse boundary is not a valid entry for the changed mix");
+  assert.equal(after.plan.masterBpm, before.plan.masterBpm,
+    "the source clock is unchanged by a role change");
+});
+
 test("planner cannot revive the previous section entry or confident tempo after an edit", () => {
   const original = profile();
   const donor: MashupSourceProfile = {

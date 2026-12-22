@@ -216,6 +216,8 @@ function percussiveStem(
     amplitude?: number;
     /** Leading silence, so the part can start after a detectable intro. */
     leadInSeconds?: number;
+    /** The pulse this part carries, when it is not the fixture's default. */
+    bpm?: number;
   } = {},
 ): Int16Array {
   const beatsPerBar = options.beatsPerBar ?? 4;
@@ -223,7 +225,7 @@ function percussiveStem(
   const amplitude = options.amplitude ?? 0.5;
   const leadInFrames = Math.round((options.leadInSeconds ?? 0) * RATE);
   const frames = new Int32Array(Math.round(seconds * RATE));
-  const beatFrames = Math.round((60 / ACCEPTANCE.bpm) * RATE);
+  const beatFrames = Math.round((60 / (options.bpm ?? ACCEPTANCE.bpm)) * RATE);
   const totalBeats = Math.floor(frames.length / beatFrames);
   for (let beat = 0; beat < totalBeats; beat += 1) {
     const bar = Math.floor(beat / beatsPerBar);
@@ -1978,6 +1980,12 @@ test(
     const addAcceptanceSource = async (
       label: string,
       stems: Array<{ stemType: FixtureStemType; pcm: Int16Array }>,
+      /**
+       * The saved analysis for this source. It is the source's own verified
+       * clock, so a fixture can declare a tempo that differs from the pulse
+       * its audio carries.
+       */
+      analysis: { bpm?: number; bpmConfidence?: number } = {},
     ) => {
       const longest = stems.reduce((max, stem) => Math.max(max, stem.pcm.length), 0);
       const audioPcm = new Int16Array(longest);
@@ -2039,6 +2047,7 @@ test(
           fileSizeBytes: stemWav.length,
         });
       }
+      const analysisBpm = analysis.bpm ?? ACCEPTANCE.bpm;
       await dbModule.db.insert(schema.sourceAnalyses).values({
         projectId: project.id,
         sourceAssetId: source.id,
@@ -2049,13 +2058,13 @@ test(
         analysisEngine: "test",
         analysisEngineVersion: "test",
         sourceChecksumSha256: sha256(audioBytes),
-        bpm: ACCEPTANCE.bpm,
-        bpmConfidence: 0.9,
+        bpm: analysisBpm,
+        bpmConfidence: analysis.bpmConfidence ?? 0.9,
         musicalKey: "C major",
         keyConfidence: 0.9,
         beatGrid: JSON.stringify(
-          Array.from({ length: Math.floor((longest / 2 / RATE) * (ACCEPTANCE.bpm / 60)) + 1 },
-            (_, beat) => Math.round(beat * (60 / ACCEPTANCE.bpm) * 1000)),
+          Array.from({ length: Math.floor((longest / 2 / RATE) * (analysisBpm / 60)) + 1 },
+            (_, beat) => Math.round(beat * (60 / analysisBpm) * 1000)),
         ),
         beatConfidence: 0.9,
         completedAt: new Date(),
@@ -2101,6 +2110,55 @@ test(
     ]);
 
     accTrace("fixtures:acceptance-done");
+    /**
+     * Two beds whose retained backing reads a DIFFERENT pulse than the bed's
+     * own verified clock.
+     *
+     * The bed's clock is the pulse its drums carry (the route trusts
+     * checksum-verified isolated-drum timing), and the retained melodic layer
+     * carries the other pulse. Replacing the drums must not let that weaker
+     * retained reading replace the verified clock: the retained stems are
+     * part of the same recording, so the recording did not change tempo.
+     */
+    const CONFLICT = { fastBpm: 121.998, slowBpm: 80.75 } as const;
+    // The retained backing reads a SLOWER pulse than the verified bed clock.
+    const slowRetainedBedId = await addAcceptanceSource("conflict-slow-retained-bed", [
+      { stemType: "drums", pcm: percussiveStem(ACCEPTANCE.originalBedDrumsHz, ACCEPTANCE.bedSeconds, { bpm: CONFLICT.fastBpm }) },
+      { stemType: "bass", pcm: sustainedStem(ACCEPTANCE.bedBassHz, ACCEPTANCE.bedSeconds) },
+      {
+        stemType: "other",
+        // A dense retained layer: its pulse has to be measurable, otherwise the
+        // regression would pass because nothing was measured at all.
+        pcm: percussiveStem(ACCEPTANCE.bedOtherHz, ACCEPTANCE.bedSeconds, {
+          bpm: CONFLICT.slowBpm,
+          amplitude: 0.2,
+          barsPerSection: 100,
+        }),
+      },
+    ], { bpm: CONFLICT.fastBpm });
+    // The retained backing reads a FASTER pulse than the verified bed clock.
+    const fastRetainedBedId = await addAcceptanceSource("conflict-fast-retained-bed", [
+      { stemType: "drums", pcm: percussiveStem(ACCEPTANCE.originalBedDrumsHz, ACCEPTANCE.bedSeconds, { bpm: CONFLICT.slowBpm }) },
+      { stemType: "bass", pcm: sustainedStem(ACCEPTANCE.bedBassHz, ACCEPTANCE.bedSeconds) },
+      {
+        stemType: "other",
+        pcm: percussiveStem(ACCEPTANCE.bedOtherHz, ACCEPTANCE.bedSeconds, {
+          bpm: CONFLICT.fastBpm,
+          amplitude: 0.2,
+          barsPerSection: 100,
+        }),
+      },
+    ], { bpm: CONFLICT.slowBpm });
+    // Donors that carry the same verified clock as their bed, so the only
+    // disagreement under test is the retained backing's pulse.
+    const slowRetainedDonorId = await addFixtureSource("conflict-slow-retained-donor", [
+      { stemType: "vocals", seconds: ACCEPTANCE.donorVocalSeconds },
+      { stemType: "drums", seconds: ACCEPTANCE.donorDrumsSeconds },
+    ], { bpm: CONFLICT.fastBpm });
+    const fastRetainedDonorId = await addFixtureSource("conflict-fast-retained-donor", [
+      { stemType: "vocals", seconds: ACCEPTANCE.donorVocalSeconds },
+      { stemType: "drums", seconds: ACCEPTANCE.donorDrumsSeconds },
+    ], { bpm: CONFLICT.slowBpm });
     const stemIdForAcceptance = async (sourceId: string, stemType: FixtureStemType) => {
       const [row] = await dbModule.db.select().from(schema.stemAssets).where(and(
         eq(schema.stemAssets.projectId, project.id),
@@ -2926,13 +2984,25 @@ test(
 
       // Removing a role must invalidate its old section evidence and use the
       // remaining bed-clock activity, without mixing donor sample zero into
-      // that timeline.
+      // that timeline. The composition's CLOCK is deliberately not re-measured:
+      // the retained stems are part of the same recording, so the verified
+      // source grid stays and the entry may land on the same beat as before.
+      // What has to change is the evidence behind the plan, and that change
+      // must be disclosed.
       const acceptanceEntryMs = acceptancePlan.plan.segments[0]!.mashupStartMs;
-      assert.notEqual(
-        acceptanceEntryMs,
-        acceptanceOriginalPlan.plan!.segments[0]!.mashupStartMs,
-        "removing the bed drums must re-measure remaining bed activity instead of keeping the original entry",
+      assert.equal(
+        acceptancePlan.plan.masterBpm,
+        acceptanceOriginalPlan.plan!.masterBpm,
+        "removing the bed drums must not rewrite the composition's verified clock",
       );
+      assert.notEqual(
+        acceptancePlan.evidence.bed.sections.status,
+        acceptanceOriginalPlan.evidence?.bed.sections.status,
+        "removing the bed drums must re-measure the remaining bed activity instead of keeping the original mix's section evidence",
+      );
+      assert.ok(acceptancePlan.plan.warnings.some((warning) =>
+        /re-measured on the retained bed source clock/i.test(warning)),
+      "the plan must disclose that the retained composition was re-measured");
 
       // The detector's generic labels do not establish verse/chorus or
       // intro/body semantics. This fixture's selected clip starts on a beat but
@@ -2960,6 +3030,69 @@ test(
         "every planned segment must lie inside the arrangement",
       );
       accMark("composed-plan:done");
+
+      // ---------------------------------------------------------------------
+      // Conflicting retained pulses, in both directions.
+      //
+      // The retained backing is a weaker reading of the SAME timeline. When
+      // it disagrees with the verified source clock by more than the live Fit
+      // policy can absorb, the verified clock must survive the role change,
+      // the lead must not be warped onto the foreign pulse, and the
+      // disagreement must be disclosed. Both directions are exercised: a
+      // retained reading that is slower than the clock, and one that is
+      // faster than it.
+      // ---------------------------------------------------------------------
+      for (const conflictCase of [
+        {
+          label: "slower retained pulse",
+          bedId: slowRetainedBedId,
+          donorId: slowRetainedDonorId,
+          retainedBpm: CONFLICT.slowBpm,
+        },
+        {
+          label: "faster retained pulse",
+          bedId: fastRetainedBedId,
+          donorId: fastRetainedDonorId,
+          retainedBpm: CONFLICT.fastBpm,
+        },
+      ]) {
+        const conflictBaselineResponse = await routeModule.POST(
+          renderPair(conflictCase.donorId, conflictCase.bedId, { action: "plan" }),
+          { params: Promise.resolve({ id: project.id }) },
+        );
+        assert.equal(conflictBaselineResponse.status, 200,
+          `the conflicting-pulse baseline must plan: ${await conflictBaselineResponse.clone().text()}`);
+        const conflictBaseline = await conflictBaselineResponse.json() as { plan: MashupPlanShape };
+        const conflictComposedResponse = await routeModule.POST(
+          renderPair(conflictCase.donorId, conflictCase.bedId, {
+            action: "plan",
+            layerStemTypes: ["drums"],
+            stemLayerMode: "replace",
+          }),
+          { params: Promise.resolve({ id: project.id }) },
+        );
+        assert.equal(conflictComposedResponse.status, 200,
+          `the conflicting-pulse composition must plan: ${await conflictComposedResponse.clone().text()}`);
+        const conflictComposed = await conflictComposedResponse.json() as { plan: MashupPlanShape };
+        assert.equal(
+          conflictComposed.plan.masterBpm,
+          conflictBaseline.plan.masterBpm,
+          `${conflictCase.label}: removing the bed drums must not replace the verified source clock`,
+        );
+        assert.ok(
+          Math.abs(conflictComposed.plan.masterBpm - conflictCase.retainedBpm) > 10,
+          `${conflictCase.label}: the retained backing's ${conflictCase.retainedBpm} BPM reading must not become the mashup's clock (master ${conflictComposed.plan.masterBpm})`,
+        );
+        assert.ok(
+          Math.abs(conflictComposed.plan.vocalsStretchRatio - 1) < 0.1,
+          `${conflictCase.label}: the lead must not be warped onto the retained backing's pulse (stretch ${conflictComposed.plan.vocalsStretchRatio})`,
+        );
+        assert.ok(
+          conflictComposed.plan.warnings.some((warning) => /retained backing measures/i.test(warning)),
+          `${conflictCase.label}: the conflicting retained pulse must be disclosed (${JSON.stringify(conflictComposed.plan.warnings)})`,
+        );
+      }
+
       accMark("render:start");
       const acceptanceRender = await routeModule.POST(
         acceptanceSwapRequest({}),
@@ -3374,10 +3507,11 @@ test(
       );
       const replacePlanBody = await replacePlanResponse.json() as {
         plannedAgainst?: { kind: string; replacedStemTypes?: string[]; signalScope?: string };
-        evidence?: { bed?: Record<string, { status: string }> };
+        evidence?: { bed?: Record<string, { status: string; persistence?: string }> };
         plan: {
           alignmentStrategy: string;
           segments: Array<{ mashupStartMs: number; vocalsFromMs: number }>;
+          warnings?: string[];
         };
       };
       assert.equal(replacePlanBody.plannedAgainst?.kind, "composition",
@@ -3415,12 +3549,17 @@ test(
         "the donor clip must keep the same phrase-relative source offset the replace-mode plan used");
       assert.equal(donorDrumClip!.timelineStartMs, replaceSegments[0]!.mashupStartMs,
         "the donor clip must start at the same timeline position the replace-mode plan used");
-      // And the two plans must genuinely differ, or the re-planning never happened.
-      assert.notEqual(
-        replaceSegments[0]!.mashupStartMs,
-        continuousPlan.segments[0]!.mashupStartMs,
-        "a drum replacement must re-measure retained bed roles, not reuse the pre-swap section boundary",
-      );
+      // And the re-planning must genuinely have happened against the retained
+      // bed roles. The composition's clock is preserved, because the retained
+      // stems are part of the same recording, so the two plans may place the
+      // vocal on the same beat; what must differ is the evidence behind them.
+      assert.equal(replacePlanBody.evidence?.bed?.sections?.status, "measured",
+        "the replace-mode plan must measure the retained bed's sections");
+      assert.equal(replacePlanBody.evidence?.bed?.sections?.persistence, "request",
+        "the replace-mode plan's bed sections must come from the request-time re-measurement");
+      assert.ok(replacePlanBody.plan.warnings?.some((warning) =>
+        /re-measured on the retained bed source clock/i.test(warning)),
+      "the replace-mode plan must disclose the retained-backing re-measurement");
 
       // Reopen through the production Studio route.
       const remixRoute = await import("../../../../remixes/[id]/route");

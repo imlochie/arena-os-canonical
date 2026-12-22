@@ -380,6 +380,95 @@ test("plan: bed owns the tempo, vocal stretch + entry are explained", () => {
   assert.ok(plan.rationale.some((line) => line.includes("master tempo")));
 });
 
+test("plan: a retained-backing clock never displaces a verified source clock", () => {
+  // The reported failure: a bed verified at 121.998 BPM whose retained stems
+  // measure 80.75 BPM after the drums and bass are removed. The bed's own
+  // clock is the composition's clock, so a re-measurement of the reduced mix
+  // must not rewrite it.
+  const bed = profile({
+    role: "instrumental",
+    bpm: 121.998,
+    bpmConfidence: 0.94,
+    beatConfidence: 0.91,
+    beatGridMs: Array.from({ length: 240 }, (_, index) => Math.round(index * 491.8)),
+    durationMs: 120_000,
+    tempoEvidenceScope: "source-clock",
+  });
+  const vocals = profile({
+    role: "vocals",
+    bpm: 121.998,
+    bpmConfidence: 0.92,
+    durationMs: 30_000,
+    sections: [section("verse", 0, 20_000)],
+  });
+
+  const result = planMashup(vocals, bed, { strategy: "continuous", jointTempo: false });
+  assert.ok(result.ok);
+  assert.ok(Math.abs(result.plan.masterBpm - 121.998) < 0.01,
+    `the verified clock must survive, got ${result.plan.masterBpm}`);
+  assert.ok(Math.abs(result.plan.vocalsStretchRatio - 1) < 1e-9,
+    "the lead must not be warped onto the retained backing's pulse");
+});
+
+test("plan: a retained-backing clock that the live Fit policy cannot fit leaves the lead's clock in charge", () => {
+  // The bed has no verified clock of its own, so the retained backing's
+  // 80.75 BPM reading is all the backing evidence there is. That pulse is
+  // outside the live Fit range against the lead's verified 121.998 BPM, so it
+  // must not drag the lead onto it.
+  const bed = profile({
+    role: "instrumental",
+    bpm: 80.75,
+    bpmConfidence: 0.81,
+    beatConfidence: 0.79,
+    beatGridMs: Array.from({ length: 160 }, (_, index) => Math.round(index * 743.3)),
+    durationMs: 120_000,
+    tempoEvidenceScope: "retained-backing",
+  });
+  const vocals = profile({
+    role: "vocals",
+    bpm: 121.998,
+    bpmConfidence: 0.92,
+    durationMs: 30_000,
+    sections: [section("verse", 0, 20_000)],
+  });
+
+  const result = planMashup(vocals, bed, { strategy: "continuous", jointTempo: false });
+  assert.ok(result.ok);
+  assert.ok(Math.abs(result.plan.masterBpm - 121.998) < 0.01,
+    `the lead's verified clock must govern, got ${result.plan.masterBpm}`);
+  assert.equal(result.plan.vocalsStretchRatio, 1,
+    "a pulse the live Fit policy refuses to fit must not be forced onto the lead");
+  assert.ok(result.plan.rationale.some((line) => /lead's verified/i.test(line)));
+  assert.ok(result.plan.warnings.some((warning) => /retained backing measures 80\.75 BPM/i.test(warning)));
+});
+
+test("plan: a retained-backing clock that agrees with the lead still governs the arrangement", () => {
+  // The opposite direction: the retained reading is not a conflict, so the
+  // bed keeps owning the tempo exactly as before.
+  const bed = profile({
+    role: "instrumental",
+    bpm: 120,
+    bpmConfidence: 0.85,
+    beatConfidence: 0.85,
+    beatGridMs: Array.from({ length: 120 }, (_, index) => index * 500),
+    durationMs: 60_000,
+    tempoEvidenceScope: "retained-backing",
+  });
+  const vocals = profile({
+    role: "vocals",
+    bpm: 140,
+    bpmConfidence: 0.9,
+    durationMs: 30_000,
+    sections: [section("verse", 0, 20_000)],
+  });
+
+  const result = planMashup(vocals, bed, { strategy: "continuous", jointTempo: false });
+  assert.ok(result.ok);
+  assert.equal(result.plan.masterBpm, 120);
+  assert.ok(Math.abs(result.plan.vocalsStretchRatio - 140 / 120) < 1e-9);
+  assert.ok(!result.plan.warnings.some((warning) => /retained backing measures/i.test(warning)));
+});
+
 test("alignment lab keeps continuous timing separate and requires real downbeat evidence", () => {
   const vocals = profile({
     role: "vocals",

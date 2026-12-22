@@ -64,8 +64,7 @@ import {
   type MashupAlignmentStrategy,
   type MashupTransientEvent,
 } from "@workspace/arena/lib/waveyard/studio/mashup";
-import { deriveSectionsForComposition } from "@workspace/arena/lib/waveyard/studio/composed-bed-sections";
-import { invalidateCompositionEvidence } from "@workspace/arena/lib/waveyard/studio/composition-evidence";
+import { bedProfileFromComposition } from "@workspace/arena/lib/waveyard/studio/composition-profile";
 import { detectBassAttacks, detectDrumTransients, detectSpectralAttacks } from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
 import {
   DESKTOP_ANALYSIS_ENGINE,
@@ -1045,142 +1044,6 @@ async function inspectBed(projectId: string, bedId: string): Promise<BedSourceIn
  * the caller gets an error and nothing is omitted, so no response can claim a
  * replacement the audio does not contain.
  */
-/**
- * Recompute the bed-side planning evidence after omitted bed roles are removed.
- *
- * The input is the sum of retained bed stems on the bed's source clock. Donor
- * material is analyzed on its own source and mapped only after the planner has
- * selected a placement. Treating donor sample zero as bed sample zero would
- * contaminate tempo and section analysis with a cross-song overlay that is not
- * the audio the renderer will produce.
- */
-function bedProfileFromComposition(
-  original: NonNullable<Awaited<ReturnType<typeof loadSourceProfile>>>,
-  retainedBedPcm: Float32Array,
-  replacedStemTypes: readonly string[],
-  analysisStemPcms: readonly {
-    stemType: string;
-    pcm: Float32Array;
-    stemAssetId: string;
-    stemChecksumSha256: string;
-  }[] = [],
-): NonNullable<Awaited<ReturnType<typeof loadSourceProfile>>> {
-  // No musical material changed: keep the existing analysis untouched.
-  if (replacedStemTypes.length === 0) return original;
-  original = invalidateCompositionEvidence(original, replacedStemTypes);
-
-  let analysis: ReturnType<typeof analyseStereoPcm>;
-  try {
-    analysis = analyseStereoPcm(retainedBedPcm);
-  } catch {
-    return {
-      ...original,
-      grooveWarnings: [
-        ...(original.grooveWarnings ?? []),
-        `The stem change (${replacedStemTypes.join(", ")}) could not be re-analysed. Previous mix evidence was invalidated; the planner must use its unverified continuous fallback.`,
-      ],
-    };
-  }
-
-  const measuredDurationMs = Math.round((retainedBedPcm.length / 2 / RENDER_SAMPLE_RATE) * 1000);
-  // Sections are re-derived from the retained bed roles. Removed bed stems
-  // cannot contribute stale activity, and donor events cannot create boundaries
-  // at unaligned sample indices.
-  const derivedSections = deriveSectionsForComposition(retainedBedPcm, {
-    sampleRate: RENDER_SAMPLE_RATE,
-    stemPcms: analysisStemPcms.map(({ stemType, pcm }) => ({ stemType, pcm })),
-  });
-  // Missing replacement measurements remain unavailable. The planner must not
-  // restore an old confident grid merely because the source file ID survives.
-  const hasNewBeatGrid = Array.isArray(analysis.beatGridMs) && analysis.beatGridMs.length > 1;
-  const composedSections = derivedSections.ok ? derivedSections.sections : [];
-
-  /**
-   * The re-measured values MUST also be written into the evidence packet.
-   *
-   * This is not bookkeeping. `planMashup` starts by calling
-    * `profileFromCurrentEvidence`, which overwrites `bpm`, `musicalKey`,
-    * `beatGridMs` and `sections` from `profile.evidence` whenever the packet's
-    * checksum still matches the source. So retained-bed measurements must also
-    * replace stale evidence there, or planning silently restores the removed
-    * role's analysis. The packet is addressed to the original source asset
-    * because that is the identity the rest of the session references; its
-    * request-time provenance applies only to retained bed stems.
-   */
-  const retainedBedProvenance: MusicalEvidenceProvenance = {
-    analysisEngine: DESKTOP_ANALYSIS_ENGINE,
-    analysisEngineVersion: DESKTOP_ANALYSIS_ENGINE_VERSION,
-    sourceChecksumSha256: original.sourceChecksumSha256 ?? "",
-    subject: "source-mix",
-    persistence: "request" as const,
-    contributors: analysisStemPcms.map((stem) => ({
-      analysisEngine: DESKTOP_ANALYSIS_ENGINE,
-      analysisEngineVersion: DESKTOP_ANALYSIS_ENGINE_VERSION,
-      sourceChecksumSha256: original.sourceChecksumSha256 ?? "",
-      subject: "separated-stem",
-      stemAssetId: stem.stemAssetId,
-      stemType: stem.stemType,
-      stemChecksumSha256: stem.stemChecksumSha256,
-      persistence: "request",
-    })),
-  };
-  const evidence = original.evidence
-    ? {
-      ...original.evidence,
-      features: {
-        ...original.evidence.features,
-        ...(analysis.bpm !== null
-          ? { tempo: measuredEvidence({ bpm: analysis.bpm, confidence: analysis.bpmConfidence }, retainedBedProvenance) }
-          : {}),
-        ...(analysis.musicalKey !== null
-          ? { key: measuredEvidence({ key: analysis.musicalKey, confidence: analysis.keyConfidence }, retainedBedProvenance) }
-          : {}),
-        ...(hasNewBeatGrid
-          ? { beatGrid: measuredEvidence({ beatsMs: analysis.beatGridMs!, confidence: analysis.beatConfidence }, retainedBedProvenance) }
-          : {}),
-        ...(derivedSections.ok
-          ? {
-            sections: measuredEvidence(
-              composedSections.map((section) => ({
-                label: section.label,
-                startMs: section.startMs,
-                endMs: section.endMs,
-              })),
-              retainedBedProvenance,
-            ),
-          }
-          : {}),
-      },
-    }
-    : original.evidence;
-
-  return {
-    ...original,
-    evidence,
-    bpm: analysis.bpm ?? null,
-    bpmConfidence: analysis.bpmConfidence ?? null,
-    bpmCandidates: analysis.bpmCandidates ?? null,
-    musicalKey: analysis.musicalKey ?? null,
-    keyConfidence: analysis.keyConfidence ?? null,
-    sections: composedSections,
-    beatGridMs: hasNewBeatGrid ? analysis.beatGridMs : null,
-    beatConfidence: hasNewBeatGrid ? analysis.beatConfidence : null,
-    downbeatGridMs: analysis.downbeatGridMs ?? null,
-    downbeatConfidence: analysis.downbeatConfidence ?? null,
-    durationMs: measuredDurationMs > 0 ? measuredDurationMs : original.durationMs,
-    grooveWarnings: [
-      ...(original.grooveWarnings ?? []),
-      ...(hasNewBeatGrid ? [] : [
-        "The changed composition produced no measurable beat grid; previous beat and downbeat grids are unavailable, not timing evidence for this mix.",
-      ]),
-      `Bed-side beat grid, tempo, key and sections were re-measured on the retained bed source clock after removing ${replacedStemTypes.join(", ")}. Donor evidence stays source-relative until its selected placement is rendered.`,
-      derivedSections.ok
-        ? derivedSections.note
-        : `Section boundaries could NOT be re-derived for the retained bed (${derivedSections.reason}). Previous sections and passage fingerprints were invalidated; entry uses the planner's unverified fallback.`,
-    ],
-  };
-}
-
 async function resolveStemComposition(input: {
   projectId: string;
   vocalsId: string;
@@ -1727,12 +1590,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           ).catch(() => null);
           const compositionPcm = composedBed?.ok ? composedBed.pcm : null;
           if (compositionPcm) {
-            bed = bedProfileFromComposition(
-              bed,
-              compositionPcm,
-              resolved.composition.replacedBedStemTypes,
-              composedBed?.ok ? composedBed.analysisStemPcms : [],
-            );
+            bed = bedProfileFromComposition({
+              original: bed,
+              retainedBedPcm: compositionPcm,
+              replacedStemTypes: resolved.composition.replacedBedStemTypes,
+              analysisStemPcms: composedBed?.ok ? composedBed.analysisStemPcms : [],
+              sampleRate: RENDER_SAMPLE_RATE,
+            });
             plannedAgainstComposition = {
               replacedStemTypes: [...resolved.composition.replacedBedStemTypes],
               signalScope: "retained-bed-source-clock",
@@ -2409,7 +2273,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       if (composition.composition.replacedBedStemTypes.length > 0) {
         warnings.push(
-          `Bed-side planning evidence was re-measured on the retained bed source clock after removing ${composition.composition.replacedBedStemTypes.join(", ")}. Donor timing is evaluated on its own source clock and mapped through the selected placement; it was not mixed at sample zero for analysis.`,
+          `Bed-side key, activity and section evidence was re-measured on the retained bed source clock after removing ${composition.composition.replacedBedStemTypes.join(", ")}. The composition's tempo and beat grid stay on the verified source clock, because the retained stems are part of that same recording. Donor timing is evaluated on its own source clock and mapped through the selected placement; it was not mixed at sample zero for analysis.`,
         );
       }
 

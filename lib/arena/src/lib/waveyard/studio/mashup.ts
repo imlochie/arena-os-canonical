@@ -15,6 +15,10 @@
 
 import { pitchShift, timeStretch, type TimeStretchMapPoint } from "../elastic";
 import { donorClipTempoMap, type LocalTempoMap } from "./local-tempo-map";
+import {
+  classifyCompositionClockConflict,
+  type CompositionClockReading,
+} from "./composition-clock";
 import { scoreStableNoteHarmony } from "./note-harmony";
 import type { StereoBuffer } from "../mixer/dsp";
 import { keyCompatibility } from "../library/session-logic";
@@ -78,6 +82,14 @@ export type MashupSourceProfile = {
   sourceChecksumSha256?: string;
   bpm: number | null;
   bpmConfidence?: number | null;
+  /**
+   * Where this profile's tempo came from. `source-clock` (the default) is the
+   * source's own measurement and survives a stem-role change; a
+   * `retained-backing` clock was re-measured on the reduced mix left after
+   * roles were removed, so it is a weaker reading of the same timeline and
+   * may not displace a verified lead clock.
+   */
+  tempoEvidenceScope?: "source-clock" | "retained-backing";
   /**
    * Plausible tempi in the same pulse family as `bpm`, strongest first. Used to
    * avoid stretching a vocal to twice the intended speed when a reading is an
@@ -445,6 +457,18 @@ function trustedProfileTempo(profile: MashupSourceProfile): {
 
 function crossfadeForSegment(startMs: number, endMs: number): number {
   return Math.max(0, Math.min(CROSSFADE_MS, Math.floor((endMs - startMs) / 2)));
+}
+
+/** The tempo/grid a profile currently carries, for clock reconciliation. */
+function profileClockReading(profile: MashupSourceProfile): CompositionClockReading {
+  return {
+    bpm: profile.bpm,
+    bpmConfidence: profile.bpmConfidence ?? null,
+    beatGridMs: profile.beatGridMs ?? null,
+    beatConfidence: profile.beatConfidence ?? null,
+    downbeatGridMs: profile.downbeatGridMs ?? null,
+    downbeatConfidence: profile.downbeatConfidence ?? null,
+  };
 }
 /** Bed attenuation while vocals are active (the classic mashup pocket). */
 const DUCK_DEPTH = 0.28;
@@ -2664,7 +2688,34 @@ export function planMashup(
   const trustedBedBpm = bedTempoEvidence?.bpm ?? null;
   const trustedVocalBpm = vocalTempoEvidence?.bpm ?? null;
 
-  if (trustedBedBpm !== null) {
+  /**
+   * A bed clock that was re-measured on the retained backing after a role
+   * change is a weaker reading of the SAME timeline, not a new clock. It may
+   * only govern the mashup when the lead can follow it within the live Fit
+   * policy. A pulse the live policy cannot fit keeps the lead's verified
+   * clock, instead of dragging the lead onto a foreign pulse.
+   */
+  const retainedBackingClock = (bed.tempoEvidenceScope ?? "source-clock") === "retained-backing"
+    && trustedBedBpm !== null;
+  const retainedBackingConflict = retainedBackingClock && trustedVocalBpm !== null
+    ? classifyCompositionClockConflict({
+      leadBpm: trustedVocalBpm,
+      retainedBpm: trustedBedBpm!,
+      lead: profileClockReading(vocals),
+      retained: profileClockReading(bed),
+    })
+    : null;
+  const leadClockGoverns = retainedBackingConflict?.kind === "outside-safe-stretch";
+
+  if (leadClockGoverns) {
+    masterBpm = trustedVocalBpm!;
+    rationale.push(
+      `master tempo = the lead's verified ${masterBpm.toFixed(2)} BPM; the retained backing's ${trustedBedBpm!.toFixed(2)} BPM reading is a pulse the live Fit policy cannot fit, so it does not become the mashup's clock.`,
+    );
+    warnings.push(
+      `The retained backing measures ${trustedBedBpm!.toFixed(2)} BPM against the lead's verified ${masterBpm.toFixed(2)} BPM. The lead keeps its own clock and the retained stems were not re-timed to match; the two sources may not be beat-locked.`,
+    );
+  } else if (trustedBedBpm !== null) {
     masterBpm = trustedBedBpm;
     if (bedTempoEvidence?.source === "beat-grid") {
       rationale.push(`master tempo = ${masterBpm.toFixed(2)} BPM derived from the instrumental's current beat grid (${bedTempoEvidence.confidence.toFixed(2)} phase-fit confidence).`);
@@ -2715,7 +2766,15 @@ export function planMashup(
   // Only calculate automatic tempo stretching when BOTH sources have trustworthy BPM evidence.
   // Otherwise preserve natural speed (1.0), mark alignment unverified, and explain honestly.
   let stretchRatio = 1.0;
-  if (trustedBedBpm !== null && trustedVocalBpm !== null) {
+  if (leadClockGoverns) {
+    // The retained backing's pulse is not being fitted to the lead, so the
+    // lead plays at its natural speed. No tempo transform is invented to
+    // reconcile two clocks that the live Fit policy refuses to fit.
+    stretchRatio = 1.0;
+    rationale.push(
+      `the lead stays at natural speed (${effectiveVocalBpm.toFixed(2)} BPM): the retained backing's pulse was not fitted to it, so no automatic tempo transform was applied.`,
+    );
+  } else if (trustedBedBpm !== null && trustedVocalBpm !== null) {
     // A single confidence number cannot express octave ambiguity, and a
     // hats-heavy part reads high with confidence 1.0. Choose the pulse-family
     // pairing that needs the least warp instead of taking both readings at face
