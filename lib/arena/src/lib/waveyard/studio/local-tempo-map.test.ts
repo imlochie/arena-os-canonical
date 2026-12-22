@@ -6,6 +6,8 @@ import {
   createPersistedClipTempoMap,
   makeLocalTempoMapWindow,
   parsePersistedClipTempoMap,
+  localTempoSourceAtOutputMs,
+  rebasePersistedClipTempoMap,
   renderLocalTempoMapRange,
   renderLocalTempoMapWhole,
   type LocalTempoMap,
@@ -71,6 +73,59 @@ test("local WSOLA map is strictly bounded and source/clip-bound", () => {
   assert.equal(parsePersistedClipTempoMap({ ...saved, baseStretchRatio: 0.5 }), null,
     "rates outside the measured ±1.5% envelope must be rejected");
   assert.equal(parsePersistedClipTempoMap({ ...saved, stemChecksumSha256: "not-a-checksum" }), null);
+});
+
+test("saved clip maps rebase only across measured trims and keep both tempo regions", () => {
+  const saved = persistedMap();
+  assert.ok(saved);
+  const sourceAtTrim = localTempoSourceAtOutputMs(saved, 1_005);
+  const rebased = rebasePersistedClipTempoMap(saved, {
+    clipId: saved.clipId,
+    remixTrackId: saved.remixTrackId,
+    stemAssetId: saved.stemAssetId,
+    sourceOffsetMs: saved.sourceOffsetMs + Math.round(sourceAtTrim),
+    timelineStartMs: 0,
+    durationMs: 2_000,
+  });
+  assert.ok(rebased, "a crop inside measured source/output coverage retains a valid map");
+  assert.equal(rebased.sourceOffsetMs, saved.sourceOffsetMs + Math.round(sourceAtTrim));
+  assert.equal(rebased.timelineStartMs, 0);
+  assert.equal(rebased.durationMs, 2_000);
+  assert.deepEqual(rebased.points[0], { sourceMs: 0, outputMs: 0 });
+  assert.equal(rebased.points.at(-1)?.outputMs, 2_000);
+  assert.ok(rebased.points.length >= 3, "the crop preserves its piecewise change point");
+  assert.ok(Math.abs(
+    localTempoSourceAtOutputMs(rebased, 1_000)
+      - (localTempoSourceAtOutputMs(saved, 2_005) - sourceAtTrim),
+  ) <= 1);
+  assert.equal(rebasePersistedClipTempoMap(saved, {
+    clipId: saved.clipId,
+    remixTrackId: saved.remixTrackId,
+    stemAssetId: saved.stemAssetId,
+    sourceOffsetMs: saved.sourceOffsetMs,
+    timelineStartMs: 0,
+    durationMs: saved.durationMs + 10,
+  }), null, "a trim cannot invent timing beyond measured map coverage");
+  assert.equal(rebasePersistedClipTempoMap(saved, {
+    clipId: "55555555-5555-4555-8555-555555555555",
+    remixTrackId: saved.remixTrackId,
+    stemAssetId: saved.stemAssetId,
+    sourceOffsetMs: saved.sourceOffsetMs,
+    timelineStartMs: saved.timelineStartMs,
+    durationMs: saved.durationMs,
+  }), null, "a map cannot move to a different clip identity");
+  const lateSourceStart = localTempoSourceAtOutputMs(saved, 3_200);
+  const singleRegion = rebasePersistedClipTempoMap(saved, {
+    clipId: saved.clipId,
+    remixTrackId: saved.remixTrackId,
+    stemAssetId: saved.stemAssetId,
+    sourceOffsetMs: saved.sourceOffsetMs + Math.round(lateSourceStart),
+    timelineStartMs: 0,
+    durationMs: 500,
+  });
+  assert.ok(singleRegion, "a trim wholly inside one measured tempo region remains expressible");
+  assert.equal(singleRegion.points.length, 3,
+    "a constant-rate crop uses a collinear midpoint to satisfy the persisted map format");
 });
 
 function pulseSource(sampleRate: number) {

@@ -54,6 +54,22 @@ continued across navigation. Run
 (56 passed, 6 optional skips). This proves transfer and export behavior with
 synthetic audio, not subjective quality of real-song blends.
 
+## Studio variable-tempo handoff — 2026-12-22
+
+The production Studio save/reopen/export route now preserves piecewise timing
+maps for fitted vocal and Instruments layers, including layers linked from
+different source projects. A generated-tone regression cold-reopens the saved
+arrangement, exports spans across and after a tempo boundary, and checks mapped
+source markers, original-layer prefixes, pitch shifts, faders, unaffected
+drums/bass, and exact output frame counts. The service suite passed 56 tests
+(6 optional skips); the focused tempo-map suite passed 3 tests. This is
+synthetic route/export evidence, not a browser click-through or listening test.
+
+Commands:
+`pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/service.test.ts`
+and
+`pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/studio/local-tempo-map.test.ts`.
+
 ## Live duet on different backings — 2026-12-19
 
 Base `b9d09a13` on `agent-a-waveyard-donor-stem-integrity`, isolated in `waveyard-b9`.
@@ -3156,9 +3172,9 @@ resampling silently.
 - **No listening test. N=0.** Nothing above is a judgement of musical quality.
 - **Route test still not executed** (no PostgreSQL in this sandbox); the new
   replacement assertions in `route.test.ts` are written but unrun.
-- Local tempo *map* preservation under layering is tested with a constant
-  stretch ratio; a segment with a piecewise `localTempoMap` and a donor layer has
-  not been measured.
+- The 2026-12-22 Studio variable-tempo route/export regression above now measures
+  piecewise `localTempoMap` timing with layered donors. Real-song listening and
+  a browser player handoff for this variable-tempo case remain unverified.
 - Phrase-aware arrangement (P2) remains untouched and deferred.
 
 ## Acceptance evidence for the mix bus, and the A/B/C/D harness

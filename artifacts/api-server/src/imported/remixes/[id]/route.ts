@@ -167,7 +167,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     if (!map) return clip;
     const stem = stemById.get(clip.stemAssetId);
     const source = stem ? sourceById.get(stem.sourceAssetId) : undefined;
-    if (!stem || !source || source.projectId !== stem.projectId || stem.projectId !== remix.projectId
+    if (!stem || !source || source.projectId !== stem.projectId
       || stem.format?.toLowerCase() !== "wav"
       || stem.channels !== 2
       || !clipTempoMapMatches(map, {

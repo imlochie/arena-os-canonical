@@ -513,6 +513,39 @@ function writeWavToneSegments(
   writeFileSync(filePath, buffer);
 }
 
+function writeStereoWavToneSegments(
+  filePath: string,
+  seconds: number,
+  segments: Array<{ startMs: number; endMs: number; frequency: number }>,
+): void {
+  const sampleRate = 44_100;
+  const samples = Math.floor(seconds * sampleRate);
+  const dataSize = samples * 4;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(2, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 4, 28);
+  buffer.writeUInt16LE(4, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  for (let frame = 0; frame < samples; frame += 1) {
+    const timeMs = frame * 1_000 / sampleRate;
+    const segment = segments.find(({ startMs, endMs }) => timeMs >= startMs && timeMs < endMs);
+    if (!segment) continue;
+    const sample = Math.round(12_000 * Math.sin(2 * Math.PI * segment.frequency * frame / sampleRate));
+    buffer.writeInt16LE(sample, 44 + frame * 4);
+    buffer.writeInt16LE(sample, 46 + frame * 4);
+  }
+  writeFileSync(filePath, buffer);
+}
+
 function pcmWavFrameCount(filePath: string): { sampleRate: number; frames: number } {
   const wav = readFileSync(filePath);
   let sampleRate = 0;
@@ -3192,6 +3225,7 @@ test("saved player vocal, bass, and staggered Instruments fits survive Studio ha
     pitchShiftSemitones: number | null;
     sourceRate: number | null;
     beatSnapEnabled: boolean;
+    localTempoMap?: unknown;
   };
   type StudioTrack = {
     id: string;
@@ -3458,6 +3492,15 @@ test("saved player vocal, bass, and staggered Instruments fits survive Studio ha
         .where(eq(schema.remixVersions.id, version.id)).limit(1);
       assert.ok(persistedVersion, "the saved Studio state is reopened from its immutable version");
       const snapshot = JSON.parse(persistedVersion.snapshot);
+      const reopenedVersionState = await reopen();
+      const reopenedVersionClips = allClips(reopenedVersionState);
+      const reopenedMaps = snapshot.mashupPlan?.clipTimingMaps ?? [];
+      for (const map of reopenedMaps) {
+        const reopenedClip = reopenedVersionClips.find(({ clip }) => clip.id === map.clipId);
+        assert.ok(reopenedClip);
+        assert.deepEqual(reopenedClip.clip.localTempoMap, map,
+          "cold Studio reopen restores the saved clip's exact rebased map");
+      }
       const versionClips = snapshot.tracks.flatMap((track: { clips: TestClip[] }) =>
         track.clips.map((clip) => ({ track, clip })),
       );
@@ -3494,7 +3537,7 @@ test("saved player vocal, bass, and staggered Instruments fits survive Studio ha
       assert.equal(pcm.sampleRate, 44_100);
       assert.equal(pcm.frames, expectedSeconds * pcm.sampleRate,
         `the ${name} WAV has exactly ${expectedSeconds} seconds of PCM frames`);
-      return { outputPath, savedState, versionClips };
+      return { outputPath, savedState, versionClips, snapshot, reopenedVersionState };
     };
 
     const sixSecondSpan: StudioState = {
@@ -3756,6 +3799,298 @@ test("saved player vocal, bass, and staggered Instruments fits survive Studio ha
         `the later export reaches the mapped donor source point with its -3 semitone pitch and 0.7 fader (${bassAtMappedSource})`);
       assert.ok(bassAtMappedSource > bassAtNativeSource * 3,
         "the later WAV preserves the fitted bass source rate rather than native-speed playback");
+    }
+
+    // Local tempo-map WAV acceptance. The vocal crosses a deliberate tempo
+    // boundary after its saved 8 s entry; Instruments enters later, at 9 s,
+    // already inside the second region. A second saved version represents the
+    // 10–12 s selection from that same arrangement.
+    const tempoVocalPath = path.join(root!, "saved-player-piecewise-vocal.wav");
+    const tempoInstrumentsPath = path.join(root!, "saved-player-piecewise-instruments.wav");
+    writeStereoWavToneSegments(tempoVocalPath, 18, [
+      { startMs: 0, endMs: 3_000, frequency: 400 },
+      { startMs: 3_000, endMs: 3_500, frequency: 523 },
+      { startMs: 3_500, endMs: 5_500, frequency: 659 },
+      { startMs: 5_500, endMs: 7_000, frequency: 784 },
+      { startMs: 7_000, endMs: 18_000, frequency: 880 },
+    ]);
+    writeStereoWavToneSegments(tempoInstrumentsPath, 18, [
+      { startMs: 0, endMs: 5_000, frequency: 1_400 },
+      { startMs: 5_000, endMs: 5_600, frequency: 1_600 },
+      { startMs: 5_600, endMs: 18_000, frequency: 1_800 },
+    ]);
+    const makeTempoStemStereo = async (stemAssetId: string, filePath: string) => {
+      const [stem] = await db.db.select().from(schema.stemAssets)
+        .where(eq(schema.stemAssets.id, stemAssetId)).limit(1);
+      assert.ok(stem);
+      await getStorage().putFile(stem.storageKey, filePath, "audio/wav");
+      await db.db.update(schema.stemAssets).set({
+        checksumSha256: await checksumFile(filePath),
+        durationSeconds: (await probeAudio(filePath)).durationSeconds,
+        sampleRate: 44_100,
+        channels: 2,
+        codec: "pcm_s16le",
+        format: "wav",
+        fileSizeBytes: statSync(filePath).size,
+      }).where(eq(schema.stemAssets.id, stemAssetId));
+    };
+    await makeTempoStemStereo(donor.stems.get("vocals")!, tempoVocalPath);
+    await makeTempoStemStereo(instrumentsDonor.stems.get("other")!, tempoInstrumentsPath);
+
+    const tempoModule = await import("../studio/local-tempo-map");
+    const latest = await reopen();
+    const restoreFullState: StudioState = {
+      ...latest,
+      tracks: initial.tracks,
+    };
+    const fullState = await save({
+      ...restoreFullState,
+      tracks: restoreFullState.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) =>
+          clip.stemAssetId === donor.stems.get("vocals")
+            || clip.stemAssetId === instrumentsDonor.stems.get("other")
+            ? { ...clip, sourceRate: null, tempoSyncEnabled: true }
+            : clip,
+        ),
+      })),
+    });
+    const fullClips = allClips(fullState);
+    const fullVocal = fullClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    const fullInstruments = fullClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
+    assert.ok(fullVocal && fullInstruments);
+    const createTempoBinding = async (
+      track: StudioTrack,
+      clip: TestClip,
+      baseStretchRatio: number,
+      points: Array<{ sourceMs: number; outputMs: number }>,
+      maximumRateDeviationPercent: number,
+    ) => {
+      const [stem] = await db.db.select().from(schema.stemAssets)
+        .where(eq(schema.stemAssets.id, clip.stemAssetId)).limit(1);
+      const [source] = await db.db.select().from(schema.sourceAssets)
+        .where(eq(schema.sourceAssets.id, stem.sourceAssetId)).limit(1);
+      assert.ok(stem?.checksumSha256 && source?.checksumSha256);
+      return tempoModule.createPersistedClipTempoMap({
+        clipId: clip.id,
+        remixTrackId: track.id,
+        stemAssetId: clip.stemAssetId,
+        sourceAssetId: stem.sourceAssetId,
+        sourceChecksumSha256: source.checksumSha256,
+        stemChecksumSha256: stem.checksumSha256,
+        sourceOffsetMs: clip.sourceOffsetMs,
+        timelineStartMs: clip.timelineStartMs,
+        durationMs: clip.durationMs,
+        sessionTempoBpm: fullState.remix.tempoBpm,
+        baseStretchRatio,
+        map: {
+          points,
+          baselineFit: { matchedBeats: 4, comparedBeats: 4, meanErrorMs: 5 },
+          correctedFit: { matchedBeats: 4, comparedBeats: 4, meanErrorMs: 1 },
+          maximumRateDeviationPercent,
+          entryShiftMs: 0,
+        },
+      });
+    };
+    const vocalTempoMap = await createTempoBinding(
+      fullVocal.track,
+      fullVocal.clip,
+      1,
+      [
+        { sourceMs: 0, outputMs: 0 },
+        { sourceMs: 500, outputMs: 492.5 },
+        { sourceMs: 3_972.7722772277, outputMs: 4_000 },
+      ],
+      1.5,
+    );
+    const instrumentsTempoMap = await createTempoBinding(
+      fullInstruments.track,
+      fullInstruments.clip,
+      1.01,
+      [
+        { sourceMs: 0, outputMs: 0 },
+        { sourceMs: 1_500, outputMs: 1_515 },
+        { sourceMs: 2_970.297029703, outputMs: 3_000 },
+      ],
+      0,
+    );
+    assert.ok(vocalTempoMap && instrumentsTempoMap,
+      "both resolved per-clip maps are valid under the existing 1.5% musical bound");
+    assert.ok(Math.abs(
+      (vocalTempoMap.points[1]!.outputMs - vocalTempoMap.points[0]!.outputMs)
+        / (vocalTempoMap.points[1]!.sourceMs - vocalTempoMap.points[0]!.sourceMs) - 0.985,
+    ) < 1e-9, "the vocal uses the first, faster-output region before the change");
+    assert.ok(Math.abs(
+      (vocalTempoMap.points[2]!.outputMs - vocalTempoMap.points[1]!.outputMs)
+        / (vocalTempoMap.points[2]!.sourceMs - vocalTempoMap.points[1]!.sourceMs) - 1.01,
+    ) < 1e-9, "the vocal uses the second, slower-output region after the change");
+    const mapSeedResponse = await versionsRoute.POST(new Request(
+      `http://localhost/api/remixes/${handoff.remixSessionId}/versions`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Piecewise tempo map fixture" }),
+      },
+    ), remixParams);
+    assert.equal(mapSeedResponse.status, 201, await mapSeedResponse.clone().text());
+    const { version: mapSeedVersion } = await mapSeedResponse.json() as { version: { id: string } };
+    const [mapSeedRow] = await db.db.select().from(schema.remixVersions)
+      .where(eq(schema.remixVersions.id, mapSeedVersion.id)).limit(1);
+    assert.ok(mapSeedRow);
+    const mapSeedSnapshot = JSON.parse(mapSeedRow.snapshot);
+    mapSeedSnapshot.mashupPlan = {
+      ...(mapSeedSnapshot.mashupPlan ?? {}),
+      donorTempoStemIds: [donor.stems.get("vocals"), instrumentsDonor.stems.get("other")],
+      clipTimingMaps: [vocalTempoMap, instrumentsTempoMap],
+    };
+    await db.db.update(schema.remixVersions).set({
+      snapshot: JSON.stringify(mapSeedSnapshot),
+    }).where(eq(schema.remixVersions.id, mapSeedRow.id));
+
+    const reopenedMaps = await reopen();
+    const reopenedMappedClips = allClips(reopenedMaps);
+    const reopenedVocal = reopenedMappedClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    const reopenedInstruments = reopenedMappedClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
+    assert.ok(reopenedVocal && reopenedInstruments);
+    assert.deepEqual(reopenedVocal.clip.localTempoMap, vocalTempoMap,
+      "cold reopen restores the vocal's two-region map");
+    assert.deepEqual(reopenedInstruments.clip.localTempoMap, instrumentsTempoMap,
+      "cold reopen restores the later Instruments map");
+
+    const currentVersionState = await save(reopenedMaps);
+    const crossTempoSpan: StudioState = {
+      ...currentVersionState,
+      tracks: sixSecondSpan.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) =>
+          clip.stemAssetId === donor.stems.get("vocals")
+            || clip.stemAssetId === instrumentsDonor.stems.get("other")
+            ? { ...clip, sourceRate: null, tempoSyncEnabled: true }
+            : clip,
+        ),
+      })),
+    };
+    const crossTempo = await saveVersionAndRender(
+      crossTempoSpan,
+      "piecewise tempo range 6 to 12",
+      6,
+    );
+    const crossVocal = crossTempo.versionClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    const crossInstruments = crossTempo.versionClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
+    assert.ok(crossVocal && crossInstruments);
+    assert.equal(crossTempo.snapshot.mashupPlan.clipTimingMaps.length, 2,
+      "saving a range that moves both clips retains and rebinds the required maps");
+    assert.equal(crossVocal.clip.timelineStartMs, 2_000);
+    assert.equal(crossVocal.clip.durationMs, 4_000);
+    assert.equal(crossVocal.clip.sourceOffsetMs, 3_000);
+    assert.equal(crossInstruments.clip.timelineStartMs, 3_000);
+    assert.equal(crossInstruments.clip.sourceOffsetMs, 4_000);
+    assert.equal(crossVocal.clip.pitchShiftSemitones, -3);
+    assert.equal(crossInstruments.clip.pitchShiftSemitones, 2);
+    assert.equal(crossVocal.track.volume, 0.6);
+    assert.equal(crossInstruments.track.volume, 0.55);
+    const afterSourceVocalMs = Math.round(
+      3_000 + tempoModule.localTempoSourceAtOutputMs(vocalTempoMap, 2_000),
+    );
+    const afterSourceInstrumentsMs = Math.round(
+      4_000 + tempoModule.localTempoSourceAtOutputMs(instrumentsTempoMap, 1_000),
+    );
+    const afterTempoSpan: StudioState = {
+      ...crossTempo.savedState,
+      tracks: twoSecondSpan.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.flatMap((clip) => {
+          if (clip.stemAssetId === donor.stems.get("vocals")) {
+            return [{
+              ...clip,
+              timelineStartMs: 0,
+              sourceOffsetMs: afterSourceVocalMs,
+              durationMs: 2_000,
+              sourceRate: null,
+              tempoSyncEnabled: true,
+            }];
+          }
+          if (clip.stemAssetId === instrumentsDonor.stems.get("other")) {
+            return [{
+              ...clip,
+              timelineStartMs: 0,
+              sourceOffsetMs: afterSourceInstrumentsMs,
+              durationMs: 2_000,
+              sourceRate: null,
+              tempoSyncEnabled: true,
+            }];
+          }
+          return [{ ...clip }];
+        }),
+      })),
+    };
+    const afterTempo = await saveVersionAndRender(
+      afterTempoSpan,
+      "piecewise tempo range 10 to 12",
+      2,
+    );
+    const afterVocal = afterTempo.versionClips.find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    const afterInstruments = afterTempo.versionClips.find(({ clip }) =>
+      clip.stemAssetId === instrumentsDonor.stems.get("other"));
+    assert.ok(afterVocal && afterInstruments);
+    assert.equal(afterTempo.snapshot.mashupPlan.clipTimingMaps.length, 2,
+      "the after-boundary export keeps both cropped timing maps");
+    assert.equal(afterVocal.clip.sourceOffsetMs, afterSourceVocalMs,
+      "the later vocal span begins at the source point reached by the first map");
+    assert.equal(afterInstruments.clip.sourceOffsetMs, afterSourceInstrumentsMs,
+      "the later Instruments span begins at the source point reached by its own map");
+    assert.equal(afterVocal.clip.pitchShiftSemitones, -3);
+    assert.equal(afterInstruments.clip.pitchShiftSemitones, 2);
+    assert.equal(afterVocal.track.volume, 0.6);
+    assert.equal(afterInstruments.track.volume, 0.55);
+    const vocalPrePitch = 659 * 2 ** (-3 / 12);
+    const vocalPostPitch = 784 * 2 ** (-3 / 12);
+    const instrumentsMiddlePitch = 1_600 * 2 ** (2 / 12);
+    const instrumentsLatePitch = 1_800 * 2 ** (2 / 12);
+    for (const channel of [0, 1]) {
+      const prefix = pcmWavToneMagnitude(crossTempo.outputPath, 311, 100, 1_900, channel);
+      assert.ok(prefix > 0.1, "the original vocal stays through its saved entry before the donor");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, 311, 2_200, 5_800, channel) < 0.001,
+        "the original vocal stops at its own entry");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, 997, 200, 2_800, channel) > 0.1,
+        "the original Instruments remain until their later entry");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, 997, 3_200, 5_800, channel) < 0.001,
+        "the original Instruments stop at their own entry");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, 523 * 2 ** (-3 / 12), 2_100, 2_400, channel) > 0.1,
+        "the first vocal tempo region starts at the saved donor source point");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, vocalPrePitch, 2_600, 4_300, channel) > 0.1,
+        "the vocal donor follows the second tempo region across the boundary");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, vocalPostPitch, 4_550, 4_900, channel) > 0.1,
+        "the later vocal marker lands at the mapped source time");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, 1_400 * 2 ** (2 / 12), 3_200, 3_800, channel) > 0.1,
+        "the later Instruments entry follows its post-boundary source clock");
+      assert.ok(pcmWavToneMagnitude(crossTempo.outputPath, instrumentsMiddlePitch, 4_050, 4_800, channel) > 0.1,
+        "the Instruments source marker survives pitch and fader");
+      const afterPrefix = pcmWavToneMagnitude(afterTempo.outputPath, 311, 50, 1_800, channel);
+      const afterInstrumentsPrefix = pcmWavToneMagnitude(afterTempo.outputPath, 997, 50, 1_800, channel);
+      assert.ok(afterPrefix < 0.001 && afterInstrumentsPrefix < 0.001,
+        "the 10–12 s export contains no pre-entry vocal or Instruments prefix");
+      assert.ok(pcmWavToneMagnitude(afterTempo.outputPath, vocalPrePitch, 80, 380, channel) > 0.1,
+        "the later vocal render begins at the mapped source point with its -3 semitone shift");
+      assert.ok(pcmWavToneMagnitude(afterTempo.outputPath, vocalPostPitch, 650, 1_000, channel) > 0.1,
+        "the later vocal reaches its next source marker at the mapped time");
+      assert.ok(pcmWavToneMagnitude(afterTempo.outputPath, instrumentsMiddlePitch, 200, 800, channel) > 0.1,
+        "the later Instruments render reaches its 5 s marker with the saved +2 semitone shift");
+      assert.ok(pcmWavToneMagnitude(afterTempo.outputPath, instrumentsLatePitch, 1_000, 1_800, channel) > 0.1,
+        "the Instruments donor keeps its own source clock through the later span");
+    }
+    for (const [stemType, stemId, volume] of [
+      ["drums", base.stems.get("drums")!, 0.8],
+      ["bass", bassDonor.stems.get("bass")!, 0.7],
+    ] as const) {
+      const before = crossTempo.versionClips.find(({ clip }) => clip.stemAssetId === stemId);
+      const after = afterTempo.versionClips.find(({ clip }) => clip.stemAssetId === stemId);
+      assert.ok(before && after, `the saved ${stemType} choice survives both range exports`);
+      assert.equal(before.track.volume, volume);
+      assert.equal(after.track.volume, volume);
     }
   } finally {
     if (studioRemixSessionId !== null) {

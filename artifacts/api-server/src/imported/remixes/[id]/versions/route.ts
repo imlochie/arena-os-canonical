@@ -13,6 +13,10 @@ import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context";
 import { buildVersionSnapshot } from "@workspace/arena/lib/waveyard/remix-versioning";
 import { crossfadeError, normaliseRemixState } from "@workspace/arena/lib/waveyard/remix";
+import {
+  parsePersistedClipTempoMap,
+  rebasePersistedClipTempoMap,
+} from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 
 async function access(userId: string, id: string, minimum: "viewer" | "editor") {
   const [remix] = await db.select().from(remixSessions).where(eq(remixSessions.id, id)).limit(1);
@@ -49,7 +53,30 @@ function snapshot(remix: typeof remixSessions.$inferSelect) {
     const automation = await db.select().from(remixAutomationPoints).where(eq(remixAutomationPoints.remixSessionId, remix.id)).orderBy(asc(remixAutomationPoints.timelineMs));
     const state = buildVersionSnapshot({ remix, tracks, clips, automation });
     const mashupPlan = await priorMashupPlan(remix.id);
-    return mashupPlan === null ? state : { ...state, mashupPlan };
+    if (mashupPlan === null || !mashupPlan || typeof mashupPlan !== "object" || Array.isArray(mashupPlan)) {
+      return mashupPlan === null ? state : { ...state, mashupPlan };
+    }
+    const plan = mashupPlan as Record<string, unknown>;
+    if (!Array.isArray(plan.clipTimingMaps)) return { ...state, mashupPlan };
+    const trackById = new Map(tracks.map((track) => [track.id, track]));
+    const clipById = new Map(clips.map((clip) => [clip.id, clip]));
+    const clipTimingMaps = plan.clipTimingMaps.flatMap((rawMap) => {
+      const map = parsePersistedClipTempoMap(rawMap);
+      if (!map) return [];
+      const clip = clipById.get(map.clipId);
+      const track = clip ? trackById.get(clip.remixTrackId) : undefined;
+      if (!clip || !track || !clip.tempoSyncEnabled || clip.sourceRate !== null) return [];
+      const rebased = rebasePersistedClipTempoMap(map, {
+        clipId: clip.id,
+        remixTrackId: track.id,
+        stemAssetId: clip.stemAssetId,
+        sourceOffsetMs: clip.sourceOffsetMs,
+        timelineStartMs: clip.timelineStartMs,
+        durationMs: clip.durationMs,
+      });
+      return rebased ? [rebased] : [];
+    });
+    return { ...state, mashupPlan: { ...plan, clipTimingMaps } };
   })();
 }
 

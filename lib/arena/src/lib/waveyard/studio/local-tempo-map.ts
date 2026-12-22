@@ -253,6 +253,89 @@ export function localTempoSourceAtOutputMs(map: LocalTempoMap, outputMs: number)
   return left.sourceMs + fraction * (right.sourceMs - left.sourceMs);
 }
 
+function localTempoOutputAtSourceMs(map: LocalTempoMap, sourceMs: number): number {
+  const points = map.points;
+  if (sourceMs <= points[0]!.sourceMs) return points[0]!.outputMs;
+  if (sourceMs >= points.at(-1)!.sourceMs) return points.at(-1)!.outputMs;
+  let low = 0;
+  let high = points.length - 1;
+  while (low + 1 < high) {
+    const middle = (low + high) >>> 1;
+    if (points[middle]!.sourceMs <= sourceMs) low = middle;
+    else high = middle;
+  }
+  const left = points[low]!;
+  const right = points[high]!;
+  const fraction = (sourceMs - left.sourceMs) / (right.sourceMs - left.sourceMs);
+  return left.outputMs + fraction * (right.outputMs - left.outputMs);
+}
+
+/**
+ * Rebind a measured clip map after an in-range Studio trim or timeline move.
+ * The source offset must land on the old map; extending beyond measured audio
+ * or moving the source to an unrelated point deliberately drops the map.
+ */
+export function rebasePersistedClipTempoMap(
+  map: PersistedClipTempoMap,
+  clip: {
+    clipId: string;
+    remixTrackId: string;
+    stemAssetId: string;
+    sourceOffsetMs: number;
+    timelineStartMs: number;
+    durationMs: number;
+  },
+): PersistedClipTempoMap | null {
+  if (map.clipId !== clip.clipId
+    || map.remixTrackId !== clip.remixTrackId
+    || map.stemAssetId !== clip.stemAssetId
+    || ![clip.sourceOffsetMs, clip.timelineStartMs, clip.durationMs].every(Number.isFinite)
+    || clip.sourceOffsetMs < 0 || clip.timelineStartMs < 0 || clip.durationMs <= 0) return null;
+
+  const sourceStartMs = clip.sourceOffsetMs - map.sourceOffsetMs;
+  if (sourceStartMs < -TIMING_TOLERANCE_MS
+    || sourceStartMs > map.points.at(-1)!.sourceMs + TIMING_TOLERANCE_MS) return null;
+  const outputStartMs = sourceStartMs <= TIMING_TOLERANCE_MS
+    ? 0
+    : localTempoOutputAtSourceMs(map, sourceStartMs);
+  const mappedSourceStartMs = localTempoSourceAtOutputMs(map, outputStartMs);
+  if (Math.abs(mappedSourceStartMs - sourceStartMs) > TIMING_TOLERANCE_MS) return null;
+
+  const outputEndMs = outputStartMs + clip.durationMs;
+  if (outputEndMs > map.durationMs + TIMING_TOLERANCE_MS) return null;
+  const boundedOutputEndMs = Math.min(outputEndMs, map.durationMs);
+  const mappedSourceEndMs = localTempoSourceAtOutputMs(map, boundedOutputEndMs);
+  if (mappedSourceEndMs <= mappedSourceStartMs) return null;
+
+  const points = [{ sourceMs: 0, outputMs: 0 }];
+  for (const point of map.points) {
+    if (point.outputMs <= outputStartMs + TIMING_TOLERANCE_MS
+      || point.outputMs >= boundedOutputEndMs - TIMING_TOLERANCE_MS) continue;
+    points.push({
+      sourceMs: point.sourceMs - mappedSourceStartMs,
+      outputMs: point.outputMs - outputStartMs,
+    });
+  }
+  points.push({
+    sourceMs: mappedSourceEndMs - mappedSourceStartMs,
+    outputMs: clip.durationMs,
+  });
+  if (points.length === 2) {
+    points.splice(1, 0, {
+      sourceMs: points[1]!.sourceMs / 2,
+      outputMs: points[1]!.outputMs / 2,
+    });
+  }
+
+  return parsePersistedClipTempoMap({
+    ...map,
+    sourceOffsetMs: clip.sourceOffsetMs,
+    timelineStartMs: clip.timelineStartMs,
+    durationMs: clip.durationMs,
+    points,
+  });
+}
+
 /** Build a bounded WSOLA window, including context so each preview chunk has
  * the same neighboring waveform evidence as the full-clip export. */
 export function makeLocalTempoMapWindow(
