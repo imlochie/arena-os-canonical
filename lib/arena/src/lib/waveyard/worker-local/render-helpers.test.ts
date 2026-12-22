@@ -104,6 +104,8 @@ test("padToTimeline + timelineSampleCount compute exact render length", () => {
   assert.equal(timelineSampleCount(clips, 44100), 132300); // 3 s
   assert.equal(padToTimeline(44100, 132300, 1000), "apad=whole_len=132300"); // clip A reaches 3 s after its delay
   assert.equal(padToTimeline(44100, 132300, 3000), "apad=whole_len=132300"); // tempo-filter shortfalls are filled
+  assert.equal(timelineSampleCount([{ timelineStartMs: 0, durationMs: 227_422 }], 44_100), 10_029_310);
+  assert.equal(padToTimeline(44_100, 10_029_310, 227_422), "apad=whole_len=10029310");
 });
 
 test("ffmpegFadeFilters: linear clips produce the historical byte-identical filters", () => {

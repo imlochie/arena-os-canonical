@@ -203,7 +203,7 @@ export function mixSumFilters(labels: string[], outputLabel: string): string[] {
 
 /** Pad a stereo clip stream so it spans the full render timeline. */
 export function padToTimeline(sampleRate: number, timelineSamples: number, streamEndMs: number): string {
-  const streamSamples = Math.ceil((streamEndMs / 1000) * sampleRate);
+  const streamSamples = Math.round((streamEndMs / 1000) * sampleRate);
   // At tempo ratios other than 1, filters such as `atempo` can produce a
   // stream a few frames shorter than its nominal clip duration. `pad_len`
   // based only on the nominal end preserves that shortfall, so require the
@@ -214,7 +214,7 @@ export function padToTimeline(sampleRate: number, timelineSamples: number, strea
 /** Total render length in samples: the end of the last clip. */
 export function timelineSampleCount(clips: readonly { timelineStartMs: number; durationMs: number }[], sampleRate: number): number {
   const endMs = clips.reduce((maximum, clip) => Math.max(maximum, clip.timelineStartMs + clip.durationMs), 0);
-  return Math.ceil((endMs / 1000) * sampleRate);
+  return Math.round((endMs / 1000) * sampleRate);
 }
 
 /** Track-bus filters keep clip gain/fades separate from track automation. */

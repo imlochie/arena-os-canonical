@@ -86,6 +86,57 @@ production-generated wrap remains the next blocker for Mote's planner/render
 lane; no planner, player, or browser changes were made here. The test is
 synthetic export evidence, not listening parity.
 
+The isolated Studio evidence is pinned to `2f9e1060be30335aca7f150f813c3ecdcf91f1f3`
+(variable-tempo stem maps) and `305054b07ff1bc1a0ffaaa4aed209c1f18702113`
+(explicit wrap export); both are on `test/studio-tempo-map-a8f24c4`, based on
+the kept-B handoff at `a8f24c43986e4d6aa6637a59be298089c6230b30`. The shared
+checkpoint inspected for this work is `1c7a3bd3cb01c326f136d5a33d35540bf9bef05b`.
+No Mote planner/render commit for production-generated wraps was found on the
+visible remote refs. The visible Mote refs `a7bf1fbdac7c5f5e4da0648249dea733c02cc69d`
+and `99fbd8d4175a89901d07a5e3c35633faa3952c5c` are unrelated work and are not
+evidence for this dependency.
+
+**Expected planner contract for Mote:** measure the backing's decoded frame
+count and sample rate, then emit adjacent source windows that cover the lead's
+full output duration. Each wrap starts a new window at source frame zero; the
+last window ends exactly at the lead boundary. Keep any longer donor's saved,
+independent piecewise source map unchanged. Studio must cold-reopen that
+persisted plan and export spans before, across and after the wrap without
+recalculating donor rates. The current test only proves Studio export when
+those adjacent clips are already saved; it does not prove the planner emits
+them.
+
+## Real-audio no-edit Studio round trip — 2026-12-22
+
+The real-audio handoff regression uses the documented full mix
+`docs/real-audio-validation/05-original-composition.mp3` (CC BY 4.0 vocal over
+a CC0 1.0 generated bed; no private user music). It runs the production import,
+conversion, backup, session, Send-to-Studio route, Studio reopen, version save,
+and WAV export. Two transfers from the same player session create independent
+arrangements: the first remains unchanged at unity, the second uses the current
+0.5 fader, and neither duplicates the full-source clip.
+
+This exposed that library source durations are stored as whole seconds: the
+227.422 s decoded file was being handed to Studio as 227 s. Send to Studio now
+probes the locally stored audio for the lead timeline length. The Studio export
+also rounded its target up by one sample at this fractional boundary; sample
+counts now use the nearest output frame. The reopened clip and exported WAV
+retained the 227.422 s decoded duration and exact 10,029,310 stereo frames.
+This is a route/export test, not a browser button click or listening result;
+the listening assessment remains N=0.
+
+Run the real-file regression and the full service suite with:
+`WAVEYARD_STUDIO_REAL_AUDIO_FIXTURE=docs/real-audio-validation/05-original-composition.mp3 pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/service.test.ts`
+
+The service suite passed 56 tests with 6 optional skips. The focused
+`worker-local/render-helpers.test.ts` suite passed 12 tests; library and API
+typechecks passed. Existing synthetic tests cover staggered vocal, bass and
+Instruments maps, variable tempo, multi-stem save/reopen and selected exports.
+They do not establish real-song multi-stem quality, real browser preview/export
+parity, or repeated manual edits without drift. The available real fixture is
+already mixed, so it cannot verify independent real stem choices or replacement
+behavior.
+
 ## Live duet on different backings — 2026-12-19
 
 Base `b9d09a13` on `agent-a-waveyard-donor-stem-integrity`, isolated in `waveyard-b9`.

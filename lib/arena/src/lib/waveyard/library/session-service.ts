@@ -156,6 +156,25 @@ export class StudioHandoffSelectionError extends Error {
   }
 }
 
+async function probeStoredSourceDurationMs(
+  sourceAssetId: string,
+  storage: ReturnType<typeof getStorage>,
+): Promise<number> {
+  const [source] = await db.select({
+    storageKey: sourceAssets.storageKey,
+  }).from(sourceAssets).where(eq(sourceAssets.id, sourceAssetId)).limit(1);
+  if (!source) throw new Error("The source audio record is missing.");
+
+  if (!(await storage.exists(source.storageKey))) throw new Error("The source audio file is missing.");
+  const audioPath = storage.getLocalPath(source.storageKey);
+  if (!audioPath) throw new Error("The source audio file is not locally addressable.");
+  const metadata = await probeAudio(audioPath);
+  if (!Number.isFinite(metadata.durationSeconds) || metadata.durationSeconds <= 0) {
+    throw new Error("The stored source audio has no usable duration.");
+  }
+  return Math.round(metadata.durationSeconds * 1000);
+}
+
 // ------------------------------------------------------------------ shapes
 
 export interface SessionTrackPayload {
@@ -1752,6 +1771,18 @@ export async function sendSessionToStudio(
       refused.push({ title: sessionTrack.track.title, reason: "No separated stems or full-source audio are available." });
       continue;
     }
+    let sourceTrackDurationMs: number;
+    try {
+      // The persisted source duration is rounded to whole seconds. Probe the
+      // stored audio directly so Studio keeps the full decoded lead.
+      sourceTrackDurationMs = await probeStoredSourceDurationMs(trackDetail.source.id, handoffStorage);
+    } catch {
+      refused.push({
+        title: sessionTrack.track.title,
+        reason: "The source audio could not be verified, so its full Studio timeline length is unavailable.",
+      });
+      continue;
+    }
     // Carry every separated stem and its current session fader into Studio.
     // The full-source bridge is only used when no separated stems exist.
     const real = trackDetail.stems.filter((stem) => stem.engine !== "passthrough-unseparated");
@@ -1839,14 +1870,14 @@ export async function sendSessionToStudio(
     const trackTransform = transformPlan?.sessionTrackId === sessionTrack.id ? transformPlan : null;
     const preparedStems = playableStems.map((stem) => {
       const replacement = replacements.get(stem.stemType);
-      const stemDurationSeconds = Number.isFinite(replacement?.durationSeconds) && (replacement?.durationSeconds ?? 0) > 0
-        ? replacement!.durationSeconds
-        : Number.isFinite(stem.durationSeconds) && stem.durationSeconds > 0
-          ? stem.durationSeconds
-          : trackDetail.durationSeconds;
-      const durationMs = Number.isFinite(stemDurationSeconds) && stemDurationSeconds > 0
-        ? Math.round(stemDurationSeconds * 1000)
-        : 0;
+      const stemDurationMs = !replacement && stem.engine === "passthrough-unseparated"
+        ? sourceTrackDurationMs
+        : Number.isFinite(replacement?.durationSeconds) && (replacement?.durationSeconds ?? 0) > 0
+          ? Math.round(replacement!.durationSeconds * 1000)
+          : Number.isFinite(stem.durationSeconds) && stem.durationSeconds > 0
+            ? Math.round(stem.durationSeconds * 1000)
+            : sourceTrackDurationMs;
+      const durationMs = Number.isFinite(stemDurationMs) && stemDurationMs > 0 ? stemDurationMs : 0;
       const sourceOffsetMs = replacement?.donorEntryOffsetMs ?? 0;
       const analysis = replacement?.analysis ?? sessionTrack.analysis;
       const tempoEvidence = {
@@ -1907,12 +1938,7 @@ export async function sendSessionToStudio(
     // The session's lead owns the timeline. A fitted donor may contain a
     // longer playable tail than the lead track, but must not lengthen the
     // arrangement or push the original backing past its actual end.
-    const sourceTrackDurationMs = Number.isFinite(trackDetail.durationSeconds) && trackDetail.durationSeconds > 0
-      ? Math.round(trackDetail.durationSeconds * 1000)
-      : 0;
-    const trackDurationMs = sourceTrackDurationMs > 0
-      ? sourceTrackDurationMs
-      : preparedTrackDurationMs;
+    const trackDurationMs = sourceTrackDurationMs > 0 ? sourceTrackDurationMs : preparedTrackDurationMs;
     if (trackDurationMs <= 0) {
       refused.push({ title: sessionTrack.track.title, reason: "Audio duration is unavailable for Studio placement." });
       continue;

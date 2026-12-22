@@ -5948,12 +5948,20 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
     return;
   }
 
-  const sourcePath = path.join(root!, "converted-audio-backup-source.wav");
-  writeWav(sourcePath, 1, 440);
+  const realStudioFixture = process.env.WAVEYARD_STUDIO_REAL_AUDIO_FIXTURE?.trim();
+  const sourcePath = realStudioFixture
+    ? path.resolve(repoRoot, realStudioFixture)
+    : path.join(root!, "converted-audio-backup-source.wav");
+  if (!realStudioFixture) writeWav(sourcePath, 1, 440);
+  const sourceExtension = path.extname(sourcePath).toLowerCase() || ".wav";
+  const sourceMimeType = sourceExtension === ".mp3" ? "audio/mpeg"
+    : sourceExtension === ".flac" ? "audio/flac"
+      : sourceExtension === ".m4a" ? "audio/mp4" : "audio/wav";
+  const originalFilename = `Backup handoff source${sourceExtension}`;
   const originalBytes = readFileSync(sourcePath);
   const originalChecksum = createHash("sha256").update(originalBytes).digest("hex");
   const upload = new FormData();
-  upload.append("file", new File([originalBytes], "Backup handoff source.wav", { type: "audio/wav" }));
+  upload.append("file", new File([originalBytes], originalFilename, { type: sourceMimeType }));
   upload.append("title", "Converted Backup Handoff");
   upload.append("artist", "Integration Artist");
   upload.append("album", "Integration Album");
@@ -6153,11 +6161,68 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
   );
   assert.equal(reopenedRemixResponse.status, 200);
   const reopenedRemix = await reopenedRemixResponse.json() as {
-    tracks: Array<{ clips: Array<{ stemAssetId: string }> }>;
+    tracks: Array<{ clips: Array<{ stemAssetId: string; durationMs: number }> }>;
   };
-  assert.ok(reopenedRemix.tracks.some((track) =>
-    track.clips.some((clip) => clip.stemAssetId === passthroughStem.id),
-  ), "Studio reopening retains the converted audio's explicit full-source clip");
+  assert.equal(reopenedRemix.tracks.length, 1,
+    "a no-edit transfer opens one full-source track, not duplicated stem rows");
+  assert.deepEqual(reopenedRemix.tracks.flatMap((track) =>
+    track.clips.map((clip) => clip.stemAssetId),
+  ), [passthroughStem.id], "Studio reopening retains exactly the converted audio's full-source clip");
+  const exactSourceDurationSeconds = (await probeAudio(storedConvertedPath)).durationSeconds;
+  const exactSourceDurationMs = Math.round(exactSourceDurationSeconds * 1000);
+  assert.equal(convertedSource.durationSeconds, Math.round(exactSourceDurationSeconds),
+    "the persisted library duration is rounded to whole seconds");
+  assert.equal(reopenedRemix.tracks[0]!.clips[0]!.durationMs, exactSourceDurationMs,
+    "Studio probes the stored source instead of truncating its timeline to whole seconds");
+
+  // A second transfer snapshots the current player fader into a new arrangement;
+  // it must not append duplicate clips or rewrite the first Studio handoff.
+  const secondHandoffResponse = await handoffRoute.POST(new Request(
+    `http://localhost/api/library/sessions/${createdSession.id}/studio-handoff`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        sessionTrackIds: [reopenedSession.tracks[0].id],
+        trackEdits: [{
+          sessionTrackId: reopenedSession.tracks[0].id,
+          stemMix: { source: 0.5 },
+        }],
+      }),
+    },
+  ), sessionParams);
+  assert.equal(secondHandoffResponse.status, 201, await secondHandoffResponse.clone().text());
+  const { handoff: secondHandoff } = await secondHandoffResponse.json() as {
+    handoff: { projectId: string; remixSessionId: string; preservedSwapCount: number };
+  };
+  assert.notEqual(secondHandoff.remixSessionId, handoff.remixSessionId,
+    "a repeated transfer creates an independent snapshot rather than reusing stale Studio state");
+  assert.equal(secondHandoff.preservedSwapCount, 0);
+  const firstAfterSecond = await remixRoute.GET(
+    new Request(`http://localhost/api/remixes/${handoff.remixSessionId}`),
+    remixParams,
+  );
+  const secondRemixParams = { params: Promise.resolve({ id: secondHandoff.remixSessionId }) };
+  const secondAfterTransfer = await remixRoute.GET(
+    new Request(`http://localhost/api/remixes/${secondHandoff.remixSessionId}`),
+    secondRemixParams,
+  );
+  assert.equal(firstAfterSecond.status, 200);
+  assert.equal(secondAfterTransfer.status, 200);
+  const firstSnapshot = await firstAfterSecond.json() as {
+    tracks: Array<{ stemAssetId: string; volume: number; clips: Array<{ stemAssetId: string }> }>;
+  };
+  const secondSnapshot = await secondAfterTransfer.json() as {
+    tracks: Array<{ stemAssetId: string; volume: number; clips: Array<{ stemAssetId: string }> }>;
+  };
+  assert.equal(firstSnapshot.tracks.length, 1);
+  assert.equal(firstSnapshot.tracks[0]!.volume, 1,
+    "the original no-edit arrangement stays unchanged after another transfer");
+  assert.deepEqual(firstSnapshot.tracks[0]!.clips.map((clip) => clip.stemAssetId), [passthroughStem.id]);
+  assert.equal(secondSnapshot.tracks.length, 1);
+  assert.equal(secondSnapshot.tracks[0]!.volume, 0.5,
+    "the next arrangement uses the current player fader rather than stale state");
+  assert.deepEqual(secondSnapshot.tracks[0]!.clips.map((clip) => clip.stemAssetId), [passthroughStem.id]);
 
   const versionResponse = await versionsRoute.POST(new Request(
     `http://localhost/api/remixes/${handoff.remixSessionId}/versions`,
@@ -6201,8 +6266,8 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
   const rendered = await probeAudio(exportPath);
   assert.equal(rendered.sampleRate, 44_100);
   assert.equal(rendered.channels, 2);
-  assert.ok(Math.abs(rendered.durationSeconds - 1) <= 0.1,
-    `the Studio export retains the converted source duration (${rendered.durationSeconds}s)`);
+  assert.ok(Math.abs(rendered.durationSeconds - exactSourceDurationSeconds) <= 0.001,
+    `the Studio export retains the decoded source duration (${rendered.durationSeconds}s vs ${exactSourceDurationSeconds}s)`);
   assert.ok(statSync(exportPath).size > 44, "the downloaded Studio export contains audio frames");
   const decodedExportPath = path.join(root!, "converted-source-studio-export.pcm");
   const ffmpeg = await requireTool("ffmpeg");
@@ -6218,8 +6283,56 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
   assert.equal(decodedExport.status, 0,
     `the downloaded Studio WAV decodes to PCM: ${(decodedExport.stdout ?? "") + (decodedExport.stderr ?? "")}`);
   const renderedPcm = readFileSync(decodedExportPath);
-  assert.equal(renderedPcm.length, rendered.sampleRate * rendered.channels * 2,
-    "the full one-second stereo export contains the expected decoded PCM frames");
+  assert.equal(renderedPcm.length,
+    Math.round(rendered.durationSeconds * rendered.sampleRate) * rendered.channels * 2,
+    "the full Studio export contains the exact decoded PCM frame count");
+  const decodedSourcePath = path.join(root!, "converted-source-direct-decoded.pcm");
+  const directDecode = spawnSync(ffmpeg.path, [
+    "-v", "error",
+    "-nostdin",
+    "-i", storedConvertedPath,
+    "-map", "0:a:0",
+    "-ar", String(rendered.sampleRate),
+    "-ac", String(rendered.channels),
+    "-c:a", "pcm_s16le",
+    "-f", "s16le",
+    decodedSourcePath,
+  ], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(directDecode.status, 0,
+    `the persisted source decodes to the export format: ${(directDecode.stdout ?? "") + (directDecode.stderr ?? "")}`);
+  const directPcm = readFileSync(decodedSourcePath);
+  assert.equal(renderedPcm.length, directPcm.length,
+    "an unedited full-source Studio export keeps the source's exact decoded frame count");
+  const compareStart = Math.min(Math.floor(rendered.sampleRate * 60), Math.floor(renderedPcm.length / (rendered.channels * 2)) - rendered.sampleRate);
+  const compareFrames = Math.min(rendered.sampleRate, Math.floor(renderedPcm.length / (rendered.channels * 2)) - compareStart);
+  let bestCorrelation = -1;
+  let bestLag = 0;
+  for (let lag = -2; lag <= 2; lag += 1) {
+    let dot = 0;
+    let sourceEnergy = 0;
+    let exportEnergy = 0;
+    for (let frame = 0; frame < compareFrames; frame += 1) {
+      const sourceFrame = compareStart + frame;
+      const exportFrame = sourceFrame + lag;
+      if (exportFrame < 0 || exportFrame >= directPcm.length / (rendered.channels * 2)) continue;
+      const sourceSample = directPcm.readInt16LE(sourceFrame * rendered.channels * 2);
+      const exportSample = renderedPcm.readInt16LE(exportFrame * rendered.channels * 2);
+      dot += sourceSample * exportSample;
+      sourceEnergy += sourceSample * sourceSample;
+      exportEnergy += exportSample * exportSample;
+    }
+    const correlation = sourceEnergy > 0 && exportEnergy > 0
+      ? dot / Math.sqrt(sourceEnergy * exportEnergy)
+      : 0;
+    if (correlation > bestCorrelation) {
+      bestCorrelation = correlation;
+      bestLag = lag;
+    }
+  }
+  assert.ok(bestCorrelation > 0.995,
+    `unedited Studio export retains the real source waveform (correlation ${bestCorrelation})`);
+  assert.ok(Math.abs(bestLag) <= 2,
+    `unedited Studio export keeps source timing (best alignment ${bestLag} frames)`);
   let peakSample = 0;
   for (let offset = 0; offset < renderedPcm.length; offset += 2) {
     peakSample = Math.max(peakSample, Math.abs(renderedPcm.readInt16LE(offset)));
