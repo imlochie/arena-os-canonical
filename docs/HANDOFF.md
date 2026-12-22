@@ -1,5 +1,55 @@
 # Arena handoff — read this first
 
+## A phrase-level vocal analysis and fit module — 2026-12-22
+
+**What it is.** `lib/arena/src/lib/waveyard/phrasing/`, one public call:
+
+```ts
+fitPhraseToBacking({ vocal, backing, sampleRate }) → PhraseFitReport
+```
+
+It answers *is this vocal phrase sitting where the singer meant it to sit
+against this backing, and if not, what bounded move would put it there?*
+It measures, classifies and recommends. **It never returns modified audio.**
+
+**The hard part, and how it is solved.** Telling a **misplaced phrase**
+apart from **genuine rhythmic intent** is the whole problem, because
+quantising a deliberate offbeat destroys a performance. Three signals
+separate them: the phrase's **phase** against the backing's grid (unwrapped
+by whole beats, so a syncopated delivery cannot cancel itself out), its
+**metricity** (is the offset a subdivision of the metre at all?), and its
+**locality** (do the neighbouring phrases sit the same way?). Intent is
+metric and shared; misplacement is neither. On the generated controls the
+rap verse reads `rhythmic-intent` at a median phase of 250 ms with a spread
+of a few ms, and the misplaced phrase reads `misplaced` at 206 ms with its
+neighbours aligned. **A metric offset never produces a recommendation.**
+
+**What it distinguishes.** Vocal **pickups** (a short group anticipating the
+group it leads into; excluded from the phrase's phase and marked
+`articulationProtected`), **sustained delivery**, **genuine rests** versus
+pauses and breaths, **phrase endings**, the backing's **accents**, and
+**harmonic changes** (supplied, or measured from whitened per-beat chroma).
+A continuous passage that is **crowded** or **rushed** against the backing
+is reported as a diagnosis, not a move.
+
+**The recommendations are bounded.** The unit of adjustment is the whole
+phrase: no syllable is quantised, no rest or pause is inserted or removed,
+a pickup never leaves the group it leads into, and the default bound is
+±120 ms. Each recommendation carries its source and target timing bounds,
+its evidence, and its reason.
+
+**Cost.** A 4.8-minute song is analysed in 2.7 s on one core.
+
+**Scope.** The module is standalone: it does not touch the Instant Mashups
+planner, the mix bus, the Studio renderer, the composition clock or any
+route. It is exported as `@workspace/arena/lib/waveyard/phrasing`. **Mote
+owns the integration and the musical decision** — the module deliberately
+does not decide anything, it reports.
+
+Full write-up: `docs/WAVEYARD-PHRASING-FIT.md`. Tests:
+`lib/arena/src/lib/waveyard/phrasing/phrasing.test.ts` (19 passing, ten
+generated controls).
+
 ## The song extension no longer hard-clips the original recording — 2026-12-22
 
 **What changed.** `renderSongExtension` clamped its sum per sample to
