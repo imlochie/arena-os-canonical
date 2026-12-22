@@ -91,6 +91,8 @@ The isolated Studio evidence is pinned to `2f9e1060be30335aca7f150f813c3ecdcf91f
 (explicit wrap export); both are on `test/studio-tempo-map-a8f24c4`, based on
 the kept-B handoff at `a8f24c43986e4d6aa6637a59be298089c6230b30`. The shared
 checkpoint inspected for this work is `1c7a3bd3cb01c326f136d5a33d35540bf9bef05b`.
+The real-audio duration fix is `b464699d2b4635cdc1ad99abc870699324c8ed09`;
+the repeated-edit regression is `842897fe0f92541f0e9ee8b9dd42269cb7b6d926`.
 No Mote planner/render commit for production-generated wraps was found on the
 visible remote refs. The visible Mote refs `a7bf1fbdac7c5f5e4da0648249dea733c02cc69d`
 and `99fbd8d4175a89901d07a5e3c35633faa3952c5c` are unrelated work and are not
@@ -128,14 +130,21 @@ the listening assessment remains N=0.
 Run the real-file regression and the full service suite with:
 `WAVEYARD_STUDIO_REAL_AUDIO_FIXTURE=docs/real-audio-validation/05-original-composition.mp3 pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/service.test.ts`
 
+The no-edit WAV matched the source at correlation above 0.995. A second
+arrangement then saved and reopened the track fader at 0.25, followed by the
+master fader at 0.5; its final WAV retained the same decoded frame count,
+sample alignment above 0.999, and the combined gain ratio. The original
+no-edit arrangement remained unchanged. This checks two successive fader
+saves, not inserts, automation, or tempo edits.
+
 The service suite passed 56 tests with 6 optional skips. The focused
 `worker-local/render-helpers.test.ts` suite passed 12 tests; library and API
 typechecks passed. Existing synthetic tests cover staggered vocal, bass and
 Instruments maps, variable tempo, multi-stem save/reopen and selected exports.
-They do not establish real-song multi-stem quality, real browser preview/export
-parity, or repeated manual edits without drift. The available real fixture is
-already mixed, so it cannot verify independent real stem choices or replacement
-behavior.
+They do not establish real-song multi-stem quality or real browser
+preview/export parity across variable-tempo material. The available real
+fixture is already mixed, so it cannot verify independent real stem choices
+or replacement behavior.
 
 ## Live duet on different backings — 2026-12-19
 
