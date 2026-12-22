@@ -4092,6 +4092,310 @@ test("saved player vocal, bass, and staggered Instruments fits survive Studio ha
       assert.equal(before.track.volume, volume);
       assert.equal(after.track.volume, volume);
     }
+
+    // A saved Instant-style arrangement can represent the short backing as
+    // adjacent clips that explicitly restart at source zero. Keep the donor's
+    // independent piecewise source map continuous across that backing wrap.
+    const wrapBackingPath = path.join(root!, "saved-player-wrap-backing.wav");
+    writeStereoWavToneSegments(wrapBackingPath, 22 / 3, [
+      { startMs: 0, endMs: 2_500, frequency: 180 },
+      { startMs: 2_500, endMs: 6_500, frequency: 220 },
+      { startMs: 6_500, endMs: 22 / 3 * 1_000, frequency: 277 },
+    ]);
+    writeStereoWavToneSegments(donorVocalPath, 18, [
+      { startMs: 3_000, endMs: 4_500, frequency: 523 },
+      { startMs: 4_500, endMs: 6_400, frequency: 659 },
+      { startMs: 6_400, endMs: 9_000, frequency: 784 },
+      { startMs: 9_000, endMs: 18_000, frequency: 880 },
+    ]);
+    const backingFrames = pcmWavFrameCount(wrapBackingPath);
+    assert.equal(backingFrames.frames, 323_400,
+      "the synthetic backing has a decoded 7⅓-second duration that does not round to whole seconds");
+    const wrapDonorStemId = donor.stems.get("vocals")!;
+    const [wrapDonorStem] = await db.db.select().from(schema.stemAssets)
+      .where(eq(schema.stemAssets.id, wrapDonorStemId)).limit(1);
+    assert.ok(wrapDonorStem);
+    await getStorage().putFile(wrapDonorStem.storageKey, donorVocalPath, "audio/wav");
+    await db.db.update(schema.stemAssets).set({
+      checksumSha256: await checksumFile(donorVocalPath),
+      durationSeconds: 18,
+      sampleRate: 44_100,
+      channels: 2,
+      codec: "pcm_s16le",
+      format: "wav",
+      fileSizeBytes: statSync(donorVocalPath).size,
+    }).where(eq(schema.stemAssets.id, wrapDonorStemId));
+    const wrapBackingStemId = base.stems.get("drums")!;
+    const [wrapBackingStem] = await db.db.select().from(schema.stemAssets)
+      .where(eq(schema.stemAssets.id, wrapBackingStemId)).limit(1);
+    assert.ok(wrapBackingStem);
+    await getStorage().putFile(wrapBackingStem.storageKey, wrapBackingPath, "audio/wav");
+    await db.db.update(schema.stemAssets).set({
+      checksumSha256: await checksumFile(wrapBackingPath),
+      durationSeconds: 7,
+      sampleRate: 44_100,
+      channels: 2,
+      codec: "pcm_s16le",
+      format: "wav",
+      fileSizeBytes: statSync(wrapBackingPath).size,
+    }).where(eq(schema.stemAssets.id, wrapBackingStemId));
+
+    const beforeWrapState = await reopen();
+    const backingTemplate = allClips(initial)
+      .find(({ clip }) => clip.stemAssetId === wrapBackingStemId);
+    const originalVocalTemplate = allClips(initial)
+      .find(({ clip }) => clip.stemAssetId === base.stems.get("vocals"));
+    const donorVocalTemplate = allClips(initial)
+      .find(({ clip }) => clip.stemAssetId === donor.stems.get("vocals"));
+    assert.ok(backingTemplate && originalVocalTemplate && donorVocalTemplate);
+    const wrapDurationMs = Math.round(22 / 3 * 1_000);
+    const wrapFullState: StudioState = {
+      ...beforeWrapState,
+      tracks: beforeWrapState.tracks.map((track) => {
+        if (track.id === backingTemplate.track.id) {
+          const firstClip = backingTemplate.clip;
+          return {
+            ...track,
+            clips: [
+              {
+                ...firstClip,
+                timelineStartMs: 0,
+                sourceOffsetMs: 0,
+                durationMs: wrapDurationMs,
+                fadeInMs: 0,
+                fadeOutMs: 0,
+              },
+              {
+                ...firstClip,
+                id: randomUUID(),
+                timelineStartMs: wrapDurationMs,
+                sourceOffsetMs: 0,
+                durationMs: 14_000 - wrapDurationMs,
+                fadeInMs: 0,
+                fadeOutMs: 0,
+              },
+            ],
+          };
+        }
+        if (track.id === originalVocalTemplate.track.id) {
+          return {
+            ...track,
+            clips: [{
+              ...originalVocalTemplate.clip,
+              timelineStartMs: 0,
+              sourceOffsetMs: 0,
+              durationMs: 6_500,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            }],
+          };
+        }
+        if (track.id === donorVocalTemplate.track.id) {
+          return {
+            ...track,
+            clips: [{
+              ...donorVocalTemplate.clip,
+              timelineStartMs: 6_500,
+              sourceOffsetMs: 3_000,
+              durationMs: 7_500,
+              sourceRate: null,
+              tempoSyncEnabled: true,
+              keySyncEnabled: false,
+              pitchShiftSemitones: -3,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            }],
+          };
+        }
+        return { ...track, clips: [] };
+      }),
+    };
+    const persistFullWrapMap = async (): Promise<{ state: StudioState; map: NonNullable<typeof vocalTempoMap> }> => {
+      const latest = await reopen();
+      const saved = await save({ ...latest, tracks: wrapFullState.tracks });
+      const mappedDonor = allClips(saved).find(({ clip }) =>
+        clip.stemAssetId === donor.stems.get("vocals"));
+      assert.ok(mappedDonor);
+      const map = await createTempoBinding(
+        mappedDonor.track,
+        mappedDonor.clip,
+        1,
+        [
+          { sourceMs: 0, outputMs: 0 },
+          { sourceMs: 3_465, outputMs: 3_500 },
+          { sourceMs: 7_497, outputMs: 7_500 },
+        ],
+        1.02,
+      );
+      assert.ok(map, "the longer donor has its own bounded piecewise source-rate map");
+      const mapVersionResponse = await versionsRoute.POST(new Request(
+        `http://localhost/api/remixes/${handoff.remixSessionId}/versions`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Short backing wraps under fitted donor" }),
+        },
+      ), remixParams);
+      assert.equal(mapVersionResponse.status, 201, await mapVersionResponse.clone().text());
+      const { version } = await mapVersionResponse.json() as { version: { id: string } };
+      const [mapVersionRow] = await db.db.select().from(schema.remixVersions)
+        .where(eq(schema.remixVersions.id, version.id)).limit(1);
+      assert.ok(mapVersionRow);
+      const mapVersionSnapshot = JSON.parse(mapVersionRow.snapshot);
+      mapVersionSnapshot.mashupPlan = {
+        ...(mapVersionSnapshot.mashupPlan ?? {}),
+        donorTempoStemIds: [donor.stems.get("vocals")],
+        clipTimingMaps: [map],
+      };
+      await db.db.update(schema.remixVersions).set({
+        snapshot: JSON.stringify(mapVersionSnapshot),
+      }).where(eq(schema.remixVersions.id, mapVersionRow.id));
+      const coldReopened = await reopen();
+      const coldDonor = allClips(coldReopened).find(({ clip }) =>
+        clip.stemAssetId === donor.stems.get("vocals"));
+      assert.ok(coldDonor);
+      assert.deepEqual(coldDonor.clip.localTempoMap, map,
+        "cold Studio reopen restores the donor's independent piecewise map across the backing wrap");
+      return { state: coldReopened, map };
+    };
+
+    const wrappedFull = await persistFullWrapMap();
+    const crossWrapStartMs = 6_000;
+    const crossWrapEndMs = 8_500;
+    const crossWrapState: StudioState = {
+      ...wrappedFull.state,
+      tracks: wrappedFull.state.tracks.map((track) => {
+        if (track.id === backingTemplate.track.id) {
+          return {
+            ...track,
+            clips: track.clips.flatMap((clip) => {
+              const absoluteEnd = clip.timelineStartMs + clip.durationMs;
+              const start = Math.max(crossWrapStartMs, clip.timelineStartMs);
+              const end = Math.min(crossWrapEndMs, absoluteEnd);
+              if (end <= start) return [];
+              return [{
+                ...clip,
+                timelineStartMs: start - crossWrapStartMs,
+                sourceOffsetMs: clip.sourceOffsetMs + start - clip.timelineStartMs,
+                durationMs: end - start,
+              }];
+            }),
+          };
+        }
+        if (track.id === originalVocalTemplate.track.id) {
+          return {
+            ...track,
+            clips: [{
+              ...originalVocalTemplate.clip,
+              timelineStartMs: 0,
+              sourceOffsetMs: crossWrapStartMs,
+              durationMs: 500,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            }],
+          };
+        }
+        if (track.id === donorVocalTemplate.track.id) {
+          return {
+            ...track,
+            clips: [{
+              ...allClips(wrappedFull.state).find(({ clip }) =>
+                clip.stemAssetId === donor.stems.get("vocals"))!.clip,
+              timelineStartMs: 500,
+              sourceOffsetMs: 3_000,
+              durationMs: crossWrapEndMs - 6_500,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            }],
+          };
+        }
+        return { ...track, clips: [] };
+      }),
+    };
+    const acrossWrap = await saveVersionAndRender(crossWrapState, "Studio range across backing wrap", 2.5);
+    const acrossWrapDonor = acrossWrap.versionClips.find(({ clip }) =>
+      clip.stemAssetId === donor.stems.get("vocals"));
+    assert.ok(acrossWrapDonor);
+    assert.equal(acrossWrapDonor.clip.sourceOffsetMs, 3_000,
+      "the selected range starts the longer donor at its saved cue, not at backing source zero");
+    assert.equal(acrossWrap.snapshot.mashupPlan.clipTimingMaps.length, 1,
+      "the donor's piecewise map survives the range save across the backing wrap");
+
+    const wrappedAgain = await persistFullWrapMap();
+    const afterWrapStartMs = 9_000;
+    const afterWrapEndMs = 11_000;
+    const sourceAtAfterWrapStart = Math.round(
+      3_000 + tempoModule.localTempoSourceAtOutputMs(wrappedAgain.map, afterWrapStartMs - 6_500),
+    );
+    const afterWrapState: StudioState = {
+      ...wrappedAgain.state,
+      tracks: wrappedAgain.state.tracks.map((track) => {
+        if (track.id === backingTemplate.track.id) {
+          const loopClip = track.clips.find((clip) => clip.timelineStartMs === wrapDurationMs);
+          assert.ok(loopClip);
+          return {
+            ...track,
+            clips: [{
+              ...loopClip,
+              timelineStartMs: 0,
+              sourceOffsetMs: afterWrapStartMs - wrapDurationMs,
+              durationMs: afterWrapEndMs - afterWrapStartMs,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            }],
+          };
+        }
+        if (track.id === donorVocalTemplate.track.id) {
+          return {
+            ...track,
+            clips: [{
+              ...allClips(wrappedAgain.state).find(({ clip }) =>
+                clip.stemAssetId === donor.stems.get("vocals"))!.clip,
+              timelineStartMs: 0,
+              sourceOffsetMs: sourceAtAfterWrapStart,
+              durationMs: afterWrapEndMs - afterWrapStartMs,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            }],
+          };
+        }
+        return { ...track, clips: [] };
+      }),
+    };
+    const afterWrap = await saveVersionAndRender(afterWrapState, "Studio range after backing wrap", 2);
+    const afterWrapDonor = afterWrap.versionClips.find(({ clip }) =>
+      clip.stemAssetId === donor.stems.get("vocals"));
+    const afterWrapBacking = afterWrap.versionClips.find(({ clip }) =>
+      clip.stemAssetId === wrapBackingStemId);
+    assert.ok(afterWrapDonor && afterWrapBacking);
+    assert.equal(afterWrapDonor.clip.sourceOffsetMs, sourceAtAfterWrapStart,
+      "the later span starts the donor at its independently mapped source position");
+    assert.equal(afterWrapBacking.clip.sourceOffsetMs, afterWrapStartMs - wrapDurationMs,
+      "the later span wraps the short backing to the matching post-wrap source position");
+    assert.equal(afterWrap.snapshot.mashupPlan.clipTimingMaps.length, 1,
+      "the post-wrap export retains the donor tempo map after cold reopen");
+
+    const shiftedWrapDonorTone = (frequency: number) => frequency * 2 ** (-3 / 12);
+    for (const channel of [0, 1]) {
+      assert.ok(pcmWavToneMagnitude(acrossWrap.outputPath, 311, 100, 450, channel) > 0.1,
+        "the original vocal remains before the donor entry in the range crossing the wrap");
+      assert.ok(pcmWavToneMagnitude(acrossWrap.outputPath, 277, 100, 1_100, channel) > 0.1,
+        "the short backing's final source marker plays before it wraps");
+      assert.ok(pcmWavToneMagnitude(acrossWrap.outputPath, 180, 1_500, 2_300, channel) > 0.1,
+        "the backing restarts at its own source zero while the donor keeps moving");
+      assert.ok(pcmWavToneMagnitude(acrossWrap.outputPath, shiftedWrapDonorTone(523), 650, 1_250, channel) > 0.1,
+        "the donor begins at its saved 3 s cue and remains independent of the backing wrap");
+      assert.ok(pcmWavToneMagnitude(acrossWrap.outputPath, shiftedWrapDonorTone(659), 2_100, 2_400, channel) > 0.1,
+        "the donor's second mapped source marker lands after the backing wraps");
+      assert.ok(pcmWavToneMagnitude(afterWrap.outputPath, 180, 100, 700, channel) > 0.1,
+        "the post-wrap export begins at the short backing's correct source offset");
+      assert.ok(pcmWavToneMagnitude(afterWrap.outputPath, 220, 1_050, 1_700, channel) > 0.1,
+        "the post-wrap backing reaches its later source marker");
+      assert.ok(pcmWavToneMagnitude(afterWrap.outputPath, shiftedWrapDonorTone(659), 100, 800, channel) > 0.1,
+        "the longer donor starts from its mapped piecewise source point after cold reopen");
+      assert.ok(pcmWavToneMagnitude(afterWrap.outputPath, shiftedWrapDonorTone(784), 1_100, 1_800, channel) > 0.1,
+        "the donor's later source marker survives the independent rate change");
+    }
   } finally {
     if (studioRemixSessionId !== null) {
       await db.db.delete(schema.exportJobs)

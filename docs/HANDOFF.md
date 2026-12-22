@@ -70,6 +70,22 @@ Commands:
 and
 `pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/studio/local-tempo-map.test.ts`.
 
+The same production-route regression now checks a synthetic backing whose WAV is
+323,400 frames (7⅓ s) while its stored duration metadata is 7 s. Studio cold
+reopen and selected WAV exports across the explicit source-zero wrap
+(6–8.5 s, 110,250 frames) and after it (9–11 s, 88,200 frames) retained the
+backing's returning source markers and the longer donor's independent
+piecewise source map. The focused service test passed. No exporter code change
+was needed: Studio export follows the saved adjacent clips and their source
+offsets.
+
+This does not prove that Instant Mashup creates or renders that wrap. In this
+checkout, `planMashup` still sets the arrangement duration from the bed, and
+the Studio creation route persists each bed stem as one source pass. The
+production-generated wrap remains the next blocker for Mote's planner/render
+lane; no planner, player, or browser changes were made here. The test is
+synthetic export evidence, not listening parity.
+
 ## Live duet on different backings — 2026-12-19
 
 Base `b9d09a13` on `agent-a-waveyard-donor-stem-integrity`, isolated in `waveyard-b9`.
