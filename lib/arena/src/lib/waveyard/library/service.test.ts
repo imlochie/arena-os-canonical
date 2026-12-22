@@ -6210,10 +6210,13 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
   assert.equal(firstAfterSecond.status, 200);
   assert.equal(secondAfterTransfer.status, 200);
   const firstSnapshot = await firstAfterSecond.json() as {
+    remix: { masterVolume: number };
     tracks: Array<{ stemAssetId: string; volume: number; clips: Array<{ stemAssetId: string }> }>;
   };
   const secondSnapshot = await secondAfterTransfer.json() as {
-    tracks: Array<{ stemAssetId: string; volume: number; clips: Array<{ stemAssetId: string }> }>;
+    remix: { version: number; masterVolume: number; [key: string]: unknown };
+    tracks: Array<{ id: string; stemAssetId: string; volume: number; clips: Array<{ stemAssetId: string; durationMs: number }>; [key: string]: unknown }>;
+    automation: unknown[];
   };
   assert.equal(firstSnapshot.tracks.length, 1);
   assert.equal(firstSnapshot.tracks[0]!.volume, 1,
@@ -6223,6 +6226,55 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
   assert.equal(secondSnapshot.tracks[0]!.volume, 0.5,
     "the next arrangement uses the current player fader rather than stale state");
   assert.deepEqual(secondSnapshot.tracks[0]!.clips.map((clip) => clip.stemAssetId), [passthroughStem.id]);
+
+  const firstStudioEdit = await remixRoute.PUT(new Request(
+    `http://localhost/api/remixes/${secondHandoff.remixSessionId}`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...secondSnapshot.remix,
+        expectedVersion: secondSnapshot.remix.version,
+        tracks: secondSnapshot.tracks.map((track) => ({ ...track, volume: 0.25 })),
+        automation: secondSnapshot.automation,
+      }),
+    },
+  ), secondRemixParams);
+  assert.equal(firstStudioEdit.status, 200, await firstStudioEdit.clone().text());
+  const afterTrackEditResponse = await remixRoute.GET(
+    new Request(`http://localhost/api/remixes/${secondHandoff.remixSessionId}`),
+    secondRemixParams,
+  );
+  const afterTrackEdit = await afterTrackEditResponse.json() as typeof secondSnapshot;
+  assert.equal(afterTrackEdit.tracks[0]!.volume, 0.25,
+    "Studio reopens the manually changed track fader");
+  assert.equal(afterTrackEdit.tracks[0]!.clips[0]!.durationMs, exactSourceDurationMs,
+    "editing the fader does not alter the saved source timeline");
+
+  const secondStudioEdit = await remixRoute.PUT(new Request(
+    `http://localhost/api/remixes/${secondHandoff.remixSessionId}`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...afterTrackEdit.remix,
+        expectedVersion: afterTrackEdit.remix.version,
+        masterVolume: 0.5,
+        tracks: afterTrackEdit.tracks,
+        automation: afterTrackEdit.automation,
+      }),
+    },
+  ), secondRemixParams);
+  assert.equal(secondStudioEdit.status, 200, await secondStudioEdit.clone().text());
+  const reopenedEditedStateResponse = await remixRoute.GET(
+    new Request(`http://localhost/api/remixes/${secondHandoff.remixSessionId}`),
+    secondRemixParams,
+  );
+  const reopenedEditedState = await reopenedEditedStateResponse.json() as typeof secondSnapshot;
+  assert.equal(reopenedEditedState.remix.masterVolume, 0.5,
+    "Studio reopens the independently changed master fader");
+  assert.equal(reopenedEditedState.tracks[0]!.volume, 0.25);
+  assert.equal(reopenedEditedState.tracks[0]!.clips[0]!.durationMs, exactSourceDurationMs);
 
   const versionResponse = await versionsRoute.POST(new Request(
     `http://localhost/api/remixes/${handoff.remixSessionId}/versions`,
@@ -6338,6 +6390,82 @@ test("a converted local track survives library, backup ZIP, session, Studio, and
     peakSample = Math.max(peakSample, Math.abs(renderedPcm.readInt16LE(offset)));
   }
   assert.ok(peakSample > 100, "the exported source fallback contains non-silent PCM samples");
+
+  const editedVersionResponse = await versionsRoute.POST(new Request(
+    `http://localhost/api/remixes/${secondHandoff.remixSessionId}/versions`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Repeated manual fader edits" }),
+    },
+  ), secondRemixParams);
+  assert.equal(editedVersionResponse.status, 201, await editedVersionResponse.clone().text());
+  const { version: editedVersion } = await editedVersionResponse.json() as { version: { id: string } };
+  const [editedExportJob] = await db.db.insert(schema.exportJobs).values({
+    projectId: secondHandoff.projectId,
+    remixSessionId: secondHandoff.remixSessionId,
+    remixVersionId: editedVersion.id,
+    requestedById: LOCAL_OWNER_ID,
+    idempotencyKey: `converted-studio-edited-export-${randomUUID()}`,
+    format: "wav",
+    sampleRate: 44_100,
+    channels: 2,
+  }).returning();
+  await handleExportJob({
+    exportJobId: editedExportJob.id,
+    projectId: secondHandoff.projectId,
+    remixSessionId: secondHandoff.remixSessionId,
+    remixVersionId: editedVersion.id,
+    format: "wav",
+  });
+  const [completedEditedExport] = await db.db.select().from(schema.exportJobs)
+    .where(eq(schema.exportJobs.id, editedExportJob.id)).limit(1);
+  assert.equal(completedEditedExport.status, "complete",
+    completedEditedExport.errorMessage ?? "the repeatedly edited Studio version exports");
+  const editedExportMediaResponse = await exportMediaRoute.GET(
+    new Request(`http://localhost/api/exports/${editedExportJob.id}/media?download=1`),
+    { params: Promise.resolve({ id: editedExportJob.id }) },
+  );
+  assert.equal(editedExportMediaResponse.status, 200);
+  const editedExportPath = path.join(root!, "converted-source-studio-edited-export.wav");
+  writeFileSync(editedExportPath, Buffer.from(await editedExportMediaResponse.arrayBuffer()));
+  const editedRendered = await probeAudio(editedExportPath);
+  assert.equal(editedRendered.sampleRate, 44_100);
+  assert.equal(editedRendered.channels, 2);
+  assert.ok(Math.abs(editedRendered.durationSeconds - exactSourceDurationSeconds) <= 0.001);
+  const editedPcmPath = path.join(root!, "converted-source-studio-edited-export.pcm");
+  const editedDecode = spawnSync(ffmpeg.path, [
+    "-v", "error",
+    "-nostdin",
+    "-i", editedExportPath,
+    "-map", "0:a:0",
+    "-c:a", "pcm_s16le",
+    "-f", "s16le",
+    editedPcmPath,
+  ], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(editedDecode.status, 0,
+    `the edited WAV decodes to PCM: ${(editedDecode.stdout ?? "") + (editedDecode.stderr ?? "")}`);
+  const editedPcm = readFileSync(editedPcmPath);
+  assert.equal(editedPcm.length, directPcm.length,
+    "repeated manual fader edits preserve the full decoded source frame count");
+  let editedDot = 0;
+  let baselineEnergy = 0;
+  let editedEnergy = 0;
+  for (let frame = compareStart; frame < compareStart + compareFrames; frame += 1) {
+    const offset = frame * rendered.channels * 2;
+    const baseline = renderedPcm.readInt16LE(offset);
+    const adjusted = editedPcm.readInt16LE(offset);
+    editedDot += baseline * adjusted;
+    baselineEnergy += baseline * baseline;
+    editedEnergy += adjusted * adjusted;
+  }
+  const editedCorrelation = editedDot / Math.sqrt(baselineEnergy * editedEnergy);
+  const measuredGainRatio = Math.sqrt(editedEnergy / baselineEnergy);
+  const expectedGainRatio = (0.25 * 0.5) / firstSnapshot.remix.masterVolume;
+  assert.ok(editedCorrelation > 0.999,
+    `the export remains sample-aligned after two saved fader edits (${editedCorrelation})`);
+  assert.ok(Math.abs(measuredGainRatio - expectedGainRatio) < 0.002,
+    `the saved track and master faders reach the WAV (${measuredGainRatio} vs ${expectedGainRatio})`);
 });
 
 // Keep this after the shared-fixture checks, which intentionally count the first
