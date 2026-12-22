@@ -1,5 +1,76 @@
 # Arena handoff — read this first
 
+## Instant Mashups clock authority and separation window diagnostics — 2026-12-21
+
+Branch `arena/02f23ba6-arena-os-canonical`, base `88ebc44`, candidate `e026b59`.
+
+**The bug.** Replacing a bed role (drums, bass, ...) in Instant Mashups removed
+the role and re-measured tempo, beat grid, key, activity and sections on the
+reduced mix. The tempo re-measured on fewer stems replaced the source's
+verified clock, so a bed verified at 121.998 BPM could measure 80.75 BPM once
+its drums and bass were gone. The mashup's tempo master was rewritten by a
+weaker reading of the same timeline and the lead was warped onto a foreign
+pulse. The retained stems are part of the same recording: the recording did
+not change tempo, only which parts of it play.
+
+**The fix.** Clock and content are now computed separately.
+
+- `lib/arena/src/lib/waveyard/studio/composition-clock.ts` (new, exported as
+  `@workspace/arena/lib/waveyard/studio/composition-clock`) resolves which
+  clock governs a composition. The trusted source clock wins; a
+  retained-backing reading may only supply a clock the lead never had, and is
+  marked `tempoEvidenceScope: "retained-backing"` when it does. A disagreement
+  is classified with the live Fit policy — the same 0.50 confidence gate,
+  half/double alias handling and 0.80–1.25x automatic stretch the live player
+  uses — so the route and the live player agree on what a conflicting pulse
+  is instead of each inventing thresholds.
+- `lib/arena/src/lib/waveyard/studio/composition-profile.ts` (new, exported as
+  `@workspace/arena/lib/waveyard/studio/composition-profile`) recomputes the
+  bed profile for a changed composition: the source clock is preserved, the
+  retained content (key, activity, sections) is re-measured on the retained
+  stems, and the evidence packet is updated so `profileFromCurrentEvidence`
+  cannot restore the removed role's measurements.
+- `composition-evidence.ts` gained a `keepSourceClock` invalidation mode, so
+  source timing and changed-mix content stay distinct.
+- `mashup.ts` gives a retained-backing clock explicit authority: it governs
+  only when the lead can follow it, and a pulse outside the safe Fit range
+  leaves the lead at natural speed with the conflict disclosed instead of
+  inventing a tempo transform.
+
+The Instant Mashups route keeps its own sequencing (retained roles are
+measured against the original bed grid before composition resolution can
+replace the mixture) and now delegates the profile recomputation to the
+shared module.
+
+**Measured, synthetic.** Fixture pulses are produced by the route's own
+analysis path: the isolated-drum timing reads 123.047 BPM for a 121.998 BPM
+fixture and 80.750 BPM for an 80.75 BPM fixture; the retained backing reads
+80.750 BPM (confidence 1.000) and 120.185 BPM (confidence 0.721) over the
+same sustained bass. With those two pulses the route keeps the verified
+source clock in both directions (retained slower, retained faster), does not
+warp the lead, and discloses the conflict. Reverting the clock resolution
+makes the new route assertion fail, so the regression is not vacuous.
+
+**Regression results.** Composition clock 7/7, composition profile 4/4,
+composition evidence 6/6, planner 61/61, route acceptance 1/1 (PostgreSQL
+16.14 embedded cluster, ffmpeg/ffprobe provisioned), Studio glob 281 passed
+with the single known environment failure (`mashup-db-acceptance.test.ts`
+needs `DATABASE_URL`) and 1 skipped, api-server typecheck clean.
+
+**For Mote.** No swap-selection logic, player-to-Studio handoff contract or
+active Mote file was changed. Two new shared modules are exported from
+`lib/arena`; the live player can reuse `classifyCompositionClockConflict` if
+it wants the same conflict vocabulary, but it does not have to. The
+separation-quality evaluator additionally reports per-second level and bleed
+issues (`windowChecks`) so a Standard-vs-Deep report can name the exact
+interval and the direction of the error instead of only a passage-level
+SI-SDR number.
+
+**Limits.** These are synthetic-fixture and unit results. No real-audio
+listening verification was performed for the clock change, and the
+Standard-vs-Deep numbers in the benchmark report remain synthetic controls,
+not model comparisons. Stem.fm parity is not established by these tests.
+
 ## Shared Waveyard checkpoint: arrange the blend before playback
 
 Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at
