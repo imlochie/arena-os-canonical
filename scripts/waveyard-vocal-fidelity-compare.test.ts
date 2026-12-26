@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareVocalFidelity, decodeWavMono, legacyLinearKnots, validateKnots, type Finding, type Knot, type Report } from "./waveyard-vocal-fidelity-compare";
 import { pitchShift, timeStretch } from "../lib/arena/src/lib/waveyard/elastic";
+import { renderFixture } from "./waveyard-vocal-fidelity-fixtures";
 
 const FS = 48000;
 const TAU = 2 * Math.PI;
@@ -203,7 +204,10 @@ describe("source-referenced vocal fidelity comparator", () => {
   it("output-only pitch jump: unexplained pitch step near its time", () => {
     const o = Float32Array.from(engineClean);
     injectPitchJump(o);
-    const steps = of(run("jump", o).findings, "unexplained_pitch_step");
+    // The jump sits inside a 6 Hz vibrato segment whose timing error oscillates about ±40 c, so its plateau is
+    // only weakly persistent and is labelled ambiguous_pitch_step rather than corroborated. The defect must still
+    // be reported near its time, under either label.
+    const steps = run("jump", o).findings.filter((f): f is Extract<Finding, { timeS: number }> => "timeS" in f && (f.kind === "unexplained_pitch_step" || f.kind === "ambiguous_pitch_step"));
     assert.ok(steps.some((s) => Math.abs(s.timeS - 5.5 * RATIO) < 0.3), JSON.stringify(steps));
   });
 
@@ -341,5 +345,41 @@ describe("CLI", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ---- held-out generated voices (pitch-step labelling) -----------------------------------------------------------
+// Fixtures are non-musical analytic voices (see waveyard-vocal-fidelity-fixtures.ts). Seed 3001 was not used to
+// design the step rules; the rules were fixed before the 3001–3006 held-out run.
+
+describe("held-out generated voice: sustained injected defects", () => {
+  const fx = renderFixture({ seed: 3001, durationS: 30, ratio: 1.2, missingFundamental: true, jitterMs: 12, leapRepeats: true, breathLeakDb: -30, injections: [{ kind: "step", startS: 12, endS: 13.2, cents: 60 }, { kind: "octave", startS: 20, endS: 21.5 }] });
+  const report = compareVocalFidelity({ source: fx.source, output: fx.output, sampleRate: FS, knots: legacyLinearKnots(fx.source.length, fx.output.length, 1.2), semitones: 0 });
+  const timed = report.findings.filter((f): f is Extract<Finding, { timeS: number }> => "timeS" in f);
+
+  it("injected +60 c sustained step: both edges reported (corroborated or ambiguous)", () => {
+    for (const e of [12, 13.2]) {
+      assert.ok(timed.some((f) => (f.kind === "unexplained_pitch_step" || f.kind === "ambiguous_pitch_step") && Math.abs(f.timeS - e) <= 0.3), JSON.stringify(timed));
+    }
+  });
+
+  it("injected sustained wrong octave: labelled ambiguous_octave_step, never corroborated", () => {
+    assert.ok(timed.some((f) => f.kind === "ambiguous_octave_step" && Math.abs(f.timeS - 20) <= 0.3), JSON.stringify(timed));
+    assert.ok(!timed.some((f) => f.kind === "unexplained_pitch_step" && f.timeS > 19 && f.timeS < 22), JSON.stringify(timed));
+  });
+
+  it("raw pitch-step counts are retained alongside labelled findings", () => {
+    const c = report.pitchSteps;
+    assert.equal(c.corroborated + c.ambiguousOctave + c.ambiguousLowConfidence + c.transient, c.clusters);
+    assert.ok(c.candidates >= c.clusters);
+  });
+});
+
+describe("runtime (opt-in: VOCAL_FIDELITY_RUNTIME=1)", { skip: process.env.VOCAL_FIDELITY_RUNTIME !== "1" }, () => {
+  it("240 s generated input: compare time", () => {
+    const fx = renderFixture({ seed: 4242, durationS: 240, ratio: 1.2, missingFundamental: true, jitterMs: 12, leapRepeats: true, breathLeakDb: -30, injections: [] });
+    const t0 = Date.now();
+    compareVocalFidelity({ source: fx.source, output: fx.output, sampleRate: FS, knots: legacyLinearKnots(fx.source.length, fx.output.length, 1.2), semitones: 0 });
+    console.log(`# RUNTIME 240 s generated input: ${Date.now() - t0} ms compare`);
   });
 });

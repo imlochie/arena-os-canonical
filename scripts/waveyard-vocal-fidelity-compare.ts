@@ -22,12 +22,14 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export type State = "v" | "u" | "a";
-export type Frame = { t: number; state: State; hz: number; rmsDb: number };
+export type Frame = { t: number; state: State; hz: number; rmsDb: number; conf: number };
 export type Knot = { source: number; output: number };
 export type Finding =
   | { kind: "unexplained_modulation"; frequencyHz: number; amplitudeCents: number }
   | { kind: "modulation_mismatch"; frequencyHz: number; outputCents: number; sourceCents: number }
   | { kind: "unexplained_pitch_step"; timeS: number; sizeCents: number }
+  | { kind: "ambiguous_octave_step"; timeS: number; sizeCents: number }
+  | { kind: "ambiguous_pitch_step"; timeS: number; sizeCents: number; reason: "weak_plateau" | "low_confidence"; persistence: number; matchedVoicing: number; minConfidence: number }
   | { kind: "missed_voiced_span"; startS: number; endS: number }
   | { kind: "voicing_leak"; startS: number; endS: number; leakEnergyDb: number }
   | { kind: "rest_energy_leak"; startS: number; endS: number; excessDb: number }
@@ -41,6 +43,8 @@ export type Report = {
   abstainFraction: number;
   pitch: { pairs: number; meanSignedCents: number; rmsCents: number; medianAbsCents: number; p95AbsCents: number };
   restEnergyDeltaDb: number | null;
+  /** Raw counts behind the pitch-step findings (candidates before clustering and classification). */
+  pitchSteps: { candidates: number; clusters: number; corroborated: number; ambiguousOctave: number; ambiguousLowConfidence: number; transient: number };
   findings: Finding[];
   verdict: "abstain" | "findings" | "no_findings";
   limitations: string[];
@@ -148,7 +152,7 @@ export function analyse(x: Float32Array, sampleRate: number, winS: number, hopS:
     const t = (s + win / 2) / sr2;
     const rmsDb = 20 * Math.log10(Math.max(rms, 1e-9));
     if (rms < 1e-3) {
-      frames.push({ t, state: "u", hz: NaN, rmsDb });
+      frames.push({ t, state: "u", hz: NaN, rmsDb, conf: 0 });
       continue;
     }
     for (let tau = 1; tau <= tauMax; tau++) {
@@ -185,7 +189,7 @@ export function analyse(x: Float32Array, sampleRate: number, winS: number, hopS:
     const shift = Math.abs(den) > 1e-12 ? (0.5 * (a - c)) / den : 0;
     const tauRefined = best + Math.max(-0.5, Math.min(0.5, shift));
     const state: State = conf >= 0.85 ? "v" : conf <= 0.5 ? "u" : "a";
-    frames.push({ t, state, hz: state === "v" ? sr2 / tauRefined : NaN, rmsDb });
+    frames.push({ t, state, hz: state === "v" ? sr2 / tauRefined : NaN, rmsDb, conf });
   }
   return { frames, sr2, hopS: hop / sr2 };
 }
@@ -346,22 +350,13 @@ export function compareVocalFidelity(args: {
     }
   }
 
-  const steps: { t: number; size: number }[] = [];
-  for (const t of pairTimes) {
-    const before = pairErr.filter((_, j) => pairTimes[j]! >= t - 0.3 && pairTimes[j]! < t - 0.05);
-    const after = pairErr.filter((_, j) => pairTimes[j]! > t + 0.05 && pairTimes[j]! <= t + 0.3);
-    if (before.length < 5 || after.length < 5) continue;
-    const size = mean(after) - mean(before);
-    if (Math.abs(size) >= 40) steps.push({ t, size });
-  }
-  let lastStep = -Infinity;
-  for (const s of steps) {
-    if (s.t - lastStep < 0.2) continue;
-    findings.push({ kind: "unexplained_pitch_step", timeS: round(s.t, 3), sizeCents: round(s.size, 1) });
-    lastStep = s.t;
-  }
-
+  // Pitch steps. Raw candidates use the same mean-difference test as before, computed with prefix sums and
+  // binary search (O(n log n); the old per-pair filter was O(n²)). Candidates are then clustered and each
+  // cluster is classified on robust medians, persistence, matched voicing and per-side confidence.
   const outTimes = mapped.map((m) => m.t);
+  const pitchSteps = classifyPitchSteps({ pairTimes, pairErr, mappedTimes: outTimes, mapped });
+  for (const f of pitchSteps.findings) findings.push(f);
+
   const missFlags = mapped.map((m) => m.s.state === "v" && m.o.state === "u");
   for (const [a, b] of runs(missFlags, outTimes, 0.08, hopS)) findings.push({ kind: "missed_voiced_span", startS: round(a, 3), endS: round(b, 3) });
 
@@ -410,6 +405,7 @@ export function compareVocalFidelity(args: {
     abstainFraction: round(abstainFraction, 3),
     pitch: { pairs: pairTimes.length, meanSignedCents: round(meanSigned, 2), rmsCents: round(rms, 2), medianAbsCents: round(pct(0.5), 2), p95AbsCents: round(pct(0.95), 2) },
     restEnergyDeltaDb,
+    pitchSteps: pitchSteps.counts,
     findings,
     verdict,
     limitations: [
@@ -419,6 +415,148 @@ export function compareVocalFidelity(args: {
       "abstain-band breath tails are not reported as voicing leaks (rest energy leakage is reported independently)",
     ],
   };
+}
+
+// ---- pitch steps --------------------------------------------------------------------
+
+const STEP_MIN_CENTS = 40; // raw candidate threshold (mean difference), unchanged from the original detector
+const STEP_PERSIST_MIN = 0.8;
+const STEP_MATCHED_MIN = 0.8; // pairs / mapped frames in each window
+const STEP_CONF_MIN = 0.9; // median per-side confidence in the after window, each side on its own
+const STEP_WEAK_MIN = 0.6; // plateau persistence in [0.6, 0.8): a real level change under vibrato-scale error, reported as ambiguous
+const STEP_OCTAVE_TOL = 60;
+const STEP_MIN_PAIRS = 15; // at 10 ms hop, about 150 ms per window
+const STEP_CLUSTER_S = 0.2;
+
+/** First index with a[i] >= x (a sorted ascending). */
+function lowerBound(a: number[], x: number): number {
+  let lo = 0;
+  let hi = a.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (a[m]! < x) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+}
+
+/** First index with a[i] > x (a sorted ascending). */
+function upperBound(a: number[], x: number): number {
+  let lo = 0;
+  let hi = a.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (a[m]! <= x) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+}
+
+function classifyPitchSteps(args: { pairTimes: number[]; pairErr: number[]; mappedTimes: number[]; mapped: Mapped[] }): {
+  findings: Finding[];
+  counts: Report["pitchSteps"];
+} {
+  const { pairTimes, pairErr, mappedTimes, mapped } = args;
+  const n = pairTimes.length;
+  // pairTimes is non-decreasing (segments and frames are visited in time order), so bounds are valid.
+  const prefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i]! + pairErr[i]!;
+
+  // Raw candidates: before window [t-0.3, t-0.05), after window (t+0.05, t+0.3]; |mean difference| >= threshold.
+  const raw: { i: number; t: number; size: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const t = pairTimes[i]!;
+    const b0 = lowerBound(pairTimes, t - 0.3);
+    const b1 = lowerBound(pairTimes, t - 0.05);
+    const a0 = upperBound(pairTimes, t + 0.05);
+    const a1 = upperBound(pairTimes, t + 0.3);
+    if (b1 - b0 < 5 || a1 - a0 < 5) continue;
+    const size = (prefix[a1]! - prefix[a0]!) / (a1 - a0) - (prefix[b1]! - prefix[b0]!) / (b1 - b0);
+    if (Math.abs(size) >= STEP_MIN_CENTS) raw.push({ i, t, size });
+  }
+
+  // Cluster candidates within STEP_CLUSTER_S of the previous candidate of the same sign. The two edges of a
+  // plateau (up, then down) have opposite signs and must stay separate events.
+  const clusters: (typeof raw)[] = [];
+  const lastBySign: { up?: (typeof raw); down?: (typeof raw) } = {};
+  for (const c of raw) {
+    const key = c.size > 0 ? "up" : "down";
+    const last = lastBySign[key];
+    if (last && c.t - last[last.length - 1]!.t < STEP_CLUSTER_S) last.push(c);
+    else {
+      const fresh = [c];
+      clusters.push(fresh);
+      lastBySign[key] = fresh;
+    }
+  }
+
+  const counts: Report["pitchSteps"] = { candidates: raw.length, clusters: clusters.length, corroborated: 0, ambiguousOctave: 0, ambiguousLowConfidence: 0, transient: 0 };
+  // ambiguousLowConfidence counts both weak-plateau and low-confidence ambiguous steps.
+  const findings: Finding[] = [];
+  const rank = { corroborated: 3, ambiguous_octave: 2, ambiguous_low_confidence: 1, ambiguous_weak_plateau: 1, transient: 0 } as const;
+
+  for (const cluster of clusters) {
+    let best: { cls: keyof typeof rank; t: number; robust: number; score: number; matched: number; conf: number; reason?: "weak_plateau" | "low_confidence" } | null = null;
+    for (const c of cluster) {
+      const r = classifyOne(c.i);
+      if (!best || rank[r.cls] > rank[best.cls] || (rank[r.cls] === rank[best.cls] && (r.score > best.score || (r.score === best.score && Math.abs(r.robust) > Math.abs(best.robust))))) best = { ...r, t: c.t };
+    }
+    const b = best!;
+    if (b.cls === "corroborated") {
+      counts.corroborated++;
+      findings.push({ kind: "unexplained_pitch_step", timeS: round(b.t, 3), sizeCents: round(b.robust, 1) });
+    } else if (b.cls === "ambiguous_octave") {
+      counts.ambiguousOctave++;
+      findings.push({ kind: "ambiguous_octave_step", timeS: round(b.t, 3), sizeCents: round(b.robust, 1) });
+    } else if (b.cls === "ambiguous_low_confidence" || b.cls === "ambiguous_weak_plateau") {
+      counts.ambiguousLowConfidence++;
+      findings.push({ kind: "ambiguous_pitch_step", timeS: round(b.t, 3), sizeCents: round(b.robust, 1), reason: b.reason!, persistence: round(b.score, 3), matchedVoicing: round(b.matched, 3), minConfidence: round(b.conf, 3) });
+    } else {
+      counts.transient++;
+    }
+  }
+
+  function classifyOne(i: number): { cls: "corroborated" | "ambiguous_octave" | "ambiguous_low_confidence" | "ambiguous_weak_plateau" | "transient"; score: number; robust: number; matched: number; conf: number; reason?: "weak_plateau" | "low_confidence" } {
+    const t = pairTimes[i]!;
+    const b0 = lowerBound(pairTimes, t - 0.3);
+    const b1 = lowerBound(pairTimes, t - 0.05);
+    const a0 = upperBound(pairTimes, t + 0.05);
+    const a1 = upperBound(pairTimes, t + 0.3);
+    const none = { score: 0, robust: 0, matched: 0, conf: 0 };
+    if (b1 - b0 < STEP_MIN_PAIRS || a1 - a0 < STEP_MIN_PAIRS) return { cls: "transient", ...none };
+    const eB = pairErr.slice(b0, b1);
+    const eA = pairErr.slice(a0, a1);
+    const mB = median(eB);
+    const mA = median(eA);
+    // Persistence (plateau) test: pairs in the after window must lie on the after side of the midpoint between the
+    // two window medians, and the before window on its side. Vibrato up to about half the step still passes; a
+    // ramp or a spike does not. This scales with the step, so no fixed tolerance is needed.
+    const robust = mA - mB;
+    const sgn = robust >= 0 ? 1 : -1;
+    const mid = (mA + mB) / 2;
+    const onSide = (xs: number[], side: 1 | -1) => xs.filter((x) => side * sgn * (x - mid) > 0).length / xs.length;
+    const score = Math.min(onSide(eA, 1), onSide(eB, -1));
+    if (score < STEP_WEAK_MIN || Math.abs(robust) < STEP_MIN_CENTS) return { cls: "transient", score, robust, matched: 0, conf: 0 };
+    if (score < STEP_PERSIST_MIN) return { cls: "ambiguous_weak_plateau", score, robust, matched: 0, conf: 0, reason: "weak_plateau" };
+    const mb0 = lowerBound(mappedTimes, t - 0.3);
+    const mb1 = lowerBound(mappedTimes, t - 0.05);
+    const ma0 = upperBound(mappedTimes, t + 0.05);
+    const ma1 = upperBound(mappedTimes, t + 0.3);
+    const matched = Math.min((b1 - b0) / Math.max(1, mb1 - mb0), (a1 - a0) / Math.max(1, ma1 - ma0));
+    // Per-side confidence, each side on its own (not judged against the other side).
+    const confS = median(mapped.slice(ma0, ma1).map((m) => m.s.conf));
+    const confO = median(mapped.slice(ma0, ma1).map((m) => m.o.conf));
+    const conf = Math.min(confS, confO);
+    const octave = [1, 2].some((k) => Math.abs(Math.abs(robust) - 1200 * k) <= STEP_OCTAVE_TOL);
+    let cls: "corroborated" | "ambiguous_octave" | "ambiguous_low_confidence";
+    if (octave) cls = "ambiguous_octave";
+    else if (matched < STEP_MATCHED_MIN || !(conf >= STEP_CONF_MIN)) cls = "ambiguous_low_confidence";
+    else cls = "corroborated";
+    const reason = cls === "ambiguous_low_confidence" ? "low_confidence" : undefined;
+    return { cls, score, robust, matched, conf, reason };
+  }
+
+  return { findings, counts };
 }
 
 function transitions(states: State[], times: number[]): { t: number; dir: "vu" | "uv" }[] {

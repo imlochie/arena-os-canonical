@@ -21,6 +21,31 @@
 
 **v2 (exact-knot maps, analytic ideal targets, matched support, rest-energy leak), 21/21 tests.** Knots: `--knots <json>` takes exact piecewise source/output frame maps, validated for monotonic endpoints with no silent truncation. The legacy `--ratio` path still works, and an explicit `--semitones` shift is kept. Analytic ideal targets (not WSOLA output) separate estimator bias from renderer error. Measured on ideal targets, 25 s, r=1.2: nonlinear map median |pitch err| 0.18 c, p95 1.38 c, no findings; vibrato matched-support median 0.41 c, p95 1.60 c, against 0.83 c and 1.97 c for a fixed window. Injected 10 c warble on an ideal target is reported as `unexplained_modulation` at 7 Hz within ±2 c of 10 c. Rest-energy leak is reported separately from the 60 ms voiced-run rule. Fixes in v2: the modulation scan uses a 0.25 Hz coarse grid refined to 0.01 Hz, because the coarse grid can miss a component over a 20–40 s record. The warble test now injects 7 Hz on the output clock. The earlier source-clock version landed at 5.83 Hz on output, inside the source vibrato band, so it was a test-definition error, not a detector miss. Limitations: a defect near the source's own vibrato frequency can be classified as `modulation_mismatch` rather than unexplained. Pitch bias on ideal vibrato is about 0.4 c median, so no pitch calibration was applied. The intentional and defective cases are not separated when the source is modulated. No listening claim.
 
+## Vocal fidelity comparator v3: pitch-step labelling and linear scan — 2026-12-26
+
+**Why.** A v1 run on three real prepared vocals (private; no audio sent anywhere) gave median pitch error of about 2–6 c but 97, 98 and 421 `unexplained_pitch_step` flags, some 800–1200 c. v3 makes steps actionable without discarding them.
+
+**What changed.** (1) The pair loop is O(n log n): prefix sums with binary-search bounds, with the same raw test (|mean difference| ≥ 40 c, windows [t−0.3, t−0.05) and (t+0.05, t+0.3]). Verified element-wise against the committed version on 494 candidates from three fixtures: identical times, sizes equal to 4e-12 c. (2) Candidates are clustered within 0.2 s per sign, so the two edges of a plateau stay separate. (3) Each cluster is classified on robust window medians, plateau persistence (pairs on their own side of the midpoint between the two medians, at least 0.8), matched voicing (pairs over mapped frames, at least 0.8), and per-side confidence (median ≥ 0.9, each side on its own). Labels: `unexplained_pitch_step` (corroborated); `ambiguous_octave_step` (|step| near 1200 c or 2400 c, kept and labelled); `ambiguous_pitch_step` (weak plateau at persistence 0.6–0.8, or low matched voicing or confidence, with a reason); transient (counted only). `Report.pitchSteps` keeps the raw counts.
+
+**Measured on held-out generated voices (seeds 3001–3006, 30 s, ratio 1.2; thresholds fixed before this run).**
+
+| Scenario | Old unexplained steps | New corroborated | New octave-ambiguous | New low-confidence ambiguous | Notes |
+|---|---|---|---|---|---|
+| Clean (repeated leaps, glides, vibrato, missing fundamental, 12 ms jitter) | 15 | 1 | 0 | 0 | 10 transient; 1 false corroborated |
+| Stressed (25 ms jitter, fundamental present, ratio 0.9) | 26 | 2 | 0 | 8 | all unexplained, outside injected edges |
+| Injected +60 c step (12–13.2 s) and 1200 c octave (20–21.5 s) | 79 | 12 (includes 12/12 injected step edges) | 12 (9 of 12 octave edges within 0.3 s) | 1 | 1 false corroborated at 26.6 s |
+
+**Runtime.** 240 s generated input: 13.1 s and 17.1 s compare time on two runs (not rendering). 60 s: new 4.3 s, old 5.0 s. Scaling from 60 to 240 s is about 4×, so the new path is linear. Most time is YIN analysis, not the step loop.
+
+**Limitations (read before use).**
+- Vibrato timing error: in a 6 Hz vibrato segment the output-minus-source error oscillated about ±40 c. A 40–60 c step inside it has weak plateau persistence (about 0.76). It is therefore reported as ambiguous, not corroborated. The v2 pitch-jump test was updated to accept either label near the injected edge, and this is flagged as a changed assertion.
+- Octave edges can land up to 0.5 s from the injected time (one case of nine recalled).
+- Thresholds (0.6, 0.8, 0.8, 0.9, 1200 c ± 60 c) are design choices fixed before the held-out run. They are not calibrated on real vocals, and the held-out set is generated, not musical.
+- No independent second estimator is implemented. Octave ambiguity is judged from step size and per-side confidence.
+- No listening-quality claim. Report-only, no engine change.
+
+**Tests and commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs --test waveyard-vocal-fidelity-compare.test.ts` (25/25; the runtime test is skipped unless `VOCAL_FIDELITY_RUNTIME=1`). Fixtures: `scripts/waveyard-vocal-fidelity-fixtures.ts`.
+
 ## Vocal-warble diagnostic v2: calibrated, then A/B — 2026-12-26
 
 **Estimator.** Replaced zero crossings with YIN-style CMND (40 ms frames, 20 ms hop), parabolic refinement, confidence = 1 − CMND, continuity gate (|Δ| ≤ 120 c). Octave errors are counted against the analytic target and reported, not hidden.
