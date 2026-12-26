@@ -27,7 +27,7 @@
 
 **What changed.** (1) The pair loop is O(n log n): prefix sums with binary-search bounds, with the same raw test (|mean difference| ≥ 40 c, windows [t−0.3, t−0.05) and (t+0.05, t+0.3]). Verified element-wise against the committed version on 494 candidates from three fixtures: identical times, sizes equal to 4e-12 c. (2) Candidates are clustered within 0.2 s per sign, so the two edges of a plateau stay separate. (3) Each cluster is classified on robust window medians, plateau persistence (pairs on their own side of the midpoint between the two medians, at least 0.8), matched voicing (pairs over mapped frames, at least 0.8), and per-side confidence (median ≥ 0.9, each side on its own). Labels: `unexplained_pitch_step` (corroborated); `ambiguous_octave_step` (|step| near 1200 c or 2400 c, kept and labelled); `ambiguous_pitch_step` (weak plateau at persistence 0.6–0.8, or low matched voicing or confidence, with a reason); transient (counted only). `Report.pitchSteps` keeps the raw counts.
 
-**Measured on held-out generated voices (seeds 3001–3006, 30 s, ratio 1.2; thresholds fixed before this run).**
+**Measured on generated voices (seeds 3001–3006, 30 s, ratio 1.2). Not a clean held-out: the rules were tuned after seed 3001 failed.**
 
 | Scenario | Old unexplained steps | New corroborated | New octave-ambiguous | New low-confidence ambiguous | Notes |
 |---|---|---|---|---|---|
@@ -40,11 +40,41 @@
 **Limitations (read before use).**
 - Vibrato timing error: in a 6 Hz vibrato segment the output-minus-source error oscillated about ±40 c. A 40–60 c step inside it has weak plateau persistence (about 0.76). It is therefore reported as ambiguous, not corroborated. The v2 pitch-jump test was updated to accept either label near the injected edge, and this is flagged as a changed assertion.
 - Octave edges can land up to 0.5 s from the injected time (one case of nine recalled).
-- Thresholds (0.6, 0.8, 0.8, 0.9, 1200 c ± 60 c) are design choices fixed before the held-out run. They are not calibrated on real vocals, and the held-out set is generated, not musical.
+- Thresholds (0.6, 0.8, 0.8, 0.9, 1200 c ± 60 c) were set after seed 3001 failed, so 3001–3006 is not a clean held-out. They are not calibrated on real vocals, and the held-out set is generated, not musical.
 - No independent second estimator is implemented. Octave ambiguity is judged from step size and per-side confidence.
 - No listening-quality claim. Report-only, no engine change.
 
 **Tests and commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs --test waveyard-vocal-fidelity-compare.test.ts` (25/25; the runtime test is skipped unless `VOCAL_FIDELITY_RUNTIME=1`). Fixtures: `scripts/waveyard-vocal-fidelity-fixtures.ts`.
+
+## Octave hypothesis test: independent check for sustained output octave errors (diagnostic only) — 2026-12-26
+
+**Question.** Does a sustained output octave error (±12 or ±24 st) show up as a clear winner over the declared shift, separately from estimator or subharmonic ambiguity? No single F0 is estimated and there is no lowest-F0 guard. `scripts/waveyard-octave-hypothesis.ts`.
+
+**Method.** At declared plateau times, take three disjoint 0.3 s windows and compare whitened log harmonic-line spectra of the source (bounded lag search, ±15 ms) against the output for each hypothesis: expected (0), ±0.5/±1/±2 st, ±12 st, ±24 st. Each hypothesis scores gain minus penalties over shared active lines. A window is decided only if the top hypothesis beats the runner-up by at least the frozen margin; ties and few-line windows abstain. A plateau is labelled only when at least two windows are accepted and agree.
+
+**Frozen parameters.** `FROZEN_MARGIN = 0.05`, `MATCH_REL = 0.012` (line match ±1.2% of frequency), band 150–7000 Hz. Freeze sha256 of the script at freeze time: `38d191b7…` (file as committed).
+
+**Development (dev6001–6003, 20–30 s; not the held-outs).** Choices made on dev only, before held-outs: (1) octave cycle corrected to cents (±1200, ±2400 c; the first run used semitones and was discarded); (2) analysed band widened 3.8→7 kHz so ±24 st has lines; (3) line match tolerance 2.5%→1.2% of frequency, because at 2.5% the +0.5 st hypothesis matched almost every clean line and windows tied; (4) the margin rule was revised after seeing dev, to count total correct labels and require margin > 0. The rule chose 0.05 from the stored dev grid. Margin 0.05 gives zero legitimate-octave false labels and 105 of 105 dev plateaus labelled correctly. Note the dev choices were made after viewing dev results; they are declared here and are not a clean held-out.
+
+**Held-out (held7001–7004, 20–40 s; single run, frozen code; 6m31s; `/tmp/guard/octave-heldout/heldout.json`, not committed).**
+
+| condition | plateaus | correct | abstain | false octave | wrong direction |
+|---|---|---|---|---|---|
+| A WSOLA legacy (legit, declared shift) | 72 | 69 | 3 | 0 | 0 |
+| A WSOLA single-pass (legit, declared shift) | 72 | 71 | 1 | 0 | 0 |
+| B analytic clean | 12 | 12 | 0 | 0 | 0 |
+| B missing fundamental | 12 | 12 | 0 | 0 | 0 |
+| B strong even dominance (+12 dB even) | 12 | 12 | 0 | 0 | 0 |
+| B timing jitter 25 ms | 12 | 12 | 0 | 0 | 0 |
+| B short tone dropout 60 ms | 12 | 11 | 1 | 0 | 0 |
+| C injected ±12/±24 st plateaus (recall) | 16 | 16 | 0 | — | 0 |
+| C injected +60 c step (non-octave control) | 16 | 16 (labelled other) | 0 | 0 | — |
+
+Recall of injected octaves 16/16. Legitimate-octave false labels 0 of 204 legitimate plateaus. Abstentions 5 of 204 (all tie or few-line windows, none labelled wrongly). Stereo is covered only through the transform's stereo path (L channel scored), not as a separate channel-mismatch test. Natural glides and vibrato are present in every signal but are not separate labelled conditions.
+
+**Limitations.** Synthetic non-musical voices only; no real vocals, no external music. Held-outs were run once after dev tuning, and the held-out set uses the same generator family as dev. ±24 st depends on lines above 3.8 kHz. The result is a diagnostic, not an engine gate, and it does not approve either transform candidate.
+
+**Reproduce.** `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-octave-hypothesis.ts --dev --out /tmp/guard/octave-dev` (about 3 min, prints the margin grid and calibrate rule); `... --heldout --out ...` (about 6.5 min). Logic tests: `node node_modules/tsx/dist/cli.mjs --test waveyard-octave-hypothesis.test.ts` (6/6).
 
 ## Blind A/B: legacy two-pass transform vs single-pass WSOLA candidate (diagnostic only) — 2026-12-26
 

@@ -24,6 +24,10 @@ export type FixtureSpec = {
   injections: Injection[];
   /** Optional delivery envelope: slow swell of this depth (dB) applied to voiced material. Default: none. */
   swellDb?: number;
+  /** Optional: sustained notes of 1.2–2.2 s (default: 0.35–0.95 s). */
+  longNotes?: boolean;
+  /** Optional: even harmonics raised by this many dB relative to odd ones (strong even dominance). */
+  evenBoostDb?: number;
 };
 
 export type Fixture = { source: Float32Array; output: Float32Array; notes: Note[]; truth: Injection[]; spec: FixtureSpec };
@@ -41,7 +45,7 @@ function rng(seed: number) {
 }
 
 /** Builds a note list: repeated leaps, rapid glides, rests with breath, vibrato on long notes. */
-export function buildNotes(seed: number, durationS: number, leapRepeats: boolean): Note[] {
+export function buildNotes(seed: number, durationS: number, leapRepeats: boolean, longNotes = false): Note[] {
   const r = rng(seed);
   const notes: Note[] = [];
   let t = 0.3;
@@ -54,7 +58,7 @@ export function buildNotes(seed: number, durationS: number, leapRepeats: boolean
       t += d;
       continue;
     }
-    const d = 0.35 + r() * 0.6;
+    const d = longNotes ? 1.2 + r() * 1.0 : 0.35 + r() * 0.6;
     let leap: number;
     if (leapRepeats && r() < 0.45) leap = lastLeap;
     else {
@@ -115,7 +119,7 @@ function sourceCents(notes: Note[], tau: number): { c: number; voiced: boolean; 
 export function renderFixture(spec: FixtureSpec): Fixture {
   // Delivery envelope, a function of SOURCE time (the output uses its planned source time).
   const swell = (tau: number) => (spec.swellDb ? Math.pow(10, (spec.swellDb * Math.sin(TAU * 0.6 * tau + spec.seed)) / 20) : 1);
-  const notes = buildNotes(spec.seed, spec.durationS, spec.leapRepeats);
+  const notes = buildNotes(spec.seed, spec.durationS, spec.leapRepeats, spec.longNotes === true);
   const r = rng(spec.seed * 7919 + 1);
   const jitter = notes.map(() => (r() * 2 - 1) * spec.jitterMs / 1000);
   const srcLen = Math.round(spec.durationS * FS);
@@ -123,7 +127,8 @@ export function renderFixture(spec: FixtureSpec): Fixture {
   const harmonic = (ph: number, hz: number, mf: boolean) => {
     let s = 0;
     for (let k = mf ? 2 : 1; k <= 14; k++) {
-      const env = 1 / Math.pow(k, 1.1) * (1 + 2.5 * Math.exp(-Math.pow((hz * k - 800) / 300, 2)));
+      const evenGain = spec.evenBoostDb && k % 2 === 0 ? Math.pow(10, spec.evenBoostDb / 20) : 1;
+      const env = (1 / Math.pow(k, 1.1)) * (1 + 2.5 * Math.exp(-Math.pow((hz * k - 800) / 300, 2))) * evenGain;
       s += env * Math.sin(k * ph);
     }
     return s;

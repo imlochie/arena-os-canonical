@@ -349,8 +349,8 @@ describe("CLI", () => {
 });
 
 // ---- held-out generated voices (pitch-step labelling) -----------------------------------------------------------
-// Fixtures are non-musical analytic voices (see waveyard-vocal-fidelity-fixtures.ts). Seed 3001 was not used to
-// design the step rules; the rules were fixed before the 3001–3006 held-out run.
+// Fixtures are non-musical analytic voices (see waveyard-vocal-fidelity-fixtures.ts). Seed 3001 is part of the
+// 3001–3006 set that was used to tune the step rules after seed 3001 failed, so it is NOT a clean held-out.
 
 describe("held-out generated voice: sustained injected defects", () => {
   const fx = renderFixture({ seed: 3001, durationS: 30, ratio: 1.2, missingFundamental: true, jitterMs: 12, leapRepeats: true, breathLeakDb: -30, injections: [{ kind: "step", startS: 12, endS: 13.2, cents: 60 }, { kind: "octave", startS: 20, endS: 21.5 }] });
