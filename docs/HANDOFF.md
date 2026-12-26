@@ -1,5 +1,15 @@
 # Arena handoff — read this first
 
+## Vocal-warble lane: negative result, report-only diagnostic — 2026-12-26
+
+**Hypothesis tested (one).** Near unity, the WSOLA search is centred on the tempo clock, so the best-correlation offset can pick a phase that is not the continuation of the previous segment. Test: centre the search on phase continuity (`prevIn + hop`), bounded to half the tolerance around the clock, only for r in [0.95, 1.05], non-transient, non-bass, non-pitchShift windows.
+
+**Result: mixed, so not integrated.** Steady ±30 c vibrato at 5.5 Hz: residual 6.4–8.3 c → 0.3–5.5 c, depth kept at 28.8–30 c. Falling 300→200 Hz with ±40 c at 6.5 Hz: residual 11–13 c → 0.7–10 c. But rising 180→260 Hz with ±25 c at 5.2 Hz (with breaths) worsens at r = 1.0005–1.05 (for example 79→112 c and 145→172 c). That glide metric is also not trustworthy, because the baseline residual of 46–160 c is not explained by vibrato. Outside-scope exactness hashes were unchanged, so the failure is in the in-band path itself.
+
+**Reusable diagnostic.** `scripts/waveyard-vocal-warble-diagnostic.ts` (report-only, nothing in lib changed). Run it with `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-vocal-warble-diagnostic.ts`. It runs baseline (pinned ref) and working tree on identical generated voices with changing F0, formant-like harmonics, breath rests and intentional vibrato. It measures residual after the vibrato fit, depth against expected, and exactness hashes outside scope. Known limit: glide and formant-heavy signals still give non-vibrato residuals, so only the steady and falling rows are reliable.
+
+**Next action.** Make the glide metric trustworthy (for example, track against the known harmonic phase rather than zero crossings) before testing any continuation rule again. Do not integrate the continuation change in its current form.
+
 ## Waveyard DSP fidelity lane: attack alignment in WSOLA stretch — 2026-12-26
 
 **Branch / base.** `arena/e77f7db3-arena-os-canonical`, from base `55b7bbef22410efdfd5b9f59a9f317cc1aef14ae` (`arena/02f23ba6`). Scope is `lib/arena/src/lib/waveyard/elastic.ts` only. No planner, source clock, live player, Studio, schema or route change. Not merged, not deployed.
