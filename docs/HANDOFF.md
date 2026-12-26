@@ -46,6 +46,40 @@
 
 **Tests and commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs --test waveyard-vocal-fidelity-compare.test.ts` (25/25; the runtime test is skipped unless `VOCAL_FIDELITY_RUNTIME=1`). Fixtures: `scripts/waveyard-vocal-fidelity-fixtures.ts`.
 
+## Octave guard v4: support tests against false octave labels (diagnostic only) — 2026-12-26
+
+**Why.** An independent run of the published octave test (6135b3e) found false octave labels. The legacy (v3) rule accepted any top hypothesis that was the only valid one (margin = ∞), even with a negative score. Unrelated multitone output (183, 307, 593, 1031, 1867, 2573 Hz) and independent broadband noise were labelled +24 st from a negative top score, and identical noise was labelled expected with no tonal evidence. Raw scores are unchanged; the legacy decision is kept as `decideWindow`/`decidePlateau`, and the v4 decision is `decideGuarded`/`decideGuardedPlateau`.
+
+**Guard (v4).** A window is labelled only if all of these hold, otherwise it abstains with a reason code: at least two valid hypotheses (`sole_hypothesis`); tonal concentration ≥ 0.3 in both source and output, i.e. the share of in-band power in the 8 strongest peaks ±3 bins (`no_source_tone`, `no_output_tone`); top score ≥ `ABS_MIN` = 0.10 (`insufficient_absolute`); reciprocal one-to-one line matches ≥ 3 and ≥ 50% of active source lines (`insufficient_mutual`); at least 50% of in-band output peaks matched by the top hypothesis (`unshared_output`); margin ≥ 0.05 (`tie`). Plateaus still need two agreeing windows.
+
+**Dev recalibration (declared).** `ABS_MIN` moved 0.25 → 0.10 after the dev noisy-rest controls scored 0.18–0.25 and were blocked. Every rejected negative top score is ≤ −0.32. The other guard constants were set before any dev run. Dev recall on noisy rest recovered 2/2 plateau windows.
+
+**Controls (static analytic, no WSOLA, 2 s, f0 137/233 dev, 176/311/415 held-out, distinct seeds).** Legacy → guarded, per plateau (correct / abstain / false label):
+
+| control | legacy held-out | guarded held-out | guarded dev |
+|---|---|---|---|
+| exact harmonic | 3/0/0 | 3/0/0 | 2/0/0 |
+| exact pure tone | 0/3/0 | 0/3/0 (`few_lines`) | 0/2/0 |
+| exact filtered alternating | 3/0/0 | 3/0/0 | 2/0/0 |
+| noisy rest harmonic | 1/2/0 | 1/2/0 (`tie`, `insufficient_absolute`) | 2/0/0 |
+| deliberate +12, −12, +24, −24 harmonic | 3/0/0 each (+24 one mislabel) | 3/0/0 each (mislabel → abstain) | 2/0/0 each |
+| deliberate +12 pure tone | 0/3/0 | 0/3/0 | 0/2/0 |
+| deliberate −24 filtered alternating | 3/0/0 | 3/0/0 | 2/0/0 |
+| unrelated multitone output | 0/2/1 | 0/3/0 | 0/0/0 (abstain 2) |
+| unrelated inharmonic family | 0/0/3 | 0/3/0 | 0/2/0 |
+| independent broadband noise | 0/1/2 | 0/3/0 | 0/2/0 |
+| identical broadband noise | 0/0/3 | 0/3/0 | 0/2/0 |
+
+Zero false labels after the guard on every held-out and dev control. Frozen held-out hash: `waveyard-octave-hypothesis.ts` sha256 `b3c5e07b…` (decision code unchanged since freeze); `waveyard-octave-guard.ts` `82dda593…` (sample-rate parameter added after the first held-out run; the rerun gave identical control output).
+
+**Recall loss (reported, not retuned).** The guard is strict and costs recall on the old injected-octave fixtures. Re-scored plateaus (`--recall`): dev C octave 12 → 6 correct, 6 abstain; held-out C octave 16 → 6 correct, 10 abstain. Causes from reason codes: dense, vibrato-bearing voices with about 72 predicted lines have source concentration 0.26 (`no_source_tone`) or only 23/72 reciprocal matches (`insufficient_mutual`). Held-out noisy rest abstains mainly on `tie`. The C +60 c control is unchanged (no octave label). These old fixtures were not used to choose the guard, and I did not tune thresholds on them. Legitimate WSOLA A/B controls (72+72 plateaus) were not re-scored under v4; their specificity is unmeasured under the guard.
+
+**Limitations.** Pure tones (one line) and any single-line case can never be labelled: a supported test needs ≥ 4 lines, so the guard abstains by design. Concentration favours sparse spectra. Dense harmonic voices lose recall. Controls are synthetic and analytic only; no real or external music.
+
+**Real-input entry.** `evaluatePlateauReal({source, output, sampleRate, timeMap, plateauStartsOutS, declaredSt?})` takes explicit sample rate (≥ 8 kHz, throws otherwise) and a monotonic (outS, srcS) timing map. A window whose output span or mapped source span is outside the inputs abstains (`map_uncovered`, `source_uncovered`); no label is given from missing coverage. Verified at 44.1 kHz in the tests.
+
+**Reproduce.** `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-octave-guard.ts --dev|--heldout|--recall --out <dir>` (static controls take about 5 s; `--recall` about 1 min). Tests: `node node_modules/tsx/dist/cli.mjs --test waveyard-octave-hypothesis.test.ts` (14/14).
+
 ## Octave hypothesis test: independent check for sustained output octave errors (diagnostic only) — 2026-12-26
 
 **Question.** Does a sustained output octave error (±12 or ±24 st) show up as a clear winner over the declared shift, separately from estimator or subharmonic ambiguity? No single F0 is estimated and there is no lowest-F0 guard. `scripts/waveyard-octave-hypothesis.ts`.

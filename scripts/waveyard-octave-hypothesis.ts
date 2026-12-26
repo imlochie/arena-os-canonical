@@ -46,6 +46,17 @@ export const MIN_ACTIVE = 4;
  *  with zero legitimate-octave false labels and the most correct labels summed over all dev conditions. */
 export const FROZEN_MARGIN = 0.05;
 
+/** Guard (v4). Each constant is declared here; values were set from the development controls only. */
+export const TONAL_TOP = 8; // strongest source/output peaks used for the tonal-concentration test
+export const TONAL_NEIGH = 3; // bins either side of each strong peak counted as its energy
+export const TONAL_MIN = 0.3; // minimum share of in-band power in the strong peaks (source AND output)
+/** Minimum absolute top score (gain − penalty, per active line). Dev recalibration 0.25 → 0.10: noisy-rest controls have
+ *  genuine positive evidence of 0.18–0.25 that the 0.25 floor blocked, while every rejected negative top score is ≤ −0.32. */
+export const ABS_MIN = 0.1;
+export const MIN_MUTUAL = 3; // minimum reciprocal one-to-one line matches for the top hypothesis
+export const MUTUAL_FRAC = 0.5; // minimum reciprocal matches as a share of active source lines
+export const OUT_EXPL_MIN = 0.5; // minimum share of in-band output peaks matched by the top hypothesis
+
 // ---- FFT and spectra ----------------------------------------------------------------------------------------------
 
 function fft(re: Float64Array, im: Float64Array) {
@@ -79,7 +90,7 @@ function fft(re: Float64Array, im: Float64Array) {
   }
 }
 
-export type Spectrum = { W: Float64Array; L: Float64Array; peaks: { f: number; w: number }[] };
+export type Spectrum = { W: Float64Array; L: Float64Array; peaks: { f: number; w: number; k: number }[]; binHz: number };
 
 /** Whitened log-magnitude spectrum and line peaks of x[startS, startS + WIN_S). Null if out of range or silent. */
 export function lineSpectrum(x: Float32Array, startS: number, sr = FS): Spectrum | null {
@@ -108,13 +119,13 @@ export function lineSpectrum(x: Float32Array, startS: number, sr = FS): Spectrum
     const hi = Math.min(half - 1, k + WH);
     W[k] = L[k]! - (pre[hi + 1]! - pre[lo]!) / (hi - lo + 1);
   }
-  const peaks: { f: number; w: number }[] = [];
+  const peaks: { f: number; w: number; k: number }[] = [];
   const kLo = Math.ceil(80 / binHz);
   const kHi = Math.min(half - 2, Math.floor(BAND_HZ[1] / binHz));
   for (let k = Math.max(1, kLo); k <= kHi; k++) {
-    if (W[k]! >= MATCH_DB && W[k]! >= W[k - 1]! && W[k]! > W[k + 1]! && L[k]! > maxL - 60) peaks.push({ f: k * binHz, w: W[k]! });
+    if (W[k]! >= MATCH_DB && W[k]! >= W[k - 1]! && W[k]! > W[k + 1]! && L[k]! > maxL - 60) peaks.push({ f: k * binHz, w: W[k]!, k });
   }
-  return { W, L, peaks };
+  return { W, L, peaks, binHz };
 }
 
 // ---- hypothesis scoring ---------------------------------------------------------------------------------------------
@@ -149,18 +160,77 @@ export function scoreHypothesis(src: Spectrum, out: Spectrum, shiftRatio: number
   return { score: (gain - penalty) / active, gain, penalty, active };
 }
 
-export type RawWindow = { scores: HypScore[]; lagMs: number; silent: boolean; top: HypScore | null; second: HypScore | null };
+export type RawSupport = {
+  validCount: number;
+  srcConc: number | null;
+  outConc: number | null;
+  mutual: number;
+  activeSrc: number;
+  outBand: number;
+  outExpl: number;
+};
+export type RawWindow = { scores: HypScore[]; lagMs: number; silent: boolean; top: HypScore | null; second: HypScore | null; support?: RawSupport };
 
-/** Raw window evaluation: per-hypothesis best score over the bounded lag search. No decision is made here. */
-export function rawWindow(src: Float32Array, out: Float32Array, outStartS: number, ratio: number, st: number): RawWindow {
-  const binHz = FS / FFT_N;
-  const o = lineSpectrum(out, outStartS);
+/** Share of in-band power held by the strongest TONAL_TOP peaks (±TONAL_NEIGH bins). Null if fewer than 4 peaks. */
+export function concentration(sp: Spectrum): number | null {
+  const top = [...sp.peaks].sort((a, b) => b.w - a.w).slice(0, TONAL_TOP);
+  if (top.length < 4) return null;
+  const kLo = Math.ceil(80 / sp.binHz);
+  const kHi = Math.min(sp.L.length - 2, Math.floor(BAND_HZ[1] / sp.binHz));
+  let total = 0;
+  for (let k = kLo; k <= kHi; k++) total += Math.pow(10, sp.L[k]! / 10);
+  if (total <= 0) return null;
+  const used = new Set<number>();
+  for (const g of top) for (let k = g.k - TONAL_NEIGH; k <= g.k + TONAL_NEIGH; k++) if (k >= kLo && k <= kHi) used.add(k);
+  let conc = 0;
+  for (const k of used) conc += Math.pow(10, sp.L[k]! / 10);
+  return conc / total;
+}
+
+/** Reciprocal one-to-one matches for one hypothesis: a predicted source line and an output peak are matched only if
+ *  each is the other's nearest partner within tolerance. Returns mutual pairs and the output-peak coverage. */
+export function supportFor(src: Spectrum, out: Spectrum, shiftRatio: number): { mutual: number; activeSrc: number; outBand: number; outExpl: number } {
+  const binHz = out.binHz;
+  const tol = (f: number) => Math.max(binHz, MATCH_REL * f);
+  const preds = src.peaks.map((g) => g.f * shiftRatio).filter((p) => p >= BAND_HZ[0] && p <= BAND_HZ[1]);
+  const outs = out.peaks.map((q) => q.f).filter((q) => q >= BAND_HZ[0] && q <= BAND_HZ[1]);
+  let mutual = 0;
+  for (let i = 0; i < preds.length; i++) {
+    const p = preds[i]!;
+    let j = -1;
+    let dj = Infinity;
+    for (let b = 0; b < outs.length; b++) {
+      const d = Math.abs(outs[b]! - p);
+      if (d <= tol(p) && d < dj) {
+        dj = d;
+        j = b;
+      }
+    }
+    if (j < 0) continue;
+    const q = outs[j]!;
+    let inn = -1;
+    let di = Infinity;
+    for (let a = 0; a < preds.length; a++) {
+      const d = Math.abs(preds[a]! - q);
+      if (d <= tol(q) && d < di) {
+        di = d;
+        inn = a;
+      }
+    }
+    if (inn === i) mutual++;
+  }
+  return { mutual, activeSrc: preds.length, outBand: outs.length, outExpl: outs.length ? mutual / outs.length : 0 };
+}
+
+/** Raw window evaluation at an explicit source centre (seconds) and sample rate. No decision is made here. */
+export function rawWindowAt(src: Float32Array, out: Float32Array, outStartS: number, srcCenterS: number, st: number, sr = FS): RawWindow {
+  const binHz = sr / FFT_N;
+  const o = lineSpectrum(out, outStartS, sr);
   if (!o) return { scores: [], lagMs: 0, silent: true, top: null, second: null };
-  const srcCenter = (outStartS + WIN_S / 2) / ratio;
   const best = new Map<number, { score: number | null; gain: number; penalty: number; active: number; lag: number }>();
   for (const s of HYPOTHESES) best.set(s, { score: null, gain: 0, penalty: 0, active: 0, lag: 0 });
   for (const lag of LAG_MS) {
-    const sp = lineSpectrum(src, srcCenter - WIN_S / 2 + lag / 1000);
+    const sp = lineSpectrum(src, srcCenterS - WIN_S / 2 + lag / 1000, sr);
     if (!sp) continue;
     for (const s of HYPOTHESES) {
       const shift = Math.pow(2, (st + s) / 12);
@@ -171,7 +241,22 @@ export function rawWindow(src: Float32Array, out: Float32Array, outStartS: numbe
   }
   const scores: HypScore[] = HYPOTHESES.map((s) => ({ s, ...best.get(s)! }) as HypScore);
   const valid = scores.filter((x) => x.score !== null).sort((a, b) => b.score! - a.score!);
-  return { scores, lagMs: valid[0]?.lag ?? 0, silent: false, top: valid[0] ?? null, second: valid[1] ?? null };
+  const top = valid[0] ?? null;
+  const second = valid[1] ?? null;
+  let support: RawSupport | undefined;
+  if (top) {
+    const sp = lineSpectrum(src, srcCenterS - WIN_S / 2 + top.lag / 1000, sr);
+    if (sp) {
+      const m = supportFor(sp, o, Math.pow(2, (st + top.s) / 12));
+      support = { validCount: valid.length, srcConc: concentration(sp), outConc: concentration(o), ...m };
+    }
+  }
+  return { scores, lagMs: top?.lag ?? 0, silent: false, top, second, support };
+}
+
+/** Raw window at a declared ratio (srcCenter = window centre / ratio). Kept for the fixture-based runs. */
+export function rawWindow(src: Float32Array, out: Float32Array, outStartS: number, ratio: number, st: number): RawWindow {
+  return rawWindowAt(src, out, outStartS, (outStartS + WIN_S / 2) / ratio, st, FS);
 }
 
 export type WindowVerdict = {
@@ -195,6 +280,40 @@ export function decideWindow(raw: RawWindow, margin = FROZEN_MARGIN): WindowVerd
 /** Plateau: three disjoint windows from outStartS; the accepted windows (≥ 2) must agree on the hypothesis. */
 export function decidePlateau(raws: RawWindow[], margin = FROZEN_MARGIN) {
   const windows = raws.map((r) => decideWindow(r, margin));
+  const acc = windows.filter((w) => w.label !== "abstain");
+  let label: "expected" | "octave" | "other" | "abstain" = "abstain";
+  let s: number | null = null;
+  if (acc.length >= 2 && acc.every((w) => w.s === acc[0]!.s)) {
+    label = acc[0]!.label;
+    s = acc[0]!.s;
+  }
+  return { label, s, windows };
+}
+
+export type GuardReason = "ok" | "silent" | "few_lines" | "sole_hypothesis" | "no_source_tone" | "no_output_tone" | "insufficient_absolute" | "insufficient_mutual" | "unshared_output" | "tie";
+export type GuardVerdict = { label: "expected" | "octave" | "other" | "abstain"; s: number | null; margin: number; reason: GuardReason };
+
+/** v4 guarded window decision. Abstains unless every support test passes; it never picks the least bad hypothesis. */
+export function decideGuarded(raw: RawWindow, margin = FROZEN_MARGIN): GuardVerdict {
+  if (raw.silent) return { label: "abstain", s: null, margin: 0, reason: "silent" };
+  if (!raw.top || !raw.support) return { label: "abstain", s: null, margin: 0, reason: "few_lines" };
+  const sup = raw.support;
+  if (sup.validCount < 2 || !raw.second) return { label: "abstain", s: null, margin: 0, reason: "sole_hypothesis" };
+  const m = raw.top.score! - raw.second.score!;
+  if (sup.srcConc === null || sup.srcConc < TONAL_MIN) return { label: "abstain", s: null, margin: round(m, 3), reason: "no_source_tone" };
+  if (sup.outConc === null || sup.outConc < TONAL_MIN) return { label: "abstain", s: null, margin: round(m, 3), reason: "no_output_tone" };
+  if (raw.top.score! < ABS_MIN) return { label: "abstain", s: null, margin: round(m, 3), reason: "insufficient_absolute" };
+  if (sup.mutual < MIN_MUTUAL || sup.mutual < MUTUAL_FRAC * sup.activeSrc) return { label: "abstain", s: null, margin: round(m, 3), reason: "insufficient_mutual" };
+  if (sup.outExpl < OUT_EXPL_MIN) return { label: "abstain", s: null, margin: round(m, 3), reason: "unshared_output" };
+  if (m < margin) return { label: "abstain", s: null, margin: round(m, 3), reason: "tie" };
+  const s = raw.top.s;
+  const label = s === 0 ? "expected" : Math.abs(s) === 12 || Math.abs(s) === 24 ? "octave" : "other";
+  return { label, s, margin: round(m, 3), reason: "ok" };
+}
+
+/** v4 plateau: accepted windows (≥ 2) must agree. */
+export function decideGuardedPlateau(raws: RawWindow[], margin = FROZEN_MARGIN) {
+  const windows = raws.map((r) => decideGuarded(r, margin));
   const acc = windows.filter((w) => w.label !== "abstain");
   let label: "expected" | "octave" | "other" | "abstain" = "abstain";
   let s: number | null = null;
@@ -233,6 +352,31 @@ function plateausFrom(notes: { a: number; b: number; breath: boolean }[], ratio:
 
 const OCT_CYCLE = [1200, -1200, 2400, -2400]; // cents (the cycle must be cents, not semitones)
 
+/** C: analytic injected plateaus at +12, -12, +24, -24 st (and +60 c as a non-octave control). Same output as before the
+ *  refactor; split out so the injected-octave plateaus can be re-scored without the A/B transform renders. */
+export function buildOctaveCases(sig: { name: string; spec: Omit<FixtureSpec, "ratio" | "injections"> }): Case[] {
+  const cases: Case[] = [];
+  const longSpec = { ...sig.spec, longNotes: true };
+  for (const [condition, cycle] of [["C_octave_plateaus", OCT_CYCLE], ["C_step60c_plateaus", [60]]] as const) {
+    const ratio = 1.077;
+    const fx0 = renderFixture({ ...longSpec, ratio, injections: [], missingFundamental: true } as FixtureSpec);
+    const pl = plateausFrom(fx0.notes, ratio, 4);
+    const injections: Injection[] = [];
+    const plateaus: Case["plateaus"] = [];
+    pl.forEach((p, k) => {
+      const cents = cycle[k % cycle.length]!;
+      const startS = (p.srcStart - 0.1) * ratio;
+      const endS = startS + 1.2 * ratio + 0.2;
+      injections.push({ kind: "step", startS, endS, cents });
+      const truth = cents === 60 ? ("other" as const) : ("octave" as const);
+      plateaus.push({ outStartS: p.outStartS, truthS: cents === 60 ? null : cents / 100, truth });
+    });
+    const fx = renderFixture({ ...longSpec, ratio, injections, missingFundamental: true } as FixtureSpec);
+    cases.push({ condition, signal: sig.name, truth: "octave", truthS: null, ratio, st: 0, source: fx.source, output: fx.output, plateaus });
+  }
+  return cases;
+}
+
 export function buildSignalCases(set: "dev" | "heldout", sig: { name: string; spec: Omit<FixtureSpec, "ratio" | "injections"> }): Case[] {
   const cases: Case[] = [];
   const ratioA = 1.077;
@@ -266,24 +410,7 @@ export function buildSignalCases(set: "dev" | "heldout", sig: { name: string; sp
     if (v.dropout) for (const p of pl) for (let i = Math.round((p.outStartS + 0.45) * FS); i < Math.round((p.outStartS + 0.51) * FS); i++) out[i] = 0;
     cases.push({ condition: v.condition, signal: sig.name, truth: "expected", truthS: 0, ratio, st: 0, source: fx.source, output: out, plateaus: pl.map((p) => ({ outStartS: p.outStartS, truthS: 0, truth: "expected" as const })) });
   }
-  // C: analytic injected plateaus at +12, -12, +24, -24 st (and +60 c as a non-octave control).
-  for (const [condition, cycle] of [["C_octave_plateaus", OCT_CYCLE], ["C_step60c_plateaus", [60]]] as const) {
-    const ratio = 1.077;
-    const fx0 = renderFixture({ ...longSpec, ratio, injections: [], missingFundamental: true } as FixtureSpec);
-    const pl = plateausFrom(fx0.notes, ratio, 4);
-    const injections: Injection[] = [];
-    const plateaus: Case["plateaus"] = [];
-    pl.forEach((p, k) => {
-      const cents = cycle[k % cycle.length]!;
-      const startS = (p.srcStart - 0.1) * ratio;
-      const endS = startS + 1.2 * ratio + 0.2;
-      injections.push({ kind: "step", startS, endS, cents });
-      const truth = cents === 60 ? ("other" as const) : ("octave" as const);
-      plateaus.push({ outStartS: p.outStartS, truthS: cents === 60 ? null : cents / 100, truth });
-    });
-    const fx = renderFixture({ ...longSpec, ratio, injections, missingFundamental: true } as FixtureSpec);
-    cases.push({ condition, signal: sig.name, truth: "octave", truthS: null, ratio, st: 0, source: fx.source, output: fx.output, plateaus });
-  }
+  cases.push(...buildOctaveCases(sig));
   return cases;
 }
 
@@ -397,3 +524,82 @@ export function main(argv: string[]) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(process.argv.slice(2));
+
+// ---- real-input entry point (v4) ------------------------------------------------------------------------------------
+
+export type TimeMapPoint = { outS: number; srcS: number };
+export type RealPlateauVerdict = {
+  outStartS: number;
+  label: "expected" | "octave" | "other" | "abstain";
+  s: number | null;
+  reason: "ok" | "map_uncovered" | "source_uncovered" | "guard_abstain" | "no_consensus";
+  windows: GuardVerdict[];
+};
+
+/** Piecewise-linear source time for an output time. Null outside the map's output range (coverage). */
+export function mapOutToSrc(map: TimeMapPoint[], t: number): number | null {
+  if (t < map[0]!.outS || t > map[map.length - 1]!.outS) return null;
+  for (let i = 1; i < map.length; i++) {
+    const a = map[i - 1]!;
+    const b = map[i]!;
+    if (t <= b.outS) return a.srcS + ((t - a.outS) / (b.outS - a.outS)) * (b.srcS - a.srcS);
+  }
+  return map[map.length - 1]!.srcS;
+}
+
+/**
+ * Real-input evaluation. The caller supplies mono Float32 (or Float64) samples, their sample rate, the timing map as
+ * monotonic (outS, srcS) points, and the output plateau starts (output seconds). Each plateau uses three disjoint
+ * windows. A window whose output span or mapped source span is not covered by the inputs abstains (map_uncovered /
+ * source_uncovered), so a missing map segment never becomes a label. `declaredSt` is the declared shift in semitones
+ * that the hypotheses are relative to.
+ */
+export function evaluatePlateauReal(opts: {
+  source: ArrayLike<number>;
+  output: ArrayLike<number>;
+  sampleRate: number;
+  timeMap: TimeMapPoint[];
+  plateauStartsOutS: number[];
+  declaredSt?: number;
+  margin?: number;
+}): RealPlateauVerdict[] {
+  const { sampleRate: sr } = opts;
+  if (!Number.isFinite(sr) || sr < 8000) throw new Error("evaluatePlateauReal: sampleRate must be an explicit rate >= 8000 Hz");
+  const map = opts.timeMap;
+  if (map.length < 2) throw new Error("evaluatePlateauReal: timeMap needs at least two points");
+  for (let i = 1; i < map.length; i++) {
+    if (!(map[i]!.outS > map[i - 1]!.outS) || !(map[i]!.srcS >= map[i - 1]!.srcS)) throw new Error("evaluatePlateauReal: timeMap must be increasing in outS and non-decreasing in srcS");
+  }
+  const src = opts.source instanceof Float32Array ? opts.source : Float32Array.from(opts.source);
+  const out = opts.output instanceof Float32Array ? opts.output : Float32Array.from(opts.output);
+  const st = opts.declaredSt ?? 0;
+  const margin = opts.margin ?? FROZEN_MARGIN;
+  const srcDurS = src.length / sr;
+  const outDurS = out.length / sr;
+  return opts.plateauStartsOutS.map((p) => {
+    const windows: GuardVerdict[] = [];
+    let uncovered: RealPlateauVerdict["reason"] | null = null;
+    const raws: RawWindow[] = [];
+    for (let k = 0; k < 3; k++) {
+      const wStart = p + k * WIN_S;
+      const wEnd = wStart + WIN_S;
+      const mStart = mapOutToSrc(map, wStart);
+      const mEnd = mapOutToSrc(map, wEnd);
+      if (mStart === null || mEnd === null || wEnd > outDurS) {
+        uncovered = "map_uncovered";
+        break;
+      }
+      const srcCenter = (mStart + mEnd) / 2;
+      if (srcCenter - WIN_S / 2 - 0.02 < 0 || srcCenter + WIN_S / 2 + 0.02 > srcDurS) {
+        uncovered = "source_uncovered";
+        break;
+      }
+      raws.push(rawWindowAt(src, out, wStart, srcCenter, st, sr));
+    }
+    if (uncovered) return { outStartS: p, label: "abstain" as const, s: null, reason: uncovered, windows };
+    const d = decideGuardedPlateau(raws, margin);
+    windows.push(...d.windows);
+    const reason: RealPlateauVerdict["reason"] = d.label === "abstain" ? "guard_abstain" : "ok";
+    return { outStartS: p, label: d.label, s: d.s, reason, windows };
+  });
+}
