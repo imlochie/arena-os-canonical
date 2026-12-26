@@ -1,5 +1,24 @@
 # Arena handoff — read this first
 
+## Source-referenced vocal fidelity comparator (report-only) — 2026-12-26
+
+**What it is.** `scripts/waveyard-vocal-fidelity-compare.ts`, a portable CLI and library. It compares a source WAV with a rendered WAV on the declared map (output time t_o ↔ source time t_o / ratio; expected pitch = source × 2^(semitones/12)). It uses no analytic ground truth and never sends audio anywhere. Each side is tracked independently (YIN on a decimated mono mix). Frames are labelled voiced, unvoiced or abstain from their own confidence only; output is never rejected because it disagrees with the source.
+
+**One command.** `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-vocal-fidelity-compare.ts --source source.wav --output rendered.wav --ratio 1.2 --semitones 2 [--json]`
+
+**Reports.** High-confidence coverage, abstain fraction (kept separate), pitch error on high-confidence pairs (RMS, median, p95), rest energy delta, and findings: `unexplained_modulation` (source steady at that frequency), `modulation_mismatch` (source modulated at that frequency), `unexplained_pitch_step`, `missed_voiced_span`, `voicing_leak` with energy, and `boundary_timing`. Verdict is `abstain`, `findings` or `no_findings`. Report-only, not a quality score.
+
+**Validation (25 s generated source, engine render at ratio 1.2, +2 st; `VOCAL_FIDELITY_SUMMARY=1` prints the table).** Clean render: only a 5 Hz `modulation_mismatch` (output 3.9–4.3 c vs source 5.1–5.5 c). Smeared breath onsets: 3 of 4 reported as voicing leaks (12.0, 16.8, 22.8 s); the fourth falls in the abstain band and is not counted. Output-only pitch jump: unexplained steps at 6.5–7.1 s against an injected 6.6–7.0 s. Dropped syllable: missed span 7.09–7.43 s against an injected 7.08–7.44 s. Injected 7 Hz warble: `unexplained_modulation` at 7 Hz, 10.0 c against 10 c. Coverage 0.98–0.99 on all cases; Test run: 7/7.
+
+**Known limitations (read before use).**
+- **Pitch error is not calibrated.** Even the clean render shows a median absolute error of about 10 c and p95 about 34 c. A probe shows the bias is in the estimator, not the engine: at a 40 ms window, 30 c vibrato at 5.5 Hz biases YIN by about 10–14 c at its slope, and the ratio changes that slope between source and output. Shortening the window to 25 ms did not fix it (median stayed about 10 c, and one defect test failed), so it was reverted. Absolute pitch numbers should not be read as accuracy. Use the relative findings.
+- Linear map only (one ratio and one semitone shift for the whole file).
+- Breath smears whose tail sits in the abstain band (confidence 0.5–0.85) are not reported. That is intentional, because abstain is never counted as voiced.
+- Findings describe deviations from the declared map and source. Intentional delivery and defects can look identical; the report cannot tell them apart.
+- Analysis is on a decimated mono mix; very high harmonics and stereo image are not tracked.
+
+**Next action.** Calibrate the pitch-error floor for the vibrato slope bias (for example, a slope-aware estimator or per-frame bias model validated on pure tones) before using absolute pitch numbers. Keep the engine unchanged.
+
 ## Vocal-warble diagnostic v2: calibrated, then A/B — 2026-12-26
 
 **Estimator.** Replaced zero crossings with YIN-style CMND (40 ms frames, 20 ms hop), parabolic refinement, confidence = 1 − CMND, continuity gate (|Δ| ≤ 120 c). Octave errors are counted against the analytic target and reported, not hidden.
