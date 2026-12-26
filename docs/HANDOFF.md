@@ -1,5 +1,25 @@
 # Arena handoff — read this first
 
+## Waveyard DSP fidelity lane: attack alignment in WSOLA stretch — 2026-12-26
+
+**Branch / base.** `arena/e77f7db3-arena-os-canonical`, from base `55b7bbef22410efdfd5b9f59a9f317cc1aef14ae` (`arena/02f23ba6`). Scope is `lib/arena/src/lib/waveyard/elastic.ts` only. No planner, source clock, live player, Studio, schema or route change. Not merged, not deployed.
+
+**Defect and fix.** Transient windows in `timeStretchCore` copied from the nominal input position with no alignment. Overlapping windows that each held an attack copied it from different offsets, which duplicated or displaced it. For non-bass, non-timeMap transients, each window now chooses its input position so its strongest sample lands at the ideal output time r·T. Bass search, timeMap and steady paths are unchanged. Tests: `elastic.test.ts` 19/19; wide 4-suite run 86/86 (`elastic`, `arrangement-preview-audio`, `studio/mashup`, `studio/local-tempo-map`).
+
+**Measured (diagnostics only, no listening claim).** Sine attack trains at r=0.8, 1.02, 1.25 and noise-burst trains at r=0.7, 0.93, 1.08, 1.4: mean peak retention rises from 0.82–0.93 to 0.88–1.00 on sine trains and to 0.99–1.00 on the r=0.93, 1.08 and 1.4 noise cases. Max centroid error falls from 0.7–7.8 ms to 0.02–0.7 ms. Crescendo dynamics are kept (per-hit ratio 0.79–0.99 → 0.84–1.00). **Known limitation:** noise train at r=0.7 is redistributed, not improved: mean retention 0.870→0.876. Per-hit, the candidate starts at 1.00 and decays to about 0.6 by the last hit, while baseline rises from about 0.6 to 1.0 and back to 0.9. The worst-hit minimum is not reliably signed: the harness reads 0.59→0.65, and a scratch per-hit probe read 0.62 (baseline) and 0.59 (candidate). Abstained from a clock-gate variant, which removed most of the gain.
+
+**Unchanged (bit-identical, sha256/16):** steady stretch at 0.83 quality and 1.7 fast, fitted-bass 1.2, ratio-1 copy, timeMap 1.25. Vibrato ±30 c and ±60 c, steady pitch shifts, rests and sustained tones keep their baseline values. Vibrato residual (5–13 c) is unchanged and unresolved.
+
+**pitchShift path (stretch then resample) is affected**, because it calls `timeStretch`. Peak and centroid improve on ±5 and −7 st attack trains, but −7 st still shows a longer post-attack tail and higher envelope arrival counts. Treat as mixed; no pitch-path claim.
+
+**Controls.** Null (ideal output) reads 1.000 / 0 ms. Injected +3 ms jitter reads 2.87 ms. Injected 0.5x duplicate at +10 ms raises arrivals 6→10, detecting 4 of 6 duplicates, so arrivals is a coarse lower bound.
+
+**Reproduce.** `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-elastic-fidelity.ts` (about 40 s; `--json` for machine output; `--baseline-ref <sha>` to pin the baseline).
+
+**Shared checkpoint.** `origin/waveyard/shared-handoff` is `1c7a3bd3` and shares no merge base with base `55b7bbef`. `elastic.ts` and `elastic.test.ts` are byte-identical in both (blobs `7787e54`, `f25d294`), so this patch applies cleanly to the shared checkpoint. Not rebased onto it, because this branch's base is fixed.
+
+**Next action.** Vibrato residual: check whether the pitch/vibrato residual comes from phase jumps at window seams (hypothesis a). Then decide on the pitchShift tail.
+
 ## A phrase-level vocal analysis and fit module — 2026-12-22
 
 **What it is.** `lib/arena/src/lib/waveyard/phrasing/`, one public call:

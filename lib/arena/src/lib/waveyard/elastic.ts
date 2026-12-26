@@ -267,6 +267,20 @@ function timeStretchCore(
     return Math.round(left.inputFrame + fraction * (right.inputFrame - left.inputFrame));
   };
 
+  /** Frame of the largest absolute sample (either channel) in the window at `position`. */
+  const strongestFrame = (position: number): number => {
+    let peak = -1;
+    let at = Math.max(0, position);
+    for (let i = Math.max(0, position); i < Math.min(frames, position + frame); i += 1) {
+      const m = Math.max(Math.abs(leftAt(i)), Math.abs(rightAt(i)));
+      if (m > peak) {
+        peak = m;
+        at = i;
+      }
+    }
+    return at;
+  };
+
   // Keep attack-bearing windows on the nominal tempo clock. Correlation with
   // sustained tonal content can otherwise move short drum hits to low-weight
   // Hann edges and attenuate or duplicate them. Inspect channels separately so
@@ -309,7 +323,16 @@ function timeStretchCore(
     } else {
       const nominal = nominalInputFrameAt(outPos);
       const transient = hasTransient(nominal);
-      if (transient) {
+      if (transient && mapping === null && searchMode !== "bass") {
+        // Overlapping windows that both hold an attack must copy it from the
+        // same input offset, or the attack is duplicated. Each window is placed
+        // by its own strongest sample: its ideal output time r·T is reached when
+        // inPos = outPos + (1 − r)·T. Consecutive windows then share one offset.
+        // Duplicating the window-nominal copy displaces the attack by hop·(1 − 1/r).
+        const attack = strongestFrame(nominal);
+        const aligned = Math.round(outPos + (1 - r) * attack);
+        inPos = aligned >= 0 && aligned < frames ? aligned : Math.max(nominal, 0);
+      } else if (transient) {
         inPos = Math.max(nominal, 0);
       } else {
         const natural = prevIn + hop;

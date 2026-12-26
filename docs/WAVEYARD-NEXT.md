@@ -3,6 +3,10 @@
 Track pass/fail/unverified release evidence in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
 See the [branch reuse notes](WAVEYARD-BRANCH-LESSONS.md) before changing the Studio bridge or rebuilding a benchmark.
 
+## DSP fidelity lane (2026-12-26)
+
+Branch `arena/e77f7db3-arena-os-canonical` from `55b7bbef`. Attack alignment in the WSOLA stretch fixes duplicated or displaced attacks on transient windows. Details and limits are in [HANDOFF](HANDOFF.md). Reproduce with `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-elastic-fidelity.ts`. Open items: the r=0.7 noise-train redistribution, the vibrato residual of 5–13 c, and the mixed pitchShift attack tail. This is diagnostic evidence only and not a listening claim.
+
 ## Start here in either agent
 
 Fetch **`origin/waveyard/shared-handoff`**. Bring it into a clean task branch or a fresh Replit import; if an existing workspace has uncommitted work, leave that workspace alone. Read [the repo agent instructions](../AGENTS.md). The old donor-integrity ref is for compatibility only, and the old Replit memory-ownership branch stays separate. Do not merge or rebase either into a fresh task. Commit or propose only the specific new work back to the shared branch and update this page with the exact test result.
