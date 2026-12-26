@@ -1,5 +1,15 @@
 # Arena handoff — read this first
 
+## Vocal-warble diagnostic v2: calibrated, then A/B — 2026-12-26
+
+**Estimator.** Replaced zero crossings with YIN-style CMND (40 ms frames, 20 ms hop), parabolic refinement, confidence = 1 − CMND, continuity gate (|Δ| ≤ 120 c). Octave errors are counted against the analytic target and reported, not hidden.
+
+**Calibration (`--calibrate-only`, untouched r=1 target copies), passes.** Steady ±30 c and missing-fundamental: coverage 1.00, FP 0, FN 0, octave 0, residual floor 2.4 c, depth 29.99/30 c. Rising and falling formant-heavy glides with clipped breaths: coverage 0.989–0.995, FN ≤ 1.1%, FP 0, depth 25.0/25 and 40.0/40 c. Injected 7 Hz warble recovered at 5.02, 10.03, 20.04, 30.06 c for 5, 10, 20, 30 c; the 0 c negative control reads 0.05 c. The 40 ms window attenuates intentional and injected modulation by sinc(f·W). The metric corrects amplitudes analytically by that factor, not by fitting.
+
+**Phase-continuation A/B (report only, engine untouched).** Steady ±30 c, r=0.95 quality: residual 6.7 → 4.8 c. Falling glide, r=0.95 quality: 12.1 → 10.9 c. But: rising glide, r=0.95 fast, FP 0 → 0.067 (accepts pitch inside breath rests); falling glide r=1.02 quality, residual 11.3 → 11.7 c; rising glide fast r=1.02 coverage drops 0.995 → 0.984. Mixed, so not promoted.
+
+**Next action.** Reduce estimator floor (2.4 c) and suppress breath-region acceptance before any further A/B. Keep default behaviour unchanged.
+
 ## Vocal-warble lane: negative result, report-only diagnostic — 2026-12-26
 
 **Hypothesis tested (one).** Near unity, the WSOLA search is centred on the tempo clock, so the best-correlation offset can pick a phase that is not the continuation of the previous segment. Test: centre the search on phase continuity (`prevIn + hop`), bounded to half the tolerance around the clock, only for r in [0.95, 1.05], non-transient, non-bass, non-pitchShift windows.
