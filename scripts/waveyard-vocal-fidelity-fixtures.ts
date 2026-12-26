@@ -22,6 +22,8 @@ export type FixtureSpec = {
   leapRepeats: boolean;
   breathLeakDb: number | null; // output rest noise level (dBFS); null = none
   injections: Injection[];
+  /** Optional delivery envelope: slow swell of this depth (dB) applied to voiced material. Default: none. */
+  swellDb?: number;
 };
 
 export type Fixture = { source: Float32Array; output: Float32Array; notes: Note[]; truth: Injection[]; spec: FixtureSpec };
@@ -111,6 +113,8 @@ function sourceCents(notes: Note[], tau: number): { c: number; voiced: boolean; 
 
 /** Renders source (linear time) and output (time-stretched by ratio, with jitter, injections and leakage). */
 export function renderFixture(spec: FixtureSpec): Fixture {
+  // Delivery envelope, a function of SOURCE time (the output uses its planned source time).
+  const swell = (tau: number) => (spec.swellDb ? Math.pow(10, (spec.swellDb * Math.sin(TAU * 0.6 * tau + spec.seed)) / 20) : 1);
   const notes = buildNotes(spec.seed, spec.durationS, spec.leapRepeats);
   const r = rng(spec.seed * 7919 + 1);
   const jitter = notes.map(() => (r() * 2 - 1) * spec.jitterMs / 1000);
@@ -140,7 +144,7 @@ export function renderFixture(spec: FixtureSpec): Fixture {
     ph += (TAU * hz) / FS;
     const k0 = noteAt(notes, tau);
     const fade = Math.min(1, (tau - (k0 >= 0 ? notes[k0]!.a : tau)) / 0.01);
-    source[i] = 0.12 * harmonic(ph, hz, spec.missingFundamental) * fade;
+    source[i] = 0.12 * harmonic(ph, hz, spec.missingFundamental) * fade * swell(tau);
   }
   const output = new Float32Array(outLen);
   ph = 0;
@@ -169,7 +173,7 @@ export function renderFixture(spec: FixtureSpec): Fixture {
     const cents = c + inj + oct;
     const hz = 440 * Math.pow(2, cents / 1200);
     ph += (TAU * hz) / FS;
-    output[i] = 0.12 * harmonic(ph, hz, spec.missingFundamental);
+    output[i] = 0.12 * harmonic(ph, hz, spec.missingFundamental) * swell(tauRaw);
   }
   return { source, output, notes, truth: spec.injections, spec };
 }

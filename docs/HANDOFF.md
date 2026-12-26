@@ -46,6 +46,47 @@
 
 **Tests and commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs --test waveyard-vocal-fidelity-compare.test.ts` (25/25; the runtime test is skipped unless `VOCAL_FIDELITY_RUNTIME=1`). Fixtures: `scripts/waveyard-vocal-fidelity-fixtures.ts`.
 
+## Blind A/B: legacy two-pass transform vs single-pass WSOLA candidate (diagnostic only) — 2026-12-26
+
+**Candidates.** `legacy` = `timeStretch(ratio)` then `pitchShift(semitones)`. `singlePass` = `timeStretch(ratio·2^(st/12))` then sinc resample (`resampleBuffer`) to exactly round(N·ratio) frames. The engine is unchanged. Both are scored with the comparator on generated, non-musical voices (`scripts/waveyard-transform-ab.ts`, fixtures in `waveyard-vocal-fidelity-fixtures.ts`, optional `swellDb` delivery envelope).
+
+**Matrix.** 4 generated voices (20, 25, 30, 40 s; swell, pauses, missing fundamental, jitter 8–20 ms, breath leakage) × 6 transform combos (ratio 0.8, 0.9, 1.077, 1.2, 1.33 with shifts −5 to +5 st), plus an identity control and post-transform defect controls (+60 c step, 1200 c octave, dropped span, clean) on each voice. 24 paired transform cases, 4 stereo-coherent voices. Labels were assigned by a seeded coin flip before scoring; metrics are automated. Tolerances were written into the code before the full run.
+
+**Caveat on the method.** A quick run on seed 5001 showed the envelope-attack detector counted 10 dB beating ripple as attacks. I changed the detector to a 15 dB rise from quiet, using that quick run. This was a metric change made after inspecting held-out data. Attack and release numbers are therefore small-sample (246 attacks, 216 releases, rest-to-voice only).
+
+**Results (24 paired cases; positive = single-pass better).**
+
+| Metric | Single-pass wins / regressions / ties | Median legacy → single |
+|---|---|---|
+| Pitch median |err| (c, tol 0.5) | 4 / 3 / 17 | 2.05 → 2.44 |
+| Pitch p95 |err| (c, tol 3) | 11 / 4 / 9 | 34.2 → 33.8 |
+| Coverage (tol 0.01) | 3 / 0 / 21 | 0.981 → 0.982 |
+| Attack \|disp\| median (ms, tol 5) | 8 / 6 / 10 | 8.1 → 9 |
+| Release \|disp\| median (ms, tol 5) | 5 / 4 / 15 | 14 → 12.5 |
+| \|Rest energy Δ\| (dB, tol 1) | 1 / 0 / 23 | 1.21 → 1.16 |
+| Corroborated pitch steps (clean + stressed) | 4 / 4 / 16 | 0 → 0 |
+| Modulation findings | 3 / 3 / 18 | 0 → 0 |
+| Frame error (samples) | 0 / 0 / 24 | both exact |
+
+Runtime median per transform: legacy 3.26 s, single-pass 2.72 s (about 17% faster, one WSOLA pass instead of two). Identity control: both candidates give zero pitch error and zero frame error. Attack misses: 59 of 246 for both candidates; release misses 43 (legacy) vs 45 (single). Ties dominate most rows.
+
+**Defect controls (4 voices, detected / total).**
+
+| Defect | Legacy | Single-pass |
+|---|---|---|
+| +60 c sustained step | 4 / 4 | 4 / 4 |
+| 1200 c sustained octave | 3 / 4 | 1 / 4 (see below) |
+| Dropped 0.3 s span | 4 / 4 | 4 / 4 |
+| Clean (false alarms) | 0 / 4 | 0 / 4 |
+
+**Octave label is unreliable (main v3 finding).** The injected 1200 c octave measured as 1374, −905 and 199 c on one single-pass case. The window medians straddle the edge and the injection makes a discontinuity. The ±60 c octave tolerance then misses them, so they are labelled corroborated, not ambiguous. Changing the tolerance now would be tuning after seeing the held-outs, so it is reported, not fixed. Single-pass octave detection (1/4) versus legacy (3/4) is therefore mostly this labelling instability on the same injected defect, not an engine difference.
+
+**Spectral corroboration (second estimator, independent of YIN).** Harmonic-sum f0 with a lowest-candidate guard, on the output and source windows. Verdicts were too few to judge (3 legacy, 1 single-pass). On the injected octave it confirmed once, agreed with source once (a wrong answer on a real defect), and was inconclusive once. Cause: the subharmonic guard, combined with a missing fundamental, favours the lower octave, so the check cannot separate a missing-fundamental octave error. It is not an independent corroboration for those voices and should not be used to clear octave labels.
+
+**Verdict.** No candidate is approved. Single-pass is about 16% faster, with exact frames, equal coverage and rest energy, and mixed pitch and envelope results. Neither candidate shows a clear win. The regressions are within the tolerances declared before the run, but there are more of them than wins on median pitch. The octave label needs a better size estimate before any octave-related comparison means anything.
+
+**Reproduce.** `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-transform-ab.ts --out /tmp/guard/ab` (about 5 min; raw rows to `results.json`, not committed). Tests: `node node_modules/tsx/dist/cli.mjs --test waveyard-transform-ab.test.ts` (4/4).
+
 ## Vocal-warble diagnostic v2: calibrated, then A/B — 2026-12-26
 
 **Estimator.** Replaced zero crossings with YIN-style CMND (40 ms frames, 20 ms hop), parabolic refinement, confidence = 1 − CMND, continuity gate (|Δ| ≤ 120 c). Octave errors are counted against the analytic target and reported, not hidden.
