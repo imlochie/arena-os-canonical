@@ -1,48 +1,82 @@
 /**
  * Source-referenced vocal fidelity comparator (report-only).
  *
- * Compares a source WAV with a rendered WAV on the DECLARED time/pitch map:
- *   output time t_o corresponds to source time t_o / ratio;
- *   expected output pitch = source pitch × 2^(semitones / 12).
- * No analytic ground truth is used. Each side is tracked independently (YIN on a decimated mono mix).
- * A frame is kept or labelled only from its OWN side's confidence. Frames are never rejected because
- * the output disagrees with the source; disagreement is reported as a finding.
+ * Maps are piecewise-linear in FRAMES. Knots are (sourceFrame, outputFrame) pairs that must start at (0,0),
+ * have strictly increasing output frames, non-decreasing source frames (equal source = inserted gap), and end
+ * exactly at the source and output lengths. Invalid or truncated maps throw; nothing is silently cut.
+ * The legacy linear map (--ratio) is the two-knot map (0,0)→(srcLen, round(srcLen·ratio)), and must match the
+ * output length exactly.
  *
- * Frame states per side: voiced (confidence ≥ 0.85), unvoiced (≤ 0.50 or silent), abstain (between).
- * Abstain is reported separately and is never counted as voiced or unvoiced.
+ * Pitch: each segment is analysed with MATCHED TIME SUPPORT. The output window is W (40 ms); the source window is
+ * W·(sourceSpan/outputSpan), so both analyses cover the same musical duration. A vibrato's analysis bias scales
+ * with (slope × window); matching the windows makes the two biases equal, so the difference cancels instead of
+ * reading as wobble.
  *
- * Output is a report, not a quality score. Findings describe deviations from the declared map and the
- * source, which can be either intentional delivery or a defect. The report cannot tell them apart.
+ * Expected output pitch = source pitch × 2^(semitones/12). Frames are never rejected because the output
+ * disagrees with the source. Abstain is reported separately.
  *
- *   node node_modules/tsx/dist/cli.mjs waveyard-vocal-fidelity-compare.ts \
- *     --source source.wav --output rendered.wav --ratio 1.25 --semitones 2 [--json]
+ *   node node_modules/tsx/dist/cli.mjs waveyard-vocal-fidelity-compare.ts --source a.wav --output b.wav \
+ *       (--ratio <r> | --knots <knots.json>) [--semitones <n>] [--json]
  */
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export type State = "v" | "u" | "a";
 export type Frame = { t: number; state: State; hz: number; rmsDb: number };
+export type Knot = { source: number; output: number };
 export type Finding =
   | { kind: "unexplained_modulation"; frequencyHz: number; amplitudeCents: number }
   | { kind: "modulation_mismatch"; frequencyHz: number; outputCents: number; sourceCents: number }
   | { kind: "unexplained_pitch_step"; timeS: number; sizeCents: number }
   | { kind: "missed_voiced_span"; startS: number; endS: number }
   | { kind: "voicing_leak"; startS: number; endS: number; leakEnergyDb: number }
+  | { kind: "rest_energy_leak"; startS: number; endS: number; excessDb: number }
   | { kind: "boundary_timing"; medianOffsetMs: number; maxAbsOffsetMs: number };
 
 export type Report = {
-  declared: { ratio: number; semitones: number };
-  durations: { sourceS: number; outputS: number; expectedOutputS: number };
+  declared: { semitones: number; knots: number; mapKind: "linear" | "piecewise" };
+  durations: { sourceS: number; outputS: number };
+  frames: { outputFrames: number; mappedFrames: number; gapFrames: number; uncoveredOutputFrames: number };
   coverage: { sourceVoicedFrames: number; highConfidencePairs: number; highConfidenceCoverage: number };
   abstainFraction: number;
-  pitch: { pairs: number; rmsCents: number; medianAbsCents: number; p95AbsCents: number };
+  pitch: { pairs: number; meanSignedCents: number; rmsCents: number; medianAbsCents: number; p95AbsCents: number };
   restEnergyDeltaDb: number | null;
   findings: Finding[];
   verdict: "abstain" | "findings" | "no_findings";
   limitations: string[];
 };
 
-// ---- WAV ----------------------------------------------------------------------
+// ---- maps ----------------------------------------------------------------------
+
+export function validateKnots(knots: Knot[], sourceLength: number, outputLength: number): Knot[] {
+  if (!Array.isArray(knots) || knots.length < 2) throw new Error("a map needs at least two knots");
+  for (const k of knots) {
+    if (!Number.isInteger(k.source) || !Number.isInteger(k.output) || k.source < 0 || k.output < 0) {
+      throw new Error(`knot frames must be non-negative integers: ${JSON.stringify(k)}`);
+    }
+  }
+  if (knots[0]!.source !== 0 || knots[0]!.output !== 0) throw new Error("first knot must be (0, 0)");
+  for (let i = 1; i < knots.length; i++) {
+    const a = knots[i - 1]!;
+    const b = knots[i]!;
+    if (b.output <= a.output) throw new Error(`output frames must strictly increase (knot ${i})`);
+    if (b.source < a.source) throw new Error(`source frames must not decrease (knot ${i})`);
+  }
+  const last = knots[knots.length - 1]!;
+  if (last.source !== sourceLength) throw new Error(`last knot source ${last.source} must equal source length ${sourceLength} (no silent truncation)`);
+  if (last.output !== outputLength) throw new Error(`last knot output ${last.output} must equal output length ${outputLength} (no silent truncation)`);
+  return knots;
+}
+
+export function legacyLinearKnots(sourceLength: number, outputLength: number, ratio: number): Knot[] {
+  const expected = Math.round(sourceLength * ratio);
+  if (outputLength !== expected) {
+    throw new Error(`output has ${outputLength} frames; ratio ${ratio} implies ${expected}. Pass --knots for an explicit map.`);
+  }
+  return [{ source: 0, output: 0 }, { source: sourceLength, output: outputLength }];
+}
+
+// ---- WAV -----------------------------------------------------------------------
 
 export function readWavMono(path: string): { sampleRate: number; samples: Float32Array } {
   return decodeWavMono(readFileSync(path));
@@ -87,10 +121,10 @@ export function decodeWavMono(buf: Buffer): { sampleRate: number; samples: Float
   return { sampleRate: fmt.sampleRate, samples };
 }
 
-// ---- pitch and voicing ---------------------------------------------------------
+// ---- pitch and voicing -----------------------------------------------------------
 
-/** YIN-style CMND tracker on a decimated mono signal, 40 ms frames, 10 ms hop. */
-export function analyse(x: Float32Array, sampleRate: number): { frames: Frame[]; sr2: number; hopS: number } {
+/** YIN-style CMND tracker. Window and hop in seconds (matched support is set by the caller). */
+export function analyse(x: Float32Array, sampleRate: number, winS: number, hopS: number): { frames: Frame[]; sr2: number; hopS: number } {
   const D = Math.max(1, Math.round(sampleRate / 16000));
   const n = Math.floor(x.length / D);
   const y = new Float64Array(n);
@@ -100,8 +134,8 @@ export function analyse(x: Float32Array, sampleRate: number): { frames: Frame[];
     y[i] = acc / D;
   }
   const sr2 = sampleRate / D;
-  const win = Math.round(0.04 * sr2);
-  const hop = Math.round(0.01 * sr2);
+  const win = Math.max(16, Math.round(winS * sr2));
+  const hop = Math.max(1, Math.round(hopS * sr2));
   const tauMin = Math.max(2, Math.floor(sr2 / 600));
   const tauMax = Math.ceil(sr2 / 60);
   const d = new Float64Array(tauMax + 1);
@@ -156,12 +190,12 @@ export function analyse(x: Float32Array, sampleRate: number): { frames: Frame[];
   return { frames, sr2, hopS: hop / sr2 };
 }
 
-// ---- comparison ----------------------------------------------------------------
+// ---- comparison ------------------------------------------------------------------
 
-function nearestIndex(frames: Frame[], t: number, hopS: number): number {
-  const i = Math.round((t - frames[0]!.t) / hopS);
-  return i < 0 || i >= frames.length ? -1 : i;
-}
+const WIN_S = 0.04;
+const HOP_S = 0.01;
+
+type Mapped = { t: number; s: Frame; o: Frame; segment: number };
 
 function runs(flags: boolean[], times: number[], minS: number, hopS: number): [number, number][] {
   const out: [number, number][] = [];
@@ -178,17 +212,6 @@ function runs(flags: boolean[], times: number[], minS: number, hopS: number): [n
   return out;
 }
 
-/** Subtract a local mean over ±0.25 s so slow intentional movement (glides, steps) is not read as modulation. */
-function detrend(ts: number[], ys: number[]): number[] {
-  return ys.map((y, i) => {
-    let acc = 0;
-    let n = 0;
-    for (let j = i; j >= 0 && ts[i]! - ts[j]! <= 0.25; j--) { acc += ys[j]!; n++; }
-    for (let j = i + 1; j < ys.length && ts[j]! - ts[i]! <= 0.25; j++) { acc += ys[j]!; n++; }
-    return y - acc / n;
-  });
-}
-
 function lsqAmplitude(ts: number[], ys: number[], hz: number): number {
   const w = 2 * Math.PI * hz;
   const m = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
@@ -200,7 +223,6 @@ function lsqAmplitude(ts: number[], ys: number[], hz: number): number {
       for (let b = 0; b < 3; b++) m[a]![b]! += row[a]! * row[b]!;
     }
   }
-  // 3×3 solve by Cramer's rule.
   const det = (k: number[][]) =>
     k[0]![0]! * (k[1]![1]! * k[2]![2]! - k[1]![2]! * k[2]![1]!) -
     k[0]![1]! * (k[1]![0]! * k[2]![2]! - k[1]![2]! * k[2]![0]!) +
@@ -208,48 +230,81 @@ function lsqAmplitude(ts: number[], ys: number[], hz: number): number {
   const D = det(m);
   if (Math.abs(D) < 1e-12) return 0;
   const col = (c: number) => m.map((row, r) => row.map((x, k) => (k === c ? v[r]! : x)));
-  const a = det(col(0)) / D;
-  const b = det(col(1)) / D;
-  return Math.hypot(a, b);
+  return Math.hypot(det(col(0)) / D, det(col(1)) / D);
+}
+
+function detrend(ts: number[], ys: number[]): number[] {
+  return ys.map((y, i) => {
+    let acc = 0;
+    let n = 0;
+    for (let j = i; j >= 0 && ts[i]! - ts[j]! <= 0.25; j--) { acc += ys[j]!; n++; }
+    for (let j = i + 1; j < ys.length && ts[j]! - ts[i]! <= 0.25; j++) { acc += ys[j]!; n++; }
+    return y - acc / n;
+  });
 }
 
 export function compareVocalFidelity(args: {
   source: Float32Array;
   output: Float32Array;
   sampleRate: number;
-  ratio: number;
+  knots: Knot[];
   semitones: number;
+  /** true (default): source window scales with the local ratio. false: fixed window (calibration comparison only). */
+  matchedSupport?: boolean;
 }): Report {
-  const { sampleRate, ratio, semitones } = args;
-  const src = analyse(args.source, sampleRate);
-  const out = analyse(args.output, sampleRate);
-  const hopS = src.hopS;
-  const sf = src.frames;
-  const of = out.frames;
-  const limitations: string[] = [
-    "linear map only: one ratio and one semitone shift for the whole file",
-    "report-only: findings are deviations, not quality; intentional delivery and defects can look identical",
-    "analysis at a decimated mono mix; very high harmonics and stereo image are not tracked",
-  ];
+  const { sampleRate: sr, semitones } = args;
+  const matched = args.matchedSupport !== false;
+  const knots = validateKnots(args.knots, args.source.length, args.output.length);
+  const mapKind = knots.length === 2 ? "linear" : "piecewise";
 
-  // Map each output frame onto the source timeline through the declared ratio.
-  const mapped: { t: number; s: Frame; o: Frame }[] = [];
-  for (const o of of) {
-    const ts = o.t / ratio;
-    const i = nearestIndex(sf, ts, hopS);
-    if (i < 0) continue;
-    // Source pitch at the exact mapped time: interpolate in log-frequency when both neighbours are voiced.
-    // Labels still come from the nearest frame's own confidence, so nothing is rejected by agreement.
-    const fi = (ts - sf[0]!.t) / hopS;
-    const i0 = Math.floor(fi);
-    let s = sf[i]!;
-    if (i0 >= 0 && i0 + 1 < sf.length && sf[i0]!.state === "v" && sf[i0 + 1]!.state === "v") {
-      const w = fi - i0;
-      const hz = Math.pow(sf[i0]!.hz, 1 - w) * Math.pow(sf[i0 + 1]!.hz, w);
-      s = { ...s, hz };
+  // Per segment: analyse output and source with matched time support.
+  const mapped: Mapped[] = [];
+  let gapFrames = 0;
+  let outputFrames = 0;
+  let uncovered = 0;
+  for (let k = 0; k < knots.length - 1; k++) {
+    const a = knots[k]!;
+    const b = knots[k + 1]!;
+    const oLen = b.output - a.output;
+    const sLen = b.source - a.source;
+    const outSeg = args.output.subarray(a.output, b.output);
+    const outA = analyse(outSeg, sr, WIN_S, HOP_S);
+    outputFrames += outA.frames.length;
+    if (sLen === 0) {
+      // Inserted gap: the source holds one point. No pitch comparison; counted separately.
+      gapFrames += outA.frames.length;
+      uncovered += Math.max(0, oLen - outA.frames.length * Math.round(HOP_S * sr));
+      continue;
     }
-    mapped.push({ t: o.t, s, o });
+    const ratioLocal = sLen / oLen;
+    const srcSeg = args.source.subarray(a.source, b.source);
+    const srcA = matched ? analyse(srcSeg, sr, WIN_S * ratioLocal, HOP_S * ratioLocal) : analyse(srcSeg, sr, WIN_S, HOP_S);
+    if (srcA.frames.length === 0 || outA.frames.length === 0) {
+      uncovered += oLen;
+      continue;
+    }
+    const srcHopLocal = srcA.hopS;
+    const srcFirst = srcA.frames[0]!.t;
+    for (const o of outA.frames) {
+      const tOutLocal = o.t;
+      const tSrcLocal = tOutLocal * ratioLocal;
+      const fi = (tSrcLocal - srcFirst) / srcHopLocal;
+      const i = Math.round(fi);
+      if (i < 0 || i >= srcA.frames.length) {
+        uncovered++;
+        continue;
+      }
+      const i0 = Math.floor(fi);
+      let s = srcA.frames[i]!;
+      if (i0 >= 0 && i0 + 1 < srcA.frames.length && srcA.frames[i0]!.state === "v" && srcA.frames[i0 + 1]!.state === "v") {
+        const w = fi - i0;
+        s = { ...s, hz: Math.pow(srcA.frames[i0]!.hz, 1 - w) * Math.pow(srcA.frames[i0 + 1]!.hz, w) };
+      }
+      mapped.push({ t: (a.output + tOutLocal * sr) / sr, s, o: { ...o, t: (a.output + tOutLocal * sr) / sr }, segment: k });
+    }
   }
+
+  const hopS = HOP_S;
   let abstain = 0;
   let srcVoiced = 0;
   const pairTimes: number[] = [];
@@ -265,14 +320,12 @@ export function compareVocalFidelity(args: {
     }
   }
   const absErr = pairErr.map(Math.abs).sort((a, b) => a - b);
+  const meanSigned = mean(pairErr);
   const rms = Math.sqrt(pairErr.reduce((a, b) => a + b * b, 0) / Math.max(1, pairErr.length));
   const pct = (p: number) => (absErr.length ? absErr[Math.min(absErr.length - 1, Math.floor(p * absErr.length))]! : NaN);
 
   const findings: Finding[] = [];
 
-  // Modulation of the deviation from the declared map, detrended (0.5 s), scanned over 3–15 Hz. The source's own
-  // modulation at the same frequency decides the label: where the source is steady, output modulation is
-  // unexplained; where the source is modulated, a difference is a mismatch with the intentional modulation.
   if (pairTimes.length > 50) {
     const dev = detrend(pairTimes, pairErr);
     const srcDev = detrend(pairTimes, pairSrcCents);
@@ -280,48 +333,58 @@ export function compareVocalFidelity(args: {
     for (let f = 3; f <= 15.001; f += 0.25) amps.push({ f, a: lsqAmplitude(pairTimes, dev, f), s: lsqAmplitude(pairTimes, srcDev, f) });
     const sorted = amps.map((x) => x.a).sort((a, b) => a - b);
     const floor = sorted[Math.floor(sorted.length / 2)]!;
-    const peak = amps.reduce((best, x) => (x.a > best.a ? x : best));
+    // A 0.25 Hz grid misses components over a 20–40 s record (resolution ≈ 1/duration). Refine the coarse peak.
+    const coarse = amps.reduce((best, x) => (x.a > best.a ? x : best));
+    let peak = coarse;
+    for (let f = coarse.f - 0.25; f <= coarse.f + 0.25 + 1e-9; f += 0.01) {
+      const a = lsqAmplitude(pairTimes, dev, f);
+      if (a > peak.a) peak = { f: Math.round(f * 100) / 100, a, s: lsqAmplitude(pairTimes, srcDev, f) };
+    }
     if (peak.a >= Math.max(3, 4 * floor)) {
       if (peak.s < 1.5) findings.push({ kind: "unexplained_modulation", frequencyHz: peak.f, amplitudeCents: round(peak.a, 2) });
       else findings.push({ kind: "modulation_mismatch", frequencyHz: peak.f, outputCents: round(peak.a, 2), sourceCents: round(peak.s, 2) });
     }
   }
 
-  // Unexplained pitch step: deviation mean changes by ≥ 40 c across a point (windows ±0.05–0.3 s).
   const steps: { t: number; size: number }[] = [];
-  for (let k = 0; k < pairTimes.length; k++) {
-    const t = pairTimes[k]!;
+  for (const t of pairTimes) {
     const before = pairErr.filter((_, j) => pairTimes[j]! >= t - 0.3 && pairTimes[j]! < t - 0.05);
     const after = pairErr.filter((_, j) => pairTimes[j]! > t + 0.05 && pairTimes[j]! <= t + 0.3);
     if (before.length < 5 || after.length < 5) continue;
     const size = mean(after) - mean(before);
     if (Math.abs(size) >= 40) steps.push({ t, size });
   }
+  let lastStep = -Infinity;
   for (const s of steps) {
-    const last = findings.filter((f) => f.kind === "unexplained_pitch_step").at(-1) as { timeS: number } | undefined;
-    if (last && s.t - last.timeS < 0.2) continue;
-    findings.push({ kind: "unexplained_pitch_step", timeS: round(s.t, 3), sizeCents: round(steps.find((x) => x.t === s.t)!.size, 1) });
+    if (s.t - lastStep < 0.2) continue;
+    findings.push({ kind: "unexplained_pitch_step", timeS: round(s.t, 3), sizeCents: round(s.size, 1) });
+    lastStep = s.t;
   }
 
-  // Missed voiced spans: source confidently voiced, output confidently unvoiced.
+  const outTimes = mapped.map((m) => m.t);
   const missFlags = mapped.map((m) => m.s.state === "v" && m.o.state === "u");
-  for (const [a, b] of runs(missFlags, mapped.map((m) => m.t), 0.08, hopS)) findings.push({ kind: "missed_voiced_span", startS: round(a, 3), endS: round(b, 3) });
+  for (const [a, b] of runs(missFlags, outTimes, 0.08, hopS)) findings.push({ kind: "missed_voiced_span", startS: round(a, 3), endS: round(b, 3) });
 
-  // Voicing leakage: source confidently unvoiced, output confidently voiced (breath smear).
+  // Voicing leakage: source confidently unvoiced, output confidently voiced for ≥ 60 ms.
   const leakFlags = mapped.map((m) => m.s.state === "u" && m.o.state === "v");
-  for (const [a, b] of runs(leakFlags, mapped.map((m) => m.t), 0.06, hopS)) {
+  for (const [a, b] of runs(leakFlags, outTimes, 0.06, hopS)) {
     const inSpan = mapped.filter((m) => m.t >= a && m.t < b);
     const leakDb = 10 * Math.log10(mean(inSpan.map((m) => Math.pow(10, m.o.rmsDb / 10))) / mean(inSpan.map((m) => Math.pow(10, m.s.rmsDb / 10))));
     findings.push({ kind: "voicing_leak", startS: round(a, 3), endS: round(b, 3), leakEnergyDb: round(leakDb, 1) });
   }
 
-  // Rest energy: median output level minus median source level over source-unvoiced frames.
+  // Rest energy leakage, independent of voicing: source-rest frames where output is more than 6 dB louder, ≥ 30 ms.
+  const restExcess = mapped.map((m) => m.s.state === "u" && m.o.rmsDb - m.s.rmsDb > 6);
+  for (const [a, b] of runs(restExcess, outTimes, 0.03, hopS)) {
+    const span = mapped.filter((m) => m.t >= a && m.t < b && m.s.state === "u");
+    findings.push({ kind: "rest_energy_leak", startS: round(a, 3), endS: round(b, 3), excessDb: round(median(span.map((m) => m.o.rmsDb - m.s.rmsDb)), 1) });
+  }
+
   const restPairs = mapped.filter((m) => m.s.state === "u");
   const restEnergyDeltaDb = restPairs.length > 20 ? round(median(restPairs.map((m) => m.o.rmsDb)) - median(restPairs.map((m) => m.s.rmsDb)), 2) : null;
 
-  // Boundary timing: source voiced↔unvoiced transitions against output transitions of the same direction.
-  const srcEdges = transitions(mapped.map((m) => m.s.state), mapped.map((m) => m.t));
-  const outEdges = transitions(mapped.map((m) => m.o.state), mapped.map((m) => m.t));
+  const srcEdges = transitions(mapped.map((m) => m.s.state), outTimes);
+  const outEdges = transitions(mapped.map((m) => m.o.state), outTimes);
   const offsets: number[] = [];
   for (const e of srcEdges) {
     const cands = outEdges.filter((o) => o.dir === e.dir && Math.abs(o.t - e.t) <= 0.2);
@@ -340,15 +403,21 @@ export function compareVocalFidelity(args: {
   const verdict: Report["verdict"] = highConfidenceCoverage < 0.5 || abstainFraction > 0.5 ? "abstain" : findings.length ? "findings" : "no_findings";
 
   return {
-    declared: { ratio, semitones },
-    durations: { sourceS: round(args.source.length / sampleRate, 3), outputS: round(args.output.length / sampleRate, 3), expectedOutputS: round((args.source.length / sampleRate) * ratio, 3) },
+    declared: { semitones, knots: knots.length, mapKind },
+    durations: { sourceS: round(args.source.length / sr, 3), outputS: round(args.output.length / sr, 3) },
+    frames: { outputFrames, mappedFrames: mapped.length, gapFrames, uncoveredOutputFrames: uncovered },
     coverage: { sourceVoicedFrames: srcVoiced, highConfidencePairs: pairTimes.length, highConfidenceCoverage: round(highConfidenceCoverage, 3) },
     abstainFraction: round(abstainFraction, 3),
-    pitch: { pairs: pairTimes.length, rmsCents: round(rms, 2), medianAbsCents: round(pct(0.5), 2), p95AbsCents: round(pct(0.95), 2) },
+    pitch: { pairs: pairTimes.length, meanSignedCents: round(meanSigned, 2), rmsCents: round(rms, 2), medianAbsCents: round(pct(0.5), 2), p95AbsCents: round(pct(0.95), 2) },
     restEnergyDeltaDb,
     findings,
     verdict,
-    limitations,
+    limitations: [
+      "pitch error is not calibrated for absolute accuracy; see the calibration controls in the test file",
+      "report-only: findings are deviations from the declared map, not quality; intentional delivery and defects can look identical",
+      "analysis on a decimated mono mix; very high harmonics and stereo image are not tracked",
+      "abstain-band breath tails are not reported as voicing leaks (rest energy leakage is reported independently)",
+    ],
   };
 }
 
@@ -374,19 +443,20 @@ function round(v: number, d: number) {
   return Math.round(v * 10 ** d) / 10 ** d;
 }
 
-// ---- CLI -------------------------------------------------------------------------
+// ---- CLI ---------------------------------------------------------------------------
 
-function main(argv: string[]) {
+export function main(argv: string[]) {
   const get = (flag: string) => {
     const i = argv.indexOf(flag);
     return i >= 0 ? argv[i + 1] : undefined;
   };
   const src = get("--source");
   const out = get("--output");
-  const ratio = Number(get("--ratio") ?? "1");
+  const ratioArg = get("--ratio");
+  const knotsPath = get("--knots");
   const semitones = Number(get("--semitones") ?? "0");
-  if (!src || !out || !(ratio > 0)) {
-    console.error("usage: --source <wav> --output <wav> --ratio <output/source length> [--semitones <n>] [--json]");
+  if (!src || !out || (!ratioArg && !knotsPath) || (ratioArg && knotsPath)) {
+    console.error("usage: --source <wav> --output <wav> (--ratio <r> | --knots <knots.json>) [--semitones <n>] [--json]");
     process.exit(2);
   }
   const a = readWavMono(src);
@@ -395,11 +465,18 @@ function main(argv: string[]) {
     console.error(`sample rates differ: ${a.sampleRate} vs ${b.sampleRate}; resample first`);
     process.exit(2);
   }
-  const report = compareVocalFidelity({ source: a.samples, output: b.samples, sampleRate: a.sampleRate, ratio, semitones });
+  let knots: Knot[];
+  if (knotsPath) {
+    const parsed = JSON.parse(readFileSync(knotsPath, "utf8"));
+    knots = (Array.isArray(parsed) ? parsed : parsed.knots) as Knot[];
+  } else {
+    knots = legacyLinearKnots(a.samples.length, b.samples.length, Number(ratioArg));
+  }
+  const report = compareVocalFidelity({ source: a.samples, output: b.samples, sampleRate: a.sampleRate, knots, semitones });
   if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
   else {
     console.log(`verdict: ${report.verdict}  (report-only, not a quality score)`);
-    console.log(`coverage ${report.coverage.highConfidenceCoverage}  abstain ${report.abstainFraction}  pitch rms ${report.pitch.rmsCents} c  rest Δ ${report.restEnergyDeltaDb} dB`);
+    console.log(`coverage ${report.coverage.highConfidenceCoverage}  abstain ${report.abstainFraction}  pitch mean ${report.pitch.meanSignedCents} c, rms ${report.pitch.rmsCents} c  rest Δ ${report.restEnergyDeltaDb} dB  uncovered ${report.frames.uncoveredOutputFrames} frames`);
     for (const f of report.findings) console.log("  " + JSON.stringify(f));
   }
 }
