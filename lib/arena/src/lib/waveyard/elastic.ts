@@ -145,6 +145,19 @@ export function resampleBuffer(
 // ---------------------------------------------------------------------------
 
 /**
+ * Attack alignment is validated only for output/input ratios in this range
+ * (synthetic sine, noise, mixed, unequal-spacing, stereo and rest trains).
+ * Outside it, transients keep the baseline placement: r = 0.7 compression
+ * redistributes hit strength across a train instead of preserving it.
+ */
+export const ATTACK_ALIGN_RATIO_MIN = 0.8;
+export const ATTACK_ALIGN_RATIO_MAX = 1.4;
+
+function alignsAttacksAt(r: number): boolean {
+  return r >= ATTACK_ALIGN_RATIO_MIN && r <= ATTACK_ALIGN_RATIO_MAX;
+}
+
+/**
  * Pitch-preserving time stretch by WSOLA (waveform-similarity overlap-add).
  * `ratio` = output length / input length, clamped to 0.1..10. The similarity
  * search runs on a mono guide mix so both channels share segment choices and
@@ -186,6 +199,7 @@ function timeStretchCore(
   timeMap: readonly { outputFrame: number; inputFrame: number }[] | undefined,
   searchMode: TimeStretchSearchMode,
   planarOutput: boolean,
+  alignAttacks = true,
 ): StereoBuffer | readonly [Float32Array, Float32Array] {
   const frames = buffer ? buffer.length / 2 : planarLeft!.length;
   const leftAt = (frame: number) => buffer ? buffer[frame * 2]! : planarLeft![frame]!;
@@ -323,7 +337,7 @@ function timeStretchCore(
     } else {
       const nominal = nominalInputFrameAt(outPos);
       const transient = hasTransient(nominal);
-      if (transient && mapping === null && searchMode !== "bass") {
+      if (transient && alignAttacks && alignsAttacksAt(r) && mapping === null && searchMode !== "bass") {
         // Overlapping windows that both hold an attack must copy it from the
         // same input offset, or the attack is duplicated. Each window is placed
         // by its own strongest sample: its ideal output time r·T is reached when
@@ -467,7 +481,9 @@ export function pitchShift(
   if (frames === 0) return new Float32Array(0);
 
   const factor = Math.pow(2, st / 12);
-  const stretched = timeStretch(buffer, factor, sampleRate);
+  // Attack alignment is not validated on the stretch-then-resample path, so
+  // pitch shifting keeps the baseline transient placement.
+  const stretched = timeStretchCore(buffer, null, null, factor, sampleRate, undefined, "quality", false, false) as StereoBuffer;
   const slen = stretched.length / 2;
   if (slen === 0) return new Float32Array(buffer.length);
 
