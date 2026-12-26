@@ -8,6 +8,8 @@
 
 **Phase-continuation A/B (report only, engine untouched).** Steady ±30 c, r=0.95 quality: residual 6.7 → 4.8 c. Falling glide, r=0.95 quality: 12.1 → 10.9 c. But: rising glide, r=0.95 fast, FP 0 → 0.067 (accepts pitch inside breath rests); falling glide r=1.02 quality, residual 11.3 → 11.7 c; rising glide fast r=1.02 coverage drops 0.995 → 0.984. Mixed, so not promoted.
 
+**Commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs waveyard-vocal-warble-diagnostic.ts --calibrate-only` (gate: prints `calibration pass: true`), then `... --ab-continuation` for the report-only A/B.
+
 **Next action.** Reduce estimator floor (2.4 c) and suppress breath-region acceptance before any further A/B. Keep default behaviour unchanged.
 
 ## Vocal-warble lane: negative result, report-only diagnostic — 2026-12-26

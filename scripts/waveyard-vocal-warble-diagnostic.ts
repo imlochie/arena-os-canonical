@@ -1,6 +1,6 @@
 /**
  * Vocal-warble diagnostic, v2 (calibrated estimator). Calibration gate: run with --calibrate-only.
- * The phase-continuation A/B needs a temporary prototype file (see the header of the A/B block); it is not part of the engine.
+ * Phase-continuation A/B: add --ab-continuation (report-only; the prototype is generated and deleted in-process).
  *
  * Pitch: YIN-style cumulative-mean-normalised difference (CMND) per 40 ms frame, parabolic refinement,
  * confidence = 1 − CMND minimum. Frames are accepted only if confident and continuous with the last
@@ -14,10 +14,12 @@
  * octave errors, residual RMS (accepted frames), fitted intentional depth vs expected, and fitted warble
  * amplitude at 7 Hz vs injected amplitude.
  *
- *   node node_modules/tsx/dist/cli.mjs waveyard-vocal-warble-diagnostic.ts [--calibrate-only] [--json] [--baseline-ref <sha>]
+ *   node node_modules/tsx/dist/cli.mjs waveyard-vocal-warble-diagnostic.ts --calibrate-only
+ *   node node_modules/tsx/dist/cli.mjs waveyard-vocal-warble-diagnostic.ts --ab-continuation   (calibrate first)
+ *   options: [--json] [--baseline-ref <sha>]
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,8 +44,31 @@ function loadBaseline(): Promise<Elastic> {
 }
 const candidate = (await import("../lib/arena/src/lib/waveyard/elastic")) as Elastic;
 const baseline = await loadBaseline();
-// Report-only prototype (temporary file, not part of the engine): phase-continuation search centre near unity.
-const prototype = (await import("../lib/arena/src/lib/waveyard/.continuation-prototype.tmp")) as Elastic;
+// Report-only prototype for the phase-continuation A/B (--ab-continuation). Generated from elastic.ts in a
+// temporary file, imported, then deleted. The engine file itself is never modified.
+async function loadContinuationPrototype(): Promise<Elastic> {
+  const src = readFileSync(join(repo, "lib/arena/src/lib/waveyard/elastic.ts"), "utf8");
+  const old = `        const natural = prevIn + hop;
+        const lo = Math.max(nominal - tol, 0);
+        const hi = nominal + tol;
+        let best = Math.max(nominal, 0);`;
+  const neu = `        const natural = prevIn + hop;
+        const continues = alignAttacks && r >= 0.95 && r <= 1.05 && searchMode !== "bass";
+        const center = continues ? Math.min(Math.max(natural, nominal - tol / 2), nominal + tol / 2) : nominal;
+        const lo = Math.max(center - tol, 0);
+        const hi = center + tol;
+        let best = Math.max(center, 0);`;
+  if (src.split(old).length !== 2) throw new Error("continuation patch anchor not found");
+  const file = join(repo, "lib/arena/src/lib/waveyard/.continuation-prototype.tmp.ts");
+  writeFileSync(file, src.replace(old, neu));
+  try {
+    return (await import(file)) as Elastic;
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+const abContinuation = argv.includes("--ab-continuation");
+const prototype = abContinuation ? await loadContinuationPrototype() : null;
 
 // ---- analytic voices -------------------------------------------------------------
 
@@ -305,7 +330,9 @@ if (!calibrateOnly) {
       for (const mode of ["quality", "fast"] as Mode[]) {
         const key = `${sig.name} | r=${r} [${mode}]`;
         results[key] = {};
-        for (const [name, api] of [["baseline", baseline], ["candidate", candidate], ["continuation", prototype]] as const) {
+        const variantList: [string, Elastic][] = [["baseline", baseline], ["candidate", candidate]];
+        if (prototype) variantList.push(["continuation", prototype]);
+        for (const [name, api] of variantList) {
           const input = synth(sig.voice, 1, 0);
           const [out] = api.timeStretchPlanar(input.x, input.x, r, FS, undefined, mode);
           results[key]![name] = measure(out, sig.voice, r, 0, mode);
@@ -328,8 +355,8 @@ if (json) {
   for (const [k, pair] of Object.entries(results)) {
     const b = pair.baseline!;
     const c = pair.candidate!;
-    const p = pair.continuation!;
-    console.log(`${k}\n    cont: cov ${p.coverage} FP ${p.falsePositive} FN ${p.falseNegative} oct ${p.octaveErrors} resid ${p.residualRmsCents} depth ${p.intentionalDepthCents}/${p.expectedDepthCents}`);
+    const p = pair.continuation;
+    if (p) console.log(`${k}\n    cont: cov ${p.coverage} FP ${p.falsePositive} FN ${p.falseNegative} oct ${p.octaveErrors} resid ${p.residualRmsCents} depth ${p.intentionalDepthCents}/${p.expectedDepthCents}`);
     console.log(`${k}\n    base: cov ${b.coverage} FP ${b.falsePositive} FN ${b.falseNegative} oct ${b.octaveErrors} resid ${b.residualRmsCents} depth ${b.intentionalDepthCents}/${b.expectedDepthCents} warble ${b.warbleAmpCents}\n    cand: cov ${c.coverage} FP ${c.falsePositive} FN ${c.falseNegative} oct ${c.octaveErrors} resid ${c.residualRmsCents} depth ${c.intentionalDepthCents}/${c.expectedDepthCents} warble ${c.warbleAmpCents}`);
   }
 }
