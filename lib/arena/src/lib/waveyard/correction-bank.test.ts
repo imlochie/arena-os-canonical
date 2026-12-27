@@ -105,9 +105,10 @@ function bankFixture() {
 const correctionLevel = (f: ReturnType<typeof bankFixture>, t: number) =>
   valueAt(f.channels.get(CORRECTION)!.gain.gain.events, t) * valueAt(f.gate.gain.events, t);
 
-const remove = (id: string, at: number): NativeGainEvent => ({ id, kind: "remove", at });
-const restore = (id: string, at: number): NativeGainEvent => ({ id, kind: "restore", at });
-const cancel = (id: string, at: number, held: number): NativeGainEvent => ({ id, kind: "cancel", at, held });
+// `now` is the actual audio time the live layer reported the event; `generation` is its operation's generation.
+const remove = (id: string, at: number, now = at, generation = 1): NativeGainEvent => ({ id, kind: "remove", at, now, generation });
+const restore = (id: string, at: number, now = at, generation = 1): NativeGainEvent => ({ id, kind: "restore", at, now, generation });
+const cancel = (id: string, at: number, held: number, now = at, generation = 1): NativeGainEvent => ({ id, kind: "cancel", at, now, generation, held });
 
 test("mock-clock: resolveCorrectionBank accepts only an exact four-role bank with its correction", () => {
   const four = ROLES.map((id, i) => ({ id, stemType: ["vocals", "drums", "bass", "other"][i] }));
@@ -132,7 +133,7 @@ test("mock-clock: ordinary native paths carry no gate, and the correction gate s
 
 test("mock-clock: future cue does not mute the correction before its removal ramp starts", () => {
   const f = bankFixture();
-  f.controller.apply(remove("vocals-id", 10));
+  f.controller.apply(remove("vocals-id", 10, 7)); // reported at 7 for a cue at 10
   assert.equal(valueAt(f.gate.gain.events, 9.99), 1, "nothing before the scheduled cue");
   assert.equal(valueAt(f.gate.gain.events, 10), 1);
   assert.equal(valueAt(f.gate.gain.events, 10 + RAMP), 0);
@@ -193,7 +194,7 @@ test("mock-clock: a stale same-bank event from another role or a stale restore c
   f.controller.apply(remove("vocals-id", 10));
   f.controller.apply(remove("drums-id", 10.5));
   f.controller.apply(restore("bass-id", 11)); // never removed: no-op
-  f.controller.apply({ id: "unknown-old-bank-id", kind: "restore", at: 11 }); // outside the bank: ignored
+  f.controller.apply({ id: "unknown-old-bank-id", kind: "restore", at: 11, now: 11, generation: 1 }); // outside the bank: ignored
   f.controller.apply(restore("vocals-id", 11));
   assert.equal(correctionLevel(f, 12), 0, "drums is still out");
 });
@@ -227,4 +228,70 @@ test("mock-clock: donors and native stems are unaffected by the correction gate 
   assert.equal(valueAt(f.channels.get("vocals-id")!.inputGain.gain.events, 11), 1, "native input never gated here");
   assert.equal(f.channels.get("vocals-id")!.gain.outs.length, 1, "donor path still feeds base gain");
   assert.equal(correctionLevel(f, 11), 0);
+});
+
+// ---- Round 4: history, future cue, overlap, rapid swaps, same-role generations ----
+
+test("mock-clock: a completed removal stays in history when a new independent removal is scheduled", () => {
+  const f = bankFixture();
+  f.controller.apply(remove("vocals-id", 10));
+  f.controller.apply(restore("vocals-id", 12));
+  f.controller.apply(remove("vocals-id", 20, 12.5));
+  assert.equal(correctionLevel(f, 9.99), 1);
+  assert.equal(correctionLevel(f, 11), 0, "the completed 10–12 removal is not rewritten");
+  assert.equal(correctionLevel(f, 12 + RAMP + 0.01), 1, "the correction returns between the two removals");
+  assert.equal(correctionLevel(f, 20 + RAMP), 0);
+  // The only hold at 10 is the install of the first removal. The later removal must not hold back to 10.
+  assert.equal(f.gate.gain.log.filter(l => l === "hold@10").length, 1, "no reschedule back to the old removal start");
+  assert.ok(f.gate.gain.log.indexOf("hold@20") > f.gate.gain.log.indexOf("ramp 1@12.04"), "the new removal is scheduled after history");
+});
+
+test("mock-clock: a future cue reported early does not mute an overlapping role before its own start", () => {
+  const f = bankFixture();
+  f.controller.apply(remove("vocals-id", 10));
+  f.controller.apply(restore("vocals-id", 11));
+  f.controller.apply(remove("drums-id", 30, 12)); // cue 30, reported at 12
+  assert.equal(correctionLevel(f, 12.5), 1, "the future cue does not mute before 30");
+  assert.equal(correctionLevel(f, 29.99), 1);
+  assert.equal(correctionLevel(f, 30 + RAMP), 0);
+});
+
+test("mock-clock: rapid same-role swaps each produce their own removal and restore", () => {
+  const f = bankFixture();
+  f.controller.apply(remove("vocals-id", 10));
+  f.controller.apply(restore("vocals-id", 10.5, 10.1));
+  f.controller.apply(remove("vocals-id", 11, 10.6));
+  f.controller.apply(restore("vocals-id", 11.5, 11.1));
+  f.controller.apply(remove("vocals-id", 12, 11.6));
+  assert.equal(correctionLevel(f, 10.2), 0);
+  assert.equal(correctionLevel(f, 10.6), 1);
+  assert.equal(correctionLevel(f, 11.2), 0);
+  assert.equal(correctionLevel(f, 11.6), 1);
+  assert.equal(correctionLevel(f, 12.2), 0);
+});
+
+test("mock-clock: a superseded operation's removal arriving after a newer restore is ignored", () => {
+  const f = bankFixture();
+  f.controller.apply(remove("vocals-id", 10, 9, 1));
+  f.controller.apply(restore("vocals-id", 12, 12, 2)); // newer operation returns the native
+  assert.equal(f.controller.apply(remove("vocals-id", 20, 13, 1)), false, "stale generation 1 removal ignored");
+  assert.equal(correctionLevel(f, 21), 1);
+  f.controller.apply(remove("vocals-id", 22, 13, 2)); // the current operation's removal is honoured
+  assert.equal(correctionLevel(f, 22 + RAMP), 0);
+});
+
+test("mock-clock: a superseded operation's restore cannot reopen a removal the newer operation started", () => {
+  const f = bankFixture();
+  f.controller.apply(remove("vocals-id", 10, 9, 1));
+  f.controller.apply(restore("vocals-id", 12, 11, 2));
+  f.controller.apply(remove("vocals-id", 20, 13, 2)); // newer operation removes again
+  assert.equal(f.controller.apply(restore("vocals-id", 14, 13.5, 1)), false, "stale generation 1 restore ignored");
+  assert.equal(correctionLevel(f, 21), 0, "the newer removal still mutes the correction");
+});
+
+test("mock-clock: a cancel from an older operation still mirrors the native AudioParam cancellation", () => {
+  const f = bankFixture();
+  f.controller.apply(remove("vocals-id", 20, 9, 2));
+  f.controller.apply(cancel("vocals-id", 11, 0, 11, 1));
+  assert.equal(correctionLevel(f, 21), 1, "the cancelled future removal is withdrawn");
 });

@@ -71,17 +71,23 @@ export function connectChannelInput<G extends MinimalGain>(
   return gate;
 }
 
-type Role = { start: number | null; end: number | null };
+type Interval = { start: number; end: number | null };
+type Role = { intervals: Interval[]; generation: number };
 type Transition = { time: number; target: 0 | 1 };
 
 /**
- * Bank-level correction gate. It keeps one interval per native role: [start, end), where `start` is the removal
- * ramp start and `end` is the moment the native gain is fully back. The correction is 0 on the union of these
- * intervals, so it stays 0 while any role is out and returns to 1 only after the last role returns.
+ * Bank-level correction gate. Per native role it keeps the ordered history of removal intervals [start, end):
+ * `start` is the removal ramp start and `end` the moment the native gain is fully back. The correction is 0 on
+ * the union of all role intervals. It returns to 1 only after the LAST role returns.
  *
- * Events are reconciled against the plan already on the AudioParam, not against a boolean. A no-op event adds
- * no automation. A future transition that an event withdraws is cancelled with a hold at the event time (the
- * event's `at` or the first changed transition, whichever is earlier), so a stale future restore never survives.
+ * Reconciliation is against the automation already on the AudioParam, and it never rewrites the past:
+ * - `now` is the actual audio time when the live layer reported the event. Changes are applied no earlier than
+ *   `now`, so completed history before it is never cut.
+ * - A newer independent removal appends an interval. It does not overwrite earlier history.
+ * - A no-op event (repeated removal, unknown restore) changes no interval and adds no automation.
+ * - Events carry the generation of their live-layer operation. remove and restore from an operation older than
+ *   the newest generation seen for that role are obsolete and ignored. Cancels are always applied, because they
+ *   mirror the live layer's own cancellation of the native AudioParam.
  */
 export class CorrectionBankGate {
   private readonly roles: Map<string, Role>;
@@ -93,55 +99,52 @@ export class CorrectionBankGate {
     nativeAssetIds: readonly string[],
     readonly bankKey: string,
   ) {
-    this.roles = new Map(nativeAssetIds.map((id) => [id, { start: null, end: null }]));
+    this.roles = new Map(nativeAssetIds.map((id) => [id, { intervals: [], generation: -Infinity }]));
   }
 
   /** Native events for IDs outside the bank are ignored. Returns true when automation changed. */
   apply(event: NativeGainEvent): boolean {
     const role = this.roles.get(event.id);
     if (!role) return false;
+    if (event.kind !== "cancel" && event.generation < role.generation) return false; // obsolete operation
+    role.generation = Math.max(role.generation, event.generation);
     if (event.kind === "cancel") this.cancelRole(role, event.at);
     else if (event.kind === "remove") this.removeRole(role, event.at);
     else this.restoreRole(role, event.at);
-    return this.reconcile(event.at);
+    return this.reconcile(event.now, event.at);
   }
 
   private removeRole(role: Role, at: number) {
-    if (role.start !== null && role.end === null) return; // already out: never stretch the running fade
-    if (role.start !== null && role.end !== null && at < role.end) return; // stale: before the last return
-    role.start = at;
-    role.end = null;
+    const last = role.intervals.at(-1);
+    if (last && last.end === null) return; // already out: never stretch the running fade
+    if (last && last.end !== null && at < last.end) return; // stale: before the last return
+    role.intervals.push({ start: at, end: null });
   }
 
   private restoreRole(role: Role, at: number) {
-    if (role.start === null) return; // stale restore for a role that is not out
-    if (role.start > at) {
-      // The removal had not started yet, so the native never went out.
-      role.start = null;
-      role.end = null;
+    const open = role.intervals.at(-1);
+    if (!open || open.end !== null) return; // no removal in progress: stale
+    if (open.start > at) {
+      role.intervals.pop(); // the removal had not started, so the native never went out
       return;
     }
-    if (role.end === null || role.end > at) role.end = at;
+    open.end = at;
   }
 
   /**
-   * A cancel withdraws the role's future transitions. It never reopens the gate by itself: a native held partway
-   * is not fully back, so the correction stays muted until a real restore arrives. `held` is diagnostic only.
+   * A cancel withdraws the role's future transitions and never reopens the gate by itself. A native held partway
+   * is not fully back. The live layer reports the actual return with a separate restore event.
    */
   private cancelRole(role: Role, at: number) {
-    if (role.start === null) return;
-    if (role.start > at) {
-      role.start = null;
-      role.end = null;
-      return;
-    }
-    if (role.end !== null && role.end > at) role.end = null;
+    while (role.intervals.length > 0 && role.intervals.at(-1)!.start > at) role.intervals.pop();
+    const last = role.intervals.at(-1);
+    if (last && last.end !== null && last.end > at) last.end = null;
   }
 
   private desired(): Transition[] {
     const intervals = [...this.roles.values()]
-      .filter((role): role is { start: number; end: number | null } => role.start !== null)
-      .map((role) => ({ s: role.start, e: role.end ?? Infinity }))
+      .flatMap((role) => role.intervals)
+      .map((interval) => ({ s: interval.start, e: interval.end ?? Infinity }))
       .sort((a, b) => a.s - b.s);
     const merged: Array<{ s: number; e: number }> = [];
     for (const interval of intervals) {
@@ -157,22 +160,24 @@ export class CorrectionBankGate {
     return out;
   }
 
-  private reconcile(eventAt: number): boolean {
+  private reconcile(now: number, eventAt: number): boolean {
     const next = this.desired();
     let i = 0;
     while (i < next.length && i < this.plan.length
       && next[i].time === this.plan[i].time && next[i].target === this.plan[i].target) i += 1;
     if (i === next.length && i === this.plan.length) return false;
     const firstChanged = Math.min(next[i]?.time ?? Infinity, this.plan[i]?.time ?? Infinity);
-    const from = Math.min(eventAt, firstChanged);
+    // Never rewrite the past: the earliest change is applied no earlier than the actual audio time.
+    const from = Math.max(now, Math.min(eventAt, firstChanged));
     this.plan = next;
     this.hold(from);
     for (let k = 0; k < next.length; k += 1) {
       const t = next[k];
-      // A transition whose ramp is still running at `from` is re-driven so the gate reaches its target.
+      // Transitions whose ramp ended before `from` are history and stay untouched.
       if (t.time + CORRECTION_GATE_RAMP_SECONDS <= from) continue;
-      if (t.time > this.lastEventTime) this.param.setValueAtTime(next[k - 1]?.target ?? 1, t.time);
-      const end = Math.max(t.time, this.lastEventTime) + CORRECTION_GATE_RAMP_SECONDS;
+      const at = Math.max(t.time, from);
+      if (at > this.lastEventTime) this.param.setValueAtTime(next[k - 1]?.target ?? 1, at);
+      const end = Math.max(at, this.lastEventTime) + CORRECTION_GATE_RAMP_SECONDS;
       this.param.linearRampToValueAtTime(t.target, end);
       this.lastEventTime = end;
     }

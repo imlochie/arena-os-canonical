@@ -14,6 +14,7 @@ import {
   recipientVocalLayerEnergyMessage,
 } from "./live-stem-layers";
 import { SessionAudioAssetPool } from "./session-audio-asset-pool";
+import { CorrectionBankGate, correctionBankKey } from "./correction-bank";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -84,14 +85,18 @@ test("fitted trim rides on the donor input, updates without a new source, and re
 test("mock-clock: the native fade edges reach the observer as removal start and native return", async () => {
   const f = fixture();
   globalThis.fetch = async () => response();
-  const events: unknown[] = [];
-  f.layers.nativeGainObserver = event => events.push(event);
+  const events: Array<{ id: string; kind: string; at: number; now: number }> = [];
+  f.layers.nativeGainObserver = event => events.push(event as { id: string; kind: string; at: number; now: number });
   try {
     const now = f.context.currentTime;
     await f.layers.replace("vocals", "/fitted.wav", 1, undefined, 0, 0, { fittedGain: 0.1 });
-    assert.deepEqual(events.at(-1), { id: "vocals", kind: "remove", at: now });
+    assert.equal(events.at(-1)!.id, "vocals");
+    assert.equal(events.at(-1)!.kind, "remove");
+    assert.equal(events.at(-1)!.at, now);
     await f.layers.replace("vocals", null);
-    assert.deepEqual(events.at(-1), { id: "vocals", kind: "restore", at: now + 0.04 });
+    assert.equal(events.at(-1)!.kind, "restore");
+    assert.equal(events.at(-1)!.at, now + 0.04);
+    assert.equal(events.at(-1)!.now, now, "each event carries the actual audio time it was reported");
     // The native gain's own ramp is 0.04 s, so the restore reports the moment it is fully back.
     assert.equal(f.channel.inputGain.gain.value, 1);
   } finally {
@@ -3065,4 +3070,90 @@ test("measured drum rests follow the lead playhead without hiding quieter active
   f.layers.updateRecipientDrumRests();
   assert.equal(gate.gain.value, 1, "refreshed evidence updates the gate without swapping the stem again");
   f.layers.dispose();
+});
+
+// Mock-clock integration of the live layer's saved-passage seek with the real CorrectionBankGate. The correction
+// AudioParam records automation exactly as the transport would drive it. It is NOT browser or real WebAudio evidence.
+function gateParam() {
+  const events: Array<{ type: "set" | "ramp"; value: number; time: number }> = [];
+  const param = {
+    value: 1,
+    events,
+    cancelAndHoldAtTime(time: number) {
+      const held = levelAt(events, time);
+      for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].time >= time) events.splice(i, 1);
+      events.push({ type: "set", value: held, time });
+    },
+    cancelScheduledValues(time: number) {
+      for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].time >= time) events.splice(i, 1);
+    },
+    setValueAtTime(value: number, time: number) { param.value = value; events.push({ type: "set", value, time }); },
+    linearRampToValueAtTime(value: number, time: number) { param.value = value; events.push({ type: "ramp", value, time }); },
+  };
+  return param;
+}
+
+function levelAt(events: ReadonlyArray<{ type: "set" | "ramp"; value: number; time: number }>, t: number): number {
+  let time = -Infinity;
+  let value = 1;
+  for (const e of events) {
+    if (e.type === "set") {
+      if (e.time > t) return value;
+      time = e.time;
+      value = e.value;
+    } else {
+      if (e.time >= t) {
+        if (e.time === time) return e.value;
+        return value + (e.value - value) * Math.min(1, Math.max(0, (t - time) / (e.time - time)));
+      }
+      time = e.time;
+      value = e.value;
+    }
+  }
+  return value;
+}
+
+test("mock-clock: saved-passage seek backward (playing and paused) and forward again keeps the correction true to the native", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  const correction = gateParam();
+  const gate = new CorrectionBankGate(correction, ["vocals"], correctionBankKey({ correctionAssetId: "mix", nativeAssetIds: ["vocals"] }));
+  f.layers.nativeGainObserver = event => gate.apply(event);
+  try {
+    // The cue (4 s) has passed and the layer is installed playing: the native is removed at 10.
+    f.context.currentTime = 10;
+    f.media.currentTime = 7;
+    await f.layers.replace("vocals", "/saved", 1, undefined, 0, 0, { savedPassageStartSeconds: 4, fittedGain: 1 });
+    assert.equal(levelAt(correction.events, 10.5), 0, "removed while the donor plays");
+
+    // Seek backward to 1 s while playing: the native is restored at 15, and its removal is scheduled for the cue at 19.
+    f.context.currentTime = 15;
+    f.media.currentTime = 1;
+    f.layers.sync(["vocals"]);
+    assert.equal(levelAt(correction.events, 15.5), 1, "the restored native makes the correction present again");
+    assert.equal(levelAt(correction.events, 17), 1, "no early mute before the future cue");
+    assert.equal(levelAt(correction.events, 19 + 0.04), 0, "muted once the scheduled removal ramp runs");
+
+    // Pause during the wait at 20: the native holds at full, so the correction stays present.
+    f.context.currentTime = 20;
+    f.media.paused = true;
+    f.layers.sync(["vocals"]);
+    assert.equal(levelAt(correction.events, 21), 1, "paused before the cue: the native is full and the correction present");
+
+    // Resume at 22 with the cue still ahead: the removal is re-planned for 25.
+    f.context.currentTime = 22;
+    f.media.paused = false;
+    f.layers.sync(["vocals"]);
+    assert.equal(levelAt(correction.events, 23), 1);
+    assert.equal(levelAt(correction.events, 25 + 0.04), 0);
+
+    // Forward past the cue at 26: the removal takes effect now and the correction stays muted with no residual.
+    f.context.currentTime = 26;
+    f.media.currentTime = 6;
+    f.layers.sync(["vocals"]);
+    assert.equal(levelAt(correction.events, 26.5), 0);
+    assert.equal(levelAt(correction.events, 40), 0, "no residual after the removal");
+  } finally {
+    f.layers.dispose();
+  }
 });

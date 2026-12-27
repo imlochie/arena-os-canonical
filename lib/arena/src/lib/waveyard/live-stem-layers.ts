@@ -171,9 +171,9 @@ export function copyPcmChannelsForWorklet(
  * `cancel` withdraws future scheduled fades for `id` from `at` (= now) onward.
  */
 export type NativeGainEvent =
-  | { id: string; kind: "remove" | "restore"; at: number }
+  | { id: string; kind: "remove" | "restore"; at: number; now: number; generation: number }
   // `held` is the native gain value just before the cancel. Cancelling a fade holds the native where it is.
-  | { id: string; kind: "cancel"; at: number; held: number };
+  | { id: string; kind: "cancel"; at: number; now: number; generation: number; held: number };
 
 export class LiveStemSwitchTimeoutError extends Error {
   constructor() {
@@ -398,6 +398,8 @@ type InFlightAsset = {
 type PendingSwap = {
   controller: AbortController;
   key: string;
+  /** Native-plan generation of this operation. Its events carry it, so a superseded operation is identifiable. */
+  generation: number;
   activationTime?: number;
   reschedule?: () => void;
   preparedPassage?: Layer;
@@ -860,13 +862,26 @@ export class LiveStemLayers {
   /** Set by the transport to follow the audible native identity. Null means no observer (default). */
   nativeGainObserver: ((event: NativeGainEvent) => void) | null = null;
 
-  private noteNative(id: string, kind: "remove" | "restore", at: number) {
-    this.nativeGainObserver?.({ id, kind, at });
+  private nativeGenerations = new Map<string, number>();
+
+  /** Starts a new native-plan generation for `id`. Each operation captures its own and never reads a newer one. */
+  private beginNativeGeneration(id: string): number {
+    const next = (this.nativeGenerations.get(id) ?? 0) + 1;
+    this.nativeGenerations.set(id, next);
+    return next;
   }
 
-  private cancelNativeRamp(id: string, gain: GainNode, time: number, value?: number) {
+  private currentNativeGeneration(id: string): number {
+    return this.nativeGenerations.get(id) ?? 0;
+  }
+
+  private noteNative(id: string, kind: "remove" | "restore", at: number, generation: number) {
+    this.nativeGainObserver?.({ id, kind, at, now: this.context().currentTime, generation });
+  }
+
+  private cancelNativeRamp(id: string, gain: GainNode, time: number, generation: number, value?: number) {
     const held = gain.gain.value;
-    this.nativeGainObserver?.({ id, kind: "cancel", at: time, held });
+    this.nativeGainObserver?.({ id, kind: "cancel", at: time, now: this.context().currentTime, generation, held });
     this.cancelFutureRamp(gain, time, value);
   }
 
@@ -1724,7 +1739,7 @@ export class LiveStemLayers {
         const channel = this.channel(id);
         if (channel) {
           this.ramp(channel.inputGain, 1);
-          this.noteNative(id, "restore", this.context().currentTime + 0.04);
+          this.noteNative(id, "restore", this.context().currentTime + 0.04, this.beginNativeGeneration(id));
         }
         this.retire(previous);
         return;
@@ -1732,6 +1747,7 @@ export class LiveStemLayers {
       const operation: PendingSwap = {
         key,
         controller: new AbortController(),
+        generation: this.beginNativeGeneration(id),
         promise: Promise.resolve(false),
       };
       operation.promise = this.installRestore(id, previous, operation, options);
@@ -1754,6 +1770,7 @@ export class LiveStemLayers {
     const operation: PendingSwap = {
       controller: new AbortController(),
       key,
+      generation: this.beginNativeGeneration(id),
       activationTime: options.activationTime ?? undefined,
       promise: Promise.resolve(),
     };
@@ -1992,7 +2009,7 @@ export class LiveStemLayers {
         }
         const activation = scheduledAt ?? ctx.currentTime;
         this.rampAt(input, layer.fittedGain, activation);
-        this.noteNative(id, "remove", Math.max(ctx.currentTime, activation));
+        this.noteNative(id, "remove", Math.max(ctx.currentTime, activation), operation.generation);
         this.rampAt(channel.inputGain, 0, activation);
         if (scheduledAt !== undefined && previous) this.rampAt(previous.input, 0, activation);
         if (scheduledAt === undefined) break;
@@ -2011,7 +2028,7 @@ export class LiveStemLayers {
         // Cancel the stale future start and ramps, then re-plan on the live clock.
         const now = ctx.currentTime;
         this.cancelFutureRamp(input, now, 0);
-        this.cancelNativeRamp(id, channel.inputGain, now);
+        this.cancelNativeRamp(id, channel.inputGain, now, operation.generation);
         if (previous) this.cancelFutureRamp(previous.input, now);
         if (layer.sourceMode === "buffer") this.stop(layer);
         else if (layer.sourceMode === "media") layer.mediaElement?.pause();
@@ -2019,7 +2036,7 @@ export class LiveStemLayers {
       if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
         this.cancelFutureRamp(input, ctx.currentTime, 0);
         if (scheduledAt !== undefined) {
-          this.cancelNativeRamp(id, channel.inputGain, ctx.currentTime);
+          this.cancelNativeRamp(id, channel.inputGain, ctx.currentTime, operation.generation);
           if (previous) this.cancelFutureRamp(previous.input, ctx.currentTime);
         }
         this.stop(layer);
@@ -2043,7 +2060,7 @@ export class LiveStemLayers {
         const now = this.context().currentTime;
         this.cancelFutureRamp(replacementLayer.input, now, 0);
         if (scheduledAt !== undefined && activationChannel) {
-          this.cancelNativeRamp(id, activationChannel.inputGain, now);
+          this.cancelNativeRamp(id, activationChannel.inputGain, now, operation.generation);
           if (scheduledPrevious) this.cancelFutureRamp(scheduledPrevious.input, now);
         }
         this.stop(replacementLayer);
@@ -2112,7 +2129,7 @@ export class LiveStemLayers {
         }
         snapResult = "scheduled";
         operation.activationTime = scheduledAt;
-        this.noteNative(id, "restore", Math.max(ctx.currentTime, scheduledAt) + 0.04);
+        this.noteNative(id, "restore", Math.max(ctx.currentTime, scheduledAt) + 0.04, operation.generation);
         this.rampAt(channel.inputGain, 1, scheduledAt);
         this.rampAt(previous.input, 0, scheduledAt);
         const outcome = await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal, (trigger) => {
@@ -2121,21 +2138,21 @@ export class LiveStemLayers {
         operation.reschedule = undefined;
         if (outcome === "reached") break;
         const now = ctx.currentTime;
-        this.cancelNativeRamp(id, channel.inputGain, now);
+        this.cancelNativeRamp(id, channel.inputGain, now, operation.generation);
         this.cancelFutureRamp(previous.input, now);
         scheduledAt = undefined;
       }
       if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
         if (scheduledAt !== undefined) {
           const now = ctx.currentTime;
-          this.cancelNativeRamp(id, channel.inputGain, now);
+          this.cancelNativeRamp(id, channel.inputGain, now, operation.generation);
           this.cancelFutureRamp(previous.input, now);
         }
         return false;
       }
       this.layers.delete(id);
       if (scheduledAt === undefined) {
-        this.noteNative(id, "restore", ctx.currentTime + 0.04);
+        this.noteNative(id, "restore", ctx.currentTime + 0.04, operation.generation);
         this.ramp(channel.inputGain, 1);
       }
       this.retire(previous, scheduledAt !== undefined);
@@ -2143,7 +2160,7 @@ export class LiveStemLayers {
     } catch (error) {
       if (scheduledAt !== undefined && activationChannel) {
         const now = this.context().currentTime;
-        this.cancelNativeRamp(id, activationChannel.inputGain, now);
+        this.cancelNativeRamp(id, activationChannel.inputGain, now, operation.generation);
         this.cancelFutureRamp(previous.input, now);
       }
       if (!operation.controller.signal.aborted) throw error;
@@ -2176,13 +2193,20 @@ export class LiveStemLayers {
           const now = this.context().currentTime;
           const remaining = cue - media.currentTime;
           const waiting = remaining > 0;
-          this.cancelNativeRamp(id, channel.inputGain, now, waiting ? 1 : 0);
+          const generation = this.currentNativeGeneration(id);
+          this.cancelNativeRamp(id, channel.inputGain, now, generation, waiting ? 1 : 0);
           this.cancelFutureRamp(layer.input, now, waiting ? 0 : layer.fittedGain);
-          // Without a wait the native snaps silent at `now`, so its removal starts now.
-          if (!waiting) this.noteNative(id, "remove", now);
+          if (waiting) {
+            // The cancel above snapped the native back to full at `now`. Report that actual state explicitly, so the
+            // correction releases instead of staying muted for a removal the cancel withdrew.
+            this.noteNative(id, "restore", now, generation);
+          } else {
+            // Without a wait the native snaps silent at `now`, so its removal starts now.
+            this.noteNative(id, "remove", now, generation);
+          }
           if (waiting && !media.paused && !media.ended) {
             activation = now + remaining / (media.playbackRate || this.playbackRate);
-            this.noteNative(id, "remove", activation);
+            this.noteNative(id, "remove", activation, generation);
             this.rampAt(channel.inputGain, 0, activation);
             this.rampAt(layer.input, layer.fittedGain, activation);
           }
