@@ -4,10 +4,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
+  applyResidualGateEvent,
+  gainAtBreakpoints,
   residualCorrectionLevel,
+  residualGateAudioParamEvents,
   residualGateBreakpoints,
   residualGateLevel,
   residualGateReason,
+  residualGateSchedule,
   residualGateStateAt,
   type ResidualGateEvent,
   type ResidualGateState,
@@ -15,95 +19,191 @@ import {
 import { sessionMixCorrectionEnvelope, shouldEnableSessionMixCorrection } from "./session-logic";
 
 const BANK = "bank-A";
+const ASSET = { vocals: "bank-A:vocals", drums: "bank-A:drums", bass: "bank-A:bass", other: "bank-A:other" } as const;
 const ROLES = ["vocals", "drums", "bass", "other"];
-const open: ResidualGateState = { playbackBankId: BANK, correctionBankId: BANK, replaced: new Set() };
-const swap = (at: number, role: "vocals" | "drums" | "bass" | "other", bankId = BANK): ResidualGateEvent => ({ at, role, kind: "replace", bankId });
-const restore = (at: number, role: "vocals" | "drums" | "bass" | "other", bankId = BANK): ResidualGateEvent => ({ at, role, kind: "restore", bankId });
+const open: ResidualGateState = {
+  playbackBankId: BANK,
+  correctionBankId: BANK,
+  nativeAssetIds: new Set(Object.values(ASSET)),
+  removed: new Set(),
+  poisoned: false,
+};
+const remove = (at: number, assetId: string, bankId = BANK): ResidualGateEvent => ({ at, kind: "remove", assetId, bankId });
+const restore = (at: number, assetId: string, bankId = BANK): ResidualGateEvent => ({ at, kind: "restore", assetId, bankId });
+const RAMP = 0.04;
 
-describe("whole-bank residual gate: timeline rules", () => {
-  it("is open only with a matching bank, a correction and every role native", () => {
-    assert.equal(residualGateReason(open), "open");
-    assert.equal(residualGateLevel(open), 1);
-    assert.equal(residualGateReason({ ...open, correctionBankId: null }), "no_correction");
-    assert.equal(residualGateReason({ ...open, correctionBankId: "bank-B" }), "bank_mismatch");
-    assert.equal(residualGateReason({ ...open, replaced: new Set(["vocals"]) }), "role_replaced");
+/** Independent linear interpolation over breakpoints, used to cross-check the controller's own evaluator. */
+function linearAt(points: { time: number; gain: number }[], t: number): number {
+  if (t <= points[0]!.time) return points[0]!.gain;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    if (t <= b.time) return b.time === a.time ? b.gain : a.gain + ((t - a.time) / (b.time - a.time)) * (b.gain - a.gain);
+  }
+  return points[points.length - 1]!.gain;
+}
+
+function assertWellFormed(points: { time: number; gain: number }[]) {
+  for (let i = 0; i < points.length; i++) {
+    assert.ok(points[i]!.gain >= 0 && points[i]!.gain <= 1, `gain ${points[i]!.gain} out of bounds`);
+    if (i > 0) assert.ok(points[i]!.time > points[i - 1]!.time, `times not strictly increasing at ${i}: ${points.map((p) => p.time)}`);
+  }
+}
+
+describe("reviewer edge failures (reproduced, now fixed)", () => {
+  it("swap at 2.000 and restore at 2.020 keep strictly increasing times and a continuous gain", () => {
+    const events = [remove(2.0, ASSET.vocals), restore(2.02, ASSET.vocals)];
+    const schedule = residualGateSchedule(open, events, 6, RAMP);
+    assertWellFormed(schedule);
+    // Restore lands mid-fade: the ramp reached 0.5 at 2.02, and the restore ramp must start from 0.5, not from 0.
+    assert.ok(Math.abs(gainAtBreakpoints(schedule, 2.02) - 0.5) < 1e-12, `gain at restore ${gainAtBreakpoints(schedule, 2.02)}`);
+    assert.ok(Math.abs(gainAtBreakpoints(schedule, 2.06) - 1) < 1e-12);
+    assert.deepEqual(schedule.map((p) => p.time), [0, 2.0, 2.02, 2.06]);
   });
 
-  it("zero once any replacement is fully active; restored only when all roles are native", () => {
-    const events = [swap(2, "vocals"), restore(4, "vocals")];
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 1.99)), 1);
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 2.0)), 0);
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 3.99)), 0);
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 4.0)), 1);
+  it("a seek at 2.010 inside the fade reads the continuous 0.75, not a snap to 0", () => {
+    const window = residualGateBreakpoints(open, [remove(2.0, ASSET.vocals)], 2.01, 6, RAMP);
+    assertWellFormed(window);
+    assert.equal(window[0]!.time, 2.01);
+    assert.ok(Math.abs(window[0]!.gain - 0.75) < 1e-12, `seek gain ${window[0]!.gain}`);
+    assert.ok(Math.abs(linearAt(window, 2.02) - 0.5) < 1e-12);
+    assert.equal(window.at(-1)!.gain, 0);
   });
 
-  it("overlapping swaps stay closed until the last replaced role is restored", () => {
-    const events = [swap(2, "vocals"), swap(2.5, "drums"), restore(3, "vocals")];
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 3.5)), 0, "drums still replaced");
-    const done = [...events, restore(4, "drums")];
+  it("interrupted ramps start from the value reached, not from the previous target", () => {
+    const schedule = residualGateSchedule(open, [remove(2.0, ASSET.vocals), restore(2.02, ASSET.vocals), remove(2.03, ASSET.drums)], 6, RAMP);
+    assertWellFormed(schedule);
+    const at203 = gainAtBreakpoints(schedule, 2.03);
+    // Restore ramp runs 0.5 → 1 over 2.02–2.06; at 2.03 that is 0.5 + 0.5 × 0.25 = 0.625.
+    assert.ok(Math.abs(at203 - 0.625) < 1e-12, `gain at 2.03 ${at203}`);
+    assert.equal(gainAtBreakpoints(schedule, 2.2), 0);
+  });
+});
+
+describe("no reopen until the last native asset is actually restored", () => {
+  it("restoring one of two removed assets keeps the gate closed", () => {
+    const events = [remove(2, ASSET.vocals), remove(2.5, ASSET.drums), restore(3, ASSET.vocals)];
+    assert.equal(residualGateLevel(residualGateStateAt(open, events, 3.5)), 0);
+    assert.equal(residualGateReason(residualGateStateAt(open, events, 3.5)), "native_removed");
+    const done = [...events, restore(4, ASSET.drums)];
     assert.equal(residualGateLevel(residualGateStateAt(open, done, 4.5)), 1);
   });
 
-  it("a pending or cancelled swap changes nothing before its activation time", () => {
-    // A cancelled swap is simply absent from the event list; a future cue has at > t.
-    const future = [swap(10, "bass")];
-    assert.equal(residualGateLevel(residualGateStateAt(open, future, 5)), 1, "correction stays before the future cue");
-    assert.equal(residualGateLevel(residualGateStateAt(open, [], 5)), 1, "cancelled cue leaves the gate open");
+  it("restore of an asset that was never removed is a no-op", () => {
+    const { outcome, state } = applyResidualGateEvent(open, restore(1, ASSET.bass));
+    assert.equal(outcome, "noop");
+    assert.equal(residualGateLevel(state), 1);
   });
 
-  it("seek rebuilds the state from events before the seek point, not from the last ramp", () => {
-    const events = [swap(2, "vocals"), restore(4, "vocals")];
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 3)), 0);
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 5)), 1, "seek past the restore");
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 0.5)), 1, "seek before the swap");
+  it("removing the same asset twice needs only one restore", () => {
+    const events = [remove(2, ASSET.vocals), remove(2.5, ASSET.vocals), restore(3, ASSET.vocals)];
+    assert.equal(residualGateLevel(residualGateStateAt(open, events, 3.5)), 1);
   });
 
-  it("a different bank fails closed and never inherits this correction", () => {
-    const events = [swap(2, "vocals", "bank-B")];
-    assert.equal(residualGateLevel(residualGateStateAt(open, events, 3)), 0);
-    assert.equal(residualGateReason(residualGateStateAt(open, events, 3)), "bank_mismatch");
+  it("same-time group: a remove and a restore of the same asset fail closed", () => {
+    const events = [remove(2, ASSET.vocals), restore(2, ASSET.vocals)];
+    assert.equal(residualGateLevel(residualGateStateAt(open, events, 2)), 0);
   });
 
-  it("fade starts on the same clock as the native removal and ends after one ramp", () => {
-    const points = residualGateBreakpoints(open, [swap(2, "vocals"), restore(4, "vocals")], 0, 6, 0.04);
-    assert.deepEqual(points, [
-      { time: 0, gain: 1 },
-      { time: 2, gain: 1 },
-      { time: 2.04, gain: 0 },
-      { time: 4, gain: 0 },
-      { time: 4.04, gain: 1 },
-    ]);
+  it("same-time group is order independent for the target", () => {
+    const a = residualGateSchedule(open, [remove(2, ASSET.vocals), remove(2, ASSET.drums)], 3, RAMP);
+    const b = residualGateSchedule(open, [remove(2, ASSET.drums), remove(2, ASSET.vocals)], 3, RAMP);
+    assert.deepEqual(a, b);
+    assert.equal(gainAtBreakpoints(a, 2.5), 0);
+  });
+});
+
+describe("stale callbacks, unknown identities, bank change", () => {
+  it("a stale callback for an old bank cannot reopen or close the gate", () => {
+    const closed = { ...open, removed: new Set([ASSET.vocals]) };
+    const { outcome, state } = applyResidualGateEvent(closed, restore(1, ASSET.vocals, "bank-OLD"));
+    assert.equal(outcome, "stale_bank");
+    assert.equal(residualGateLevel(state), 0);
+    const { outcome: o2 } = applyResidualGateEvent(open, remove(1, ASSET.vocals, "bank-OLD"));
+    assert.equal(o2, "stale_bank");
   });
 
-  it("breakpoints start from the level at the seek point", () => {
-    const points = residualGateBreakpoints(open, [swap(2, "vocals"), restore(4, "vocals")], 3, 6, 0.04);
-    assert.equal(points[0]!.gain, 0);
-    assert.deepEqual(points.at(-1), { time: 4.04, gain: 1 });
+  it("an event for a foreign asset poisons the gate until a new bank state is built", () => {
+    const { outcome, state } = applyResidualGateEvent(open, remove(1, "donor:someone-else"));
+    assert.equal(outcome, "unknown_asset");
+    assert.equal(residualGateReason(state), "unknown_asset");
+    assert.equal(residualGateLevel(state), 0);
+  });
+
+  it("a bank change closes the gate: the old bank's correction is not this bank's", () => {
+    const next: ResidualGateState = { ...open, playbackBankId: "bank-B", nativeAssetIds: new Set(["bank-B:vocals"]) };
+    assert.equal(residualGateReason(next), "bank_mismatch");
+    assert.equal(residualGateLevel(next), 0);
+  });
+});
+
+describe("cancelled and future cues", () => {
+  it("a cancelled cue is absent from the events and changes nothing", () => {
+    assert.equal(residualGateLevel(residualGateStateAt(open, [], 5)), 1);
+  });
+  it("a future cue leaves the correction intact until its activation time", () => {
+    const events = [remove(10, ASSET.bass)];
+    assert.equal(gainAtBreakpoints(residualGateSchedule(open, events, 12, RAMP), 9.9), 1);
+    assert.equal(gainAtBreakpoints(residualGateSchedule(open, events, 12, RAMP), 10.04), 0);
+  });
+});
+
+describe("continuous bounded schedules (deterministic property test)", () => {
+  it("random event sequences give strictly increasing times and gains in [0, 1]", () => {
+    let seed = 12345;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const assets = Object.values(ASSET);
+    for (let trial = 0; trial < 400; trial++) {
+      const events: ResidualGateEvent[] = [];
+      const count = 1 + Math.floor(rand() * 12);
+      for (let k = 0; k < count; k++) {
+        // Quantised times produce equal-time groups and interrupted ramps often.
+        const at = Math.round(rand() * 40) / 10;
+        events.push({ at, kind: rand() < 0.5 ? "remove" : "restore", assetId: assets[Math.floor(rand() * assets.length)]!, bankId: BANK });
+      }
+      const schedule = residualGateSchedule(open, events, 6, RAMP);
+      assertWellFormed(schedule);
+      const window = residualGateBreakpoints(open, events, 1.234, 5.678, RAMP);
+      assertWellFormed(window);
+      // A seek must read the same continuous value as the schedule at its start.
+      assert.ok(Math.abs(window[0]!.gain - gainAtBreakpoints(schedule, 1.234)) < 1e-12);
+    }
+  });
+});
+
+describe("AudioParam form (semantic check of the schedule; no WebAudio runtime in this sandbox)", () => {
+  it("emits setValueAtTime and linearRampToValueAtTime with non-decreasing times", () => {
+    const points = residualGateSchedule(open, [remove(2, ASSET.vocals), restore(2.02, ASSET.vocals)], 6, RAMP);
+    const automation = residualGateAudioParamEvents(points);
+    for (let i = 1; i < automation.length; i++) assert.ok(automation[i]!.time >= automation[i - 1]!.time);
+    assert.equal(automation[0]!.type, "setValueAtTime");
+    assert.ok(automation.slice(1).every((e) => e.type === "linearRampToValueAtTime"));
+    assert.deepEqual(automation.map((e) => e.time), [0, 2, 2.02, 2.06]);
   });
 });
 
 describe("current route reproduction (production session-logic functions)", () => {
   it("during a vocal swap the production envelope still returns full correction", () => {
-    // SessionExperience.applyStemVolumes passes only the four FADER levels. A swap does not change them.
     const levels = { vocals: 1, drums: 1, bass: 1, other: 1 };
-    assert.equal(shouldEnableSessionMixCorrection({
-      hasCorrectionAsset: true, isolatedStem: null, temporaryIsolationActive: false, levels,
-    }), true);
+    assert.equal(shouldEnableSessionMixCorrection({ hasCorrectionAsset: true, isolatedStem: null, temporaryIsolationActive: false, levels }), true);
     assert.equal(sessionMixCorrectionEnvelope(levels, ROLES), 1, "defect: old-role residual stays audible during the swap");
   });
 
-  it("the new gate closes the same route case and keeps the fader rules", () => {
+  it("the identity gate closes the same case and keeps the fader rules", () => {
     const levels = { vocals: 1, drums: 1, bass: 1, other: 1 };
-    const swapped: ResidualGateState = { ...open, replaced: new Set(["vocals"]) };
-    assert.equal(residualCorrectionLevel({ hasCorrectionAsset: true, isolatedStem: null, temporaryIsolationActive: false, levels, stemTypes: ROLES, gate: swapped }), 0);
-    assert.equal(residualCorrectionLevel({ hasCorrectionAsset: true, isolatedStem: null, temporaryIsolationActive: false, levels, stemTypes: ROLES, gate: open }), 1);
-    const fader = { ...levels, vocals: 0.5 };
-    assert.equal(residualCorrectionLevel({ hasCorrectionAsset: true, isolatedStem: null, temporaryIsolationActive: false, levels: fader, stemTypes: ROLES, gate: open }), 0, "existing fader rule unchanged");
+    const swapped = residualGateStateAt(open, [remove(0, ASSET.vocals)], 1);
+    const base = { hasCorrectionAsset: true, isolatedStem: null, temporaryIsolationActive: false, stemTypes: ROLES };
+    assert.equal(residualCorrectionLevel({ ...base, levels, gain: residualGateLevel(swapped) }), 0);
+    assert.equal(residualCorrectionLevel({ ...base, levels, gain: 1 }), 1);
+    assert.equal(residualCorrectionLevel({ ...base, levels: { ...levels, vocals: 0.5 }, gain: 1 }), 0, "existing fader rule unchanged");
   });
 });
 
 // ---- synthesized four-role spectral proof -----------------------------------------------------------------------
-// Steady integer-Hz tones make 1 s windows contain whole cycles, so the amplitude of each marker is exact.
+// Steady integer-Hz tones make 1 s windows contain whole cycles, so each marker's amplitude is exact.
 
 const SR = 44100;
 const SECONDS = 6;
@@ -113,18 +213,12 @@ const tone = (f: number, a: number) => {
   for (let i = 0; i < N; i++) x[i] = a * Math.sin((2 * Math.PI * f * i) / SR);
   return x;
 };
-const VOCAL = 1000; // markers: vocal 1000, donor vocal 2000, drums 180, bass 110, other 550, backing 1500
-const sources = {
-  vocals: tone(VOCAL, 0.3),
-  drums: tone(180, 0.25),
-  bass: tone(110, 0.3),
-  other: tone(550, 0.15),
-};
+const VOCAL = 1000;
+const sources = { vocals: tone(VOCAL, 0.3), drums: tone(180, 0.25), bass: tone(110, 0.3), other: tone(550, 0.15) };
 const backing = tone(1500, 0.1);
 const donorVocal = tone(2000, 0.3);
 const source = new Float64Array(N);
 for (let i = 0; i < N; i++) source[i] = sources.vocals[i]! + sources.drums[i]! + sources.bass[i]! + sources.other[i]! + backing[i]!;
-// Deliberately deficient native estimates: vocal keeps 60%, bass keeps 85%, backing is unassigned.
 const native = {
   vocals: sources.vocals.map((v) => 0.6 * v),
   drums: sources.drums,
@@ -136,31 +230,16 @@ for (let i = 0; i < N; i++) correction[i] = source[i]! - (native.vocals[i]! + na
 
 const SWAP_AT = 2.0;
 const RESTORE_AT = 4.0;
-const RAMP = 0.04;
 
-/** Linear automation from breakpoints, evaluated per sample. */
+/** Per-sample automation from breakpoints (independent of the controller's own evaluator). */
 function automation(points: { time: number; gain: number }[]): Float64Array {
-  const g = new Float64Array(N).fill(points[0]!.gain);
-  for (let i = 0; i < N; i++) {
-    const t = i / SR;
-    let value = points[0]!.gain;
-    for (let k = 1; k < points.length; k++) {
-      const a = points[k - 1]!;
-      const b = points[k]!;
-      if (t >= b.time) value = b.gain;
-      else if (t >= a.time) {
-        value = b.time === a.time ? b.gain : a.gain + ((t - a.time) / (b.time - a.time)) * (b.gain - a.gain);
-        break;
-      } else break;
-    }
-    g[i] = value;
-  }
+  const g = new Float64Array(N);
+  for (let i = 0; i < N; i++) g[i] = linearAt(points, i / SR);
   return g;
 }
 
-/** Playback: native roles with a per-role swap, plus the correction at the given gain curve. */
 function playback(gated: boolean): Float64Array {
-  const events = [swap(SWAP_AT, "vocals"), restore(RESTORE_AT, "vocals")];
+  const events = [remove(SWAP_AT, ASSET.vocals), restore(RESTORE_AT, ASSET.vocals)];
   const nativeVocalGain = automation([{ time: 0, gain: 1 }, { time: SWAP_AT, gain: 1 }, { time: SWAP_AT + RAMP, gain: 0 }, { time: RESTORE_AT, gain: 0 }, { time: RESTORE_AT + RAMP, gain: 1 }]);
   const donorGain = automation([{ time: 0, gain: 0 }, { time: SWAP_AT, gain: 0 }, { time: SWAP_AT + RAMP, gain: 1 }, { time: RESTORE_AT, gain: 1 }, { time: RESTORE_AT + RAMP, gain: 0 }]);
   const correctionGain = gated
@@ -174,7 +253,6 @@ function playback(gated: boolean): Float64Array {
   return out;
 }
 
-/** Exact amplitude of a steady integer-Hz tone over whole cycles in [from, to) seconds. */
 function amplitude(x: Float64Array, f: number, from: number, to: number): number {
   let re = 0;
   let im = 0;
@@ -187,40 +265,32 @@ function amplitude(x: Float64Array, f: number, from: number, to: number): number
   return (2 / (b - a)) * Math.hypot(re, im);
 }
 
-const sha = (x: Float64Array) => createHash("sha256").update(Buffer.from(new Float32Array(x).buffer)).digest("hex");
-
 describe("synthesized four-role proof (deficient vocal and bass, unassigned backing)", () => {
   const ungated = playback(false);
   const gated = playback(true);
 
-  it("the correction really carries old-role residual and backing before any swap", () => {
-    assert.ok(amplitude(correction, VOCAL, 0.5, 1.5) > 0.11, "vocal residual 0.4 × 0.3 = 0.12 is in the correction");
-    assert.ok(amplitude(correction, 110, 0.5, 1.5) > 0.04, "bass residual 0.15 is in the correction");
-    assert.ok(Math.abs(amplitude(correction, 1500, 0.5, 1.5) - 0.1) < 1e-6, "backing 0.1 is unassigned");
+  it("the correction carries old-role residual and unassigned backing before any swap", () => {
+    assert.ok(Math.abs(amplitude(correction, VOCAL, 0.5, 1.5) - 0.12) < 1e-6);
+    assert.ok(Math.abs(amplitude(correction, 110, 0.5, 1.5) - 0.045) < 1e-6);
+    assert.ok(Math.abs(amplitude(correction, 1500, 0.5, 1.5) - 0.1) < 1e-6);
   });
 
   it("ungated swap leaves old-role vocal residual audible; gated swap removes it", () => {
-    const ungatedOld = amplitude(ungated, VOCAL, 2.5, 3.5);
-    const gatedOld = amplitude(gated, VOCAL, 2.5, 3.5);
-    assert.ok(Math.abs(ungatedOld - 0.12) < 1e-6, `ungated old-role residual ${ungatedOld}`);
-    assert.ok(gatedOld < 1e-9, `gated old-role residual ${gatedOld}`);
+    assert.ok(Math.abs(amplitude(ungated, VOCAL, 2.5, 3.5) - 0.12) < 1e-6);
+    assert.ok(amplitude(gated, VOCAL, 2.5, 3.5) < 1e-9);
     assert.ok(Math.abs(amplitude(gated, 2000, 2.5, 3.5) - 0.3) < 1e-6, "donor vocal present while swapped");
   });
 
-  it("the gated swap removes the whole residual: backing and bass residual go with it", () => {
-    assert.ok(amplitude(ungated, 1500, 2.5, 3.5) > 0.0999);
-    assert.ok(amplitude(gated, 1500, 2.5, 3.5) < 1e-9, "trade-off: unassigned backing is lost while swapped");
-    assert.ok(amplitude(gated, 110, 2.5, 3.5) < amplitude(ungated, 110, 2.5, 3.5) - 0.03, "bass residual also lost");
+  it("the gated swap also removes unassigned backing and the bass residual (trade-off)", () => {
+    assert.ok(amplitude(gated, 1500, 2.5, 3.5) < 1e-9);
+    assert.ok(amplitude(ungated, 110, 2.5, 3.5) - amplitude(gated, 110, 2.5, 3.5) > 0.044);
     const powerOf = (f: number) => amplitude(ungated, f, 2.5, 3.5) ** 2;
-    const powerUngated = powerOf(1500);
-    const totalUngated = [1000, 2000, 180, 110, 550, 1500].reduce((sum, f) => sum + powerOf(f), 0);
-    const share = powerUngated / totalUngated; // backing share of the ungated swapped mix power
-    // Analytic swapped-window amplitudes (ungated): 1000→0.12, 2000→0.30, 180→0.25, 110→0.30, 550→0.15, 1500→0.10.
+    const share = powerOf(1500) / [1000, 2000, 180, 110, 550, 1500].reduce((sum, f) => sum + powerOf(f), 0);
     const analytic = 0.1 ** 2 / (0.12 ** 2 + 0.3 ** 2 + 0.25 ** 2 + 0.3 ** 2 + 0.15 ** 2 + 0.1 ** 2);
     assert.ok(Math.abs(share - analytic) < 1e-6, `backing share ${share} vs analytic ${analytic}`);
   });
 
-  it("restore is exact native full reconstruction (output equals the source) once every role is native", () => {
+  it("restore is exact native reconstruction once every asset is audible again", () => {
     let maxErr = 0;
     for (let i = Math.round(4.1 * SR); i < N; i++) maxErr = Math.max(maxErr, Math.abs(gated[i]! - source[i]!));
     assert.ok(maxErr < 1e-12, `restored max error ${maxErr}`);
@@ -229,7 +299,7 @@ describe("synthesized four-role proof (deficient vocal and bass, unassigned back
     assert.ok(maxErrBefore < 1e-12, `pre-swap max error ${maxErrBefore}`);
   });
 
-  it("writes the synthesized WAVs and records hashes when RESIDUAL_WAV_DIR is set", { skip: !process.env.RESIDUAL_WAV_DIR }, () => {
+  it("writes synthesized WAVs and hashes when RESIDUAL_WAV_DIR is set", { skip: !process.env.RESIDUAL_WAV_DIR }, () => {
     const dir = process.env.RESIDUAL_WAV_DIR!;
     mkdirSync(dir, { recursive: true });
     const hashes: Record<string, string> = {};
@@ -247,6 +317,5 @@ describe("synthesized four-role proof (deficient vocal and bass, unassigned back
     }
     writeFileSync(join(dir, "hashes.json"), JSON.stringify(hashes, null, 2));
     assert.equal(Object.keys(hashes).length, 3);
-    assert.ok(sha(source).length === 64);
   });
 });

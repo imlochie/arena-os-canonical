@@ -46,6 +46,26 @@
 
 **Tests and commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs --test waveyard-vocal-fidelity-compare.test.ts` (25/25; the runtime test is skipped unless `VOCAL_FIDELITY_RUNTIME=1`). Fixtures: `scripts/waveyard-vocal-fidelity-fixtures.ts`.
 
+## Residual gate, revision 2: identity controller and reproduced edge fixes — 2026-12-26
+
+**Supersedes the role-based description below.** The gate is now keyed by native stem asset id, not role. `remove` = that native asset is fully silent; `restore` = fully audible. The correction opens only when no native asset is removed.
+
+**Reproduced failures (on 3ae7740) and fixes.**
+- Swap at 2.000 and restore at 2.020 gave times `2, 2.04, 2.02, 2.06`. The restore ramp started from the target. Now the schedule is `0, 2, 2.02, 2.06` and the restore starts from the gain actually reached (0.5 at 2.02).
+- A seek at 2.010 inside the fade returned 0. It now returns the continuous 0.75 and the ramp continues from there.
+- Equal-time events form one group. Their target is computed after the whole group, and removes apply after restores, so a tie fails closed.
+- Stale callbacks for another bank are ignored (`stale_bank`). An asset that is not native to the playing bank poisons the gate (`unknown_asset`).
+- Schedule invariants checked by a deterministic property test over 400 random sequences: strictly increasing times, gains in [0, 1], seek equals schedule.
+- AudioParam form: `setValueAtTime` at the first point, then `linearRampToValueAtTime` to each point. The first version was wrong (it set a value at each ramp end). Ramps clamp to at least 1 ms.
+
+**Tests.** `residual-gate.test.ts` 22/22 (`RESIDUAL_WAV_DIR` set). Hashes unchanged: source `0652fd94…`, ungated `173550bf…`, gated `19fbe2f9…`. `session-logic.test.ts` 76/76.
+
+**Not done (explicit blockers).**
+1. Real WebAudio timeline: this sandbox has no Chromium, no Playwright browser and no WebAudio polyfill, so none of the timeline tests run through a real AudioContext. The AudioParam form is a semantic check only.
+2. Live-layer wiring: the correction gain is still set by the immediate `applyMix` path in `useStemTransport.ts`. The activation and cancellation events from `live-stem-layers.ts` (`installReplacement`, `installRestore`, `cancelPending`; cancel is refused once `activationTime` has passed) are not yet connected to the gate. The correction channel needs a scheduled-gain method.
+3. Studio/export: not inspected and not tested. Pure math does not establish that export is clean.
+4. Reload and save: the gate state is not persisted or rebuilt from the saved swap state.
+
 ## Whole-bank residual gate for the session player: design, proof and open wiring — 2026-12-26
 
 **Checked first.** `waveyard/shared-handoff` (1c7a3bd3, read-only, not an ancestor of this branch) holds byte-identical copies of `SessionExperience.tsx`, `session-logic.ts`, `playback-stem-bank.ts`, `mix-correction.ts` and `worker-local/separation.ts`. The hidden correction is `source − all native stems` (`mixCorrectionHeadroomGain` is one common gain). Its level in the route is `sessionMixCorrectionEnvelope(faderLevels)` (max of the four faders), enabled by `shouldEnableSessionMixCorrection` (no isolation, all faders exactly 1). The swap is scheduled in `live-stem-layers.ts` (ramps at `activationTime`), while the correction channel is set by `applyMix`, which is immediate and has no scheduled-gain API.
