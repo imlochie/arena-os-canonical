@@ -328,6 +328,8 @@
     "./lib/waveyard/library/session-save-queue.test": "./src/lib/waveyard/library/session-save-queue.test.ts",
     "./lib/waveyard/library/session-save-queue": "./src/lib/waveyard/library/session-save-queue.ts",
     "./lib/waveyard/session-dj-controls": "./src/lib/waveyard/session-dj-controls.ts",
+    "./lib/waveyard/correction-bank": "./src/lib/waveyard/correction-bank.ts",
+    "./lib/waveyard/correction-bank.test": "./src/lib/waveyard/correction-bank.test.ts",
     "./lib/waveyard/live-stem-layers": "./src/lib/waveyard/live-stem-layers.ts",
     "./lib/waveyard/library/performance": "./src/lib/waveyard/library/performance.ts",
     "./lib/waveyard/library/camelot-wheel.test": "./src/lib/waveyard/library/camelot-wheel.test.ts",

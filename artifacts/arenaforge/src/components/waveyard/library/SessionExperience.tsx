@@ -33,6 +33,7 @@ import {
   SESSION_DJ_LOOP_LENGTHS,
 } from "@workspace/arena/lib/waveyard/session-dj-controls";
 import { useHardwareMediaKeys } from "@workspace/arena/lib/waveyard/stem2";
+import { resolveCorrectionBank } from "@workspace/arena/lib/waveyard/correction-bank";
 import { isMultiPassSeparationPhase, normalizeStemMix } from "@workspace/arena/lib/waveyard/library/model";
 import type { SourceSection } from "@workspace/arena/lib/waveyard/types/source-sections";
 import {
@@ -1148,7 +1149,19 @@ function SessionDeck({
   // Staged handoff audio must not be treated as a required live channel until
   // the replacement is ready. In particular, a failed donor load must not
   // pause the source that is currently audible.
-  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool);
+  // Exact four-role bank only: the hidden correction is gated while any native role is out. Staged handoff banks
+  // and deep or partial banks stay ungated (reported as unsupported).
+  const correctionBank = useMemo(() => {
+    const correctionAssetId = item?.mixCorrectionAssetId ?? null;
+    if (!correctionAssetId || !assetIds.includes(correctionAssetId)) return null;
+    return resolveCorrectionBank({
+      correctionAssetId,
+      nativeStems: assetIds
+        .filter((id) => id !== correctionAssetId)
+        .map((id) => ({ id, stemType: item?.stems.find((stem) => stem.id === id)?.stemType ?? "" })),
+    });
+  }, [assetIds, item?.mixCorrectionAssetId, item?.stems]);
+  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, correctionBank);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const comparing = !!preview;
   const leadRate = preview?.groove.rateAt(transport.position * 1000) ?? tempoMasterRate;
