@@ -46,6 +46,27 @@
 
 **Tests and commands.** `cd scripts && node node_modules/tsx/dist/cli.mjs --test waveyard-vocal-fidelity-compare.test.ts` (25/25; the runtime test is skipped unless `VOCAL_FIDELITY_RUNTIME=1`). Fixtures: `scripts/waveyard-vocal-fidelity-fixtures.ts`.
 
+## Whole-bank residual gate for the session player: design, proof and open wiring — 2026-12-26
+
+**Checked first.** `waveyard/shared-handoff` (1c7a3bd3, read-only, not an ancestor of this branch) holds byte-identical copies of `SessionExperience.tsx`, `session-logic.ts`, `playback-stem-bank.ts`, `mix-correction.ts` and `worker-local/separation.ts`. The hidden correction is `source − all native stems` (`mixCorrectionHeadroomGain` is one common gain). Its level in the route is `sessionMixCorrectionEnvelope(faderLevels)` (max of the four faders), enabled by `shouldEnableSessionMixCorrection` (no isolation, all faders exactly 1). The swap is scheduled in `live-stem-layers.ts` (ramps at `activationTime`), while the correction channel is set by `applyMix`, which is immediate and has no scheduled-gain API.
+
+**Defect (reproduced through the production functions).** During a vocal donor swap the fader levels stay at 1, so `shouldEnableSessionMixCorrection` is true and the envelope is 1. The old-role residual therefore stays audible beside the donor. Test: `residual-gate.test.ts` "current route reproduction".
+
+**Gate (`library/residual-gate.ts`, pure).** `residualGateLevel` is 1 only when the correction bank equals the playing bank, a correction exists, and no role is replaced. Otherwise it is 0 (no partial gain). `residualGateStateAt` applies only events with `at <= t`, so pending or cancelled cues change nothing before activation, seeks rebuild from events, and a different bank fails closed. `residualGateBreakpoints` gives ramps on the same clock as the native removal (default 40 ms, the live-layer ramp). `residualCorrectionLevel` keeps the existing fader and isolation rules and multiplies by the gate.
+
+**Synthesized four-role proof (44.1 kHz, 6 s, integer-Hz markers, exact amplitude over whole 1 s windows).** Source = vocal 1000 Hz 0.30 + drums 180 Hz 0.25 + bass 110 Hz 0.30 + other 550 Hz 0.15 + unassigned backing 1500 Hz 0.10. Native estimates are deficient: vocal keeps 60%, bass keeps 85%. The correction therefore holds vocal 0.12 at 1000 Hz, bass 0.045 at 110 Hz, and backing 0.10 at 1500 Hz. Swap at 2.0 s, restore at 4.0 s, donor vocal 2000 Hz 0.30.
+- Ungated swap: old-role vocal 1000 Hz = 0.120 (defect). Gated: 0.000 (no old-role residual), donor 2000 Hz = 0.300.
+- Trade-off while swapped: unassigned backing removed entirely (0.10 → 0), bass residual removed (0.045 at 110 Hz). Backing is 3.455% of the swapped ungated mix power, equal to the analytic 0.01/0.2894.
+- Restore: gated output equals the source with max error below 1e-12, both before the swap and after the restore.
+
+**Hashes** (`RESIDUAL_WAV_DIR=/tmp/guard/residual-wav`, 16-bit mono 44.1 kHz; not committed): source `0652fd94…`, ungated-swap `173550bf…`, gated-swap `19fbe2f9…`. Full values are in `/tmp/guard/residual-wav/hashes.json`.
+
+**Tests.** `residual-gate.test.ts` 15/15 with `RESIDUAL_WAV_DIR` set, 14/14 plus 1 skipped without it. Existing `session-logic.test.ts` 76/76 unchanged.
+
+**Not done (blocker for the live route).** The gate is NOT wired into `SessionExperience`, `applyStemVolumes`, or `useStemTransport`. Wiring needs (1) a scheduled-gain API on the correction channel, since `applyMix` is immediate, (2) the live swap activation times passed to the gate from `live-stem-layers`, and (3) a real browser run through Studio and export. No audible WebAudio timeline or listening proof was produced. The synthesized WAVs show the arithmetic, not real audio. Until wiring lands, the shipped player still has the defect.
+
+**Reproduce.** `cd lib/arena/src/lib/waveyard/library && node /path/to/scripts/node_modules/tsx/dist/cli.mjs --test residual-gate.test.ts`.
+
 ## Octave guard v4: support tests against false octave labels (diagnostic only) — 2026-12-26
 
 **Why.** An independent run of the published octave test (6135b3e) found false octave labels. The legacy (v3) rule accepted any top hypothesis that was the only valid one (margin = ∞), even with a negative score. Unrelated multitone output (183, 307, 593, 1031, 1867, 2573 Hz) and independent broadband noise were labelled +24 st from a negative top score, and identical noise was labelled expected with no tonal evidence. Raw scores are unchanged; the legacy decision is kept as `decideWindow`/`decidePlateau`, and the v4 decision is `decideGuarded`/`decideGuardedPlateau`.
