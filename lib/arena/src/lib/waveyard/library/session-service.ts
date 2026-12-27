@@ -18,6 +18,8 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { extname } from "node:path";
+import { endAnchoredFadeCapacityMs, endAnchoredFadeOutMs } from "./end-anchored-fade";
+import { isUuid } from "../../api/ids";
 
 import { db } from "@workspace/db";
 import {
@@ -40,6 +42,7 @@ import {
   remixClips,
   remixSessions,
   remixTracks,
+  remixVersions,
   sourceAssets,
   sourceAnalyses,
   sourceAcquisitions,
@@ -56,7 +59,11 @@ import {
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { checksumFile, probeAudio, sanitizedFilename } from "@workspace/arena/lib/waveyard/audio";
 import { getStorage, privateObjectKey } from "../storage";
+import { resolveCompleteBedAuthority, canUseRawDonorBedKey } from "./complete-bed-authority";
 import { sourceObjectLockQuery } from "../source-object-lock";
+import { readExactStemGeometryFromStorage, coherentFullBankDuration } from "./pcm-stem-geometry";
+import { eligibleNativeResidualTrackId, NATIVE_RESIDUAL_LABEL } from "../studio/native-residual-track";
+import { buildVersionSnapshot } from "../remix-versioning";
 import { desktopAnalysisIdempotencyKey, DESKTOP_ANALYSIS_ENGINE, DESKTOP_ANALYSIS_ENGINE_VERSION } from "../types/analysis-provenance";
 import { enqueueSourceAnalysis, enqueueWaveform } from "../queue";
 import { sessionSectionDurationMs, sourceSectionsAreValid, type SourceSection } from "../types/source-sections";
@@ -94,7 +101,6 @@ import {
 } from "./model";
 import {
   beatAlignedTransitionStart,
-  completeInstrumentalBedDonorTrackId,
   defaultTransitionConfig,
   hasReliableLiveStemBeatEvidence,
   hasReliableLiveStemTempoEvidence,
@@ -571,19 +577,21 @@ async function sessionPayload(sessionId: string): Promise<SessionDetailPayload> 
     keyShifts,
     tracks: trackRows.map((row) => {
       const detail = details.get(row.trackId) ?? null;
+      const playback = detail === null ? null : sessionPlayback(
+        detail, row.playbackPreference, sourceAvailability.get(detail.source.id) === true,
+      );
+      const summary = (detail as TrackSummary | null) ?? summaries.get(row.trackId) ?? failSummary(row.trackId);
+      const track = playback?.kind === "source" && detail?.source.durationSeconds !== undefined
+        ? { ...summary, durationSeconds: detail.source.durationSeconds } : summary;
       return {
         id: row.id,
         position: row.position,
         queueItemId: row.queueItemId,
-        track: (detail as TrackSummary | null) ?? summaries.get(row.trackId) ?? failSummary(row.trackId),
+        track,
         sourceAssetId: detail?.source && sourceAvailability.get(detail.source.id) === true ? detail.source.id : null,
         stems: detail?.stems ?? [],
         mixCorrectionAssetId: detail?.mixCorrectionAssetId ?? null,
-        playback: detail === null ? null : sessionPlayback(
-          detail,
-          row.playbackPreference,
-          sourceAvailability.get(detail.source.id) === true,
-        ),
+        playback,
         playbackPreference: normalizePlaybackPreference(row.playbackPreference),
         stemMix: parseStemMix(row.stemMix),
         transition: normalizeTransitionConfig(safeParse(row.transition)) ?? defaultTransitionConfig(),
@@ -1010,6 +1018,60 @@ export async function createSession(ownerId: string, name: string): Promise<Sess
   };
 }
 
+/** Fork the audible selection, never the queue membership or audio files.
+ * Lock the same session row as saveStemSelection before checking the IDs. */
+export async function saveLeadCopy(ownerId: string, name: string, input: {
+  sessionId: string;
+  itemId: string;
+  swapIds: string[];
+  transition: unknown;
+  stemMix: StemMix;
+  keyMatchMode: SessionKeyMode;
+  keyShifts: SessionKeyShifts;
+}): Promise<SessionSummaryPayload> {
+  const transition = normalizeTransitionConfig(input.transition);
+  if (!transition?.leadClock) throw new StemSwapRefusedError("The lead clock is missing.");
+  const clock = transition.leadClock;
+  return db.transaction(async tx => {
+    const [original] = await tx.select().from(listenSessions).where(and(
+      eq(listenSessions.ownerId, ownerId), eq(listenSessions.id, input.sessionId),
+    )).for("update");
+    if (!original) throw new SessionNotFoundError();
+    const items = await tx.select().from(listenSessionTracks)
+      .where(eq(listenSessionTracks.sessionId, original.id)).for("update");
+    const active = items.find(row => row.id === input.itemId);
+    const partner = items.find(row => row.trackId === clock.trackId);
+    const swaps = await tx.select().from(listenSessionSwaps)
+      .where(eq(listenSessionSwaps.sessionId, original.id)).for("update");
+    const selected = swaps.filter(row => row.sessionTrackId === input.itemId);
+    if (items.length !== 2 || !active || !partner || partner.trackId === active.trackId
+      || !selected.length || selected.length !== input.swapIds.length
+      || selected.some(row => !input.swapIds.includes(row.id) || row.toTrackId !== clock.trackId
+        || !row.toStemAssetId || row.passageShift == null || row.donorEntryOffsetMs == null)) {
+      throw new StemSwapRefusedError("The blend changed. Preview the current choices again.");
+    }
+    const idMap = new Map(items.map(item => [item.id, randomUUID()]));
+    const copies = items.map(item => ({
+      id: idMap.get(item.id)!, trackId: item.trackId, position: item.position,
+      playbackPreference: item === active ? "stems" : item.playbackPreference,
+      stemMix: item === active ? serializeStemMix(normalizeStemMix(input.stemMix)) : item.stemMix,
+      transition: item === active ? JSON.stringify(transition) : item.transition,
+    }));
+    const shifts = Object.fromEntries(Object.entries(input.keyShifts)
+      .filter(([id]) => idMap.has(id)).map(([id, value]) => [idMap.get(id)!, value]));
+    const [copy] = await tx.insert(listenSessions).values({
+      ownerId, name, currentTrackId: idMap.get(active.id), positionSeconds: clock.start,
+      keyMatchMode: normalizeSessionKeyMode(input.keyMatchMode),
+      keyShifts: serializeSessionKeyShifts(shifts, copies),
+    }).returning();
+    await tx.insert(listenSessionTracks).values(copies.map(item => ({ ...item, sessionId: copy.id })));
+    await tx.insert(listenSessionSwaps).values(swaps.map(row => ({
+      ...row, id: randomUUID(), sessionId: copy.id, sessionTrackId: idMap.get(row.sessionTrackId)!,
+    })));
+    return { id: copy.id, name, trackCount: copies.length, updatedAt: copy.updatedAt.toISOString() };
+  });
+}
+
 export async function listSessions(ownerId: string): Promise<SessionSummaryPayload[]> {
   const rows = await db
     .select({
@@ -1199,7 +1261,7 @@ export async function updateSessionTrack(
 ): Promise<SessionDetailPayload> {
   await ownedSession(ownerId, sessionId);
   const [row] = await db
-    .select({ id: listenSessionTracks.id })
+    .select({ id: listenSessionTracks.id, transition: listenSessionTracks.transition })
     .from(listenSessionTracks)
     .where(and(eq(listenSessionTracks.id, sessionTrackId), eq(listenSessionTracks.sessionId, sessionId)))
     .limit(1);
@@ -1233,7 +1295,10 @@ export async function updateSessionTrack(
   if (patch.transition !== undefined) {
     const config = normalizeTransitionConfig(patch.transition);
     if (config === null) throw new Error("The transition configuration is invalid.");
-    values.transition = JSON.stringify(config);
+    // Fader/solo and transition edits do not own the saved lead clock.
+    // In particular, older clients omit it entirely when writing a transition.
+    const leadClock = normalizeTransitionConfig(safeParse(row.transition))?.leadClock;
+    values.transition = JSON.stringify({ ...config, leadClock });
   }
   if (Object.keys(values).length > 0 || stemMixPatch !== undefined) {
     if (stemMixPatch !== undefined) {
@@ -1494,6 +1559,16 @@ export interface StudioHandoffResult {
 export interface StudioHandoffTrackEdit {
   sessionTrackId: string;
   stemMix: unknown;
+  fittedTransforms?: StudioHandoffFittedTransform[];
+}
+
+export interface StudioHandoffFittedTransform {
+  stemType: string;
+  stemAssetId: string;
+  /** Exact source seconds consumed per output second by the live player. */
+  sourceRate: number;
+  pitchShiftSemitones: number;
+  fittedGain?: number;
 }
 
 interface SessionStudioTransformPlan {
@@ -1557,40 +1632,30 @@ function deriveSessionStudioTransformPlan(
       ? "No donor drum swap is active; the current track remains the tempo reference."
       : "No reliable BPM and beat-grid pair was available; all layers stay at native timing. Studio's neutral 120 BPM grid default is not applied to the audio.";
 
-  const completeBedTrackId = completeInstrumentalBedDonorTrackId(swaps.map((swap) => ({
-    stemType: swap.stemType,
-    donorTrackId: swap.toTrackId,
-  })));
-  const completeBedSwaps = completeBedTrackId
-    ? ["drums", "bass", "other"].map((stemType) =>
-      swaps.find((swap) => swap.stemType === stemType && swap.toTrackId === completeBedTrackId),
-    )
-    : [];
-  const completeBedIsPinned = completeBedTrackId !== null
-    && completeBedSwaps.length === 3
-    && completeBedSwaps.every((swap) => {
-      if (!swap?.toStemAssetId || swap.donorTrack?.id !== completeBedTrackId) return false;
-      return swap.donorTrack.stems.some((stem) =>
-        stem.id === swap.toStemAssetId
-        && stem.stemType === swap.stemType
-        && stem.engine !== "passthrough-unseparated",
-      );
-    });
-  const hasInstrumentalSwap = swaps.some((swap) => ["drums", "bass", "other"].includes(swap.stemType));
-  const currentTrackHasCompleteBed = !hasInstrumentalSwap
-    && ["drums", "bass", "other"].every((stemType) => sessionTrack.stems.some((stem) =>
-      stem.stemType === stemType && stem.engine !== "passthrough-unseparated",
-    ));
-  const bedSwap = completeBedIsPinned ? completeBedSwaps[0] : undefined;
-  const bedAnalysis = bedSwap?.donorTrack?.analysis
-    ?? (currentTrackHasCompleteBed ? sessionTrack.analysis : null);
+  const bedAuthority = resolveCompleteBedAuthority(sessionTrack.track.id, sessionTrack.stems,
+    swaps.map(swap => ({
+      stemType: swap.stemType,
+      donorTrackId: swap.toTrackId,
+      donorAssetId: swap.toStemAssetId,
+      donorBank: swap.donorTrack?.id === swap.toTrackId ? swap.donorTrack.stems : [],
+    })));
+  const currentTrackHasCompleteBed = bedAuthority.nativeComplete;
+  const bedSwap = bedAuthority.donorTrackId === null ? undefined
+    : swaps.find(swap => swap.stemType === bedAuthority.roles[0]
+      && swap.toTrackId === bedAuthority.donorTrackId);
+  const rawDonorBedKeyAllowed = canUseRawDonorBedKey(bedAuthority, swaps.map(swap => ({ stemType: swap.stemType, donorTrackId: swap.toTrackId, atSeconds: swap.atSeconds, passageShift: swap.passageShift })));
+  const bedAnalysis = bedAuthority.donorTrackId !== null && !rawDonorBedKeyAllowed
+    ? null
+    : bedSwap?.donorTrack?.analysis ?? (currentTrackHasCompleteBed ? sessionTrack.analysis : null);
   const bedReferenceTitle = bedSwap?.donorTrack?.title
     ?? (currentTrackHasCompleteBed ? sessionTrack.track.title : null);
   const key = bedAnalysis?.keyConfidence !== null && bedAnalysis?.keyConfidence !== undefined
     && bedAnalysis.keyConfidence >= 0.5
     ? normaliseMusicalKey(bedAnalysis.musicalKey)
     : null;
-  const keyDecisionNote = key === null
+  const keyDecisionNote = bedAuthority.donorTrackId !== null && !rawDonorBedKeyAllowed
+    ? "Fitted or delayed backing layers do not establish one raw whole-song key; saved fits remain independent."
+    : key === null
     ? bedReferenceTitle && bedAnalysis?.musicalKey
       ? `${bedReferenceTitle} is the complete instrumental-bed reference, but its ${bedAnalysis.musicalKey} estimate is below the confidence threshold; vocals stay at source pitch.`
       : "No complete, confident instrumental-bed key reference was available; vocals stay at source pitch."
@@ -1624,6 +1689,7 @@ export async function sendSessionToStudio(
   sessionId: string,
   selectedSessionTrackIds?: string[],
   trackEdits?: StudioHandoffTrackEdit[],
+  keptClock?: { startMs: number; endMs: number; rate: number },
 ): Promise<StudioHandoffResult> {
   await requireUser();
   const detail = await sessionPayload(sessionId);
@@ -1643,6 +1709,18 @@ export async function sendSessionToStudio(
     }
     selectedTracks = detail.tracks.filter((entry) => selectedIds.has(entry.id));
   }
+  const pinnedClock = selectedTracks.find(entry => entry.transition.leadClock)?.transition.leadClock;
+  if (pinnedClock || keptClock) {
+    if (!pinnedClock || !keptClock || selectedTracks.length !== 1
+      || ![keptClock.startMs, keptClock.endMs, keptClock.rate].every(Number.isFinite)
+      || Math.abs(pinnedClock.start * 1000 - keptClock.startMs) > 1
+      || Math.abs(pinnedClock.stretch - keptClock.rate) > 0.06
+      || keptClock.startMs < 0 || keptClock.endMs <= keptClock.startMs
+      || keptClock.endMs > selectedTracks[0]!.track.durationSeconds * 1000 + 1
+      || keptClock.rate < 0.5 || keptClock.rate > 2) {
+      throw new StudioHandoffSelectionError("The saved alternate lead clock cannot be preserved for this Studio selection.");
+    }
+  }
   const selectedTrackIds = new Set(selectedTracks.map((entry) => entry.id));
   const transformTrack = selectedTracks.find((entry) => entry.id === detail.currentSessionTrackId)
     ?? (selectedTracks.length === 1 ? selectedTracks[0] : null);
@@ -1650,6 +1728,7 @@ export async function sendSessionToStudio(
     ? deriveSessionStudioTransformPlan(detail, transformTrack)
     : null;
   const mixEdits = new Map<string, StemMix>();
+  const fittedTransformsByTrack = new Map<string, Map<string, StudioHandoffFittedTransform>>();
   for (const edit of trackEdits ?? []) {
     if (!selectedTrackIds.has(edit.sessionTrackId)) {
       throw new StudioHandoffSelectionError("Mixer values were provided for an entry not selected for Studio.");
@@ -1662,6 +1741,25 @@ export async function sendSessionToStudio(
       edit.sessionTrackId,
       normalizeStemMix(withUnityDefaults(normalizeStemMix(edit.stemMix), sessionTrack.stems.map((stem) => stem.stemType))),
     );
+    const fitsByRole = new Map<string, StudioHandoffFittedTransform>();
+    for (const fit of edit.fittedTransforms ?? []) {
+      if (!fit || typeof fit.stemType !== "string" || fit.stemType.length === 0 || fit.stemType.length > 64
+        || !isUuid(fit.stemAssetId)
+        || !Number.isFinite(fit.sourceRate) || fit.sourceRate < 0.5 || fit.sourceRate > 2
+        || !Number.isSafeInteger(fit.pitchShiftSemitones) || Math.abs(fit.pitchShiftSemitones) > 11
+        || (fit.fittedGain !== undefined && (!Number.isFinite(fit.fittedGain) || fit.fittedGain <= 0 || fit.fittedGain > 2))
+        || fitsByRole.has(fit.stemType)) {
+        throw new StudioHandoffSelectionError("A fitted stem transform is invalid. Refresh the session and send it again.");
+      }
+      const savedSwap = detail.swaps.find((swap) =>
+        swap.sessionTrackId === edit.sessionTrackId && swap.stemType === fit.stemType,
+      );
+      if (!savedSwap || savedSwap.passageShift === null || savedSwap.toStemAssetId !== fit.stemAssetId) {
+        throw new StudioHandoffSelectionError("A fitted transform no longer matches the saved donor stem. Refresh the session and send it again.");
+      }
+      fitsByRole.set(fit.stemType, fit);
+    }
+    fittedTransformsByTrack.set(edit.sessionTrackId, fitsByRole);
   }
 
   const bindable: Array<{
@@ -1676,6 +1774,9 @@ export async function sendSessionToStudio(
     fadeOutMs: number;
     tempoSyncEnabled: boolean;
     keySyncEnabled: boolean;
+    pitchShiftSemitones: number | null;
+    sourceRate: number | null;
+    fittedGain?: number;
   }> = [];
   const refused: Array<{ title: string; reason: string }> = [];
   const transitionWarnings: NonNullable<StudioHandoffResult["transitionWarnings"]> = [];
@@ -1746,10 +1847,22 @@ export async function sendSessionToStudio(
       donorTrackId: string;
       durationSeconds: number;
       donorEntryOffsetMs: number;
+      atSeconds: number;
+      passageShift: number | null;
+      resolvedTransform: StudioHandoffFittedTransform | null;
       analysis: SessionTrackAnalysis | null;
     }>();
     let invalidSwapReason: string | null = null;
     for (const swap of detail.swaps.filter((entry) => entry.sessionTrackId === sessionTrack.id)) {
+      const resolvedTransform = fittedTransformsByTrack.get(sessionTrack.id)?.get(swap.stemType) ?? null;
+      if (swap.passageShift !== null && resolvedTransform === null) {
+        invalidSwapReason = `The saved ${swap.stemType} fit has no resolved player transform. Refresh the session and send the live fit again.`;
+        break;
+      }
+      if (resolvedTransform !== null && resolvedTransform.stemAssetId !== swap.toStemAssetId) {
+        invalidSwapReason = `The saved ${swap.stemType} transform no longer matches its donor stem. Refresh the session and send it again.`;
+        break;
+      }
       if (swap.fromTrackId !== sessionTrack.track.id || swap.fromStemAssetId === null || swap.toStemAssetId === null) {
         invalidSwapReason = `The saved ${swap.stemType} swap has no pinned audio version. Reapply that live swap in the session before sending this entry to Studio.`;
         break;
@@ -1780,6 +1893,9 @@ export async function sendSessionToStudio(
         donorTrackId: donorDetail.id,
         durationSeconds: donorStem.durationSeconds,
         donorEntryOffsetMs: swap.donorEntryOffsetMs ?? 0,
+        atSeconds: swap.atSeconds,
+        passageShift: swap.passageShift ?? null,
+        resolvedTransform,
         // `getTrack` only returns BPM/key. Use the checksum-validated session
         // analysis so the donor's beat, section and vocal evidence survives the
         // live-swap-to-Studio handoff rather than silently disappearing here.
@@ -1814,9 +1930,11 @@ export async function sendSessionToStudio(
         && hasReliableLiveStemTempoEvidence(tempoEvidence)
         ? liveStemTempoStretchRatio(analysis.bpm, trackTransform.tempoBpm, tempoEvidence)
         : null;
-      const tempoSyncEnabled = proposedTempoRatio !== null
-        && Math.abs(proposedTempoRatio - 1) > 0.0001;
-      const tempoRatio = tempoSyncEnabled ? proposedTempoRatio : 1;
+      const sourceRate = replacement?.resolvedTransform?.sourceRate ?? null;
+      const tempoSyncEnabled = sourceRate !== null
+        ? Math.abs(sourceRate - 1) > 0.0001
+        : proposedTempoRatio !== null && Math.abs(proposedTempoRatio - 1) > 0.0001;
+      const tempoRatio = sourceRate ?? (tempoSyncEnabled ? proposedTempoRatio! : 1);
       const vocalKeyCorrection = trackTransform?.key !== null && trackTransform?.key !== undefined
         && stem.stemType === "vocals"
         ? resolveInstrumentalBedVocalCorrection(
@@ -1844,13 +1962,27 @@ export async function sendSessionToStudio(
         keySyncEnabled,
       };
     });
-    const trackDurationMs = Math.max(
+    const preparedTrackDurationMs = Math.max(
       0,
-      ...preparedStems.map((prepared) => prepared.outputDurationMs),
-      Number.isFinite(trackDetail.durationSeconds) && trackDetail.durationSeconds > 0 && preparedStems.length === 0
-        ? Math.round(trackDetail.durationSeconds * 1000)
-        : 0,
+      ...preparedStems.map((prepared) => (
+        (
+          prepared.replacement
+          && (prepared.stem.stemType === "vocals" || prepared.replacement.passageShift !== null)
+            ? Math.max(0, Math.round(prepared.replacement.atSeconds * 1000))
+            : 0
+        )
+        + prepared.outputDurationMs
+      )),
     );
+    // The session's lead owns the timeline. A fitted donor may contain a
+    // longer playable tail than the lead track, but must not lengthen the
+    // arrangement or push the original backing past its actual end.
+    const sourceTrackDurationMs = Number.isFinite(trackDetail.durationSeconds) && trackDetail.durationSeconds > 0
+      ? Math.round(trackDetail.durationSeconds * 1000)
+      : 0;
+    const trackDurationMs = sourceTrackDurationMs > 0
+      ? sourceTrackDurationMs
+      : preparedTrackDurationMs;
     if (trackDurationMs <= 0) {
       refused.push({ title: sessionTrack.track.title, reason: "Audio duration is unavailable for Studio placement." });
       continue;
@@ -1862,6 +1994,7 @@ export async function sendSessionToStudio(
     let sourceOffsetMs = 0;
     let fadeInMs = 0;
     let boundaryOverlapMs = 0;
+    let endAnchoredBoundary = false;
     if (previousPlacement) {
       const previousTransition = previousPlacement.transition;
       const rawRequestedFadeMs = Math.max(0, Math.round(previousTransition.crossfadeSeconds * 1000));
@@ -1876,9 +2009,21 @@ export async function sendSessionToStudio(
       const outgoingFadeableClips = bindable
         .slice(previousPlacement.bindableStart, previousPlacement.bindableEnd)
         .filter((clip) => !previousTransition.keepStems.includes(clip.stemType));
-      const outgoingFadeCapacityMs = outgoingFadeableClips.length > 0
-        ? Math.min(...outgoingFadeableClips.map((clip) => Math.max(0, clip.durationMs - clip.fadeInMs)))
-        : previousPlacement.durationMs;
+      const eitherHasLiveSwap = detail.swaps.some(
+        (swap) => swap.sessionTrackId === previousPlacement!.sessionTrack.id || swap.sessionTrackId === sessionTrack.id,
+      );
+      // Fitted prefixes and donors occupy separate clips of the same role.
+      // An end-anchored fade must follow the outgoing deck clock, not the
+      // duration of a prefix that is already over when the fade begins.
+      endAnchoredBoundary = (previousTransition.mode === "manual" || eitherHasLiveSwap)
+        && new Set(outgoingFadeableClips.map((clip) => clip.stemType)).size < outgoingFadeableClips.length;
+      const outgoingFadeCapacityMs = endAnchoredBoundary
+        ? endAnchoredFadeCapacityMs(
+          outgoingFadeableClips, previousPlacement.startMs + previousPlacement.durationMs, previousPlacement.durationMs,
+        )
+        : outgoingFadeableClips.length > 0
+          ? Math.min(...outgoingFadeableClips.map((clip) => Math.max(0, clip.durationMs - clip.fadeInMs)))
+          : previousPlacement.durationMs;
       const requestedFadeMs = Math.min(
         rawRequestedFadeMs,
         previousPlacement.durationMs,
@@ -1898,9 +2043,6 @@ export async function sendSessionToStudio(
         let incomingOffsetMs = 0;
         let needsManualFallback = previousTransition.mode === "manual";
         if (previousTransition.mode !== "manual") {
-          const eitherHasLiveSwap = detail.swaps.some(
-            (swap) => swap.sessionTrackId === previousPlacement!.sessionTrack.id || swap.sessionTrackId === sessionTrack.id,
-          );
           if (eitherHasLiveSwap) {
             transitionWarnings.push({
               fromTitle: previousPlacement.sessionTrack.track.title,
@@ -1975,6 +2117,75 @@ export async function sendSessionToStudio(
     const bindableStart = bindable.length;
     for (const prepared of preparedStems) {
       const { stem, replacement } = prepared;
+      if (replacement) {
+        const entryTimelineMs = stem.stemType === "vocals" || replacement.passageShift !== null
+          ? Math.max(0, Math.round(replacement.atSeconds * 1000))
+          : 0;
+        const localEntryTimelineMs = Math.max(0, entryTimelineMs - sourceOffsetMs);
+        const originalSourceDurationMs = Number.isFinite(stem.durationSeconds) && stem.durationSeconds > 0
+          ? Math.round(stem.durationSeconds * 1000)
+          : trackDurationMs;
+        const originalDurationMs = Math.min(
+          localEntryTimelineMs,
+          Math.max(0, originalSourceDurationMs - sourceOffsetMs),
+          remainingTrackDurationMs,
+        );
+        if (originalDurationMs > 0) {
+          bindable.push({
+            sessionTrack,
+            stemId: stem.id,
+            stemType: stem.stemType,
+            trackName: `${sessionTrack.track.title} — ${stem.stemType} · before live swap`,
+            timelineStartMs,
+            sourceOffsetMs,
+            durationMs: originalDurationMs,
+            fadeInMs: Math.min(fadeInMs, originalDurationMs),
+            fadeOutMs: 0,
+            tempoSyncEnabled: false,
+            keySyncEnabled: false,
+            pitchShiftSemitones: null,
+            sourceRate: null,
+          });
+        }
+
+        const donorSourceOffsetMs = prepared.sourceOffsetMs
+          + Math.max(0, sourceOffsetMs - entryTimelineMs) * prepared.tempoRatio;
+        const donorOutputDurationMs = prepared.sourceDurationMs > donorSourceOffsetMs
+          ? Math.floor((prepared.sourceDurationMs - donorSourceOffsetMs) / prepared.tempoRatio)
+          : 0;
+        const donorTimelineStartMs = timelineStartMs + localEntryTimelineMs;
+        const donorTimelineRoomMs = Math.max(0, timelineStartMs + remainingTrackDurationMs - donorTimelineStartMs);
+        const donorClipDurationMs = Math.min(donorOutputDurationMs, donorTimelineRoomMs);
+        if (donorClipDurationMs <= 0) {
+          refused.push({
+            title: sessionTrack.track.title,
+            reason: `The saved ${stem.stemType} entry is beyond the available audio.`,
+          });
+          continue;
+        }
+        const explicitPitchShift = replacement.resolvedTransform?.pitchShiftSemitones
+          ?? (trackTransform?.keyMode === "preserve" ? 0 : replacement.passageShift);
+        bindable.push({
+          sessionTrack,
+          stemId: replacement.stemId,
+          stemType: stem.stemType,
+          trackName: `${sessionTrack.track.title} — ${stem.stemType} · ${replacement.donorTitle}`,
+          timelineStartMs: donorTimelineStartMs,
+          sourceOffsetMs: donorSourceOffsetMs,
+          durationMs: donorClipDurationMs,
+          fadeInMs: Math.min(Math.max(0, fadeInMs - localEntryTimelineMs), donorClipDurationMs),
+          fadeOutMs: 0,
+          tempoSyncEnabled: prepared.tempoSyncEnabled,
+          keySyncEnabled: explicitPitchShift === null && prepared.keySyncEnabled,
+          pitchShiftSemitones: explicitPitchShift,
+          sourceRate: replacement.resolvedTransform?.sourceRate ?? null,
+          fittedGain: replacement.resolvedTransform?.fittedGain,
+        });
+        if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
+        if (explicitPitchShift === null && prepared.keySyncEnabled) keySyncedClipCount += 1;
+        preservedSwapCount += 1;
+        continue;
+      }
       const clipSourceOffsetMs = sourceOffsetMs + prepared.sourceOffsetMs;
       const clipOutputDurationMs = prepared.sourceDurationMs > clipSourceOffsetMs
         ? Math.floor((prepared.sourceDurationMs - clipSourceOffsetMs) / prepared.tempoRatio)
@@ -1993,11 +2204,9 @@ export async function sendSessionToStudio(
       }
       bindable.push({
         sessionTrack,
-        stemId: replacement?.stemId ?? stem.id,
+        stemId: stem.id,
         stemType: stem.stemType,
-        trackName: replacement
-          ? `${sessionTrack.track.title} — ${stem.stemType} · ${replacement.donorTitle}`
-          : `${sessionTrack.track.title} — ${stem.stemType}`,
+        trackName: `${sessionTrack.track.title} — ${stem.stemType}`,
         timelineStartMs,
         sourceOffsetMs: clipSourceOffsetMs,
         durationMs: clipDurationMs,
@@ -2005,17 +2214,20 @@ export async function sendSessionToStudio(
         fadeOutMs: 0,
         tempoSyncEnabled: prepared.tempoSyncEnabled,
         keySyncEnabled: prepared.keySyncEnabled,
+        pitchShiftSemitones: null,
+        sourceRate: null,
       });
       if (prepared.tempoSyncEnabled) tempoSyncedClipCount += 1;
       if (prepared.keySyncEnabled) keySyncedClipCount += 1;
-      if (replacement !== undefined) preservedSwapCount += 1;
     }
     if (bindable.length === bindableStart) continue;
     if (previousPlacement && boundaryOverlapMs > 0) {
       for (let index = previousPlacement.bindableStart; index < previousPlacement.bindableEnd; index += 1) {
         const outgoing = bindable[index];
         if (previousPlacement.transition.keepStems.includes(outgoing.stemType)) continue;
-        outgoing.fadeOutMs = Math.min(boundaryOverlapMs, outgoing.durationMs);
+        outgoing.fadeOutMs = endAnchoredBoundary
+          ? endAnchoredFadeOutMs(outgoing, previousPlacement.startMs + previousPlacement.durationMs, boundaryOverlapMs)
+          : Math.min(boundaryOverlapMs, outgoing.durationMs);
       }
       preservedTransitionCount += 1;
     }
@@ -2028,6 +2240,52 @@ export async function sendSessionToStudio(
       bindableEnd: bindable.length,
       transition: normalizeTransitionConfig(sessionTrack.transition) ?? defaultTransitionConfig(),
     };
+  }
+  // Whole correction is permitted only while the exact complete native
+  // bank is audible at unity. A staggered saved handoff can keep that bank
+  // until the FIRST replacement cut, never through a later donor. The
+  // existing Studio clips have hard entry boundaries, not live 40ms ramps.
+  if (!keptClock && selectedTracks.length === 1 && refused.length === 0 && bindable.length >= 4 && bindable.length <= 8) {
+    const entry = selectedTracks[0]!;
+    const correctionId = entry.mixCorrectionAssetId;
+    const nativeIds=new Set(entry.stems.map(s=>s.id));
+    const nativeClips=bindable.filter(c=>nativeIds.has(c.stemId));
+    if (correctionId && nativeIds.size===4 && nativeClips.length===4 && nativeClips.every(c=>c.durationMs>0) &&
+      !entry.transition.performance?.isolatedStem && bindable.every(c => c.sessionTrack.id === entry.id)) {
+      const assetIds = [...new Set([...bindable.map(c => c.stemId), correctionId])];
+      const assets = await db.select().from(stemAssets).where(inArray(stemAssets.id, assetIds));
+      const bank=assets.filter(a=>nativeIds.has(a.id)||a.id===correctionId);
+      const geometry = new Map<string, NonNullable<Awaited<ReturnType<typeof readExactStemGeometryFromStorage>>>>();
+      for (const row of assets) {
+        const g = await readExactStemGeometryFromStorage(row, handoffStorage);
+        if (g) geometry.set(row.id, g);
+      }
+      const completeSeconds = coherentFullBankDuration(bank, geometry);
+      const prefixMs=Math.min(...nativeClips.map(c=>c.durationMs));
+      const candidate: typeof bindable[number] = {sessionTrack: entry, stemId: correctionId, stemType: "mix-correction", trackName: NATIVE_RESIDUAL_LABEL,
+        timelineStartMs: 0, sourceOffsetMs: 0, durationMs: prefixMs, fadeInMs: 0, fadeOutMs: 0,
+        tempoSyncEnabled: false, keySyncEnabled: false, pitchShiftSemitones: null, sourceRate: null};
+      const level = mixEdits.get(entry.id) ?? entry.stemMix;
+      const proposed = [...bindable, candidate].map(c => ({stemAssetId:c.stemId, name:c.trackName, volume:level[c.stemType] ?? 1, pan:0, muted:false, solo:false,
+        clips:[{...c, stemAssetId:c.stemId, gain:c.fittedGain ?? 1}]}));
+      if (completeSeconds !== null && bank.length === 5 && assets.length===assetIds.length && geometry.size===assets.length && eligibleNativeResidualTrackId(proposed, assets) === correctionId) bindable.push(candidate);
+    }
+  }
+  if (keptClock) {
+    for (let index = bindable.length - 1; index >= 0; index -= 1) {
+      const entry = bindable[index]!;
+      const lo = Math.max(entry.timelineStartMs, keptClock.startMs);
+      const hi = Math.min(entry.timelineStartMs + entry.durationMs, keptClock.endMs);
+      if (hi <= lo) { bindable.splice(index, 1); continue; }
+      const sourceRate = entry.sourceRate ?? 1;
+      entry.sourceOffsetMs = Math.round(entry.sourceOffsetMs + (lo - entry.timelineStartMs) * sourceRate);
+      entry.timelineStartMs = Math.round((lo - keptClock.startMs) / keptClock.rate);
+      entry.durationMs = Math.round((hi - keptClock.startMs) / keptClock.rate) - entry.timelineStartMs;
+      entry.sourceRate = sourceRate * keptClock.rate;
+      entry.fadeInMs = Math.min(entry.durationMs, Math.round(entry.fadeInMs / keptClock.rate));
+      entry.fadeOutMs = Math.min(entry.durationMs, Math.round(entry.fadeOutMs / keptClock.rate));
+      entry.tempoSyncEnabled = Math.abs(entry.sourceRate - 1) > 0.0001;
+    }
   }
   if (bindable.length === 0) {
     const reasons = refused.map((item) => `${item.title}: ${item.reason}`).join("; ");
@@ -2071,20 +2329,34 @@ export async function sendSessionToStudio(
       name: entry.trackName,
       sortOrder,
       volume: (mixEdits.get(entry.sessionTrack.id) ?? entry.sessionTrack.stemMix)[entry.stemType] ?? 1,
-    }))).returning({ id: remixTracks.id, sortOrder: remixTracks.sortOrder });
+    }))).returning();
     const idBySortOrder = new Map(createdTracks.map((track) => [track.sortOrder, track.id]));
-    await tx.insert(remixClips).values(bindable.map((entry, sortOrder) => ({
+    const createdClips = await tx.insert(remixClips).values(bindable.map((entry, sortOrder) => ({
       remixTrackId: idBySortOrder.get(sortOrder)!,
       stemAssetId: entry.stemId,
       timelineStartMs: entry.timelineStartMs,
       sourceOffsetMs: entry.sourceOffsetMs,
       durationMs: entry.durationMs,
-      gain: 1,
+      gain: entry.fittedGain ?? 1,
       fadeInMs: entry.fadeInMs,
       fadeOutMs: entry.fadeOutMs,
       tempoSyncEnabled: entry.tempoSyncEnabled,
       keySyncEnabled: entry.keySyncEnabled,
-    })));
+      pitchShiftSemitones: entry.pitchShiftSemitones,
+      sourceRate: entry.sourceRate,
+    }))).returning();
+    const correction = bindable.find(entry => entry.stemType === "mix-correction");
+    if (correction) {
+      const [state] = await tx.select().from(remixSessions).where(eq(remixSessions.id, remix.id)).limit(1);
+      if (!state) throw new Error("Native reconstruction session is missing.");
+      // New contracts use the browser's unity-center stereo gain law. Keep
+      // that law on later versions even if the support lane is deleted.
+      const snapshot = buildVersionSnapshot({remix: state, tracks: createdTracks, clips: createdClips, automation: []});
+      await tx.insert(remixVersions).values({remixSessionId: remix.id, createdById: ownerId,
+        name: "Native source reconstruction", snapshot: JSON.stringify({...snapshot, mashupPlan: {
+          nativeSourceReconstruction: {version: 1, correctionStemAssetId: correction.stemId, nativeStemAssetIds: correction.sessionTrack.stems.map(s=>s.id)}
+        }})});
+    }
   });
 
   const appliedTransforms: NonNullable<StudioHandoffResult["appliedTransforms"]> = {
@@ -2543,6 +2815,7 @@ export async function sessionTrackAnalysis(ownerId: string, trackId: string): Pr
         if (!detail.stems.some(s => s.id === role.stemAssetId && s.stemType === role.stemType)) {
           delete role.beatTones;
           delete role.bassBeatRmsDb;
+          delete role.otherBeatRmsDb;
           delete role.drumBeatRmsDb;
           delete role.drumSubBeatRmsDb;
         }

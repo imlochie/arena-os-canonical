@@ -1,0 +1,11 @@
+import test from "node:test";import assert from "node:assert/strict";import {corroborateSharedPulseGrid} from "./native-shared-pulse-clock";
+const durationMs=160000,frameMs=10,center=256/11025*1000;
+const create=(bpm:number,offset:number,phaseJump=0,lateSilent=false)=>({frameMs,envelope:Float32Array.from({length:durationMs/frameMs},(_,i)=>lateSilent&&i*frameMs>durationMs/2?0:Math.max(0,Math.cos(2*Math.PI*((i*frameMs+center-offset)*bpm/60000+(i*frameMs>durationMs/2?phaseJump:0))))**12)});
+const set=(bpm:number,offset:number,phaseJump=0,lateSilent=false)=>{const a=create(bpm,offset,phaseJump,lateSilent);return {all:a,low:a,middle:a,upper:a};};
+const hits=(bpm:number,offset:number,alternate=false)=>Array.from({length:Math.floor(durationMs*bpm/60000)-1},(_,i)=>({timestampMs:offset+(i+(alternate?.26:0))*60000/bpm,strength:.9,confidence:.9}));
+const base={source:set(122,120),drums:set(122,107),coarseBpm:123.047,durationMs,sourceAttacks:hits(122,120),drumAttacks:hits(122,107)};
+test("independently corroborated weak family yields a stable clock",()=>{const a=corroborateSharedPulseGrid(base);assert(a);assert(Math.abs(a.bpm-122)<.03);assert(Math.abs(a.beatGridMs[0]!-120)<6);assert(a.beatGridMs.at(-1)!<=durationMs);});
+test("tempo coincidence without the same phase is rejected",()=>assert.equal(corroborateSharedPulseGrid({...base,drums:set(122,245),drumAttacks:hits(122,245)}),null));
+test("held-out shift or silent second half stays rejected",()=>{assert.equal(corroborateSharedPulseGrid({...base,drums:set(122,107,.2)}),null);assert.equal(corroborateSharedPulseGrid({...base,drums:set(122,107,0,true)}),null);});
+test("unrelated clock or attacks cannot authorize a generated grid",()=>{assert.equal(corroborateSharedPulseGrid({...base,drums:set(119,107)}),null);assert.equal(corroborateSharedPulseGrid({...base,drumAttacks:hits(122,107,true)}),null);});
+test("fixed middle band must independently corroborate holdout",()=>assert.equal(corroborateSharedPulseGrid({...base,drums:{...base.drums,middle:create(122,107,.2)}}),null));

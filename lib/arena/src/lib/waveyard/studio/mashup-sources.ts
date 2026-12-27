@@ -573,7 +573,11 @@ async function loadCurrentVocalEvidence(
     .from(vocalPitchFrames)
     .where(eq(vocalPitchFrames.vocalAnalysisId, analysis.id))
     .orderBy(asc(vocalPitchFrames.timestampMs));
-  const pitchFrames = normaliseVocalPitchFrames(pitchFrameRows, durationMs);
+  // Source ingest rounds the catalog duration to seconds; the checksum-current
+  // analyzer measures the actual decoded duration. The final valid frames can
+  // therefore lie up to 500ms beyond the rounded catalog value. Full-length
+  // rendering rechecks against the exact decoded vocal stem.
+  const pitchFrames = normaliseVocalPitchFrames(pitchFrameRows, durationMs + 500);
   return {
     phrases,
     activityIntervals,
@@ -583,6 +587,8 @@ async function loadCurrentVocalEvidence(
       analysisEngine: analysis.analysisEngine,
       analysisEngineVersion: analysis.analysisEngineVersion,
       sourceChecksumSha256,
+      subject: "separated-stem",
+      stemType: "vocals",
       stemAssetId: stem.id,
       stemChecksumSha256: stem.checksumSha256,
       persistence: "database",

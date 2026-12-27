@@ -1,0 +1,260 @@
+import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
+import {validateNativeExtendedVocalEntry} from "@workspace/arena/lib/waveyard/studio/native-extended-vocal-entry-geometry";
+import {validateFusedVocalPlan} from "@workspace/arena/lib/waveyard/studio/fused-vocal-geometry";
+import {validateNativeDrumAttackPlan} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {validateNativeVariableDrumPlan} from "@workspace/arena/lib/waveyard/studio/variable-drum-geometry";
+import type {NativeRoleClockPlan} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
+import {validateNativeDrumQuietTailGeometry} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail-geometry";
+import {validateNativeVocalEndingGeometry} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
+import {validateNativeVocalLoopTiming} from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing-geometry";
+/** Explicit presets corresponding to the experimental scoped native API.
+ * Keep the existing MashupStudio plan/compare payload and state independent. */
+const ROLE_NAMES=["drums","bass","other"] as const;
+export type NativeRoleChoice = "vocal-drums"|"vocal-bass"|"vocal-other"|"vocal-drums-bass"|"vocal-drums-other"|"vocal-bass-other"|"bed-vocal"|"bed-vocal-drums"|"bed-vocal-deep";
+export type NativeAuditionBank={sourceId:string;kind:"four"|"deep"|"unsupported";roles:readonly string[];fingerprint:string|null;jobId?:string};
+export type NativeAuditionBankOption=NativeAuditionBank&{jobId:string;model:string|null};
+export type NativeBankSelection={nativeVocalBankJobId?:string;nativeBedBankJobId?:string};
+export type NativeAuditionBanks={vocal:NativeAuditionBank;bed:NativeAuditionBank;nativeBankFingerprint:string|null;vocalOptions?:readonly NativeAuditionBankOption[];bedOptions?:readonly NativeAuditionBankOption[]};
+const jobId=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
+function optionsMatch(options:readonly NativeAuditionBankOption[]|undefined,sourceId:string){
+ return options===undefined||(Array.isArray(options)&&new Set(options.map(o=>o.jobId)).size===options.length&&options.every(o=>jobId(o.jobId)&&bankMatches(o,sourceId)&&o.kind!=="unsupported"&&(o.model===null||typeof o.model==="string")));
+}
+export function nativeBankOptionLabel(option:NativeAuditionBankOption){
+ return option.model==="deep_4s"?"Deep 4 - complete Instruments":option.model==="deep_6s"?"Deep 6 - individual Guitar and Piano":option.model==="stems_4"?"Standard - four stems":option.model??(option.kind==="deep"?"Six stems":"Four stems");
+}
+const fourRoles=["bass","drums","other","vocals"],deepRoles=["bass","drums","guitar","other","piano","vocals"];
+const hash=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+function bankMatches(bank:NativeAuditionBank|undefined,id:string){
+ if(!bank||bank.sourceId!==id||!Array.isArray(bank.roles))return false;
+ if(bank.kind==="unsupported")return bank.fingerprint===null;
+ const expected=bank.kind==="four"?fourRoles:bank.kind==="deep"?deepRoles:null;
+ return Boolean(expected&&hash(bank.fingerprint)&&bank.roles.length===expected.length&&[...bank.roles].sort().every((r,i)=>r===expected[i]));
+}
+export function verifyNativeAuditionBanks(value:NativeAuditionBanks,vocalId:string,bedId:string,selection:NativeBankSelection={}){
+ if(!value||!bankMatches(value.vocal,vocalId)||!bankMatches(value.bed,bedId)||
+  !optionsMatch(value.vocalOptions,vocalId)||!optionsMatch(value.bedOptions,bedId)||
+  (selection.nativeVocalBankJobId!==undefined&&value.vocal.jobId!==selection.nativeVocalBankJobId)||
+  (selection.nativeBedBankJobId!==undefined&&value.bed.jobId!==selection.nativeBedBankJobId)||
+  (value.vocal.kind==="unsupported"||value.bed.kind==="unsupported"?value.nativeBankFingerprint!==null:!hash(value.nativeBankFingerprint)))throw Error("The selected stem bank identities could not be verified.");
+ return value;
+}
+export async function getNativeAuditionBanks(url:string,vocalId:string,bedId:string,request:typeof fetch,signal:AbortSignal,selection:NativeBankSelection={}){
+ const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"native-banks",vocalsSourceId:vocalId,instrumentalSourceId:bedId,...selection})});
+ await requireAuditionReply(response,"Could not identify the current separation banks.");
+ return verifyNativeAuditionBanks(await response.json(),vocalId,bedId,selection);
+}
+export type NativeBalanceChoice = "vocal-space"|"source-level"|"unity"|"deep-vocal";
+export type NativeBassPreparationChoice="auto"|"legacy";
+export const NATIVE_CHOICES:readonly {id:NativeRoleChoice;label:string;lead:"vocal"|"bed";fromBed:readonly typeof ROLE_NAMES[number][]}[]=[
+ {id:"bed-vocal-deep",label:"Deep backing leads — incoming vocal only (six lanes)",lead:"bed",fromBed:["drums","bass","other"]},
+ {id:"bed-vocal",label:"Backing leads • incoming vocal only",lead:"bed",fromBed:["drums","bass","other"]},
+ {id:"bed-vocal-drums",label:"Backing leads • incoming vocal + drums",lead:"bed",fromBed:["bass","other"]},
+ {id:"vocal-drums",label:"Vocal track leads • replace drums",lead:"vocal",fromBed:["drums"]},
+ {id:"vocal-bass",label:"Vocal track leads • replace bass",lead:"vocal",fromBed:["bass"]},
+ {id:"vocal-other",label:"Vocal track leads • replace instruments",lead:"vocal",fromBed:["other"]},
+ {id:"vocal-drums-bass",label:"Vocal track leads • replace drums + bass",lead:"vocal",fromBed:["drums","bass"]},
+ {id:"vocal-bass-other",label:"Vocal track leads: replace bass + instruments together",lead:"vocal",fromBed:["bass","other"]},
+ {id:"vocal-drums-other",label:"Vocal track leads • replace drums + instruments",lead:"vocal",fromBed:["drums","other"]},
+];
+/** Mirror only the backend's currently supported physical bank/preset shapes.
+ * This checks routing eligibility, not musical compatibility or audio quality.
+ * Never offer a preset which would discard a selected Deep guitar/piano lane. */
+export function nativeChoicesForBanks(banks:NativeAuditionBanks|null|undefined):readonly NativeRoleChoice[]{
+ if(!banks||!hash(banks.nativeBankFingerprint)||!bankMatches(banks.vocal,banks.vocal.sourceId)||!bankMatches(banks.bed,banks.bed.sourceId))return [];
+ if(banks.bed.kind==="deep"){
+  return banks.vocal.kind==="four"?["bed-vocal-deep","vocal-bass"]:banks.vocal.kind==="deep"?["bed-vocal-deep"]:[];
+ }
+ return banks.vocal.kind==="four"&&banks.bed.kind==="four"?NATIVE_CHOICES.filter(p=>p.id!=="bed-vocal-deep").map(p=>p.id):[];
+}
+/** Resolve the normal Studio's current role choices exactly. Never
+ * substitute or drop a layered/unsupported role just to get a candidate. */
+export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"retain"|"replace"|"layer">>,banks?:NativeAuditionBanks,preferredLead?:"vocal"|"bed"):NativeRoleChoice|null{
+ if(banks){
+  const allowed=nativeChoicesForBanks(banks);
+  if(!allowed.length)return null;
+  if(banks.bed.kind==="deep"){
+   if(allowed.includes("vocal-bass")&&preferredLead!=="bed"&&decisions.drums==="replace"&&decisions.bass==="retain"&&decisions.other==="replace"&&Object.keys(decisions).every(role=>ROLE_NAMES.includes(role as typeof ROLE_NAMES[number])))return "vocal-bass";
+   return allowed.includes("bed-vocal-deep")&&preferredLead!=="vocal"&&Object.entries(decisions).every(([role,decision])=>deepRoles.includes(role)&&role!=="vocals"&&decision==="retain")?"bed-vocal-deep":null;
+  }
+ }
+ if(Object.entries(decisions).some(([role,decision])=>
+  !ROLE_NAMES.includes(role as typeof ROLE_NAMES[number])?decision!=="retain":decision!=="retain"&&decision!=="replace"))return null;
+ const bed=ROLE_NAMES.filter(role=>(decisions[role]??"retain")==="retain");
+ const possibilities=NATIVE_CHOICES.filter(p=>p.id!=="bed-vocal-deep"&&p.fromBed.length===bed.length&&bed.every(role=>p.fromBed.includes(role)));
+ // The same four picks can have either lead clock. Preserve the historic
+ // default unless the caller explicitly selects the lead; don't infer it.
+ return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
+}
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={}){
+ if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
+ if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
+ const preset=NATIVE_CHOICES.find(p=>p.id===choice);
+ if(!preset)throw Error("Choose a supported role preset.");
+ return {
+  vocalsSourceId,instrumentalSourceId,nativeLeadSourceId:preset.lead==="vocal"?vocalsSourceId:instrumentalSourceId,
+  alignmentStrategy:"full-length" as const,
+  ...(nativeBankFingerprint?{nativeBankFingerprint}:{}),
+  ...selection,
+  ...(choice==="vocal-drums-bass"&&bassPreparation==="legacy"?{nativeBassRenderMode:"legacy" as const}:{}),
+  stemDecisions:Object.fromEntries([...ROLE_NAMES.map(r=>[r,preset.fromBed.includes(r)?"retain":"replace"]),...(choice==="bed-vocal-deep"?[["guitar","retain"],["piano","retain"]]:[])]),
+  ...(choice==="bed-vocal-deep"?{nativeDeepBacking:true,...(balance==="deep-vocal"?{nativeDeepVocalBalance:true}:{})}:{}),
+  nativeGroupBalance:choice==="bed-vocal-deep"?false:balance==="vocal-space"?"vocal-space":balance==="source-level",
+ };
+}
+
+/** A plan fingerprint protects render/save identity, but it does not
+ * by itself prove the server selected the intended source for each role. */
+export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles:readonly {role:string;sourceId:string}[]},payload:ReturnType<typeof nativeSourceAuditionPayload>):boolean{
+ const roles=payload.nativeDeepBacking?["vocals",...ROLE_NAMES,"guitar","piano"]:["vocals",...ROLE_NAMES];
+ if(plan.leadSourceId!==payload.nativeLeadSourceId||plan.roles.length!==roles.length||
+  new Set(plan.roles.map(r=>r.role)).size!==roles.length)return false;
+ return roles.every(role=>{
+  const expected=role==="vocals"||payload.stemDecisions[role]==="replace"?payload.vocalsSourceId:payload.instrumentalSourceId;
+  return plan.roles.some(r=>r.role===role&&r.sourceId===expected);
+ });
+}
+
+export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];harmony?:NativeHarmonyEvidence};
+export class NativeAuditionRequestError extends Error{
+ constructor(message:string,readonly status:number){super(message);}
+}
+async function requireAuditionReply(response:Response,fallback:string){
+ if(response.ok)return;
+ const body=await response.json().catch(()=>({}));
+ throw new NativeAuditionRequestError(typeof body.error==="string"?body.error:fallback,response.status);
+}
+export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:ReturnType<typeof nativeSourceAuditionPayload>){
+ if(!body.nativeRolePlan||!Array.isArray(body.nativeRolePlan.roles)||body.nativeRolePlan.roles.length!==(payload.nativeDeepBacking?6:4)||! /^[a-f0-9]{64}$/.test(body.nativePlanFingerprint))
+  throw Error("The native plan response was incomplete.");
+ if(payload.nativeBankFingerprint&&body.nativeBankFingerprint!==payload.nativeBankFingerprint)throw Error("The plan returned a different separation bank.");
+ if(body.nativeRolePlan.nativeExtendedVocalEntry&&!validateNativeExtendedVocalEntry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal entry.");
+ if((body.nativeRolePlan.nativeDrumQuietTail||body.nativeRolePlan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified drum ending.");
+ if((body.nativeRolePlan.nativeVocalEnding||body.nativeRolePlan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal ending.");
+ if(body.nativeRolePlan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(body.nativeRolePlan))throw Error("The plan returned unverified vocal/backing timing.");
+ if((body.nativeRolePlan.nativeDrumAttackProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-attack-aligned-v1"))&&!validateNativeDrumAttackPlan(body.nativeRolePlan))throw Error("The plan returned an unverified drum preparation.");
+ if((body.nativeRolePlan.nativeVariableDrumProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-variable-clock-v1"))&&!validateNativeVariableDrumPlan(body.nativeRolePlan))throw Error("The plan returned an unverified variable drum clock.");
+ if((body.nativeRolePlan.nativeFusedVocal||body.nativeRolePlan.roles.some(r=>r.renderMode==="fused-vocal-v1"))&&!validateFusedVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified fused vocal preparation.");
+ const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="drum-attack-aligned-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1");
+ const fused=prepared[0];
+ if(fused&&(prepared.length!==1||payload.nativeBassRenderMode==="legacy"||fused.role!=="bass"||(fused.renderMode==="fused-bass-v1"?body.nativeRolePlan.nativeFusedBass?.version!==fused.renderMode:(fused.renderMode!=="bass-source-envelope-v1"&&fused.renderMode!=="bass-source-envelope-v2")||body.nativeRolePlan.nativeMelodicGroupClock?.bassRenderMode!==fused.renderMode)))
+  throw Error("The plan returned an unverified or unexpected bass preparation.");
+ if(payload.nativeLeadSourceId===payload.vocalsSourceId&&payload.stemDecisions.bass==="retain"&&payload.stemDecisions.other==="retain"&&payload.stemDecisions.drums==="replace"&&!body.nativeRolePlan.nativeMelodicGroupClock)
+  throw Error("The paired Bass and Instruments clock was not independently verified.");
+ if(!nativeAuditionPlanMatchesChoices(body.nativeRolePlan,payload))
+  throw Error("The plan returned different stem choices. Re-plan before auditioning.");
+ return body;
+}
+/** Validate the exact native API's canonical stereo PCM16 response before
+ * enabling playback or save. Only read its 44-byte header; do not duplicate
+ * a potentially full-song Blob into memory. A fingerprint alone is not proof
+ * that every expected audio frame was delivered. */
+export async function verifyNativeAuditionPreview(response:Response,plan:NativeAuditionPlanReply,signal:AbortSignal){
+ signal.throwIfAborted();
+ if(response.headers.get("x-waveyard-native-plan")!==plan.nativePlanFingerprint)throw Error("Preview did not match the planned audio.");
+ const frames=plan.nativeRolePlan.durationFrames;
+ if(!Number.isSafeInteger(frames)||frames<=0||frames>(0xffffffff-36)/4||
+  response.headers.get("x-waveyard-native-lead")!==plan.nativeRolePlan.leadSourceId||
+  response.headers.get("x-waveyard-native-frames")!==String(frames))throw Error("Preview did not match the planned source clock.");
+ const blob=await response.blob();
+ signal.throwIfAborted();
+ const expected=frames*4;
+ if(blob.size!==44+expected)throw Error("Preview is incomplete or has an unexpected audio length. Render it again before saving.");
+ const header=new DataView(await blob.slice(0,44).arrayBuffer());
+ signal.throwIfAborted();
+ const isTag=(offset:number,tag:string)=>Array.from(tag).every((c,i)=>header.getUint8(offset+i)===c.charCodeAt(0));
+ if(!isTag(0,"RIFF")||header.getUint32(4,true)!==36+expected||!isTag(8,"WAVE")||
+  !isTag(12,"fmt ")||header.getUint32(16,true)!==16||header.getUint16(20,true)!==1||
+  header.getUint16(22,true)!==2||header.getUint32(24,true)!==44100||header.getUint32(28,true)!==176400||
+  header.getUint16(32,true)!==4||header.getUint16(34,true)!==16||!isTag(36,"data")||header.getUint32(40,true)!==expected)
+   throw Error("Preview has an unexpected audio format or frame count. Render it again before saving.");
+ return blob;
+}
+
+/** One user action, two verified existing routes. Capture the payload once,
+ * never render a stale/different fingerprint, never save implicitly. */
+export async function planAndRenderNativeAudition(input:{
+ url:string;payload:ReturnType<typeof nativeSourceAuditionPayload>;signal:AbortSignal;
+ request:typeof fetch;onPlan?:(plan:NativeAuditionPlanReply)=>void;
+}){
+ const {url,payload,signal,request,onPlan}=input;
+ const post=(body:Record<string,unknown>)=>request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify(body)});
+ signal.throwIfAborted();
+ const proposed=await post({action:"plan",...payload});
+ await requireAuditionReply(proposed,"That native-clock candidate is unavailable.");
+ const plan=verifyNativeAuditionPlan(await proposed.json(),payload);
+ signal.throwIfAborted();onPlan?.(plan);
+ signal.throwIfAborted();
+ const rendered=await post({action:"render",...payload,nativePlanFingerprint:plan.nativePlanFingerprint});
+ await requireAuditionReply(rendered,"The selected blend could not be rendered.");
+ const blob=await verifyNativeAuditionPreview(rendered,plan,signal);
+ return {plan,blob};
+}
+
+/** A uniform map can have the identity placeholder 0/1 beat fit. That is
+ * usable render geometry, not independently measured vocal placement.
+ * Keep the audition editable but make the distinction visible before saving. */
+export function nativeVocalTimingNotice(roles:readonly {
+ role:string;native:boolean;passes:readonly {tempoMap?:{correctedFit?:{matchedBeats:number;comparedBeats:number}}|null}[];
+}[]){
+ const vocal=roles.find(r=>r.role==="vocals"&&!r.native);
+ if(!vocal)return null;
+ const unverified=vocal.passes.filter(p=>{
+  const fit=p.tempoMap?.correctedFit;
+  return !fit||!Number.isFinite(fit.matchedBeats)||!Number.isFinite(fit.comparedBeats)||fit.comparedBeats<=1||fit.matchedBeats<=0;
+ }).length;
+ if(vocal.passes.length>0&&unverified===0)return null;
+ const count=vocal.passes.length?unverified:1;
+ return {title:"Vocal phrase timing unconfirmed",message:`${count===1?"One vocal pass lacks":count+" vocal passes lack"} measured local beat alignment. The tempo fit is playable, but check phrase entrances, rests and the pocket before keeping it.`};
+}
+export function nativeHarmonyNotice(roles:readonly {role:string;native:boolean;pitchSemitones:number}[],harmony?:NativeHarmonyEvidence){
+ const fitted=roles.filter(r=>!r.native&&r.role!=="drums");
+ if(!fitted.length)return null;
+ if(fitted.length===2&&fitted.some(r=>r.role==="bass")&&fitted.some(r=>r.role==="other")){
+  const pitch=harmony?.pitchSemitones;
+  const common=harmony?.kind==="coherent-melodic-group"&&harmony.status==="measured"&&typeof pitch==="number"&&Number.isFinite(pitch)&&fitted.every(r=>r.pitchSemitones===pitch);
+  if(!common||(pitch!==0&&!(harmony?.renderChecks?.bass.verified&&harmony?.renderChecks?.other.verified)))return {warning:true,title:"Melodic group pitch unconfirmed",message:"The Bass and Instruments pitch fit was not independently corroborated. Audition the pair together; do not treat this as proof of compatibility.",reason:harmony?.reason};
+  return {warning:false,title:pitch===0?"Original group pitch retained":"Measured shared pitch adjustment",message:pitch===0?"Both donor lanes retain their original pitch. Audition the pair together.":`Bass and Instruments are both shifted ${pitch!>0?"+":""}${pitch} semitones, without retuning the native vocalist. Audition before keeping.`,reason:harmony?.reason};
+ }
+ const role=fitted.length===1?(fitted[0]!.role==="other"?"instrument":fitted[0]!.role):"pitched stem";
+ const original=harmony?.scores?.find(s=>s.pitchSemitones===0);
+ const contradiction=original?.judgedMs!==undefined&&original.judgedMs>=8000&&original.contradictionShare!==undefined&&original.contradictionShare>=.30;
+ // Sparse bass coverage or conflicting estimators can withhold a shift while
+ // still showing substantial evidence that the unshifted instrument conflicts.
+ // Surface that risk; never change the plan or treat this as a listening verdict.
+ const base=original?.bass;
+ const instrumentConflict=fitted.length===1&&fitted[0]!.role==="other"&&base!==undefined&&
+  base.firstMs>=8000&&base.secondMs>=8000&&base.mean<.18&&original?.vocal!==undefined&&
+  Boolean(harmony?.scores?.some(c=>c.pitchSemitones!==0&&c.bass&&c.vocal&&
+   c.bass.firstMs>=8000&&c.bass.secondMs>=8000&&
+   c.bass.first-base.first>=.12&&c.bass.second-base.second>=.12&&
+   c.vocal.first>=original.vocal!.first-.03&&c.vocal.second>=original.vocal!.second-.03));
+ const conflict=contradiction||instrumentConflict;
+ if(harmony?.status!=="measured"||!Number.isFinite(harmony.pitchSemitones)||fitted.length!==1||harmony.pitchSemitones!==fitted[0]!.pitchSemitones){
+  return {warning:true,title:"Pitch fit unconfirmed",message:conflict?`Measured ${role} evidence suggests harmonic conflict, but the engine could not verify a unique correction. Audition before keeping this blend.`:`The ${role} pitch fit could not be verified. Audition before keeping this blend.`,reason:harmony?.reason};
+ }
+ if(harmony.pitchSemitones===0)return {warning:Boolean(conflict),title:conflict?"Pitch conflict unresolved":"Original pitch retained",message:conflict?`Measured ${role} evidence suggests harmonic conflict; no reliable automatic correction was selected. Audition before keeping this blend.`:`No automatic ${role} pitch change was selected. This is not proof of musical compatibility.`,reason:harmony.reason};
+ return {warning:false,title:"Measured pitch adjustment",message:`The fitted ${role} is shifted ${harmony.pitchSemitones>0?"+":""}${harmony.pitchSemitones} semitones. Audition the result before keeping it.`,reason:harmony.reason};
+}
+
+export async function getNativeVocalBankAudit(url:string,sourceId:string,a:NativeAuditionBankOption,b:NativeAuditionBankOption,request:typeof fetch,signal:AbortSignal){
+ if(a.sourceId!==sourceId||b.sourceId!==sourceId||a.kind!=="four"||b.kind!=="four"||a.jobId===b.jobId||!hash(a.fingerprint)||!hash(b.fingerprint))throw Error("Choose two complete four-stem banks from the same source.");
+ const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"native-vocal-bank-audit",sourceAssetId:sourceId,auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]})});
+ await requireAuditionReply(response,"Could not compare these separation banks.");
+ const value=await response.json() as {fingerprints:string[];report:NativeVocalBankDisagreement},r=value.report;
+ if(!r||r.version!=="vocal-bank-disagreement-v1"||r.sourceId!==sourceId||!hash(r.sourceChecksumSha256)||!Array.isArray(r.jobIds)||r.jobIds[0]!==a.jobId||r.jobIds[1]!==b.jobId||
+ !Array.isArray(value.fingerprints)||value.fingerprints[0]!==a.fingerprint||value.fingerprints[1]!==b.fingerprint||!["role-disagreement","no-persistent-disagreement","unverified"].includes(r.status)||typeof r.reason!=="string"||!Array.isArray(r.spans)||
+ r.spans.some(s=>!Number.isSafeInteger(s.startFrame)||!Number.isSafeInteger(s.endFrame)||s.startFrame<0||s.endFrame<=s.startFrame||!r.jobIds.includes(s.strongerVocalJobId)||!r.jobIds.includes(s.otherAssignmentJobId)||s.strongerVocalJobId===s.otherAssignmentJobId||!Number.isFinite(s.medianVocalDifferenceDb)||s.medianVocalDifferenceDb<12))
+ throw Error("The comparison did not match the selected source and bank identities.");
+ return r;
+}
+
+// The reference-style routing surface is only a view of certified presets.
+// A visual click must never choose a different lead or alter another stem.
+export function nativeVisualRoutingChoice(choice:NativeRoleChoice,change:{role:typeof ROLE_NAMES[number]}|{lead:"vocal"|"bed"}):NativeRoleChoice|null{
+ const current=NATIVE_CHOICES.find(p=>p.id===choice);
+ if(!current||current.id==="bed-vocal-deep")return null;
+ const led="lead" in change?change.lead:current.lead;
+ const picked="role" in change?ROLE_NAMES.filter(r=>current.fromBed.includes(r)!==(r===change.role)):current.fromBed;
+ return NATIVE_CHOICES.find(p=>p.id!=="bed-vocal-deep"&&p.lead===led&&p.fromBed.length===picked.length&&picked.every(r=>p.fromBed.includes(r)))?.id??null;
+}

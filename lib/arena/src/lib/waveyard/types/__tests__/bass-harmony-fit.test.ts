@@ -278,3 +278,19 @@ test("a pedal is still recognised when the harmony genuinely changes", () => {
   if (result.status !== "measured") return;
   assert.ok(result.relations.some((relation) => relation.kind === "pedal"));
 });
+
+test("a bass note beginning before the first named chord is judged when harmony becomes available", () => {
+  const r=assessBassLine({notes:[note(36,0,2500)],bedChords:[chord(0,500,2500)],fromMs:0,toMs:2500});
+  assert.equal(r.status,"measured");
+  if(r.status!=="measured")return;
+  assert.equal(r.judgedMs,2000); assert.equal(r.unjudgedMs,500); assert.equal(r.supportShare,1);
+  assert.deepEqual(r.relations.map(x=>[x.kind,x.startMs,x.endMs]),[["unjudged",0,500],["root",500,2500]]);
+});
+
+test("an internal gap in named harmony does not conceal the remaining held bass note", () => {
+  const r=assessBassLine({notes:[note(36,0,3000)],bedChords:[chord(0,0,900),chord(0,1200,2600)],fromMs:0,toMs:3000});
+  assert.equal(r.status,"measured");
+  if(r.status!=="measured")return;
+  assert.equal(r.judgedMs,2300); assert.equal(r.unjudgedMs,700); assert.equal(r.supportShare,1);
+  assert.deepEqual(r.relations.map(x=>[x.kind,x.startMs,x.endMs]),[["root",0,900],["unjudged",900,1200],["root",1200,2600],["unjudged",2600,3000]]);
+});

@@ -7,6 +7,7 @@ import { anchoredClipRange, clipRangeSelection, orderedClipIds, toggleClipSelect
 import { effectiveMuted, type RemixClipInput } from "@workspace/arena/lib/waveyard/remix";
 import { barMs, beatMs, formatMusicalPosition, snapIncrementMs, snapTimelineMs, type MusicalTiming } from "@workspace/arena/lib/waveyard/timing";
 import { clock, type Remix } from "./types";
+import {draftPlacementDelta,draftPlacementMatches,type DraftPlacement} from "./draft-placement";
 import { AutomationEditor, type AutomationTarget } from "./AutomationEditor";
 
 export type ClipSelection = { trackId: string; clipIndex: number } | null;
@@ -70,6 +71,7 @@ export function ArrangementTimeline({
   onChange,
   onSeek,
   onDuplicateTrack,
+  onDraftPlacement,
 }: {
   remix: Remix;
   duration: number;
@@ -90,8 +92,11 @@ export function ArrangementTimeline({
   onChange: (transform: (current: Remix) => Remix) => void;
   onSeek: (milliseconds: number) => void;
   onDuplicateTrack: (trackId: string) => void;
+  onDraftPlacement?: (placement:DraftPlacement)=>void;
 }) {
   const drag = useRef<DragState | null>(null);
+  const fittedDrag=useRef<{pointerId:number;x:number;zoom:number;placement:DraftPlacement}|null>(null);
+  const [fittedGhost,setFittedGhost]=useState<DraftPlacement|null>(null);
   const draft = useRef<Remix | null>(null);
   const lanePointerStart = useRef<LanePointerStart | null>(null);
   const automationDrag = useRef<AutomationDragState | null>(null);
@@ -253,6 +258,16 @@ export function ArrangementTimeline({
       onSelection(next.length ? { trackId, clipIndex } : null);
       return;
     }
+    if(clip.localTempoMap?.preparedRole){
+      onSelectedClipIds([clipId]);onSelection({trackId,clipIndex});
+      // Rough drag is a proposal only. Never move the live prepared map.
+      if(mode==="move"&&clip.localTempoMap.preparedRole.draftSlice&&onDraftPlacement&&event.button===0){
+        event.currentTarget.setPointerCapture(event.pointerId);
+        fittedDrag.current={pointerId:event.pointerId,x:event.clientX,zoom,placement:{remixId:remix.id,version:remix.version,clipId,startMs:clip.timelineStartMs,durationMs:clip.durationMs,deltaMs:0}};
+        setEditMessage("Drag a draft vocal slice up to 5s. Nothing is saved until you check and apply the offset.");
+      }else setEditMessage("Use Draft timing to cut or place fitted clips.");
+      return;
+    }
     const sourceDurationMs = sourceDurationById.get(clip.stemAssetId) ?? clip.sourceOffsetMs + clip.durationMs;
     const sourceBpm = sourceBpmByStemId.get(clip.stemAssetId) ?? null;
     const tempoRatio = clip.tempoSyncEnabled
@@ -282,6 +297,13 @@ export function ArrangementTimeline({
   };
 
   const updateDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const rough=fittedDrag.current;
+    if(rough){
+      if(rough.pointerId!==event.pointerId)return;
+      rough.placement={...rough.placement,deltaMs:draftPlacementDelta(rough.placement.startMs,event.clientX-rough.x,rough.zoom)??0};
+      setFittedGhost(rough.placement.deltaMs?rough.placement:null);
+      return;
+    }
     const active = drag.current;
     if (!active) return;
     const deltaMs = ((event.clientX - active.startX) / zoom) * 1000;
@@ -309,7 +331,18 @@ export function ArrangementTimeline({
     onPreview(next);
   };
 
-  const endDrag = () => {
+  const endDrag = (event:React.PointerEvent<HTMLElement>) => {
+    const rough=fittedDrag.current;
+    if(rough){
+      if(rough.pointerId!==event.pointerId)return;
+      fittedDrag.current=null;setFittedGhost(null);
+      const clip=remix.tracks.flatMap(t=>t.clips).find(c=>c.id===rough.placement.clipId);
+      if(clip&&rough.placement.deltaMs&&draftPlacementMatches(rough.placement,remix.id,remix.version,clip)){
+        onDraftPlacement?.(rough.placement);
+        setEditMessage("Draft offset ready. Check and audition it before applying.");
+      }
+      return;
+    }
     const active = drag.current;
     if (active && draft.current) {
       if (active.mode === "move" && active.lastTimelineDeltaMs !== 0)
@@ -321,6 +354,7 @@ export function ArrangementTimeline({
     draft.current = null;
   };
   const cancelDrag = () => {
+    fittedDrag.current=null;setFittedGhost(null);
     const active = drag.current;
     if (active) onPreview(active.original);
     drag.current = null;
@@ -336,6 +370,7 @@ export function ArrangementTimeline({
   };
   const runGroup = (operation: "move" | "nudge" | "duplicate" | "delete", payload: Record<string, unknown> = {}, ids = selectedClipIds) => {
     if (!ids.length || batchBusy.current) return;
+    if(remix.tracks.some(t=>t.clips.some(c=>ids.includes(c.id??"")&&c.localTempoMap?.preparedRole))){setEditMessage("Use Draft timing to cut or place fitted clips.");return;}
     batchBusy.current = true;
     setEditMessage("Saving clip edit…");
     void onBatchCommit(remix, ids, operation, payload)
@@ -363,6 +398,7 @@ export function ArrangementTimeline({
     event.stopPropagation();
     if (event.key === "Enter" || event.key === " ") return;
     const clip = remix.tracks.find((track) => track.id === trackId)!.clips[index];
+    if(clip.localTempoMap?.preparedRole){setEditMessage("Use Draft timing to cut fitted clips.");return;}
     const delta = (event.key === "ArrowLeft" ? -1 : 1) * keyboardStepMs;
     const sourceDurationMs = sourceDurationById.get(clip.stemAssetId) ?? clip.sourceOffsetMs + clip.durationMs;
     const ratio = clip.tempoSyncEnabled ? tempoRatioForBpm(timing.tempoBpm, sourceBpmByStemId.get(clip.stemAssetId) ?? Number.NaN) ?? 1 : 1;
@@ -515,7 +551,7 @@ export function ArrangementTimeline({
                         runGroup("delete");
                       } else navigate(event, trackIndex, index);
                     }}
-                    style={{ left: `${(clip.timelineStartMs / 1000) * zoom}px`, width: `${Math.max(18, (clip.durationMs / 1000) * zoom)}px` }}
+                    style={{ left: `${(clip.timelineStartMs / 1000) * zoom}px`, width: `${Math.max(18, (clip.durationMs / 1000) * zoom)}px`, ...(fittedGhost&&draftPlacementMatches(fittedGhost,remix.id,remix.version,clip)?{transform:`translateX(${fittedGhost.deltaMs/1000*zoom}px)`,opacity:.65}:{}) }}
                     onPointerDown={(event) => beginDrag(event, "move", track.id, index, clip)}
                     onPointerMove={updateDrag}
                     onPointerUp={endDrag}
@@ -523,7 +559,7 @@ export function ArrangementTimeline({
                   >
                     <span className="trim-handle trim-left" role="button" tabIndex={0} aria-label={`Trim ${track.name} clip ${index + 1} left`} aria-describedby={keyboardHelpId} onKeyDown={(event) => trimByKeyboard(event, track.id, index, "left")} onPointerDown={(event) => beginDrag(event, "trim-left", track.id, index, clip)} onPointerMove={updateDrag} onPointerUp={endDrag} onPointerCancel={cancelDrag} />
                     <b>{index + 1}</b>
-                    <label className="legacy-clip-start">Start<input aria-label={`${track.name} clip ${index + 1} start`} type="number" min="0" step="0.01" value={clip.timelineStartMs / 1000} onPointerDown={(event) => event.stopPropagation()} onChange={(event) => onChange((current) => {
+                    <label className="legacy-clip-start">Start<input aria-label={`${track.name} clip ${index + 1} start`} type="number" min="0" step="0.01" value={clip.timelineStartMs / 1000} disabled={!!clip.localTempoMap?.preparedRole} onPointerDown={(event) => event.stopPropagation()} onChange={(event) => onChange((current) => {
                       const value = Math.max(0, Number(event.target.value) || 0) * 1000;
                       return replaceClip(current, track.id, index, { ...clip, timelineStartMs: clip.beatSnapEnabled ? snapTimelineMs(value, timing) : value });
                     })} /></label>

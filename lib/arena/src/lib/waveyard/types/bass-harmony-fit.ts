@@ -116,7 +116,7 @@ function distanceToChord(pitchClass: number, chord: BassHarmonyChord): number {
   return Math.min(...chord.pitchClasses.map((tone) => circularDistance(pitchClass, tone)));
 }
 
-function chordAt(chords: readonly BassHarmonyChord[], timeMs: number): BassHarmonyChord | null {
+function firstChordEndingAfter(chords: readonly BassHarmonyChord[], timeMs: number): BassHarmonyChord | null {
   let low = 0;
   let high = chords.length;
   while (low < high) {
@@ -124,8 +124,7 @@ function chordAt(chords: readonly BassHarmonyChord[], timeMs: number): BassHarmo
     if (chords[middle]!.endMs <= timeMs) low = middle + 1;
     else high = middle;
   }
-  const candidate = chords[low];
-  return candidate && candidate.startMs <= timeMs ? candidate : null;
+  return chords[low] ?? null;
 }
 
 /**
@@ -193,8 +192,12 @@ export function assessBassLine(input: {
   for (const note of usable) {
     let cursor = note.startMs;
     while (cursor < note.endMs) {
-      const chord = chordAt(bedChords, cursor);
-      const boundary = chord ? Math.min(note.endMs, chord.endMs) : note.endMs;
+      const next = firstChordEndingAfter(bedChords, cursor);
+      const chord = next && next.startMs <= cursor ? next : null;
+      // A gap in named harmony is unjudged only until the next measured
+      // chord starts. Do not discard the rest of a held note just because
+      // its beginning (or an internal slice) falls in an evidence gap.
+      const boundary = Math.min(note.endMs, chord ? chord.endMs : next?.startMs ?? note.endMs);
       if (boundary <= cursor) break;
       segments.push({ note, fromMs: cursor, toMs: boundary, chord });
       cursor = boundary;

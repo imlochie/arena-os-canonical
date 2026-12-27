@@ -228,6 +228,17 @@ describe("key sync derivation", () => {
     const enabled = normaliseRemixState({ ...base, targetKey: "Db minor", tracks: [{ ...base.tracks[0], clips: [{ ...base.tracks[0].clips[0], keySyncEnabled: true }] }] });
     expect(enabled).toMatchObject({ targetKey: "C# minor", tracks: [{ clips: [{ keySyncEnabled: true }] }] });
   });
+
+  it("persists an explicit saved-player pitch shift and rejects invalid values", () => {
+    const base = {
+      masterVolume: 1, loopStartMs: 0, loopEndMs: null,
+      tracks: [{ id: "t", stemAssetId: "s", name: "Stem", sortOrder: 0, volume: 1, pan: 0, muted: false, solo: false,
+        clips: [{ stemAssetId: "s", timelineStartMs: 0, durationMs: 1000, sourceOffsetMs: 0, gain: 1, pitchShiftSemitones: 3 }] }],
+    };
+    expect(normaliseRemixState(base)?.tracks[0].clips[0].pitchShiftSemitones).toBe(3);
+    expect(normaliseRemixState({ ...base, tracks: [{ ...base.tracks[0], clips: [{ ...base.tracks[0].clips[0], pitchShiftSemitones: 2.5 }] }] })).toBeNull();
+    expect(normaliseRemixState({ ...base, tracks: [{ ...base.tracks[0], clips: [{ ...base.tracks[0].clips[0], pitchShiftSemitones: 12 }] }] })).toBeNull();
+  });
 });
 
 describe("beat-aware arrangement", () => {

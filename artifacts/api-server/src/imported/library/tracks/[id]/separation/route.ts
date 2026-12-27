@@ -1,6 +1,6 @@
 import { isUuid } from "@workspace/arena/lib/api/ids";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
-import { DEEP_MODEL_ID } from "@workspace/arena/lib/waveyard/separation/modes";
+import { DEEP_FOUR_MODEL_ID, DEEP_MODEL_ID } from "@workspace/arena/lib/waveyard/separation/modes";
 import { startSeparationForTrack } from "@workspace/arena/lib/waveyard/library/service";
 
 export const runtime = "nodejs";
@@ -15,7 +15,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }
 
     const model = new URL(request.url).searchParams.get("model");
-    if (model !== null && model !== DEEP_MODEL_ID) {
+    if (model !== null && model !== DEEP_MODEL_ID && model !== DEEP_FOUR_MODEL_ID) {
       return Response.json({ error: "Unknown library separation model." }, { status: 400 });
     }
     const result = await startSeparationForTrack(user.id, id, undefined, model ?? undefined);

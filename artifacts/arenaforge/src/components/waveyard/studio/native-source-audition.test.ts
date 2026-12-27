@@ -1,0 +1,295 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {NATIVE_CHOICES,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
+const wav=(frames=2,rate=44100)=>encodeWav16(new Float32Array(frames*2),rate);
+const previewReply=(fingerprint:string,lead:string,frames=2,bytes=wav(frames))=>new Response(bytes as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-plan":fingerprint,"x-waveyard-native-lead":lead,"x-waveyard-native-frames":String(frames)}});
+test("each native audition preset maps exact roles and selected clock without legacy layering",()=>{
+ for(const preset of NATIVE_CHOICES.filter(p=>p.id!=="bed-vocal-deep")){
+  const p=nativeSourceAuditionPayload("A","B",preset.id,"vocal-space");
+  assert.equal(p.nativeLeadSourceId,preset.lead==="vocal"?"A":"B");
+  assert.equal(p.alignmentStrategy,"full-length");
+  assert.equal(p.nativeGroupBalance,"vocal-space");
+  assert.deepEqual(Object.keys(p.stemDecisions).sort(),["bass","drums","other"]);
+  for(const role of ["drums","bass","other"] as const)assert.equal(p.stemDecisions[role],preset.fromBed.includes(role)?"retain":"replace");
+  if(preset.lead==="bed")assert.equal(p.stemDecisions.bass,"retain");
+ }
+ assert.equal(nativeSourceAuditionPayload("A","B","vocal-other","source-level").nativeGroupBalance,true);
+ assert.equal(nativeSourceAuditionPayload("A","B","vocal-other","unity").nativeGroupBalance,false);
+ assert.throws(()=>nativeSourceAuditionPayload("A","A","vocal-other","unity"));
+});
+
+test("native audition reports abstention and conflicting zero separately from measured correction",()=>{
+ const roles=[{role:"vocals",native:true,pitchSemitones:0},{role:"drums",native:false,pitchSemitones:0},{role:"bass",native:false,pitchSemitones:0},{role:"other",native:true,pitchSemitones:0}];
+ const sparse={status:"unavailable",pitchSemitones:0,reason:"Ambiguous evidence",scores:[{pitchSemitones:0,contradictionShare:.86,judgedMs:14367}]};
+ assert.equal(nativeHarmonyNotice(roles,sparse)?.title,"Pitch fit unconfirmed");
+ assert.match(nativeHarmonyNotice(roles,sparse)!.message,/harmonic conflict/);
+ assert.equal(nativeHarmonyNotice(roles,{...sparse,status:"measured"})?.title,"Pitch conflict unresolved");
+ assert.equal(nativeHarmonyNotice(roles,undefined)?.warning,true);
+ assert.equal(nativeHarmonyNotice(roles,{status:"measured",pitchSemitones:0})?.title,"Original pitch retained");
+ const corrected=roles.map(r=>r.role==="bass"?{...r,pitchSemitones:-4}:r);
+ assert.equal(nativeHarmonyNotice(corrected,{status:"measured",pitchSemitones:-4})?.warning,false);
+ assert.equal(nativeHarmonyNotice(corrected,{status:"measured",pitchSemitones:0})?.warning,true);
+ assert.equal(nativeHarmonyNotice(roles.map(r=>r.role==="bass"?{...r,native:true}:r),sparse),null);
+});
+
+test("one-click current Studio audition preserves every exact role choice and refuses unsupported picks",()=>{
+ for(const preset of NATIVE_CHOICES.filter(p=>p.id!=="bed-vocal-deep")){
+  const p=nativeSourceAuditionPayload("A","B",preset.id,"vocal-space");
+  assert.equal(nativeChoiceFromStemDecisions(p.stemDecisions as Record<string,"retain"|"replace">,undefined,preset.lead),preset.id);
+ }
+ assert.equal(nativeChoiceFromStemDecisions({}),"bed-vocal");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain"}),"bed-vocal-drums");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"retain",bass:"replace",other:"retain"}),"vocal-drums-other");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"layer"}),null);
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"replace",other:"replace"}),null);
+ assert.equal(nativeChoiceFromStemDecisions({guitar:"replace"}),null);
+ assert.equal(nativeChoiceFromStemDecisions({piano:"layer"}),null);
+ assert.equal(nativeChoiceFromStemDecisions({guitar:"retain",drums:"replace"}),"bed-vocal-drums");
+});
+
+test("audition refuses a fingerprinted plan that silently changes role sources or lead",()=>{
+ const payload=nativeSourceAuditionPayload("A","B","vocal-drums-other","vocal-space");
+ const plan={leadSourceId:"A",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"A"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]};
+ assert.equal(nativeAuditionPlanMatchesChoices(plan,payload),true);
+ assert.equal(nativeAuditionPlanMatchesChoices({...plan,leadSourceId:"B"},payload),false);
+ assert.equal(nativeAuditionPlanMatchesChoices({...plan,roles:plan.roles.map(r=>r.role==="bass"?{...r,sourceId:"B"}:r)},payload),false);
+ assert.equal(nativeAuditionPlanMatchesChoices({...plan,roles:plan.roles.slice(0,3)},payload),false);
+ assert.equal(nativeAuditionPlanMatchesChoices({...plan,roles:[...plan.roles.slice(0,3),plan.roles[0]!]},payload),false);
+});
+
+test("one-click audition renders the same exact fingerprint and does not issue a save",async()=>{
+ const payload=nativeSourceAuditionPayload("A","B","vocal-drums-other","vocal-space"),fingerprint="a".repeat(64);
+ const plan={leadSourceId:"A",durationFrames:2,roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"A"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]};
+ const requests:any[]=[];
+ const request:typeof fetch=async(_url,init)=>{
+  const body=JSON.parse(init!.body as string);requests.push(body);
+  return body.action==="plan"?new Response(JSON.stringify({nativeRolePlan:plan,nativePlanFingerprint:fingerprint}),{status:200}):
+   previewReply(fingerprint,"A");
+ };
+ let planned=false;const out=await planAndRenderNativeAudition({url:"/test",payload,request,signal:new AbortController().signal,onPlan:()=>{planned=true}});
+ assert.ok(planned);assert.equal(out.blob.size,52);assert.deepEqual(requests,[{action:"plan",...payload},{action:"render",...payload,nativePlanFingerprint:fingerprint}]);
+});
+test("one-click audition rejects wrong roles, wrong rendered fingerprint, and cancellation before render",async()=>{
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity"),fingerprint="b".repeat(64);
+ const properPlan={leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]};
+ let requests=0;
+ const wrong:typeof fetch=async()=>{requests++;return new Response(JSON.stringify({nativeRolePlan:{...properPlan,leadSourceId:"A"},nativePlanFingerprint:fingerprint}));};
+ await assert.rejects(planAndRenderNativeAudition({url:"/test",payload,request:wrong,signal:new AbortController().signal}),/different stem choices/);assert.equal(requests,1);
+ requests=0;
+ const request:typeof fetch=async()=>{
+  requests++;return requests===1?new Response(JSON.stringify({nativeRolePlan:properPlan,nativePlanFingerprint:fingerprint})):
+    new Response(new Uint8Array([0,0]),{headers:{"x-waveyard-native-plan":"c".repeat(64)}});
+ };
+ await assert.rejects(planAndRenderNativeAudition({url:"/test",payload,request,signal:new AbortController().signal}),/did not match/);assert.equal(requests,2);
+ requests=0;const controller=new AbortController();
+ await assert.rejects(planAndRenderNativeAudition({url:"/test",payload,request,signal:controller.signal,onPlan:()=>controller.abort()}));assert.equal(requests,1);
+});
+
+test("native preview checks exact lead, frames and canonical WAV geometry without accepting partial audio",async()=>{
+ const fingerprint="a".repeat(64),plan={nativePlanFingerprint:fingerprint,nativeRolePlan:{leadSourceId:"A",durationFrames:2}} as any;
+ const signal=new AbortController().signal;
+ assert.equal((await verifyNativeAuditionPreview(previewReply(fingerprint,"A"),plan,signal)).size,52);
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"B"),plan,signal),/source clock/);
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A",3),plan,signal),/source clock/);
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A",2,wav(2).slice(0,48)),plan,signal),/incomplete/);
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A",2,wav(3)),plan,signal),/unexpected audio length/);
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A",2,wav(2,48000)),plan,signal),/unexpected audio format/);
+ const malformed=wav();new DataView(malformed.buffer).setUint32(40,4,true);
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A",2,malformed),plan,signal),/unexpected audio format/);
+ const unknown=wav();unknown[0]=0;
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A",2,unknown),plan,signal),/unexpected audio format/);
+ const controller=new AbortController();controller.abort();
+ await assert.rejects(verifyNativeAuditionPreview(previewReply(fingerprint,"A"),plan,controller.signal));
+});
+test("one-click audition never returns a partial WAV as a successful preview",async()=>{
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity"),fingerprint="b".repeat(64);
+ const plan={leadSourceId:"B",durationFrames:2,roles:[{role:"vocals",sourceId:"A"},...["bass","drums","other"].map(role=>({role,sourceId:"B"}))]};
+ const requests:string[]=[];const request:typeof fetch=async(_url,init)=>{
+  const body=JSON.parse(init!.body as string);requests.push(body.action);
+  return body.action==="plan"?new Response(JSON.stringify({nativeRolePlan:plan,nativePlanFingerprint:fingerprint})):previewReply(fingerprint,"B",2,wav().slice(0,48));
+ };
+ await assert.rejects(planAndRenderNativeAudition({url:"/test",payload,request,signal:new AbortController().signal}),/incomplete/);
+ assert.deepEqual(requests,["plan","render"]);
+});
+test("Deep preset explicitly preserves five backing lanes and rejects any missing or moved lane",()=>{
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal-deep","vocal-space");
+ assert.equal(payload.nativeDeepBacking,true);assert.equal(payload.nativeGroupBalance,false);
+ assert.deepEqual(payload.stemDecisions,{drums:"retain",bass:"retain",other:"retain",guitar:"retain",piano:"retain"});
+ const roles=[{role:"vocals",sourceId:"A"},...["drums","bass","other","guitar","piano"].map(role=>({role,sourceId:"B"}))];
+ assert(nativeAuditionPlanMatchesChoices({leadSourceId:"B",roles},payload));
+ assert(!nativeAuditionPlanMatchesChoices({leadSourceId:"B",roles:roles.slice(0,5)},payload));
+ assert(!nativeAuditionPlanMatchesChoices({leadSourceId:"B",roles:roles.map(r=>r.role==="piano"?{...r,sourceId:"A"}:r)},payload));
+});
+
+test("Deep vocal gain is explicitly opt-in and never sent for ordinary presets",()=>{
+ const ordinary=nativeSourceAuditionPayload("A","B","bed-vocal","deep-vocal");assert(!("nativeDeepVocalBalance" in ordinary));
+ const deep=nativeSourceAuditionPayload("A","B","bed-vocal-deep","deep-vocal");assert.equal(deep.nativeDeepVocalBalance,true);assert.equal(deep.nativeGroupBalance,false);
+});
+
+const bankFixture=(kind:"four"|"deep")=>({vocal:{sourceId:"A",kind:"four" as const,roles:["vocals","drums","bass","other"],fingerprint:"a".repeat(64)},bed:{sourceId:"B",kind,roles:kind==="deep"?["vocals","drums","bass","other","guitar","piano"]:["vocals","drums","bass","other"],fingerprint:"b".repeat(64)},nativeBankFingerprint:"c".repeat(64)});
+test("Current Deep picks use the bank identity rather than default decision keys",()=>{
+ const banks=verifyNativeAuditionBanks(bankFixture("deep"),"A","B");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"retain",bass:"retain"},banks),"bed-vocal-deep");
+ assert.equal(nativeChoiceFromStemDecisions({guitar:"replace"},banks),null);
+ assert.equal(nativeChoiceFromStemDecisions({bass:"replace"},banks),null);
+ assert.equal(nativeChoiceFromStemDecisions({piano:"layer"},banks),null);
+ assert.equal(nativeChoiceFromStemDecisions({drums:"retain",bass:"retain"},bankFixture("four")),"bed-vocal");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace"},bankFixture("four")),"bed-vocal-drums");
+ assert.equal(nativeChoiceFromStemDecisions({}, {...banks,vocal:{...banks.vocal,kind:"unsupported",fingerprint:null},nativeBankFingerprint:null}),null);
+ assert.throws(()=>verifyNativeAuditionBanks({...banks,bed:{...banks.bed,roles:banks.bed.roles.slice(0,5)}},"A","B"));
+ assert.throws(()=>verifyNativeAuditionBanks(banks,"B","A"));
+});
+test("A current-choice audition binds actual bank identity and refuses a changed bank",async()=>{
+ const banks=bankFixture("deep"),seen:any[]=[];
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal-deep","unity",banks.nativeBankFingerprint);
+ const plan={leadSourceId:"B",durationFrames:2,roles:[{role:"vocals",sourceId:"A"},...["drums","bass","other","guitar","piano"].map(role=>({role,sourceId:"B"}))]};
+ const signal=new AbortController().signal;
+ const request:typeof fetch=async(_url,init)=>{const body=JSON.parse(init!.body as string);seen.push(body);
+  if(body.action==="native-banks")return new Response(JSON.stringify(banks));
+  if(body.action==="plan")return new Response(JSON.stringify({nativeRolePlan:plan,nativePlanFingerprint:"d".repeat(64),nativeBankFingerprint:banks.nativeBankFingerprint}));
+  return previewReply("d".repeat(64),"B");
+ };
+ assert.deepEqual(await getNativeAuditionBanks("/test","A","B",request,signal),banks);
+ await planAndRenderNativeAudition({url:"/test",payload,request,signal});
+ assert.deepEqual(seen.map(r=>r.action),["native-banks","plan","render"]);
+ assert.equal(seen[1].nativeBankFingerprint,banks.nativeBankFingerprint);assert.equal(seen[2].nativeBankFingerprint,banks.nativeBankFingerprint);
+ let count=0;const changed:typeof fetch=async()=>{count++;return new Response(JSON.stringify({nativeRolePlan:plan,nativePlanFingerprint:"d".repeat(64),nativeBankFingerprint:"f".repeat(64)}));};
+ await assert.rejects(planAndRenderNativeAudition({url:"/test",payload,request:changed,signal}),/different separation bank/);assert.equal(count,1);
+});
+test("a Deep donor may supply only explicitly selected Bass to a verified four-role lead",()=>{
+ const banks=verifyNativeAuditionBanks(bankFixture("deep"),"A","B");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain",other:"replace"},banks),"vocal-bass");
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain",other:"replace",guitar:"layer"},banks),null);
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain",other:"replace",guitar:"retain"},banks),null);
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain",other:"retain"},banks),null);
+});
+
+test("report an unverified instrument conflict instead of implying original pitch fits",()=>{
+ const roles=[{role:"vocals",native:true,pitchSemitones:0},{role:"other",native:false,pitchSemitones:0}];
+ const base={pitchSemitones:0,bass:{first:.13,second:.09,mean:.11,firstMs:38000,secondMs:28000},vocal:{first:.32,second:.31}};
+ const alternative={pitchSemitones:-3,bass:{...base.bass,first:.44,second:.45,mean:.445},vocal:{first:.35,second:.34}};
+ const h={status:"unavailable",pitchSemitones:0,scores:[base,alternative]};
+ assert.match(nativeHarmonyNotice(roles,h)!.message,/harmonic conflict/);
+ assert.equal(nativeHarmonyNotice(roles,{...h,status:"measured"})?.title,"Pitch conflict unresolved");
+ assert.doesNotMatch(nativeHarmonyNotice(roles,{...h,scores:[{...base,bass:{...base.bass,firstMs:1000}},alternative]})!.message,/harmonic conflict/);
+ assert.doesNotMatch(nativeHarmonyNotice(roles,{...h,scores:[base,{...alternative,vocal:{first:.10,second:.34}}]})!.message,/harmonic conflict/);
+ assert.equal(nativeHarmonyNotice([roles[0]!,{...roles[1]!,pitchSemitones:-3}],{...h,status:"measured",pitchSemitones:-3})?.warning,false);
+});
+test("automatic and original bass preparation choices preserve role intent and require matching proof",()=>{
+ const auto=nativeSourceAuditionPayload("A","B","vocal-drums-bass","vocal-space"),legacy=nativeSourceAuditionPayload("A","B","vocal-drums-bass","vocal-space",undefined,"legacy");
+ assert.equal(auto.nativeBassRenderMode,undefined);assert.equal(legacy.nativeBassRenderMode,"legacy");
+ assert.deepEqual(legacy.stemDecisions,auto.stemDecisions);assert.equal(nativeSourceAuditionPayload("A","B","vocal-drums","vocal-space",undefined,"legacy").nativeBassRenderMode,undefined);
+ const roles=[{role:"vocals",sourceId:"A"},{role:"drums",sourceId:"B"},{role:"bass",sourceId:"B",renderMode:"fused-bass-v1"},{role:"other",sourceId:"A"}];
+ const body:any={nativePlanFingerprint:"d".repeat(64),nativeRolePlan:{leadSourceId:"A",roles,nativeFusedBass:{version:"fused-bass-v1"}}};
+ assert.equal(verifyNativeAuditionPlan(body,auto),body);assert.throws(()=>verifyNativeAuditionPlan(body,legacy),/unexpected bass preparation/);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,nativeFusedBass:undefined}},auto),/unverified/);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,roles:roles.map(r=>r.role==="drums"?{...r,renderMode:"fused-bass-v1"}:r)}},auto),/unverified/);
+});
+
+test("coherent Bass + Instruments is an explicit exact choice, but an unverified response is refused",()=>{
+ const payload=nativeSourceAuditionPayload("A","B","vocal-bass-other","unity");
+ assert.deepEqual(payload.stemDecisions,{drums:"replace",bass:"retain",other:"retain"});
+ assert.equal(nativeChoiceFromStemDecisions(payload.stemDecisions as Record<string,"retain"|"replace">),"bed-vocal-drums");
+ assert.equal(nativeChoiceFromStemDecisions(payload.stemDecisions as Record<string,"retain"|"replace">,undefined,"vocal"),"vocal-bass-other");
+ const plan={leadSourceId:"A",roles:[{role:"vocals",sourceId:"A"},{role:"drums",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"other",sourceId:"B"}]};
+ assert(nativeAuditionPlanMatchesChoices(plan,payload));
+ assert.throws(()=>verifyNativeAuditionPlan({nativeRolePlan:plan as any,nativePlanFingerprint:"a".repeat(64)},payload),/paired Bass and Instruments clock/);
+});
+test("paired harmonic correction is only presented as verified when both actual lanes agree",()=>{
+ const roles=[{role:"vocals",native:true,pitchSemitones:0},{role:"drums",native:true,pitchSemitones:0},{role:"bass",native:false,pitchSemitones:2},{role:"other",native:false,pitchSemitones:2}];
+ const proof={kind:"coherent-melodic-group",status:"measured",pitchSemitones:2,renderChecks:{bass:{verified:true},other:{verified:true}}};
+ assert.equal(nativeHarmonyNotice(roles,proof)?.title,"Measured shared pitch adjustment");
+ assert.equal(nativeHarmonyNotice(roles,{...proof,renderChecks:{...proof.renderChecks,other:{verified:false}}})?.warning,true);
+ assert.equal(nativeHarmonyNotice(roles.map(r=>r.role==="other"?{...r,pitchSemitones:1}:r),proof)?.warning,true);
+ assert.equal(nativeHarmonyNotice(roles.map(r=>({...r,pitchSemitones:0})),{...proof,status:"unavailable",pitchSemitones:0})?.warning,true);
+});
+
+test("source-envelope Bass requires the exact melodic role choices and matching proof",()=>{
+ const payload=nativeSourceAuditionPayload("A","B","vocal-bass-other","unity");
+ const roles=[{role:"vocals",sourceId:"A"},{role:"drums",sourceId:"A"},{role:"bass",sourceId:"B",renderMode:"bass-source-envelope-v1"},{role:"other",sourceId:"B"}];
+ const body:any={nativeRolePlan:{leadSourceId:"A",roles,nativeMelodicGroupClock:{bassRenderMode:"bass-source-envelope-v1"}},nativePlanFingerprint:"a".repeat(64)};
+ assert.equal(verifyNativeAuditionPlan(body,payload),body);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,nativeMelodicGroupClock:{}}},payload),/unverified/);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,roles:roles.map(r=>r.role==="other"?{...r,renderMode:"bass-source-envelope-v1"}:r)}},payload),/unverified/);
+});
+
+test("selecting an older complete native bank binds its exact job and never silently falls forward",async()=>{
+ const latest="11111111-1111-4111-8111-111111111111",older="22222222-2222-4222-8222-222222222222";
+ const selection={nativeBedBankJobId:older},base=bankFixture("four");
+ const banks={...base,bed:{...base.bed,jobId:older},bedOptions:[{...base.bed,jobId:latest,model:"stems_4"},{...base.bed,jobId:older,model:"deep_4s"}]};
+ const seen:any[]=[];
+ const request:typeof fetch=async(_url,init)=>{seen.push(JSON.parse(init!.body as string));return new Response(JSON.stringify(banks));};
+ assert.deepEqual(await getNativeAuditionBanks("/test","A","B",request,new AbortController().signal,selection),banks);
+ assert.equal(seen[0].nativeBedBankJobId,older);
+ assert.throws(()=>verifyNativeAuditionBanks({...banks,bed:{...banks.bed,jobId:latest}},"A","B",selection));
+ assert.throws(()=>verifyNativeAuditionBanks({...banks,bedOptions:[{...banks.bedOptions[0]!,sourceId:"A"}]},"A","B",selection));
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","vocal-other","unity",undefined,"auto",selection));
+ const payload=nativeSourceAuditionPayload("A","B","vocal-other","unity",banks.nativeBankFingerprint,"auto",selection);
+ assert.equal(payload.nativeBedBankJobId,older);
+ assert.equal(payload.nativeBankFingerprint,banks.nativeBankFingerprint);
+});
+
+
+test("vocal bank audit binds both exact source identities and rejects stale replies",async()=>{
+ const base=bankFixture("four").vocal,a={...base,sourceId:"A",jobId:"11111111-1111-4111-8111-111111111111",model:"stems_4",fingerprint:"a".repeat(64)},b={...a,jobId:"22222222-2222-4222-8222-222222222222",model:"deep_4s",fingerprint:"b".repeat(64)};
+ const report={version:"vocal-bank-disagreement-v1",sourceId:"A",sourceChecksumSha256:"c".repeat(64),jobIds:[a.jobId,b.jobId],status:"role-disagreement",reason:"Ambiguous role assignment",spans:[{startFrame:44100,endFrame:44100*6,strongerVocalJobId:a.jobId,otherAssignmentJobId:b.jobId,medianVocalDifferenceDb:20}]};
+ const seen:any[]=[];const fetcher=(value:unknown):typeof fetch=>async(_url,init)=>{seen.push(JSON.parse(init!.body as string));return new Response(JSON.stringify(value));};
+ const value={fingerprints:[a.fingerprint,b.fingerprint],report};
+ assert.deepEqual(await getNativeVocalBankAudit("/test","A",a,b,fetcher(value),new AbortController().signal),report);assert.deepEqual(seen[0],{action:"native-vocal-bank-audit",sourceAssetId:"A",auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]});
+ await assert.rejects(getNativeVocalBankAudit("/test","A",a,{...b,sourceId:"B"},fetcher(value),new AbortController().signal));
+ await assert.rejects(getNativeVocalBankAudit("/test","A",a,b,fetcher({...value,fingerprints:[b.fingerprint,a.fingerprint]}),new AbortController().signal));
+ await assert.rejects(getNativeVocalBankAudit("/test","A",a,b,fetcher({...value,report:{...report,jobIds:[b.jobId,a.jobId]}}),new AbortController().signal));
+});
+
+test("visual stem routing never changes the lead or unrelated stem decisions",()=>{
+ for(const p of NATIVE_CHOICES.filter(p=>p.id!=="bed-vocal-deep")){
+  for(const role of ["bass","drums","other"] as const){
+   const result=nativeVisualRoutingChoice(p.id,{role});
+   if(result){const q=NATIVE_CHOICES.find(x=>x.id===result)!; assert.equal(q.lead,p.lead);for(const r of ["bass","drums","other"] as const)assert.equal(q.fromBed.includes(r),r===role?!p.fromBed.includes(r):p.fromBed.includes(r));}
+  }
+  for(const lead of ["vocal","bed"] as const){const result=nativeVisualRoutingChoice(p.id,{lead});if(result){const q=NATIVE_CHOICES.find(x=>x.id===result)!;assert.equal(q.lead,lead);assert.deepEqual([...q.fromBed].sort(),[...p.fromBed].sort());}}
+ }
+ assert.equal(nativeVisualRoutingChoice("bed-vocal",{role:"other"}),null);
+ assert.equal(nativeVisualRoutingChoice("bed-vocal-drums",{lead:"vocal"}),"vocal-bass-other");
+ assert.equal(nativeVisualRoutingChoice("vocal-bass-other",{lead:"bed"}),"bed-vocal-drums");
+ assert.equal(nativeVisualRoutingChoice("vocal-bass",{role:"other"}),"vocal-bass-other");
+ assert.equal(nativeVisualRoutingChoice("bed-vocal-deep",{role:"bass"}),null);
+});
+
+test("vocal phrase timing notice distinguishes uniform geometry from measured local beat fit",()=>{
+ const pass=(matchedBeats:number,comparedBeats:number)=>({tempoMap:{correctedFit:{matchedBeats,comparedBeats}}});
+ assert.equal(nativeVocalTimingNotice([{role:"vocals",native:true,passes:[pass(0,1)]}]),null);
+ assert.equal(nativeVocalTimingNotice([{role:"drums",native:false,passes:[pass(0,1)]}]),null);
+ const one=nativeVocalTimingNotice([{role:"vocals",native:false,passes:[pass(0,1),pass(30,32)]}]);
+ assert.equal(one?.title,"Vocal phrase timing unconfirmed");assert.match(one!.message,/One vocal pass lacks measured local beat alignment/);
+ const both=nativeVocalTimingNotice([{role:"vocals",native:false,passes:[pass(0,1),pass(0,1)]}]);
+ assert.match(both!.message,/2 vocal passes lack/);
+ assert.equal(nativeVocalTimingNotice([{role:"vocals",native:false,passes:[pass(45,50),pass(12,14)]}]),null);
+ assert.ok(nativeVocalTimingNotice([{role:"vocals",native:false,passes:[{tempoMap:null}]}]));
+});
+
+test("bank capability menu only allows exact backend-supported presets and keeps explicit lead",()=>{
+ const four=bankFixture("four"),deep=bankFixture("deep");
+ assert.equal(nativeChoicesForBanks(four).length,8);
+ assert.ok(!nativeChoicesForBanks(four).includes("bed-vocal-deep"));
+ assert.deepEqual(nativeChoicesForBanks(deep),["bed-vocal-deep","vocal-bass"]);
+ const both={...deep,vocal:{...deep.bed,sourceId:"A"}};
+ assert.deepEqual(nativeChoicesForBanks(both),["bed-vocal-deep"]);
+ assert.deepEqual(nativeChoicesForBanks({...both,bed:four.bed}),[]);
+ assert.deepEqual(nativeChoicesForBanks({...deep,nativeBankFingerprint:null}),[]);
+ assert.deepEqual(nativeChoicesForBanks({...deep,bed:{...deep.bed,roles:["vocals","drums","bass","other","guitar"]}}),[]);
+ assert.equal(nativeChoiceFromStemDecisions({},deep,"vocal"),null);
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain",other:"replace"},deep,"bed"),null);
+ assert.equal(nativeChoiceFromStemDecisions({drums:"replace",bass:"retain",other:"replace"},deep,"vocal"),"vocal-bass");
+ assert.equal(nativeChoiceFromStemDecisions({unknown:"retain"},deep),null);
+});
+test("V2 Bass evidence never authorizes another render version or role",()=>{
+ const payload=nativeSourceAuditionPayload("A","B","vocal-bass-other","unity");
+ const roles=[{role:"vocals",sourceId:"A"},{role:"drums",sourceId:"A"},{role:"bass",sourceId:"B",renderMode:"bass-source-envelope-v2"},{role:"other",sourceId:"B"}];
+ const plan:any={leadSourceId:"A",roles,nativeMelodicGroupClock:{bassRenderMode:"bass-source-envelope-v2"}};
+ const body:any={nativeRolePlan:plan,nativePlanFingerprint:"a".repeat(64)};
+ assert.equal(verifyNativeAuditionPlan(body,payload),body);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...plan,nativeMelodicGroupClock:{bassRenderMode:"bass-source-envelope-v1"}}},payload),/unverified/);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...plan,roles:roles.map(r=>r.role==="other"?{...r,renderMode:"bass-source-envelope-v2"}:r)}},payload),/unverified/);
+});

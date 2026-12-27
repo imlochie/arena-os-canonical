@@ -607,6 +607,10 @@ export function passageStemActivityEvidence(
         bassBeatRmsDb: profile.rmsDbByBeat.slice(startBeatIndex, endBeatIndex)
           .map(db => db === null ? null : Math.max(-120, Math.min(6, Math.round(db)))),
       } : {}),
+      ...(profile.stemType === "other" && profile.rmsDbByBeat ? {
+        otherBeatRmsDb: profile.rmsDbByBeat.slice(startBeatIndex, endBeatIndex)
+          .map(db => db === null ? null : Math.max(-120, Math.min(6, Math.round(db)))),
+      } : {}),
       ...((profile.stemType === "drums" || profile.stemType === "percussion") && profile.rmsDbByBeat ? {
         drumBeatRmsDb: profile.rmsDbByBeat.slice(startBeatIndex, endBeatIndex)
           .map(db => db === null ? null : Math.max(-120, Math.min(6, Math.round(db)))),

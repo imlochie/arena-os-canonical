@@ -539,3 +539,21 @@ test("bass level evidence round trips independently from pitch and ignores malfo
     assert.equal(sanitized?.stemActivity.value?.[0]?.bassBeatRmsDb, undefined);
   }
 });
+
+test("Instruments level evidence round trips independently from pitch and ignores malformed optional data", () => {
+  const other = {
+    stemType: "other", stemAssetId: "other-a", separationJobId: "job-a",
+    stemChecksumSha256: "c".repeat(64), sectionRmsDb: -24, boundaryChanges: [],
+    otherBeatRmsDb: [-24, -120, null, -25, -24, -120, null, -25],
+  };
+  const passage = (levels: Array<number | null>) => fingerprint("sha-a", 0, 8, {
+    stemActivity: measured([{ ...other, otherBeatRmsDb: levels }]),
+  });
+  const parsed = parsePassageFingerprint(passage(other.otherBeatRmsDb));
+  assert.deepEqual(parsed?.stemActivity.value?.[0]?.otherBeatRmsDb, other.otherBeatRmsDb);
+  for (const invalid of [[-24], [-24, -121, null, -25, -24, -120, null, -25], [-24, Number.NaN, null, -25, -24, -120, null, -25]]) {
+    const sanitized = parsePassageFingerprint(passage(invalid));
+    assert.equal(sanitized?.stemActivity.value?.[0]?.stemAssetId, "other-a");
+    assert.equal(sanitized?.stemActivity.value?.[0]?.otherBeatRmsDb, undefined);
+  }
+});

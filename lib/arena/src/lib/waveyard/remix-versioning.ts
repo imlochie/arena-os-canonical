@@ -14,6 +14,7 @@
 
 import type { remixAutomationPoints, remixClips, remixSessions, remixTracks } from "@workspace/db/waveyardSchema";
 import type { RemixStateInput, RemixTrackInput } from "./remix";
+export { restoredMashupProvenance, bindRestoredMashupProvenance } from "./restored-mashup-provenance";
 
 export type SessionRow = typeof remixSessions.$inferSelect;
 export type TrackRow = typeof remixTracks.$inferSelect;

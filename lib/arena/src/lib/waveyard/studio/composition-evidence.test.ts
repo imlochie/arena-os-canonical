@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { invalidateCompositionEvidence } from "./composition-evidence";
+import { invalidateCompositionEvidence, retainFullLengthLeadClock } from "./composition-evidence";
 import { planMashup, type MashupSourceProfile } from "./mashup";
 import {
   measuredEvidence,
@@ -85,6 +85,42 @@ test("no edit preserves existing evidence; legacy sessions without packets are i
   assert.equal(invalidateCompositionEvidence(legacy, ["other"]).beatGridMs, null);
 });
 
+test("keeping the source clock separates timing from the content the edit invalidated", () => {
+  const original = profile();
+  const changed = invalidateCompositionEvidence(original, ["drums", "bass"], { keepSourceClock: true });
+  // The retained stems are part of the same recording, so the source clock
+  // still describes when they play.
+  assert.equal(changed.bpm, original.bpm);
+  assert.equal(changed.bpmConfidence, original.bpmConfidence);
+  assert.deepEqual(changed.beatGridMs, original.beatGridMs);
+  assert.equal(changed.beatConfidence, original.beatConfidence);
+  assert.deepEqual(changed.downbeatGridMs, original.downbeatGridMs);
+  assert.equal(changed.evidence!.features.tempo.status, "measured");
+  assert.equal(changed.evidence!.features.beatGrid.status, "measured");
+  // The content of the mix is not the same mix any more.
+  assert.equal(changed.musicalKey, null);
+  assert.deepEqual(changed.sections, []);
+  assert.deepEqual(changed.harmonyEvents, []);
+  for (const feature of ["key", "sections", "harmony", "drumEvents", "bassAttacks"] as const) {
+    assert.equal(changed.evidence!.features[feature].status, "unavailable", feature);
+  }
+});
+
+test("a kept source clock is not a licence to restore the old mix's content", () => {
+  const original = profile();
+  const changed = invalidateCompositionEvidence(original, ["drums"], { keepSourceClock: true });
+  const donor: MashupSourceProfile = {
+    role: "vocals", durationMs: 10_000, bpm: null, musicalKey: null, sections: [],
+  };
+  const before = planMashup(donor, original, { strategy: "continuous" });
+  const after = planMashup(donor, changed, { strategy: "continuous" });
+  assert.ok(before.ok && after.ok);
+  assert.notEqual(after.plan.segments[0]!.mashupStartMs, 6_000,
+    "the original-mix verse boundary is not a valid entry for the changed mix");
+  assert.equal(after.plan.masterBpm, before.plan.masterBpm,
+    "the source clock is unchanged by a role change");
+});
+
 test("planner cannot revive the previous section entry or confident tempo after an edit", () => {
   const original = profile();
   const donor: MashupSourceProfile = {
@@ -118,4 +154,61 @@ test("fresh measurements can replace invalidated values without restoring other 
   assert.equal(result.plan.masterBpm, 100);
   assert.equal(changed.evidence!.features.harmony.status, "unavailable");
   assert.equal(changed.downbeatGridMs, null);
+});
+
+test("Full Length keeps a verified low-autocorrelation isolated drum phase clock through replacement",()=>{
+  const lead=profile();const bpm=77.134,confidence=.402,phase=1;
+  lead.durationMs=338129;lead.bpm=bpm;lead.bpmConfidence=confidence;
+  const grid=Array.from({length:430},(_,i)=>Math.round(i*60000/bpm));
+  lead.beatGridMs=grid;lead.beatConfidence=phase;lead.beatGridAlignmentConfidence=phase;
+  const provenance:MusicalEvidenceProvenance={analysisEngine:"test-drums",analysisEngineVersion:"1",
+    sourceChecksumSha256:lead.sourceChecksumSha256!,subject:"separated-stem",stemType:"drums",stemAssetId:"drums",stemChecksumSha256:"a".repeat(64),persistence:"request"};
+  lead.evidence!.features.tempo=measuredEvidence({bpm,confidence},provenance);
+  lead.evidence!.features.beatGrid=measuredEvidence({beatsMs:grid,confidence:phase},provenance);
+  const composition=invalidateCompositionEvidence(lead,["other"]);
+  composition.tempoEvidenceScope="retained-backing";
+  composition.grooveWarnings=["No verified tempo is available for this composition; beat synchronisation cannot be guaranteed."];
+  const restored=retainFullLengthLeadClock(lead,composition);
+  assert.equal(restored.bpm,bpm);assert.equal(restored.bpmConfidence,confidence);assert.deepEqual(restored.beatGridMs,grid);
+  assert.equal(restored.tempoEvidenceScope,"source-clock");
+  assert.ok(!restored.grooveWarnings!.some(w=>w.startsWith("No verified tempo")));
+  assert.equal(restored.evidence!.features.key.status,"unavailable");
+  const donor:MashupSourceProfile={role:"vocals",durationMs:221240,bpm:92.285,bpmConfidence:.95,musicalKey:null,sections:[]};
+  const planned=planMashup(donor,restored,{strategy:"full-length",jointTempo:false});
+  assert.ok(planned.ok);assert.ok(Math.abs(planned.plan.vocalsStretchRatio-92.285/bpm)<.03);
+  // Same source is not enough if the weak measurements have different stems.
+  lead.evidence!.features.beatGrid=measuredEvidence({beatsMs:grid,confidence:phase},{...provenance,stemChecksumSha256:"b".repeat(64)});
+  assert.equal(retainFullLengthLeadClock(lead,composition),composition);
+  lead.evidence!.features.beatGrid=measuredEvidence({beatsMs:grid,confidence:phase},provenance);
+  assert.equal(retainFullLengthLeadClock({...lead,beatGridAlignmentConfidence:.3},composition),composition);
+});
+
+test("full length preserves measured lead clock, not the retained instrument's conflicting pulse", () => {
+  for (const [leadBpm, retainedBpm] of [[145, 73], [122, 81]]) {
+    const lead = profile();
+    const src = lead.evidence!.features.tempo;
+    assert.equal(src.status,"measured");
+    if (src.status !== "measured") throw new Error("fixture");
+    const provenance = src.provenance;
+    const grid = Array.from({length: 35}, (_, i) => Math.round(i * 60000 / leadBpm));
+    lead.bpm = leadBpm;
+    lead.bpmCandidates = [leadBpm];
+    lead.beatGridMs = grid;
+    lead.evidence!.features.tempo = measuredEvidence({bpm:leadBpm,confidence:.99},provenance);
+    lead.evidence!.features.beatGrid = measuredEvidence({beatsMs:grid,confidence:.99},provenance);
+    const composition = invalidateCompositionEvidence(lead, ["drums","bass"]);
+    composition.evidence!.features.tempo = measuredEvidence({bpm:retainedBpm,confidence:.99},provenance);
+    composition.evidence!.features.key = measuredEvidence({key:"D minor",confidence:.99},provenance);
+    const restored = retainFullLengthLeadClock(lead, composition);
+    assert.equal(restored.bpm, leadBpm);
+    assert.deepEqual(restored.beatGridMs,grid);
+    assert.deepEqual(restored.evidence!.features.key,composition.evidence!.features.key);
+    assert.equal(restored.evidence!.features.drumEvents.status,"unavailable");
+    assert.equal(restored.downbeatGridMs,null);
+    const result = planMashup({role:"vocals",durationMs:12_000,bpm:leadBpm,bpmConfidence:.99,musicalKey:null,sections:[]},restored,{strategy:"full-length",jointTempo:false});
+    assert.ok(result.ok);
+    assert.equal(result.plan.masterBpm,leadBpm);
+    assert.equal(result.plan.bedStretchRatio ?? 1,1);
+    assert.equal(retainFullLengthLeadClock({...lead, sourceChecksumSha256:"stale"},composition),composition);
+  }
 });

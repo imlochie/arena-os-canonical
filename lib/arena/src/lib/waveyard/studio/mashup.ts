@@ -14,7 +14,29 @@
  */
 
 import { pitchShift, timeStretch, type TimeStretchMapPoint } from "../elastic";
-import { donorClipTempoMap, type LocalTempoMap } from "./local-tempo-map";
+import type { FullLengthVocalHarmonyFit } from "./full-length-vocal-harmony";
+export { fitFullLengthVocalHarmony, measureVocalBackingPitchBank, chooseJointLoopVocalPlacement } from "./full-length-vocal-harmony";
+import type { FullLengthBassFit } from "./full-length-bass-fit";
+export { fitFullLengthBass, type HarmonicSalienceWindow } from "./full-length-bass-fit";
+import type { FullLengthRoleEntry } from "./full-length-role-entry";
+export { fitFullLengthRoleEntries } from "./full-length-role-entry";
+import type { FullLengthInstrumentFit } from "./full-length-instrument-fit";
+export { fitFullLengthInstrument } from "./full-length-instrument-fit";
+import { analyzePocket, rankPockets, type PhrasePocket } from "./phrase-pocket";
+import { analyseDrumTexture, findRapidTextureRuns } from "./drum-texture-context";
+import { compareMappedVocalDrumContext, measureVocalEnergyAttacks, compareMappedBandPatternContacts } from "./vocal-drum-context";
+import { chooseDeliveryContextCandidate, type DeliveryContextCandidate, type DeliveryContextDecision } from "./delivery-context-selection";
+import { observedOctaveGrids, consensusOctavePocketPlacement } from "./octave-pocket-clock";
+import { measureFourBeatPatternHypotheses, consensusDrumTextureRegions } from "./drum-pattern-evidence";
+import type { DeliverySpaceEnvelope, DeliveryMelodicRole } from "./delivery-space";
+import type { AutomationPoint } from "../types/arrangement-automation";
+import { donorClipTempoMap, FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT, type LocalTempoMap } from "./local-tempo-map";
+import { buildMashupDuckCurve, duckDepthAt } from "./mashup-duck";
+import { repeatMeasuredBackingGrid } from "./backing-loop-grid";
+import {
+  classifyCompositionClockConflict,
+  type CompositionClockReading,
+} from "./composition-clock";
 import { scoreStableNoteHarmony } from "./note-harmony";
 import type { StereoBuffer } from "../mixer/dsp";
 import { keyCompatibility } from "../library/session-logic";
@@ -79,6 +101,14 @@ export type MashupSourceProfile = {
   bpm: number | null;
   bpmConfidence?: number | null;
   /**
+   * Where this profile's tempo came from. `source-clock` (the default) is the
+   * source's own measurement and survives a stem-role change; a
+   * `retained-backing` clock was re-measured on the reduced mix left after
+   * roles were removed, so it is a weaker reading of the same timeline and
+   * may not displace a verified lead clock.
+   */
+  tempoEvidenceScope?: "source-clock" | "retained-backing";
+  /**
    * Plausible tempi in the same pulse family as `bpm`, strongest first. Used to
    * avoid stretching a vocal to twice the intended speed when a reading is an
    * octave high; absent means "trust `bpm` alone".
@@ -99,6 +129,11 @@ export type MashupSourceProfile = {
   downbeatConfidence?: number | null;
   durationMs: number;
   sections: MashupSection[];
+  /** Opening of retained rhythm foundation, measured on current stem PCM. */
+  pocket?: PhrasePocket | null;
+  grooveOpening?: { atMs: number; bassLiftDb: number; instrumentLiftDb: number } | null;
+  /** Alternating bright drum attacks, not a claimed bar/downbeat grid. */
+  backbeatParity?: { parity: 0 | 1; contrastDb: number } | null;
   stems?: Array<{ id: string; stemType: string }>;
   /** Checksum-current isolated-vocal phrase intervals; not lyric transcription. */
   vocalPhrases?: VocalPhrase[];
@@ -200,6 +235,22 @@ export type MashupArrangement = {
 };
 
 export type MashupPlan = {
+  vocalHarmonyFit?: FullLengthVocalHarmonyFit;
+  /** Independent, full-length placed bass harmonic decision. */
+  donorBassFit?: FullLengthBassFit;
+  donorInstrumentFits?: Record<string, FullLengthInstrumentFit>;
+  donorRoleEntries?: Record<string, FullLengthRoleEntry>;
+  /** Independent Instruments-only melodic-density space, expressed as relative volume points. */
+  deliverySpace?: { envelope: DeliverySpaceEnvelope; points: AutomationPoint[]; roles?: DeliveryMelodicRole[] };
+  /** Deliberate rest extension; not a claim of improved beat grid score. */
+  deliveryPause?: { sourceCutMs: number; mappedNaturalPauseMs: number; addedPauseMs: number };
+  phrasePocket?: ReturnType<typeof rankPockets>[number] & {
+    donorBeat: number; cycle: number; phaseBeats: number; recurrence: number;
+    candidateDrumContext?: NonNullable<ReturnType<typeof compareMappedVocalDrumContext>>;
+    candidatePatternContext?: NonNullable<ReturnType<typeof compareMappedBandPatternContacts>>;
+    deliveryContextSelection?: DeliveryContextDecision;
+    octavePocketConsensus?: NonNullable<ReturnType<typeof consensusOctavePocketPlacement>> & {coarserRole:"vocals"|"instrumental"};
+  };
   crossStemGroove?: {
     profiles: Array<{ sourceAssetId: string | null; sourceChecksumSha256: string | null; evidence: Omit<Extract<StemGrooveEvidence, { status: "measured" }>, "onsets"> | Extract<StemGrooveEvidence, { status: "unavailable" }> }>;
     comparisons: Array<{ anchorRole: string; donorRole: string; relationship: ReturnType<typeof compareStemGrooves>; correction: ReturnType<typeof proposeGrooveEntryShift> }>;
@@ -213,6 +264,8 @@ export type MashupPlan = {
   masterBpm: number;
   /** Output duration / original bed duration. Omitted in older plans (1.0). */
   bedStretchRatio?: number;
+  /** Length of one backing pass on the rendered clock, only when backing must repeat. */
+  backingLoopMs?: number;
   /** timeStretch ratio for the vocal (output length / input length). */
   vocalsStretchRatio: number;
   /** Semitones to pitch the vocal into the bed's key. */
@@ -443,8 +496,42 @@ function trustedProfileTempo(profile: MashupSourceProfile): {
     : null;
 }
 
+/** A weak autocorrelation may coexist with a strongly measured regular drum grid.
+ * The caller must verify the current isolated drum bytes before using this.
+ * No confidence is invented: keep the measured phase and require the grid's
+ * own median period to corroborate the measured BPM candidate. */
+export function measuredIsolatedDrumPhaseGrid(
+  analysis: Pick<AnalysisResult, "bpm" | "bpmConfidence" | "beatGridMs" | "beatConfidence">,
+  durationMs: number,
+): number[] | null {
+  if (analysis.bpm === null || !Number.isFinite(analysis.bpm) || analysis.bpm < 40 || analysis.bpm > 240
+    || analysis.bpmConfidence === null || !Number.isFinite(analysis.bpmConfidence)
+    || analysis.bpmConfidence < 0 || analysis.bpmConfidence >= 0.5
+    || (analysis.beatConfidence ?? 0) < MIN_BEAT_GRID_PHASE_CONFIDENCE_FOR_TEMPO) return null;
+  const profile: MashupSourceProfile = {
+    role: "instrumental", durationMs, sections: [], musicalKey: null,
+    ...analysis, beatGridAlignmentConfidence: analysis.beatConfidence,
+  };
+  const grid = trustedProfileBeatGrid(profile);
+  const tempo = trustedProfileTempo(profile);
+  return grid && tempo?.source === "beat-grid" && Math.abs(tempo.bpm / analysis.bpm - 1) <= 0.05
+    ? grid : null;
+}
+
 function crossfadeForSegment(startMs: number, endMs: number): number {
   return Math.max(0, Math.min(CROSSFADE_MS, Math.floor((endMs - startMs) / 2)));
+}
+
+/** The tempo/grid a profile currently carries, for clock reconciliation. */
+function profileClockReading(profile: MashupSourceProfile): CompositionClockReading {
+  return {
+    bpm: profile.bpm,
+    bpmConfidence: profile.bpmConfidence ?? null,
+    beatGridMs: profile.beatGridMs ?? null,
+    beatConfidence: profile.beatConfidence ?? null,
+    downbeatGridMs: profile.downbeatGridMs ?? null,
+    downbeatConfidence: profile.downbeatConfidence ?? null,
+  };
 }
 /** Bed attenuation while vocals are active (the classic mashup pocket). */
 const DUCK_DEPTH = 0.28;
@@ -635,6 +722,225 @@ export function pitchMoveForKeys(
   return { semitones: shift, relationship: compatibility.relationship };
 }
 
+/** Extract evidence only from the intact, same-clock 44.1 kHz stereo separation. */
+export function measurePhrasePocket(
+  profile: MashupSourceProfile,
+  stems: readonly { stemType: string; pcm: Float32Array }[],
+  voice: Float32Array,
+  collectDrumTexture = false,
+  collectCoarsePulse = false,
+): PhrasePocket | null {
+  const grid = trustedProfileBeatGrid(profile);
+  const drums = stems.find((x) => x.stemType === "drums");
+  const bass = stems.find((x) => x.stemType === "bass");
+  const music = stems.filter((x) => ["other", "guitar", "piano"].includes(x.stemType));
+  if (!grid || !drums || !bass || !music.length) return null;
+  const sum = downsampleToAnalysisPcm(music[0]!.pcm);
+  for (const layer of music.slice(1)) {
+    const samples = downsampleToAnalysisPcm(layer.pcm);
+    if (samples.length !== sum.length) return null;
+    for (let i = 0; i < sum.length; i++) sum[i] = sum[i]! + samples[i]!;
+  }
+  const drumMono = downsampleToAnalysisPcm(drums.pcm);
+  const bassMono=downsampleToAnalysisPcm(bass.pcm),voiceMono=downsampleToAnalysisPcm(voice);
+  const pocket = analyzePocket(grid,sum,drumMono,bassMono,voiceMono);
+  if(pocket&&collectCoarsePulse&&stems.every(s=>s.pcm.length===voice.length)){
+    const variants=observedOctaveGrids(grid,profile.durationMs).flatMap(view=>{
+      const measured=analyzePocket(view.grid,sum,drumMono,bassMono,voiceMono);
+      return measured?[{...view,pocket:measured}]:[];
+    });
+    if(variants.length===2)pocket.observedCoarse=variants;
+  }
+  // Only measure intact source clocks. This opt-in report is deliberately
+  // separate from ranking and from any final post-fit transform.
+  if (pocket && collectDrumTexture && stems.every(s => s.pcm.length === voice.length)) {
+    const texture = analyseDrumTexture(drumMono);
+    if (texture.events.length >= 20) {
+      const runs=findRapidTextureRuns(texture.events),vocalAttackMs=measureVocalEnergyAttacks(voice,44100);
+      const attach=(p:PhrasePocket,g:number[])=>{
+        const hypotheses=measureFourBeatPatternHypotheses(texture.events,g);
+        const regions=hypotheses.length===4&&hypotheses.every(h=>h.rows.length)?consensusDrumTextureRegions(hypotheses):undefined;
+        p.drumTexture={runs,vocalAttackMs,...(regions?{patternRegions:regions}:{})};
+      };
+      attach(pocket,grid);
+      for(const view of pocket.observedCoarse??[])attach(view.pocket,view.grid);
+    }
+  }
+  return pocket;
+}
+
+function phrasePlacementSharedClock(
+  vocals: MashupSourceProfile,
+  bed: MashupSourceProfile,
+  ratio: number,
+  fallback: number,
+) {
+  const donor = vocals.pocket,
+    lead = bed.pocket;
+  const d = trustedProfileBeatGrid(vocals),
+    b = trustedProfileBeatGrid(bed);
+  if (!donor || !lead || !d || !b || !trustedProfileTempo(vocals) || !trustedProfileTempo(bed))
+    return null;
+  const period = (grid: number[]) => median(grid.slice(1).map((v, i) => v - grid[i]!));
+  if (Math.abs((period(d) * ratio) / period(b) - 1) > 0.08) return null;
+  const opening = bed.grooveOpening?.atMs ?? fallback;
+  const earliest = nearestGridIndex(b, opening);
+  // Translate the lead's native pickup once. The grid below is a target
+  // for donor timing only. Never shift the bed, or chase individual words.
+  const phase = lead.fraction - donor.fraction;
+  if (Math.abs(phase) > 0.5) return null;
+  const targets = b.map((t, i) => t + phase * ((b[i + 1] ?? t + period(b)) - t));
+  if (targets[0]! < 0) targets[0] = 0;
+  if (targets.at(-1)! > bed.durationMs) targets.pop();
+  const reference = { ...bed, beatGridMs: targets };
+  type Placement = {at:number;map:ReturnType<typeof fullTrackTempoWarp>;evidence:NonNullable<MashupPlan["phrasePocket"]>;why:string};
+  const candidates:Array<{placement:Placement;context:DeliveryContextCandidate}>=[];
+  const measureContext=!!donor.drumTexture&&!!lead.drumTexture;
+  let examinedAlternatives=0;
+  for (const choice of rankPockets(donor, lead, earliest)) {
+    const baseline=candidates[0]?.context;
+    // Preserve the original cost/rank and exact phrase warp gates. Only
+    // compare a few same-bar motif neighbors when both independent acoustic
+    // sources carry context; ordinary planning remains unchanged.
+    if(baseline){
+      if(!measureContext||choice.cost>baseline.cost+.18||examinedAlternatives>=4)break;
+      if(Math.abs(choice.shift-baseline.shift)>8||(choice.shift-baseline.shift)%4||choice.motif<baseline.motif-.03)continue;
+      examinedAlternatives++;
+    }
+    const at = Math.round(targets[choice.shift]! - d[0]! * ratio);
+    if (
+      at < 0 ||
+      at + vocals.durationMs * ratio > bed.durationMs ||
+      at + 2 * vocals.durationMs * ratio <= bed.durationMs
+    )
+      continue;
+    const map = fullTrackTempoWarp(vocals, reference, { fromMs: 0, toMs: vocals.durationMs }, at, ratio);
+    const start = Math.round(at + (map?.entryShiftMs ?? 0));
+    const end = start + Math.round(map?.points.at(-1)?.outputMs ?? vocals.durationMs * ratio);
+    if (start < 0 || end > bed.durationMs || end + (end - start) <= bed.durationMs) continue;
+    const points = map?.points ?? [
+      { sourceMs: 0, outputMs: 0 },
+      { sourceMs: vocals.durationMs, outputMs: end - start },
+    ];
+    const errors = d.map((ms, i) =>
+      Math.abs(start + outputTimeForSourceTime(ms, points) - targets[i + choice.shift]!),
+    );
+    if (
+      !errors.every(Number.isFinite) ||
+      median(errors) > 45 ||
+      errors.filter((e) => e > 90).length > d.length * 0.05
+    )
+      continue;
+    const candidateDrumContext = donor.drumTexture && lead.drumTexture
+      ? compareMappedVocalDrumContext({
+          phrases: donor.phrases,
+          sourceAttackMs: donor.drumTexture.vocalAttackMs,
+          points,
+          entryMs: start,
+          donorRuns: donor.drumTexture.runs,
+          leadRuns: lead.drumTexture.runs,
+        })
+      : null;
+    const candidatePatternContext = donor.drumTexture?.patternRegions && lead.drumTexture?.patternRegions
+      ? compareMappedBandPatternContacts({
+          sourceAttackMs: donor.drumTexture.vocalAttackMs,
+          points, entryMs: start,
+          nativeRegions: donor.drumTexture.patternRegions,
+          targetRegions: lead.drumTexture.patternRegions,
+        })
+      : null;
+    const evidence = {
+      ...(candidatePatternContext ? { candidatePatternContext } : {}),
+      ...(candidateDrumContext ? { candidateDrumContext } : {}),
+      ...choice,
+      donorBeat: donor.anchor,
+      cycle: lead.cycle,
+      phaseBeats: phase,
+      recurrence: lead.recurrence,
+    };
+    const placement:Placement = {
+      at,
+      map,
+      evidence,
+      why: `instrumental motif cycle ${lead.cycle} beats, similarity ${choice.motif.toFixed(2)}; vocal phrase beat ${donor.anchor} to ${choice.index} with ${phase.toFixed(3)} beat pickup correction across ${choice.windows.length} active windows; complete performance retained`,
+    };
+    if(!measureContext)return placement;
+    const ordered=[...errors].sort((a,b)=>a-b);
+    candidates.push({placement,context:{shift:choice.shift,cost:choice.cost,motif:choice.motif,entryMs:start,points,
+      medianErrorMs:median(errors),p90ErrorMs:ordered[Math.min(ordered.length-1,Math.ceil(ordered.length*.9)-1)]!}});
+  }
+  const baseline=candidates[0]?.placement;
+  if(!baseline||!donor.drumTexture||!lead.drumTexture)return baseline??null;
+  const contextual=chooseDeliveryContextCandidate({
+    candidates:candidates.map(c=>c.context),sourceAttackMs:donor.drumTexture.vocalAttackMs,
+    donorRuns:donor.drumTexture.runs,leadRuns:lead.drumTexture.runs,
+    ...(donor.drumTexture.patternRegions&&lead.drumTexture.patternRegions?{donorPatternRegions:donor.drumTexture.patternRegions,leadPatternRegions:lead.drumTexture.patternRegions}:{})
+  });
+  const selected=contextual?candidates[contextual.selectedIndex]?.placement:undefined;
+  return selected&&contextual?{...selected,evidence:{...selected.evidence,deliveryContextSelection:contextual},
+    why:selected.why+"; fewer newly exposed rapid percussion contacts in independent performance halves"}:baseline;
+}
+
+/** Evaluate a common observed pulse without choosing an arbitrary beat parity.
+ * Normal equal-rate ranking is unchanged. The experimental octave path
+ * requires both remeasured views to agree on the same absolute vocal map. */
+function phrasePlacement(vocals:MashupSourceProfile,bed:MashupSourceProfile,ratio:number,fallback:number){
+  const d=trustedProfileBeatGrid(vocals),b=trustedProfileBeatGrid(bed);
+  if(!d||!b)return null;
+  const period=(g:readonly number[])=>median(g.slice(1).map((t,i)=>t-g[i]!));
+  const scaled=period(d)*ratio/period(b);
+  if(Math.abs(scaled-1)<=.08)return phrasePlacementSharedClock(vocals,bed,ratio,fallback);
+  const donorFast=Math.abs(scaled-.5)<=.08,leadFast=Math.abs(scaled-2)<=.08;
+  if(!donorFast&&!leadFast)return null;
+  const fast=donorFast?vocals:bed,raw=donorFast?d:b;
+  const expected=observedOctaveGrids(raw,fast.durationMs),views=fast.pocket?.observedCoarse;
+  if(expected.length!==2||!views||views.length!==2||[0,1].some(i=>
+    views[i]!.parity!==expected[i]!.parity||views[i]!.grid.length!==expected[i]!.grid.length||
+    views[i]!.grid.some((t,j)=>t!==expected[i]!.grid[j])||views[i]!.pocket.beats.length!==views[i]!.grid.length-1))return null;
+  const placements=views.map(view=>{
+    const coarse:MashupSourceProfile={...fast,bpm:fast.bpm===null?null:fast.bpm/2,beatGridMs:view.grid,pocket:view.pocket};
+    return donorFast?phrasePlacementSharedClock(coarse,bed,ratio,fallback):phrasePlacementSharedClock(vocals,coarse,ratio,fallback);
+  });
+  const first=placements[0],second=placements[1];
+  if(!first||!second)return null;
+  const clock=(p:NonNullable<typeof first>)=>({entryMs:p.at+(p.map?.entryShiftMs??0),
+    points:p.map?.points??[{sourceMs:0,outputMs:0},{sourceMs:vocals.durationMs,outputMs:vocals.durationMs*ratio}]});
+  const consensus=consensusOctavePocketPlacement(clock(first),clock(second));
+  if(!consensus)return null;
+  return {...first,evidence:{...first.evidence,octavePocketConsensus:{...consensus,coarserRole:donorFast?"vocals" as const:"instrumental" as const}},
+    why:first.why+"; both observed octave pulse views agree on the full vocal clock"};
+}
+/** Identify a sustained bass and melodic entrance over an existing drum pocket.
+ * Only retained role PCM qualifies; single attacks or absent roles cannot create this cue. */
+export function measureGrooveOpening(stems: readonly {stemType: string; pcm: Float32Array}[],
+  sampleRate: number): MashupSourceProfile["grooveOpening"] {
+  const bass=stems.find(x=>x.stemType==="bass"), drums=stems.find(x=>x.stemType==="drums");
+  const instruments=stems.filter(x=>["other","guitar","piano"].includes(x.stemType));
+  if (!bass || !drums || !instruments.length || !Number.isFinite(sampleRate) || sampleRate<=0) return null;
+  const step=Math.max(1,Math.round(sampleRate/4));
+  const windows=Math.min(180,Math.floor(Math.min(...[bass,drums,...instruments].map(x=>x.pcm.length/2))/step));
+  if(windows<32) return null;
+  const power=(pcm:Float32Array,w:number)=>{
+    let sum=0; const start=w*step*2;
+    for(let i=start;i<start+step*2;i+=16) sum+=pcm[i]!**2+pcm[i+1]!**2;
+    return sum/(Math.ceil(step/8)*2);
+  };
+  const db=(p:number)=>10*Math.log10(Math.max(1e-12,p));
+  const b=Array.from({length:windows},(_,i)=>db(power(bass.pcm,i)));
+  const d=Array.from({length:windows},(_,i)=>db(power(drums.pcm,i)));
+  const m=Array.from({length:windows},(_,i)=>db(instruments.reduce((sum,x)=>sum+power(x.pcm,i),0)));
+  for(let i=8;i+12<=windows;i++){
+    const bb=median(b.slice(i-8,i)), mb=median(m.slice(i-8,i));
+    const ba=median(b.slice(i,i+12)), ma=median(m.slice(i,i+12));
+    const bl=ba-bb, ml=ma-mb;
+    if(median(d.slice(i-8,i)) < -45 || bb > -48 || mb > -45 || ba < -42 || ma < -42
+      || bl<15 || ml<15 || b[i]!<bb+12 || m[i]!<mb+12
+      || b.slice(i,i+12).filter(x=>x>=bb+12).length<10 || m.slice(i,i+12).filter(x=>x>=mb+12).length<10) continue;
+    return {atMs:Math.round(i*step/sampleRate*1000),bassLiftDb:bl,instrumentLiftDb:ml};
+  }
+  return null;
+}
+
 /** Use named song-form roles only; structural change labels are not verse/chorus annotations. */
 function bedEntryMs(bed: MashupSourceProfile, barMs: number): { at: number; why: string } {
   const bodySections = bed.sections.filter((section) =>
@@ -747,6 +1053,121 @@ function vocalTimingIntervals(
   }
   if (activity.length > 0) return { intervals: activity, kind: "activity" };
   return { intervals: pitchRuns, kind: "pitch-continuity" };
+}
+
+/**
+ * A full-source clip starts before its first sustained vocal entrance. Anchor the
+ * performance to the lead's intended musical beat instead of adding both intro
+ * durations. Brief isolated activity can be a pickup or leakage; preserve it in
+ * the source, but use the first sustained cluster as the timing anchor.
+ */
+/** Detect an alternating bright attack on the original isolated drum clock.
+ * Use the opening performance rather than later fills, and require the same
+ * contrast across separate groups of beats. Never infer a downbeat from this. */
+export function measureBackbeatParity(profile: MashupSourceProfile, pcm: Float32Array,
+  sampleRate: number): MashupSourceProfile["backbeatParity"] {
+  const grid = trustedProfileBeatGrid(profile);
+  if (!grid || sampleRate < 8000) return null;
+  const rows: Array<{ parity: number; db: number }> = [];
+  const stride = Math.max(1, Math.round(sampleRate / 22050));
+  const alpha = 1 - Math.exp(-2 * Math.PI * 2800 * stride / sampleRate);
+  for (let i = 0; i < grid.length; i++) {
+    const t = grid[i]!;
+    if (t < 10000 || t > 90000 || t + 80 > profile.durationMs) continue;
+    const from = Math.round((t - 100) * sampleRate / 1000);
+    const to = Math.min(pcm.length / 2, Math.round((t + 65) * sampleRate / 1000));
+    let low = 0, energy = 0, count = 0;
+    for (let j = from; j < to; j += stride) {
+      const x = (pcm[2*j]! + pcm[2*j+1]!) * 0.5;
+      low += alpha * (x - low);
+      if (j >= Math.round(t * sampleRate / 1000)) {
+        energy += (x - low) ** 2; count++;
+      }
+    }
+    if (count) rows.push({parity:i % 2, db:10 * Math.log10(Math.max(1e-12, energy / count))});
+  }
+  if (rows.length < 48) return null;
+  const contrast = (part: typeof rows) =>
+    median(part.filter(r => r.parity === 1).map(r => r.db))
+    - median(part.filter(r => r.parity === 0).map(r => r.db));
+  const blocks = Array.from({length:4}, (_,i)=>contrast(rows.slice(
+    Math.floor(i*rows.length/4), Math.floor((i+1)*rows.length/4))));
+  const db = median(blocks);
+  // Compare local blocks rather than pooling unrelated loud/quiet sections.
+  // A weak block is acceptable; an opposite strong pattern is not.
+  if (Math.abs(db) < 3 || blocks.filter(x=>Math.sign(x)===Math.sign(db) && Math.abs(x)>=2.5).length<3
+    || blocks.some(x=>Math.sign(x)!==Math.sign(db) && Math.abs(x)>=2.5)) return null;
+  return {parity: db > 0 ? 1 : 0, contrastDb:Math.abs(db)};
+}
+
+/** A beat-phase match can still put a rap's kick-aligned phrase on a snare.
+ * For a known opening, preserve the entire source and shift to the next
+ * corresponding beat only when both original drums support the distinction. */
+export function fullLengthBackbeatAlignedEntry(vocals: MashupSourceProfile, bed: MashupSourceProfile,
+  startMs: number, ratio: number): number {
+  const a = vocals.backbeatParity, b = bed.backbeatParity;
+  const donor = trustedProfileBeatGrid(vocals), lead = trustedProfileBeatGrid(bed);
+  if (!a || !b || !donor || !lead || !bed.grooveOpening) return startMs;
+  const d = median(donor.slice(1).map((v,i)=>v-donor[i]!));
+  const l = median(lead.slice(1).map((v,i)=>v-lead[i]!));
+  if (!(d>0 && l>0) || Math.abs(d*ratio/l-1)>0.08) return startMs;
+  const at = nearestGridIndex(lead, startMs + donor[0]! * ratio);
+  if ((at + a.parity) % 2 === b.parity) return startMs;
+  const next = lead[at+1];
+  if (next === undefined || next - lead[at]! > 1.25*l
+    || next - lead[at]! < 0.75*l) return startMs;
+  const proposed = Math.round(startMs + next - lead[at]!);
+  if (proposed + vocals.durationMs * ratio > bed.durationMs) return startMs;
+  return proposed;
+}
+
+function fullLengthPreRollEntry(vocals: MashupSourceProfile, bed: MashupSourceProfile,
+  intendedEntryMs: number, stretchRatio: number): { at: number; phraseMs: number } | null {
+  const rawDonor = trustedProfileBeatGrid(vocals);
+  const rawLead = trustedProfileBeatGrid(bed);
+  if (!rawDonor || !rawLead || intendedEntryMs <= 0 || !(stretchRatio > 0)) return null;
+  const period = (grid: number[]) => median(grid.slice(1).map((ms, i) => ms - grid[i]!));
+  const scaled = period(rawDonor) * stretchRatio / period(rawLead);
+  const octave = Math.abs(scaled - .5) <= .08 || Math.abs(scaled - 2) <= .08;
+  // Decimation must not hide a skipped or doubled raw pulse.
+  const consistent = (grid: number[]) => {
+    const typical=period(grid);
+    return grid.slice(1).every((ms,i) => {
+      const delta=ms-grid[i]!;
+      return delta >= .55*typical && delta <= 1.75*typical;
+    });
+  };
+  if (octave && (!consistent(rawDonor) || !consistent(rawLead))) return null;
+  // A generic one-bar cue must not put the audible voice ahead of a
+  // later independently measured retained-rhythm opening.
+  if (octave && bed.grooveOpening && intendedEntryMs < bed.grooveOpening.atMs) return null;
+  const donor = rawDonor.filter((_, i) => Math.abs(scaled - .5) > .08 || i % 2 === 0);
+  const lead = rawLead.filter((_, i) => Math.abs(scaled - 2) > .08 || i % 2 === 0);
+  const donorPeriod = period(donor), leadPeriod = period(lead);
+  // Count only shared measured pulses, never a fabricated subdivision.
+  if (!(donorPeriod > 0 && leadPeriod > 0)
+    || Math.abs(donorPeriod * stretchRatio / leadPeriod - 1) > 0.08) return null;
+  const activity = qualifiedVocalActivityIntervals(vocals).filter(x => x.confidence >= 0.7);
+  const clusterMs = Math.max(3_000, donorPeriod * 6);
+  const phrase = activity.find(x => {
+    const end = x.startMs + clusterMs;
+    const occupied = activity.filter(y => y.startMs < end && y.endMs > x.startMs)
+      .reduce((sum, y) => sum + Math.min(end, y.endMs) - Math.max(x.startMs, y.startMs), 0);
+    return occupied >= clusterMs * 0.35;
+  });
+  // No evidence of a genuine source pre-roll: keep the established entry.
+  if (!phrase || phrase.startMs < donorPeriod * 2) return null;
+  const donorAnchor = nearestGridIndex(donor, phrase.startMs);
+  const leadAnchor = nearestGridIndex(lead, intendedEntryMs);
+  const leadStart = leadAnchor - donorAnchor;
+  if (leadStart < 0) return null; // never trim content to satisfy an early cue
+  const donorIntervals = donor.slice(1, donorAnchor + 1).map((ms, i) => ms - donor[i]!);
+  const leadIntervals = lead.slice(leadStart + 1, leadAnchor + 1).map((ms, i) => ms - lead[leadStart + i]!);
+  if ([...donorIntervals.map(ms => ms / donorPeriod), ...leadIntervals.map(ms => ms / leadPeriod)]
+    .some(ratio => ratio < 0.55 || ratio > 1.75)) return null;
+  const at = Math.round(lead[leadStart]! - donor[0]! * stretchRatio);
+  if (at < 0 || intendedEntryMs - at < donorPeriod) return null;
+  return { at, phraseMs: phrase.startMs };
 }
 
 /** Build a padded crop from current isolated-vocal energy or pitch evidence. */
@@ -1950,6 +2371,7 @@ function correspondingBeatPairs(
   donorEndMs: number,
   bedStartMs: number,
   stretchRatio: number,
+  requireComplete = false,
 ): Array<{ donorMs: number; bedMs: number }> | null {
   const donorBeats = donorGrid.filter((beat) => beat >= donorStartMs && beat <= donorEndMs);
   if (donorBeats.length < 8 || bedGrid.length < 8) return null;
@@ -1972,8 +2394,14 @@ function correspondingBeatPairs(
   const bedStartIndex = nearestGridIndex(bedGrid, firstExpectedBedBeatMs);
   const pairs: Array<{ donorMs: number; bedMs: number }> = [];
   for (const [index, donorMs] of donorBeats.entries()) {
-    const bedMs = bedGrid[bedStartIndex + Math.round(index * beatStride)];
+    // With a double-time donor grid, two distinct donor pulses must not
+    // both target the same measured bed beat. Score the common measured
+    // pulse only, preserving the donor subdivision and its natural swing.
+    // Do not synthesize unmeasured midpoint events on the backing.
+    if (beatStride === 0.5 && index % 2 !== 0) continue;
+    const bedMs = bedGrid[bedStartIndex + index * beatStride];
     if (bedMs !== undefined) pairs.push({ donorMs, bedMs });
+    else if (requireComplete) return null;
   }
   return pairs.length >= 8 ? pairs : null;
 }
@@ -2040,6 +2468,7 @@ function localTempoWarpForPair(
   body: { fromMs: number; toMs: number },
   bedStartMs: number,
   stretchRatio: number,
+  rateBound = LOCAL_TEMPO_WARP_MAX_RATE_DEVIATION,
 ): NonNullable<MashupSegment["localTempoMap"]> | null {
   const donorGrid = trustedProfileBeatGrid(vocals);
   const bedGrid = trustedProfileBeatGrid(bed);
@@ -2077,7 +2506,7 @@ function localTempoWarpForPair(
     const previous = points.at(-1)!;
     const sourceDelta = anchor.sourceMs - previous.sourceMs;
     if (sourceDelta <= 0) continue;
-    const correctionLimit = sourceDelta * stretchRatio * LOCAL_TEMPO_WARP_MAX_RATE_DEVIATION;
+    const correctionLimit = sourceDelta * stretchRatio * rateBound;
     const correctionDelta = Math.max(-correctionLimit, Math.min(
       correctionLimit,
       anchor.requestedCorrectionMs - previousCorrection,
@@ -2106,9 +2535,104 @@ function localTempoWarpForPair(
     points,
     baselineFit,
     correctedFit,
-    maximumRateDeviationPercent: LOCAL_TEMPO_WARP_MAX_RATE_DEVIATION * 100,
+    maximumRateDeviationPercent: rateBound * 100,
+    ...(rateBound > LOCAL_TEMPO_WARP_MAX_RATE_DEVIATION ? {rateMode:"measured-full-track" as const} : {}),
     entryShiftMs: initialPhase,
   };
+}
+
+function hasMeasuredDrumGrid(profile: MashupSourceProfile): boolean {
+  const ev=profile.evidence?.features.beatGrid;
+  return ev?.status==="measured" && ev.provenance.subject==="separated-stem"
+    && ev.provenance.stemType==="drums" && !!ev.provenance.stemChecksumSha256
+    && ev.provenance.sourceChecksumSha256===profile.sourceChecksumSha256;
+}
+
+/** Allow a wider but still bounded correction only when both source beat grids
+ * were measured against the actual individual drums, and the ordinary map
+ * still leaves substantial drift. Require a distinct improvement in coverage
+ * and error. Never use this mode to fabricate beats or change the lead clock. */
+function fullTrackTempoWarp(vocals:MashupSourceProfile,bed:MashupSourceProfile,
+  body:{fromMs:number;toMs:number},at:number,ratio:number):LocalTempoMap|null {
+  const ordinary=localTempoWarpForPair(vocals,bed,body,at,ratio);
+  if (!ordinary || ordinary.correctedFit.meanErrorMs<75 || !hasMeasuredDrumGrid(vocals) || !hasMeasuredDrumGrid(bed)) return ordinary;
+  const candidate=localTempoWarpForPair(vocals,bed,body,at,ratio,FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT/100);
+  if (!candidate || candidate.correctedFit.comparedBeats!==ordinary.correctedFit.comparedBeats
+    || candidate.correctedFit.meanErrorMs>ordinary.correctedFit.meanErrorMs*0.75
+    || candidate.correctedFit.matchedBeats<ordinary.correctedFit.matchedBeats+Math.ceil(ordinary.correctedFit.comparedBeats*0.1)) return ordinary;
+  return candidate;
+}
+
+/**
+ * A nominal autocorrelation BPM can be slightly biased across a performance.
+ * Recenter only a complete, already verified measured map using long-span
+ * observed pulse slopes. Never change the lead or relax the 4% local bound.
+ * Compare every candidate against the same source/lead pulse identities.
+ */
+export function recenterMeasuredFullTrackMap(
+  vocals: MashupSourceProfile, bed: MashupSourceProfile,
+  body: { fromMs: number; toMs: number }, at: number, nominal: number,
+  original: LocalTempoMap,
+): { ratio: number; map: LocalTempoMap } | null {
+  if (original.rateMode !== "measured-full-track" || !hasMeasuredDrumGrid(vocals)
+    || !hasMeasuredDrumGrid(bed) || body.fromMs !== 0 || body.toMs !== vocals.durationMs
+    || original.correctedFit.meanErrorMs < 35 || !(nominal > 0)) return null;
+  const dg=trustedProfileBeatGrid(vocals), bg=trustedProfileBeatGrid(bed);
+  if (!dg || !bg) return null;
+  const pairs=correspondingBeatPairs(dg,bg,body.fromMs,body.toMs,at,nominal,true);
+  if (!pairs || pairs.length < 96 || pairs.length !== original.correctedFit.comparedBeats
+    || pairs.at(-1)!.donorMs-pairs[0]!.donorMs < body.toMs*.9) return null;
+  const samePairs=(other:typeof pairs|null) => !!other && other.length===pairs.length &&
+    other.every((p,i)=>p.donorMs===pairs[i]!.donorMs && p.bedMs===pairs[i]!.bedMs);
+  if (!samePairs(correspondingBeatPairs(dg,bg,body.fromMs,body.toMs,
+    at+original.entryShiftMs,nominal,true))) return null;
+  // Median cross-endpoint slopes: no single early/late detector spike defines
+  // the center. Agreement across two different endpoint widths is required.
+  const longSlope=(n:number)=>median(pairs.slice(0,n).flatMap(a=>pairs.slice(-n).map(z=>
+    (z.bedMs-a.bedMs)/(z.donorMs-a.donorMs))));
+  const center=longSlope(8), wider=longSlope(16);
+  const relative=Math.abs(center/nominal-1);
+  if (!Number.isFinite(center) || Math.abs(center/wider-1)>.003 || relative<.002 || relative>.015) return null;
+  const activity=qualifiedVocalActivityIntervals(vocals).filter(p=>p.confidence>=.7);
+  const active=pairs.map(p=>activity.some(a=>p.donorMs>=a.startMs&&p.donorMs<=a.endMs));
+  if (active.filter(Boolean).length < 48) return null;
+  const errors=(map:LocalTempoMap)=>pairs.map(p=>Math.abs(
+    at+map.entryShiftMs+outputTimeForSourceTime(p.donorMs,map.points)-p.bedMs));
+  const stats=(e:number[])=>({mean:e.reduce((sum,x)=>sum+x,0)/e.length,
+    miss:e.filter(x=>x>GROOVE_MATCH_TOLERANCE_MS).length});
+  const jerk=(map:LocalTempoMap)=>{
+    const rates=map.points.slice(1).map((p,i)=>(p.outputMs-map.points[i]!.outputMs)/(p.sourceMs-map.points[i]!.sourceMs));
+    return Math.max(...rates.slice(1).map((r,i)=>Math.abs(r/rates[i]!-1)));
+  };
+  const oldErrors=errors(original), old=stats(oldErrors), oldVoice=stats(oldErrors.filter((_,i)=>active[i]));
+  const tail=Math.floor(pairs.length/8), oldTail=stats(oldErrors.slice(-tail));
+  let best:{ratio:number;map:LocalTempoMap}|null=null;
+  // A partial move toward the independently measured center may protect a
+  // well-established early groove better than the entire correction.
+  for(const fraction of [1,.75,.5]){
+    const ratio=nominal+(center-nominal)*fraction;
+    if (!samePairs(correspondingBeatPairs(dg,bg,body.fromMs,body.toMs,at,ratio,true))) continue;
+    const map=localTempoWarpForPair(vocals,bed,body,at,ratio,FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT/100);
+    if (!map || map.correctedFit.comparedBeats!==pairs.length
+      || !samePairs(correspondingBeatPairs(dg,bg,body.fromMs,body.toMs,at+map.entryShiftMs,ratio,true))
+      || Math.abs(map.entryShiftMs-original.entryShiftMs)>80 || jerk(map)>jerk(original)+1e-6) continue;
+    const e=errors(map), next=stats(e), voice=stats(e.filter((_,i)=>active[i]));
+    if(next.mean>old.mean*.85 || old.miss-next.miss<Math.ceil(pairs.length*.03)
+      || voice.mean>oldVoice.mean*.9 || oldVoice.miss-voice.miss<Math.ceil(active.filter(Boolean).length*.02)
+      || stats(e.slice(-tail)).mean>oldTail.mean*.8) continue;
+    // Avoid improving an average at the cost of a previously stable verse.
+    let protectedQuarters=true;
+    for(let q=0;q<4;q++){
+      const from=Math.floor(pairs.length*q/4),to=Math.floor(pairs.length*(q+1)/4);
+      const a=stats(oldErrors.slice(from,to)),b=stats(e.slice(from,to));
+      if(b.mean>a.mean+8 || b.miss>a.miss+2) protectedQuarters=false;
+    }
+    if(!protectedQuarters) continue;
+    const start=Math.round(at+map.entryShiftMs),span=Math.round(map.points.at(-1)!.outputMs);
+    if(start<0 || start+span>bed.durationMs || start+2*span<=bed.durationMs) continue;
+    if(!best || next.mean<stats(errors(best.map)).mean) best={ratio,map};
+  }
+  return best;
 }
 
 function nearestGridIndex(grid: readonly number[], timeMs: number): number {
@@ -2640,7 +3164,7 @@ function grooveAwareBedEntry(
 export function planMashup(
   vocals: MashupSourceProfile,
   bed: MashupSourceProfile,
-  options: { strategy?: MashupAlignmentStrategy; jointTempo?: boolean } = {},
+  options: { strategy?: MashupAlignmentStrategy; jointTempo?: boolean; allowMeasuredVocalRateCenter?: boolean; fullLengthEntryCandidateMs?:number } = {},
 ): MashupPlanResult {
   const strategy = options.strategy ?? "phrase-aware";
   vocals = profileFromCurrentEvidence(vocals);
@@ -2664,7 +3188,34 @@ export function planMashup(
   const trustedBedBpm = bedTempoEvidence?.bpm ?? null;
   const trustedVocalBpm = vocalTempoEvidence?.bpm ?? null;
 
-  if (trustedBedBpm !== null) {
+  /**
+   * A bed clock that was re-measured on the retained backing after a role
+   * change is a weaker reading of the SAME timeline, not a new clock. It may
+   * only govern the mashup when the lead can follow it within the live Fit
+   * policy. A pulse the live policy cannot fit keeps the lead's verified
+   * clock, instead of dragging the lead onto a foreign pulse.
+   */
+  const retainedBackingClock = (bed.tempoEvidenceScope ?? "source-clock") === "retained-backing"
+    && trustedBedBpm !== null;
+  const retainedBackingConflict = retainedBackingClock && trustedVocalBpm !== null
+    ? classifyCompositionClockConflict({
+      leadBpm: trustedVocalBpm,
+      retainedBpm: trustedBedBpm!,
+      lead: profileClockReading(vocals),
+      retained: profileClockReading(bed),
+    })
+    : null;
+  const leadClockGoverns = retainedBackingConflict?.kind === "outside-safe-stretch";
+
+  if (leadClockGoverns) {
+    masterBpm = trustedVocalBpm!;
+    rationale.push(
+      `master tempo = the lead's verified ${masterBpm.toFixed(2)} BPM; the retained backing's ${trustedBedBpm!.toFixed(2)} BPM reading is a pulse the live Fit policy cannot fit, so it does not become the mashup's clock.`,
+    );
+    warnings.push(
+      `The retained backing measures ${trustedBedBpm!.toFixed(2)} BPM against the lead's verified ${masterBpm.toFixed(2)} BPM. The lead keeps its own clock and the retained stems were not re-timed to match; the two sources may not be beat-locked.`,
+    );
+  } else if (trustedBedBpm !== null) {
     masterBpm = trustedBedBpm;
     if (bedTempoEvidence?.source === "beat-grid") {
       rationale.push(`master tempo = ${masterBpm.toFixed(2)} BPM derived from the instrumental's current beat grid (${bedTempoEvidence.confidence.toFixed(2)} phase-fit confidence).`);
@@ -2715,7 +3266,15 @@ export function planMashup(
   // Only calculate automatic tempo stretching when BOTH sources have trustworthy BPM evidence.
   // Otherwise preserve natural speed (1.0), mark alignment unverified, and explain honestly.
   let stretchRatio = 1.0;
-  if (trustedBedBpm !== null && trustedVocalBpm !== null) {
+  if (leadClockGoverns) {
+    // The retained backing's pulse is not being fitted to the lead, so the
+    // lead plays at its natural speed. No tempo transform is invented to
+    // reconcile two clocks that the live Fit policy refuses to fit.
+    stretchRatio = 1.0;
+    rationale.push(
+      `the lead stays at natural speed (${effectiveVocalBpm.toFixed(2)} BPM): the retained backing's pulse was not fitted to it, so no automatic tempo transform was applied.`,
+    );
+  } else if (trustedBedBpm !== null && trustedVocalBpm !== null) {
     // A single confidence number cannot express octave ambiguity, and a
     // hats-heavy part reads high with confidence 1.0. Choose the pulse-family
     // pairing that needs the least warp instead of taking both readings at face
@@ -2791,8 +3350,34 @@ export function planMashup(
 
   const beatMs = 60_000 / masterBpm;
   const barMs = beatMs * 4;
-  const body = vocalBodySpan(vocals);
-  const requestedEntry = bedEntryMs(bed, barMs);
+  const measuredBody = vocalBodySpan(vocals);
+  const body = strategy === "full-length"
+    ? { ...measuredBody, fromMs: 0, toMs: vocals.durationMs, why: "Full Length keeps the original vocal timeline, including rests." }
+    : measuredBody;
+  const sectionEntry = bedEntryMs(bed, barMs);
+  const opening = bed.grooveOpening;
+  // Section names are inferred from mix structure, not observed singing.
+  // If a verified original-singer pocket has already established sustained
+  // phrasing over an intact groove many bars before that inferred verse,
+  // avoid leaving most of the first verse instrumental. This is an entrance
+  // reference only: the original vocal is never part of the rendered bed.
+  const nativeGrid = strategy === "full-length" && !opening ? trustedProfileBeatGrid(bed) : null;
+  const nativePocket = nativeGrid && bed.pocket;
+  const nativeCue = nativePocket ? nativeGrid![nativePocket.anchor] : undefined;
+  const nativeOpening = nativePocket && nativeCue !== undefined
+    ? nativePocket.beats.slice(nativePocket.anchor, nativePocket.anchor + 8) : [];
+  const earlierNativeEntry = nativeCue !== undefined && nativeCue >= barMs
+    && sectionEntry.at - nativeCue >= 8 * barMs
+    && nativePocket && nativePocket.recurrence >= .015
+    && nativeOpening.length === 8
+    && nativeOpening.filter(b => b.groove > .1 && b.level > .08).length >= 6
+    && fullLengthPreRollEntry(vocals, bed, nativeCue, stretchRatio)
+    ? {at:nativeCue,why:`original singer establishes sustained phrasing over the measured intact groove at ${(nativeCue/1000).toFixed(2)}s, well before the inferred first body section; retain the complete donor pre-roll`}
+    : null;
+  const requestedEntry = strategy === "full-length" && opening && trustedProfileBeatGrid(bed)
+    && opening.atMs >= barMs && opening.atMs < sectionEntry.at - barMs && opening.atMs < bed.durationMs
+    ? {at:opening.atMs, why:`retained groove opens at ${(opening.atMs/1000).toFixed(2)}s: sustained bass +${opening.bassLiftDb.toFixed(1)}dB and instruments +${opening.instrumentLiftDb.toFixed(1)}dB join existing drums`}
+    : earlierNativeEntry ?? sectionEntry;
   const downbeatEntry = strategy === "downbeat"
     ? alignBedEntryToMeasuredDownbeat(bed, requestedEntry.at)
     : null;
@@ -2813,15 +3398,29 @@ export function planMashup(
     pitchMove.semitones,
     { searchPassages: strategy === "phrase-aware" },
   );
+  const preRoll = strategy === "full-length"
+    ? fullLengthPreRollEntry(vocals, bed, alignedEntry.at, stretchRatio) : null;
+  const initialEntry = preRoll?.at ?? alignedEntry.at;
+  const backbeatEntry = preRoll && strategy === "full-length"
+    ? fullLengthBackbeatAlignedEntry(vocals, bed, initialEntry, stretchRatio) : initialEntry;
+  let pocket = strategy === "full-length" ? phrasePlacement(vocals,bed,stretchRatio,entryRequestMs) : null;
+  const proposed=options.fullLengthEntryCandidateMs;
+  const candidateEntry=strategy==="full-length"&&trustedProfileBeatGrid(vocals)&&trustedProfileBeatGrid(bed)
+    &&proposed!==undefined&&Number.isSafeInteger(proposed)&&proposed>=0&&proposed<bed.durationMs
+    &&Math.abs(proposed-(pocket?.at??backbeatEntry))<=barMs*2.1
+    &&!opening?proposed:null;
+  if(candidateEntry!==null)pocket=null;
   const entry = {
-    at: alignedEntry.at,
-    why: [
+    at: candidateEntry ?? pocket?.at ?? backbeatEntry,
+    why: candidateEntry!==null ? "Nearby complete-performance phrase placement candidate; measure a fresh timing map before deciding harmonic fit." : [
       requestedEntry.why,
       downbeatEntry?.why,
       alignedEntry.why,
+      backbeatEntry !== initialEntry ? "measured alternating drum accents agree one beat later; original backing and full vocal source retained" : null,
+      preRoll ? `full source pre-roll starts at ${(backbeatEntry / 1000).toFixed(2)}s before local timing correction; sustained vocal entrance is at source ${(preRoll.phraseMs / 1000).toFixed(2)}s; no source is trimmed` : null,
     ].filter(Boolean).join("; "),
   };
-  rationale.push(entry.why);
+  rationale.push(pocket?.why ?? entry.why);
   if (alignedEntry.warning) warnings.push(alignedEntry.warning);
   if (strategy === "continuous") {
     rationale.push("continuous baseline: the full vocal body keeps its source timing; passage ranking, whole-body entry search, and local WSOLA correction are disabled.");
@@ -2837,9 +3436,9 @@ export function planMashup(
   warnings.push(...(vocals.grooveWarnings ?? []), ...(bed.grooveWarnings ?? []));
 
   rationale.push(body.why);
-  if (body.vocalActivityEvidence) {
+  if (strategy !== "full-length" && body.vocalActivityEvidence) {
     rationale.push("the crop keeps 250ms around measured voiced activity; word, syllable, and lyrical-meaning timing are not analyzed.");
-  } else {
+  } else if (strategy !== "full-length" && !body.vocalActivityEvidence) {
     warnings.push("No current isolated-vocal voicing intervals are available; the entry is not lyric-aware and the full vocal source window is retained.");
   }
 
@@ -2847,6 +3446,7 @@ export function planMashup(
   // Timeline coordinates and persisted clip durations are integer milliseconds.
   const stretchedMs = Math.round(vocalSpanMs * stretchRatio);
   const bedRoomMs = Math.max(0, bed.durationMs - entry.at);
+  const needsBackingLoop = strategy === "full-length" && bed.durationMs > 0 && stretchedMs > bedRoomMs;
 
   // A segment's declared source range must not exceed what its timeline span can
   // carry at the planned stretch ratio. Declaring 214.2s of source inside a
@@ -2879,19 +3479,65 @@ export function planMashup(
   if (strategy === "full-length" && stretchedMs > 0 && bedRoomMs > 0) {
     // Full Length mode: reproduce the complete performance, then repeat it from
     // its beginning while the bed has room, never forcing an awkward loop.
-    const firstEnd = Math.round(Math.min(bed.durationMs, entry.at + stretchedMs));
-    const firstCarried = clampSourceToTimeline(body.fromMs, body.toMs, firstEnd - entry.at);
+    // A complete, non-repeating donor pass can use the same measured local
+    // tempo correction as the paired-grid strategy. Keep the backing clock
+    // unchanged. Do not extend that evidence past the measured source grid,
+    // or reuse the map at a different backing position on a repeat.
+    // The short backing still has a known clock after each exact restart.
+    // Reuse measured per-pass beat timestamps, never an invented metronome.
+    const sourceBedGrid = needsBackingLoop ? trustedProfileBeatGrid(bed) : null;
+    const sourceVocalGrid = needsBackingLoop ? trustedProfileBeatGrid(vocals) : null;
+    const referenceEnd = Math.ceil(entry.at + stretchedMs * 1.05 + 2000);
+    const loopGrid = sourceBedGrid && sourceVocalGrid
+      ? repeatMeasuredBackingGrid(sourceBedGrid, bed.durationMs, referenceEnd) : null;
+    const loopReference = loopGrid ? {...bed, beatGridMs:loopGrid, durationMs:referenceEnd} : null;
+    const loopCandidate = loopReference ? fullTrackTempoWarp(vocals,loopReference,body,entry.at,stretchRatio) : null;
+    const expectedBeats = sourceVocalGrid && loopGrid
+      ? correspondingBeatPairs(sourceVocalGrid, loopGrid, body.fromMs, body.toMs, entry.at, stretchRatio, true)?.length ?? 0
+      : 0;
+    // Do not accept a deceptively good score measured on only the first pass.
+    const loopMap = loopCandidate && expectedBeats >= 24 &&
+      loopCandidate.baselineFit.comparedBeats >= expectedBeats - 1 &&
+      loopCandidate.correctedFit.comparedBeats === loopCandidate.baselineFit.comparedBeats &&
+      loopCandidate.correctedFit.matchedBeats / loopCandidate.correctedFit.comparedBeats >= .85 &&
+      loopCandidate.correctedFit.meanErrorMs <= 45 ? loopCandidate : null;
+    let candidateMap = needsBackingLoop ? loopMap : pocket ? pocket.map : entry.at + 2 * stretchedMs > bed.durationMs
+      ? fullTrackTempoWarp(vocals, bed, body, entry.at, stretchRatio) : null;
+    // This is a vocal-only transform. A route with donor rhythm/instrument
+    // choices must keep its independently established rate and role clocks.
+    if (options.allowMeasuredVocalRateCenter && !needsBackingLoop && !pocket && candidateMap) {
+      const recentered=recenterMeasuredFullTrackMap(vocals,bed,body,entry.at,stretchRatio,candidateMap);
+      if(recentered){
+        rationale.push(`Measured complete vocal clock recenters ${stretchRatio.toFixed(4)}x to ${recentered.ratio.toFixed(4)}x; same pulses, unchanged 4% local rate bound and retained backing clock.`);
+        stretchRatio=recentered.ratio;
+        candidateMap=recentered.map;
+      }
+    }
+    const mappedStart = Math.round(entry.at + (candidateMap?.entryShiftMs ?? 0));
+    const mappedSpan = candidateMap ? Math.round(candidateMap.points.at(-1)!.outputMs) : stretchedMs;
+    const acceptedMap = candidateMap && mappedStart >= 0 && mappedStart < bed.durationMs &&
+      (needsBackingLoop ? mappedStart + mappedSpan > bed.durationMs && mappedStart + mappedSpan <= referenceEnd
+        : mappedStart + mappedSpan <= bed.durationMs && mappedStart + 2 * mappedSpan > bed.durationMs) ? candidateMap : null;
+    const firstStart = acceptedMap ? mappedStart : entry.at;
+    const firstSpan = acceptedMap ? mappedSpan : stretchedMs;
+    const firstEnd = Math.round(needsBackingLoop ? firstStart + firstSpan : Math.min(bed.durationMs, firstStart + firstSpan));
+    const firstCarried = acceptedMap ? { toMs: body.toMs, trimmed: false }
+      : clampSourceToTimeline(body.fromMs, body.toMs, firstEnd - firstStart);
+    if (acceptedMap) rationale.push(
+      `full-length local tempo correction: paired-grid mean error ${acceptedMap.baselineFit.meanErrorMs.toFixed(1)} ms ? ${acceptedMap.correctedFit.meanErrorMs.toFixed(1)} ms; complete source retained`,
+    );
     segments.push({
-      mashupStartMs: entry.at,
+      mashupStartMs: firstStart,
       mashupEndMs: firstEnd,
       vocalsFromMs: body.fromMs,
       vocalsToMs: firstCarried.toMs,
-      crossfadeMs: crossfadeForSegment(entry.at, firstEnd),
-      rationale: `full-length pass: complete vocal body runs ${((firstEnd - entry.at) / 1000).toFixed(1)}s from ${(entry.at / 1000).toFixed(1)}s`,
+      crossfadeMs: crossfadeForSegment(firstStart, firstEnd),
+      ...(acceptedMap ? { localTempoMap: acceptedMap } : {}),
+      rationale: `full-length pass: complete vocal body runs ${((firstEnd - firstStart) / 1000).toFixed(1)}s from ${(firstStart / 1000).toFixed(1)}s`,
       stemType: "vocals",
       sourceRole: "vocals",
     });
-    const loops = planFullLengthLoops({
+    const loops = acceptedMap ? [] : planFullLengthLoops({
       bodyMs: stretchedMs,
       firstEndMs: firstEnd,
       bedDurationMs: bed.durationMs,
@@ -2914,8 +3560,12 @@ export function planMashup(
     if (loops.length > 0) {
       rationale.push(`full-length loop: ${loops.length} repeat${loops.length === 1 ? "" : "s"} of the complete body add ${(loopedMs / 1000).toFixed(1)}s of vocal`);
     }
-    if (firstEnd >= Math.round(bed.durationMs) && stretchedMs > bedRoomMs) {
-      warnings.push(`The complete vocal body (${((body.toMs - body.fromMs) / 1000).toFixed(1)}s) is longer than the bed has room (${(bedRoomMs / 1000).toFixed(1)}s) — it runs to the bed's end and the performance ends with the bed.`);
+    if (needsBackingLoop) {
+      rationale.push("The backing restarts from its own beginning when it runs out, rather than cutting the vocal ending.");
+      warnings.push("The full backing is repeated from its source start. This join is not a verified downbeat transition.");
+      if (acceptedMap) rationale.push("Measured repeated backing clock: the vocal local tempo map covers the actual source restarts without moving the bed.");
+      else if (!loopGrid) warnings.push("No trustworthy repeated beat grid across the backing restart; no loop-specific local correction was applied.");
+      else warnings.push("No bounded loop-specific timing correction met full-performance beat coverage and error checks.");
     }
     if (loops.length === 0 && firstEnd < Math.round(bed.durationMs)) {
       warnings.push(`The bed outlasts the vocal body and no repeat had room for at least ${(MIN_FULL_LENGTH_LOOP_MS / 1000).toFixed(0)}s, so the remaining bed runs instrumental rather than forcing a loop shorter than a musical unit.`);
@@ -3069,7 +3719,9 @@ export function planMashup(
       keyRelationship: pitchMove.relationship,
       segments,
       ...(arrangement ? { arrangement } : {}),
-      durationMs: bed.durationMs,
+      ...(pocket ? { phrasePocket: pocket.evidence } : {}),
+      durationMs: needsBackingLoop ? Math.max(bed.durationMs,...segments.map(s=>s.mashupEndMs)) : bed.durationMs,
+      ...(needsBackingLoop ? { backingLoopMs: bed.durationMs } : {}),
       rationale,
       warnings,
       passageSearch: alignedEntry.passageSearch,
@@ -3078,7 +3730,7 @@ export function planMashup(
   // beat-phase/phrase placement intact. Only strong, close, unambiguous tempo
   // evidence permits moving BOTH sources; otherwise retain the proven bed
   // timeline rather than manufacturing a new tempo.
-  if (options.jointTempo !== false && trustedBedBpm !== null && trustedVocalBpm !== null
+  if (!pocket && options.jointTempo !== false && trustedBedBpm !== null && trustedVocalBpm !== null
     && (bed.bpmConfidence ?? 0) >= 0.8 && (vocals.bpmConfidence ?? 0) >= 0.8
     && Math.abs(trustedVocalBpm / trustedBedBpm - 1) > 0.01
     && Math.abs(trustedVocalBpm / trustedBedBpm - 1) <= 0.08
@@ -3091,6 +3743,7 @@ export function planMashup(
       plan.bedStretchRatio = ratio;
       plan.vocalsStretchRatio *= ratio;
       plan.durationMs = scale(plan.durationMs);
+      if (plan.backingLoopMs !== undefined) plan.backingLoopMs = Math.max(1, scale(plan.backingLoopMs));
       plan.segments = segments.map((segment) => ({
         ...segment,
         mashupStartMs: scale(segment.mashupStartMs),
@@ -3189,7 +3842,10 @@ function applyCrossStemGroove(plan: MashupPlan, vocals: MashupSourceProfile, bed
   let decision = phaseReferences.length === 0
     ? "No same-role stem pair is available to justify an entry move; cross-role attacks are context only. Preserve the current phrasing."
     : "No stable, small same-role entry correction is justified. Preserve the current phrasing.";
-  if (plan.segments.some((segment) => segment.localTempoMap)) {
+  if (plan.phrasePocket) {
+    shift = 0;
+    decision = "Preserve the complete performance on its selected instrumental phrase.";
+  } else if (plan.segments.some((segment) => segment.localTempoMap)) {
     shift = 0;
     decision = "Preserve accepted local timing maps; a constant-phase comparison cannot override a non-linear warp.";
   } else if (plan.passageSearch?.evaluations.some((evaluation) => evaluation.selected)) {
@@ -3248,10 +3904,18 @@ export type MashupAlignmentCandidate = {
 export function compareMashupAlignmentCandidates(
   vocals: MashupSourceProfile,
   bed: MashupSourceProfile,
-  options: { jointTempo?: boolean } = {},
+  options: {
+    jointTempo?: boolean;
+    fullLength?: { vocals: MashupSourceProfile; bed: MashupSourceProfile };
+    allowMeasuredVocalRateCenter?: boolean;
+  } = {},
 ): MashupAlignmentCandidate[] {
   return MASHUP_ALIGNMENT_CANDIDATES.map(({ id, title }) => {
-    const result = planMashup(vocals, bed, { strategy: id, jointTempo: options.jointTempo });
+    const full = id === "full-length" ? options.fullLength : undefined;
+    const result = planMashup(full?.vocals ?? vocals, full?.bed ?? bed, {
+      strategy: id, jointTempo: full ? false : options.jointTempo,
+      allowMeasuredVocalRateCenter: id === "full-length" && options.allowMeasuredVocalRateCenter,
+    });
     if (!result.ok) {
       return { id, title, available: false, unavailableReason: result.reason, plan: null };
     }
@@ -3371,6 +4035,17 @@ export type MashupPcmInput = {
   mix?: {
     matchVocalLoudness?: boolean;
     limit?: boolean;
+    /**
+     * How the bed is ducked under the vocal.
+     *
+     * - `"vocal"` (default): the duck follows the vocal's own level, so the
+     *   bed only gives way where something is actually sung.
+     * - `"plan"`: the duck follows the plan's segment window instead, so
+     *   the bed stays down for the whole segment. This is the behaviour
+     *   before the vocal-driven duck and is kept only so a controlled A/B
+     *   render can reproduce it exactly.
+     */
+    duck?: "vocal" | "plan";
   };
 };
 
@@ -3399,10 +4074,49 @@ function trapezoidGain(atMs: number, startMs: number, endMs: number, crossfadeMs
  *  Mix rule: the vocal is gain-matched to the bed's measured loudness and
  *  the sum is scaled into headroom and passed through the existing
  *  stereo-linked true-peak limiter. Nothing is hard-clipped. */
+/** Shared render/save timeline for a chosen donor instrumental role. Full
+ * Length repeats the shorter role from its own source zero, without resetting
+ * the other roles or cutting the longer performance. A repeat is a source
+ * wrap, not evidence that its seam is a measured musical downbeat. */
+export function planDonorLayerPasses(plan: MashupPlan, sourceDurationMs: number, role?: string): Array<{
+  timelineStartMs: number; sourceOffsetMs: number; durationMs: number;
+  fadeInMs: number; fadeOutMs: number; map: LocalTempoMap;
+}> {
+  const first = plan.segments[0];
+  const full = plan.alignmentStrategy === "full-length";
+  const passes: Array<{
+    timelineStartMs: number; sourceOffsetMs: number; durationMs: number;
+    fadeInMs: number; fadeOutMs: number; map: LocalTempoMap;
+  }> = [];
+  let at = full && role ? plan.donorRoleEntries?.[role]?.timelineStartMs ?? first?.mashupStartMs ?? 0 : first?.mashupStartMs ?? 0;
+  let sourceOffsetMs = first?.vocalsFromMs ?? 0;
+  while (at < plan.durationMs) {
+    const map = donorClipTempoMap(sourceDurationMs - sourceOffsetMs,
+      plan.durationMs - at, plan.vocalsStretchRatio,
+      passes.length === 0 ? first?.localTempoMap : undefined);
+    if (!map) break;
+    const durationMs = Math.min(plan.durationMs - at, Math.round(map.points.at(-1)!.outputMs));
+    if (durationMs <= 0) break;
+    const more = full && at + durationMs < plan.durationMs;
+    // De-click only the wrapping edge. Normal non-full-length behavior stays
+    // unchanged; both paths use the same per-pass source/time map.
+    passes.push({ timelineStartMs: at, sourceOffsetMs, durationMs, map,
+      fadeInMs: full && passes.length > 0 ? Math.min(20, Math.floor(durationMs / 2)) : 0,
+      fadeOutMs: more ? Math.min(20, Math.floor(durationMs / 2)) : 0 });
+    if (!full) break;
+    at += durationMs;
+    sourceOffsetMs = 0;
+  }
+  return passes;
+}
+
 export function renderMashupWithBus(
   plan: MashupPlan,
   input: MashupPcmInput,
-): { pcm: StereoBuffer; mix: MashupMixResult } {
+): { pcm: StereoBuffer; mix: MashupMixResult; gainRecipe: {
+  vocalGain: number; donorLayerGain: number; duckDepth: number;
+  duckCurve: ReturnType<typeof buildMashupDuckCurve> | null;
+} } {
   const { sampleRate } = input;
   const totalFrames = Math.max(1, Math.round((plan.durationMs / 1000) * sampleRate));
   const summed = new Float32Array(totalFrames * 2);
@@ -3410,13 +4124,14 @@ export function renderMashupWithBus(
   const bedPcm = plan.bedStretchRatio && Math.abs(plan.bedStretchRatio - 1) > 0.001
     ? input.bedStems?.length
       ? (() => {
-        const output = new Float32Array(totalFrames * 2);
+        const backingFrames = plan.backingLoopMs ? Math.max(1, Math.round(plan.backingLoopMs * sampleRate / 1000)) : totalFrames;
+        const output = new Float32Array(backingFrames * 2);
         for (const stem of input.bedStems) {
           const frames = stem.length / 2;
-          const stretched = timeStretch(stem, totalFrames / frames, sampleRate, [
+          const stretched = timeStretch(stem, backingFrames / frames, sampleRate, [
             { inputFrame: 0, outputFrame: 0 },
-            { inputFrame: Math.round(frames / 2), outputFrame: Math.round(totalFrames / 2) },
-            { inputFrame: frames, outputFrame: totalFrames },
+            { inputFrame: Math.round(frames / 2), outputFrame: Math.round(backingFrames / 2) },
+            { inputFrame: frames, outputFrame: backingFrames },
           ]);
           for (let index = 0; index < Math.min(output.length, stretched.length); index++) {
             output[index] += stretched[index]!;
@@ -3461,7 +4176,7 @@ export function renderMashupWithBus(
   // Deliberately layered donor stems only. Everything else in the donor's
   // separation run stays out of the mix; the bed already carries those roles.
   const layerTypes = new Set((input.layerStemTypes ?? []).map((type) => String(type)));
-  const preparedStems: Array<{ type: string; pcm: StereoBuffer; offsetFrames: number; sourceLeadMs: number }> = [];
+  const preparedStems: Array<{ type: string; pcm: StereoBuffer; offsetFrames: number; sourceLeadMs: number; fadeInFrames: number; fadeOutFrames: number }> = [];
   if (input.stems && layerTypes.size > 0) {
     for (const [stemName, rawStemBuffer] of input.stems) {
       if (!stemName.startsWith("donor_")) continue;
@@ -3477,80 +4192,132 @@ export function renderMashupWithBus(
       //
       // Without (1) a late-entering phrase drags 2.5 s of donor instrumental in
       // ahead of it; without (2) the layer drifts against the bed within a bar.
-      const entry = plan.segments[0];
-      const sourceLeadFrames = Math.round(((entry?.vocalsFromMs ?? 0) / 1000) * sampleRate) * 2;
-      const trimmed = rawStemBuffer.subarray(Math.min(sourceLeadFrames, rawStemBuffer.length));
-      // Instrumental donor stems keep their native pitch. They follow the
-      // session tempo like the bed does — and like the vocal does.
-      //
-      // A constant stretch ratio is only correct when the plan accepted a
-      // constant tempo. When a piecewise `localTempoMap` was measured and
-      // accepted, the vocal is warped through that map; stretching the donor
-      // by the constant ratio instead makes the two drift apart *within* the
-      // phrase even though they start together. So the donor is given the same
-      // map, minus the vocal's pitch shift, which would be wrong for drums.
-      const donorTempoMap = donorClipTempoMap(
-        trimmed.length / 2 / sampleRate * 1000,
-        plan.durationMs - (entry?.mashupStartMs ?? 0),
-        plan.vocalsStretchRatio,
-        entry?.localTempoMap,
-      );
-      if (!donorTempoMap) continue;
-      let pcm: StereoBuffer;
-      {
-        const inputFrames = Math.min(trimmed.length / 2, Math.round(
-          donorTempoMap.points.at(-1)!.sourceMs / 1000 * sampleRate,
-        ));
-        const outputFrames = Math.max(1, Math.round(
-          (donorTempoMap.points.at(-1)!.outputMs / 1000) * sampleRate,
-        ));
-        const timeMap: TimeStretchMapPoint[] = donorTempoMap.points.map((point) => ({
-          outputFrame: Math.round((point.outputMs / 1000) * sampleRate),
-          inputFrame: Math.round((point.sourceMs / 1000) * sampleRate),
-        }));
-        timeMap[0] = { outputFrame: 0, inputFrame: 0 };
-        timeMap[timeMap.length - 1] = { outputFrame: outputFrames, inputFrame: inputFrames };
-        pcm = timeStretch(trimmed.subarray(0, inputFrames * 2), outputFrames / inputFrames, sampleRate, timeMap);
+      const full = plan.alignmentStrategy === "full-length";
+      const rawDurationMs = rawStemBuffer.length / 2 / sampleRate * 1000;
+      const passes = planDonorLayerPasses(plan, full ? Math.round(rawDurationMs) : rawDurationMs, type);
+      // Reuse a full repeated pass rather than time-stretching its audio every
+      // time it appears. A clipped final pass has a different map and cache key.
+      const cache = new Map<string, StereoBuffer>();
+      for (const pass of passes) {
+        const from = Math.round(pass.sourceOffsetMs / 1000 * sampleRate) * 2;
+        const trimmed = rawStemBuffer.subarray(Math.min(from, rawStemBuffer.length));
+        const key = JSON.stringify([pass.sourceOffsetMs, pass.map.points]);
+        let pcm = cache.get(key);
+        if (!pcm) {
+          const inputFrames = Math.min(trimmed.length / 2,
+            Math.round(pass.map.points.at(-1)!.sourceMs / 1000 * sampleRate));
+          const outputFrames = Math.max(1,
+            Math.round(pass.map.points.at(-1)!.outputMs / 1000 * sampleRate));
+          if (inputFrames <= 0) continue;
+          const timeMap: TimeStretchMapPoint[] = pass.map.points.map((point) => ({
+            outputFrame: Math.round(point.outputMs / 1000 * sampleRate),
+            inputFrame: Math.round(point.sourceMs / 1000 * sampleRate),
+          }));
+          timeMap[0] = { outputFrame: 0, inputFrame: 0 };
+          timeMap[timeMap.length - 1] = { outputFrame: outputFrames, inputFrame: inputFrames };
+          pcm = timeStretch(trimmed.subarray(0, inputFrames * 2),
+            outputFrames / inputFrames, sampleRate, timeMap);
+          const fittedPitch = full ? (type === "bass" ? plan.donorBassFit?.pitchSemitones : plan.donorInstrumentFits?.[type]?.pitchSemitones) : 0;
+          if (fittedPitch && ["bass","other","guitar","piano"].includes(type)) {
+            pcm = pitchShift(pcm, fittedPitch, sampleRate);
+          }
+          cache.set(key, pcm);
+        }
+        const offsetFrames = Math.max(0, Math.round(pass.timelineStartMs / 1000 * sampleRate));
+        preparedStems.push({ type, pcm, offsetFrames, sourceLeadMs: pass.sourceOffsetMs,
+          fadeInFrames: Math.round(pass.fadeInMs * sampleRate / 1000),
+          fadeOutFrames: Math.round(pass.fadeOutMs * sampleRate / 1000) });
       }
-      // `mashupStartMs` is already the map-corrected entry (the planner folds
-      // `entryShiftMs` into it), so the layer starts exactly where the vocal
-      // starts. Adding the shift again would double-count it.
-      const offsetFrames = Math.max(0, Math.round(((entry?.mashupStartMs ?? 0) / 1000) * sampleRate));
-      preparedStems.push({ type, pcm, offsetFrames, sourceLeadMs: (entry?.vocalsFromMs ?? 0) });
     }
   }
 
-  const bedFrames = Math.min(totalFrames, Math.floor(bedPcm.length / 2));
+  // The bed ducks under the VOCAL, not under the plan's segment window. A
+  // plan segment is a time range; a real vocal is loud in places and silent
+  // in others, and ducking the bed across the whole range scoops the
+  // instrumental out of every rest, breath and count-in. The curve is built
+  // from the vocal as the mix will play it — see mashup-duck.ts.
+  //
+  // `mix.duck: "plan"` reproduces the previous, plan-driven duck exactly;
+  // it exists so a controlled A/B render can measure the difference.
+  const planDrivenDuck = input.mix?.duck === "plan";
+  const duckCurve = planDrivenDuck
+    ? null
+    : buildMashupDuckCurve(
+      prepared.map(({ segment, pcm }) => ({
+        startFrame: plan.alignmentStrategy==="full-length"
+          ? Math.round(segment.mashupStartMs * sampleRate / 1000)
+          : Math.round((segment.mashupStartMs / 1000) * sampleRate),
+        pcm,
+        gainAt: (frame: number) => trapezoidGain(
+          (frame / sampleRate) * 1000,
+          segment.mashupStartMs,
+          segment.mashupEndMs,
+          segment.crossfadeMs,
+        ),
+      })),
+      totalFrames,
+      sampleRate,
+    );
+
+  const decodedBedFrames = Math.floor(bedPcm.length / 2);
+  const plannedLoopFrames = plan.backingLoopMs ? Math.round(plan.backingLoopMs * sampleRate / 1000) : null;
+  // The editable timeline rounds source lengths to milliseconds. At a
+  // restart, sub-millisecond differences between the decoded tail and the
+  // persisted clip must not accumulate into an offset on every repeat.
+  // Only normalize the <=1ms source rounding of a native Full Length bed.
+  const bedFrames = Math.min(totalFrames,
+    plan.alignmentStrategy==="full-length"&&!plan.bedStretchRatio&&plannedLoopFrames!==null
+    &&Math.abs(plannedLoopFrames-decodedBedFrames)<=Math.ceil(sampleRate/1000)
+      ?plannedLoopFrames:decodedBedFrames);
+  const preparedStarts=prepared.map(({segment})=>Math.round(segment.mashupStartMs*sampleRate/1000));
   for (let frame = 0; frame < totalFrames; frame += 1) {
     const atMs = (frame / sampleRate) * 1000;
 
-    // Bed gain: 1.0, ducked by a smoothed trapezoid under active vocals.
-    let duck = 0;
-    for (const { segment } of prepared) {
-      duck = Math.max(duck, trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs));
+    // Bed gain: 1.0, ducked by the vocal's own level.
+    let duck: number;
+    if (duckCurve) {
+      duck = duckDepthAt(duckCurve, frame);
+    } else {
+      duck = 0;
+      for (const { segment } of prepared) {
+        duck = Math.max(duck, trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs));
+      }
     }
     const bedGain = 1 - DUCK_DEPTH * duck;
 
     let left = 0;
     let right = 0;
-    if (frame < bedFrames) {
-      left = bedPcm[frame * 2]! * bedGain;
-      right = bedPcm[frame * 2 + 1]! * bedGain;
+    if (frame < bedFrames || (plan.backingLoopMs && bedFrames > 0)) {
+      const sourceFrame = frame % bedFrames;
+      const fadeFrames = Math.max(1, Math.round(sampleRate * 0.02));
+      const wrapEdge = plan.backingLoopMs
+        ? Math.min(1, frame >= bedFrames ? sourceFrame / fadeFrames : 1,
+          frame - sourceFrame + bedFrames < totalFrames ? (bedFrames - sourceFrame) / fadeFrames : 1)
+        : 1;
+      left = (bedPcm[sourceFrame * 2] ?? 0) * bedGain * wrapEdge;
+      right = (bedPcm[sourceFrame * 2 + 1] ?? 0) * bedGain * wrapEdge;
     }
 
-    for (const { segment, pcm } of prepared) {
+    for (let i=0;i<prepared.length;i++) {
+      const {segment,pcm}=prepared[i]!;
       const gain = trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs);
       if (gain <= 0) continue;
-      const vocalFrame = Math.round(((atMs - segment.mashupStartMs) / 1000) * sampleRate);
+      // A half-sample entry must round once, not independently for each
+      // output frame (floating-point subtraction otherwise skips/reuses samples).
+      const vocalFrame = plan.alignmentStrategy==="full-length"
+        ?frame-preparedStarts[i]!
+        :Math.round(((atMs - segment.mashupStartMs) / 1000) * sampleRate);
       if (vocalFrame < 0 || vocalFrame * 2 + 1 >= pcm.length) continue;
       left += pcm[vocalFrame * 2]! * gain * vocalGain;
       right += pcm[vocalFrame * 2 + 1]! * gain * vocalGain;
     }
 
-    for (const { pcm: stemBuffer, offsetFrames } of preparedStems) {
+    for (const { pcm: stemBuffer, offsetFrames, fadeInFrames, fadeOutFrames } of preparedStems) {
       const stemFrame = frame - offsetFrames;
       if (stemFrame < 0 || stemFrame * 2 + 1 >= stemBuffer.length) continue;
-      const stemGain = DONOR_LAYER_GAIN * (1 - DUCK_DEPTH * duck);
+      const wrapGain = Math.min(1, fadeInFrames > 0 ? stemFrame / fadeInFrames : 1,
+        fadeOutFrames > 0 ? (stemBuffer.length / 2 - stemFrame) / fadeOutFrames : 1);
+      const stemGain = DONOR_LAYER_GAIN * (1 - DUCK_DEPTH * duck) * wrapGain;
       left += stemBuffer[stemFrame * 2]! * stemGain;
       right += stemBuffer[stemFrame * 2 + 1]! * stemGain;
     }
@@ -3560,6 +4327,7 @@ export function renderMashupWithBus(
     summed[frame * 2 + 1] = right;
   }
 
+  const gainRecipe = { vocalGain, donorLayerGain: DONOR_LAYER_GAIN, duckDepth: DUCK_DEPTH, duckCurve };
   if (input.mix?.limit === false) {
     // Controlled A/B render: no attenuation and no ceiling, so a comparison
     // can attribute a difference to composition rather than to limiting.
@@ -3568,6 +4336,7 @@ export function renderMashupWithBus(
     const stage = measureMashupMixStage(pcm, sampleRate, { fullTruePeak });
     return {
       pcm,
+      gainRecipe,
       mix: {
         pcm,
         balance: balance ?? unmeasuredBalance("Loudness matching was disabled for this render."),
@@ -3583,6 +4352,7 @@ export function renderMashupWithBus(
   const finished = finishMashupMix({ summed, sampleRate });
   return {
     pcm: finished.pcm,
+    gainRecipe,
     mix: { ...finished, balance: balance ?? unmeasuredBalance("Loudness matching was disabled for this render.") },
   };
 }

@@ -1,0 +1,40 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock";
+import {fitNativeBassQuietRestart,confirmPreparedBassQuietRestart,validateNativeBassQuietRestartPlan} from "./native-bass-quiet-restart";
+import {renderNativeRoleTrack} from "./native-lead-role-render";
+import {measureNativeSilentEdges} from "./native-silent-edge";
+const mk=(id:string,durationMs:number):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:(id==="lead"?"a":"b").repeat(64),
+ stemChecksums:{vocals:"1".repeat(64),bass:"2".repeat(64),other:"3".repeat(64),drums:"4".repeat(64)},
+ frames:Math.round(durationMs*44.1),sampleRate:44100,bpm:120,confidence:.95,beatGridMs:Array.from({length:Math.floor(durationMs/500)},(_,i)=>i*500)});
+test("a source-verified quiet bass repeat preserves pitch, rate and every sample of the first pass",()=>{
+ const lead=mk("lead",160000),donor=mk("donor",100400),clocks=[lead,donor];
+ const x=planNativeRoleClock({leadSourceId:"lead",roleSourceIds:{vocals:"lead",drums:"lead",other:"lead",bass:"donor"},clocks});assert(x.ok);
+ const {plan}=x,b=plan.roles.find(r=>r.role==="bass")!;
+ const pcm=new Float32Array(donor.frames*2);pcm.fill(.12,44100*2, donor.frames*2-44100*2);
+ const attacks=donor.beatGridMs.map(t=>t+120).filter(t=>t<100000),notes=donor.beatGridMs.map(t=>t+180).filter(t=>t<100000);
+ const quiet=measureNativeSilentEdges([{role:"bass",pcm,protectedMs:[]}]);assert(quiet);
+ const draft=fitNativeBassQuietRestart({plan,clocks,quietEdges:quiet,attacksMs:attacks,noteStartsMs:notes});assert(draft);
+ assert.equal(draft.bassRestartTiming?.gapFrames,4410);
+ assert.equal(validateNativeBassQuietRestartPlan(draft),false,"unconfirmed actual preparation cannot authorize a render");
+ const confirmed=confirmPreparedBassQuietRestart(draft,pcm,[]);assert(confirmed);assert(validateNativeBassQuietRestartPlan(confirmed));
+ const r=confirmed.roles.find(v=>v.role==="bass")!;
+ assert.equal(r.durationRatio,b.durationRatio);assert.equal(r.pitchSemitones,b.pitchSemitones);assert.equal(r.entryFrame,b.entryFrame);assert.deepEqual(r.passes[0],b.passes[0]);
+ assert.deepEqual(confirmed.roles.filter(v=>v.native),plan.roles.filter(v=>v.native));assert.equal(confirmed.durationFrames,plan.durationFrames);
+ const source={sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemChecksumSha256:r.stemChecksumSha256,role:"bass" as const,sampleRate:44100 as const,pcm};
+ const old=renderNativeRoleTrack(b,source,plan.durationFrames),next=renderNativeRoleTrack(r,source,plan.durationFrames);
+ const seam=b.passes[0]!.durationFrames+b.entryFrame;
+ assert.deepEqual(next.subarray(0,seam*2),old.subarray(0,seam*2));
+ assert(next.subarray(seam*2,(seam+4410)*2).every(v=>v===0));
+ assert.equal(next[(seam+4410+44100)*2],old[(seam+44100)*2]);
+ assert.equal(next.length,old.length);
+ const wrong={...confirmed,bassRestartTiming:{...confirmed.bassRestartTiming!,restartFrame:r.passes[1]!.timelineStartFrame+1}};assert(!validateNativeBassQuietRestartPlan(wrong));
+ const badMap={...confirmed,roles:confirmed.roles.map(v=>v===r?{...v,passes:[r.passes[0]!,{...r.passes[1]!,tempoMap:{...r.passes[1]!.tempoMap!,points:r.passes[1]!.tempoMap!.points.map((p,i)=>i===1?{...p,outputMs:p.outputMs+20}:p)}}]}:v)};assert(!validateNativeBassQuietRestartPlan(badMap));
+ const active=pcm.slice();active[4]=.1;assert.equal(confirmPreparedBassQuietRestart(draft,active,[]),null);
+ assert.throws(()=>renderNativeRoleTrack(r,{...source,pcm:active},plan.durationFrames),/quiet/);
+ assert.equal(fitNativeBassQuietRestart({plan,clocks,quietEdges:{...quiet,leadingFrames:100},attacksMs:attacks,noteStartsMs:notes}),null);
+ assert.equal(fitNativeBassQuietRestart({plan,clocks,quietEdges:quiet,attacksMs:attacks,noteStartsMs:notes.slice(0,3)}),null);
+ const other=plan.roles.find(v=>v.role==="other")!;
+ const grouped={...plan,roles:plan.roles.map(v=>v===other?{...v,native:false}:v)};
+ assert.equal(fitNativeBassQuietRestart({plan:grouped,clocks,quietEdges:quiet,attacksMs:attacks,noteStartsMs:notes}),null);
+});

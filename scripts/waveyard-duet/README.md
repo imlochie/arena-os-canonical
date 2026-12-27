@@ -80,6 +80,28 @@ window at the same overall loudness. Short quiet regions can be musical rests;
 use source evidence before classifying them. The report does not certify sound
 quality, source identity across different disposable databases, or parity.
 
+## Portable Instruments Fit A/B regression (synthetic, no downloads)
+
+The regression generator uses only Python's standard library. It writes temporary 11-lane
+float32 captures synthesized from tones and silence; do not commit its WAV/PCM output.
+The positive case models the same lead cue and saved bass with Instruments restored from a
+quiet old passage into the active section, while an annotated shared break remains empty.
+Negative controls cover filling that break, dropping drums in a named interval, and changing
+the saved bass source.
+
+```sh
+python scripts/waveyard-duet/test_instruments_fit_regression.py
+out=$(mktemp -d)
+python scripts/waveyard-duet/instruments-fit-regression.py generate "$out"
+python scripts/waveyard-duet/instruments-fit-regression.py check \\
+  "$out/before.json" "$out/before.pcm" "$out/after.json" "$out/after.pcm"
+rm -rf "$out"
+```
+
+Interval checks map lead time through the capture's audio-clock origin derived from worklet
+frame stamps and the immediate donor event, not file start. This is a portable routing/continuity
+regression, not a real-song listening result or a replacement for the actual-player A/B.
+
 ## Finished-remix reference (local stereo files)
 
 Use the public upload to identify the intended edit; if playback is blocked, an authorized

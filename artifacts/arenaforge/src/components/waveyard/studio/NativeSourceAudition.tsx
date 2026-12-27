@@ -1,0 +1,205 @@
+import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
+"use client";
+import {useEffect,useRef,useState} from "react";
+import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit} from "./native-source-audition";
+type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
+const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
+const format=(s:number)=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`;
+/** This is deliberately an independent audition workflow, not a silent
+ * replacement for the existing alignment comparison path. Save is enabled
+ * only after the exact plan is rendered; backend binds its identity too. */
+export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName,disabled,stemDecisions,onBusyChange}:Props){
+ const [banks,setBanks]=useState<NativeAuditionBanks|null>(null);
+ const [bankError,setBankError]=useState<string|null>(null);
+ const [bankRefresh,setBankRefresh]=useState(0);
+ const [bankSelection,setBankSelection]=useState<NativeBankSelection>({});
+ const [bankOptions,setBankOptions]=useState<{vocal:readonly NativeAuditionBankOption[];bed:readonly NativeAuditionBankOption[]}>({vocal:[],bed:[]});
+ const allowedChoices=nativeChoicesForBanks(banks);
+ const currentChoice=stemDecisions&&banks?nativeChoiceFromStemDecisions(stemDecisions,banks):null;
+ const [choice,setChoice]=useState<NativeRoleChoice>("bed-vocal");
+ const [balance,setBalance]=useState<NativeBalanceChoice>("vocal-space");
+ const [bassPreparation,setBassPreparation]=useState<NativeBassPreparationChoice>("auto");
+ const [inspectGroove,setInspectGroove]=useState(false);
+ const [result,setResult]=useState<NativeAuditionPlanReply|null>(null);
+ const [preview,setPreview]=useState<string|null>(null);
+ const [busy,setBusy]=useState<"plan"|"render"|"save"|"audit"|null>(null);
+ const [error,setError]=useState<string|null>(null);
+ const [saved,setSaved]=useState(false);
+ const [audit,setAudit]=useState<NativeVocalBankDisagreement|null>(null);
+ const [auditError,setAuditError]=useState<string|null>(null);
+ const urlRef=useRef<string|null>(null),generation=useRef(0),requestRef=useRef<AbortController|null>(null);
+ const detailsRef=useRef<HTMLDetailsElement|null>(null);
+ const choiceTouched=useRef(false),fromCurrentChoices=useRef(false);
+ const decisionsSignature=stemDecisions?JSON.stringify(Object.entries(stemDecisions).sort()):null;
+ const lastDecisions=useRef(decisionsSignature);
+ const needsCurrentBank=Boolean(vocalsId&&bedId);
+ useEffect(()=>{
+  if(!needsCurrentBank||!vocalsId||!bedId||vocalsId===bedId)return;
+  const controller=new AbortController();
+  setBanks(null);setBankError(null);setAudit(null);setAuditError(null);
+  void getNativeAuditionBanks(`/api/waveyard/projects/${projectId}/mashup`,vocalsId,bedId,fetch,controller.signal,bankSelection).then(value=>{
+   if(!controller.signal.aborted){setBanks(value);setBankOptions({vocal:value.vocalOptions??[],bed:value.bedOptions??[]});}
+  }).catch(e=>{if(!controller.signal.aborted)setBankError(e instanceof Error?e.message:"Current separation banks unavailable.");});
+  return ()=>controller.abort();
+ },[needsCurrentBank,projectId,vocalsId,bedId,bankRefresh,bankSelection]);
+ useEffect(()=>{if(currentChoice&&!choiceTouched.current)setChoice(currentChoice);},[currentChoice]);
+ const enabled=!disabled&&vocalsId!==bedId&&Boolean(vocalsId&&bedId)&&Boolean(banks?.nativeBankFingerprint);
+ const invalidate=()=>{
+  generation.current++;requestRef.current?.abort();requestRef.current=null;
+  if(urlRef.current){URL.revokeObjectURL(urlRef.current);urlRef.current=null;}
+  setAudit(null);setAuditError(null);setResult(null);setPreview(null);setError(null);setBusy(null);setSaved(false);onBusyChange?.(false);
+ };
+ useEffect(()=>{
+  if(lastDecisions.current!==decisionsSignature&&fromCurrentChoices.current){fromCurrentChoices.current=false;invalidate();}
+  lastDecisions.current=decisionsSignature;
+ },[decisionsSignature]);
+ // Component is keyed by source identity in MashupStudio. Dispose async work
+ // and object URLs if either selected track changes or the view closes.
+ useEffect(()=>()=>{generation.current++;requestRef.current?.abort();if(urlRef.current)URL.revokeObjectURL(urlRef.current);onBusyChange?.(false);},[onBusyChange]);
+ async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false){
+  // Freeze the exact selected roles and mix balance for this whole request
+  // chain. React state may not update until after the first fetch begins.
+  if(!enabled||busy||action!=="plan"&&!result||action==="save"&&(!preview||saved))return;
+  const requestedChoice=choiceOverride??choice;
+  if(!allowedChoices.includes(requestedChoice)){setError("Choose a supported stem arrangement for the selected separation banks.");return;}
+  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
+  if(action==="plan"){invalidate();choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);}
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy(action);onBusyChange?.(true);setError(null);
+  try{
+   const url=`/api/waveyard/projects/${projectId}/mashup`;
+   if(action==="plan"&&renderAfterPlan){
+    const {blob}=await planAndRenderNativeAudition({url,payload,signal:controller.signal,request:fetch,onPlan:body=>{
+     if(id===generation.current){setResult(body);setBusy("render");}
+    }});
+    if(id!==generation.current)return;
+    if(urlRef.current)URL.revokeObjectURL(urlRef.current);
+    urlRef.current=URL.createObjectURL(blob);setPreview(urlRef.current);setSaved(false);
+    return;
+   }
+   const response=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,
+    body:JSON.stringify({action,...payload,...(action!=="plan"?{nativePlanFingerprint:result!.nativePlanFingerprint}:{})})});
+   if(id!==generation.current)return;
+   if(!response.ok){
+    const body=await response.json().catch(()=>({}));
+    if(id!==generation.current)return;
+    if(response.status===409){invalidate();setBankRefresh(n=>n+1);setError(body.error??"Plan changed. Re-plan before auditioning.");return;}
+    throw Error(body.error??"That native-clock candidate is unavailable.");
+   }
+   if(action==="plan"){
+    const body=verifyNativeAuditionPlan(await response.json(),payload);
+    if(id!==generation.current)return;
+    setResult(body);
+   }else if(action==="render"){
+    const blob=await verifyNativeAuditionPreview(response,result!,controller.signal);if(id!==generation.current)return;
+    if(urlRef.current)URL.revokeObjectURL(urlRef.current);
+    urlRef.current=URL.createObjectURL(blob);setPreview(urlRef.current);setSaved(false);
+   }else{
+    const body=await response.json();if(id!==generation.current)return;
+    if(!body.ok||body.nativePlanFingerprint!==result!.nativePlanFingerprint)throw Error("Could not verify the saved audition.");
+    setSaved(true);
+   }
+  }catch(e){if(id===generation.current&&!controller.signal.aborted){
+   if(e instanceof NativeAuditionRequestError&&e.status===409){invalidate();setBankRefresh(n=>n+1);}
+   setError(e instanceof Error?e.message:"Native audition failed.");
+  }}
+  finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
+ }
+ const bankName=(id:string)=>{const option=bankOptions.vocal.find(o=>o.jobId===id);return option?nativeBankOptionLabel(option):"Selected bank";};
+ async function compareVocalBanks(){
+  const a=bankOptions.vocal.find(o=>o.jobId===banks?.vocal.jobId&&o.kind==="four"),b=bankOptions.vocal.find(o=>o.kind==="four"&&o.jobId!==a?.jobId);
+  if(!enabled||busy||!a||!b)return;
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("audit");onBusyChange?.(true);setAudit(null);setAuditError(null);
+  try{const value=await getNativeVocalBankAudit(`/api/waveyard/projects/${projectId}/mashup`,vocalsId,a,b,fetch,controller.signal);if(id===generation.current)setAudit(value);}
+  catch(e){if(id===generation.current&&!controller.signal.aborted)setAuditError(e instanceof Error?e.message:"Bank comparison failed.");}
+  finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
+ }
+
+ const name=(id:string)=>id===vocalsId?vocalName:bedName;
+ const plan=result?.nativeRolePlan;
+ const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
+ const vocalTimingNotice=plan?nativeVocalTimingNotice(plan.roles):null;
+ return <section className="mashup-plan-summary" style={{marginTop:12,padding:12}} aria-label="Source-clock audition">
+  {stemDecisions&&!banks&&!bankError&&<p><small>Checking the current separation banks…</small></p>}
+  {(bankOptions.vocal.length>1||bankOptions.bed.length>1||bankSelection.nativeVocalBankJobId||bankSelection.nativeBedBankJobId)&&<div className="mashup-pickers" data-testid="native-bank-selectors">
+    {([["vocal","nativeVocalBankJobId",vocalName],["bed","nativeBedBankJobId",bedName]] as const).map(([side,key,name])=>
+      <label key={key}>{name} separation <select aria-label={side==="vocal"?"Vocal source separation bank":"Backing source separation bank"} value={bankSelection[key]??""} disabled={Boolean(busy)} onChange={e=>{
+        invalidate();setBanks(null);choiceTouched.current=false;fromCurrentChoices.current=false;
+        const id=e.target.value;setBankSelection(old=>{const next={...old};if(id)next[key]=id;else delete next[key];return next;});
+      }}><option value="">Latest complete bank</option>{bankOptions[side].map((option,index)=><option key={option.jobId} value={option.jobId}>{nativeBankOptionLabel(option)} (pass {bankOptions[side].length-index})</option>)}</select></label>)}
+    <small>Choose a complete separation without replacing the song or changing an existing arrangement. Re-plan after switching.</small>
+  </div>}
+  {bankError&&<p role="status"><small>{bankError} <button type="button" disabled={Boolean(busy)} onClick={()=>setBankRefresh(n=>n+1)}>Retry bank check</button></small></p>}
+  {banks?.vocal.kind==="four"&&bankOptions.vocal.filter(o=>o.kind==="four").length>1&&<div data-testid="native-vocal-bank-audit-control" style={{marginBottom:8}}>
+    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void compareVocalBanks()}>Compare vocal separation banks</button>
+    <small style={{display:"block"}}>Checks the selected vocal song's current four-stem bank against another completed four-stem bank. Read-only; the current blend stays unchanged.</small>
+    {auditError&&<p role="alert">{auditError}</p>}
+    {audit&&<div data-testid="native-vocal-bank-audit-result" role="status"><p><b>{audit.status==="role-disagreement"?"Separation disagreement":audit.status==="unverified"?"Comparison unverified":"No sustained disagreement found"}</b>: {audit.reason}</p>
+      {audit.spans.map(s=><p key={s.startFrame+"-"+s.strongerVocalJobId}>{format(s.startFrame/44100)}–{format(s.endFrame/44100)}: {bankName(s.strongerVocalJobId)} retains more vocal-like signal ({s.medianVocalDifferenceDb.toFixed(1)} dB); {bankName(s.otherAssignmentJobId)} has correlated Instruments energy.</p>)}
+    </div>}
+  </div>}
+
+  {currentChoice&&<div style={{marginBottom:8}}>
+   <button type="button" className="button" data-testid="native-audition-current-choices" disabled={!enabled||Boolean(busy)}
+    onClick={()=>{if(detailsRef.current)detailsRef.current.open=true;void run("plan",currentChoice,true);}}>{busy?"Preparing blend…":"Audition my current stem choices"}</button>
+   <small style={{display:"block"}}>Uses your current Studio stem picks: {NATIVE_CHOICES.find(p=>p.id===currentChoice)?.label}. Nothing is saved automatically.</small>
+  </div>}
+  <details ref={detailsRef} data-testid="native-source-audition">
+  <summary><b>Source-clock audition (experimental)</b></summary>
+  <p>Keep one song on its own clock and fit only selected stems. Use two complete four-stem separations or the explicit six-lane Deep backing preset; uncertain timing is refused. Deep backing keeps its original levels and pitch; the incoming vocalist can be fitted only when independently corroborated. Optional vocal lift is verified separately. The normal alignment options above stay unchanged.</p>
+  {stemDecisions&&banks&&!currentChoice&&<p data-testid="native-current-choice-unavailable"><small>The current separation banks and stem picks do not support an exact source-clock preview. No role will be silently dropped or replaced.</small></p>}
+  {banks?.vocal.kind==="four"&&banks?.bed.kind==="four"&&choice!=="bed-vocal-deep"&&<NativeRoutingPlayer choice={choice} vocalName={vocalName} bedName={bedName} disabled={!enabled||Boolean(busy)} onChoice={next=>{invalidate();choiceTouched.current=true;fromCurrentChoices.current=false;setChoice(next);if(balance==="deep-vocal")setBalance("vocal-space");}} onAudition={()=>void run("plan",undefined,true)}/>}
+  <div className="mashup-pickers">
+   <label>Stem choices <select aria-label="Native audition roles" value={choice} disabled={Boolean(busy)||!allowedChoices.length} onChange={e=>{invalidate();choiceTouched.current=true;fromCurrentChoices.current=false;setChoice(e.target.value as NativeRoleChoice);if(e.target.value!=="bed-vocal-deep"&&balance==="deep-vocal")setBalance("vocal-space");}}>
+    {NATIVE_CHOICES.map(p=><option key={p.id} value={p.id} disabled={!allowedChoices.includes(p.id)}>{p.label}</option>)}
+   </select></label>
+   {banks&&!allowedChoices.includes(choice)&&<p role="status" data-testid="native-bank-role-unavailable"><small>These separation banks do not support the selected arrangement. {allowedChoices.length?"Choose an available stem arrangement above.":"Choose compatible complete separation banks."} Nothing has been changed.</small></p>}
+   <label>Mix balance <select aria-label="Native audition balance" value={balance} disabled={Boolean(busy)} onChange={e=>{invalidate();setBalance(e.target.value as NativeBalanceChoice);}}>
+    <option value="vocal-space">Vocal space (measured overlap)</option><option value="source-level">Match source role levels</option><option value="unity">Original stem levels</option><option value="deep-vocal" disabled={choice!=="bed-vocal-deep"}>Deep: lift buried vocal only</option>
+   </select></label>
+   {choice==="vocal-drums-bass"&&<label>Bass preparation <select aria-label="Native bass preparation" value={bassPreparation} disabled={Boolean(busy)} onChange={e=>{invalidate();setBassPreparation(e.target.value as NativeBassPreparationChoice);}}>
+    <option value="auto">Automatic (verified timing)</option><option value="legacy">Original preparation (compare)</option>
+   </select></label>}
+   <label><input type="checkbox" aria-label="Check source groove context on next plan" checked={inspectGroove} disabled={Boolean(busy)} onChange={e=>setInspectGroove(e.target.checked)}/> Check source groove context on next plan <small>(extra analysis; never changes the arrangement)</small></label>
+   <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||!allowedChoices.includes(choice)} onClick={()=>void run("plan")}>{busy==="plan"?"Checking source clocks…":"Plan this blend"}</button>
+  </div>
+  {error&&<p role="alert">{error}</p>}
+  {plan&&<div data-testid="native-source-plan">
+   <p><b>{name(plan.leadSourceId)}</b> clock at {plan.masterBpm.toFixed(2)} BPM · complete {format(plan.durationFrames/44100)} arrangement</p>
+   <ul>{plan.roles.map(r=><li key={r.role}>{label(r.role)} from {name(r.sourceId)} · {r.native?"native timing":`${r.durationRatio.toFixed(3)}× duration, enters ${(r.entryFrame/44100).toFixed(3)}s`} · {r.pitchSemitones} semitones · {(20*Math.log10(plan.groupBalance?.volume[r.role]??1)).toFixed(1)} dB fader · {r.passes.length} pass{r.passes.length===1?"":"es"}</li>)}</ul>
+   {plan.nativeExtendedVocalEntry&&<p data-testid="native-extended-vocal-entry">Measured coarse vocal entry: {(plan.nativeExtendedVocalEntry.entryFrames/44.1).toFixed(0)} ms later. Source beats and voiced attacks agreed in measured and withheld sections, and the complete vocal and original backing clock remain intact. Fine phrase timing still needs auditioning.</p>}
+   {plan.nativeMeterAlias&&<p data-testid="native-meter-alias-proof">Verified alternate native pulse: {plan.nativeMeterAlias.nominalLeadBpm.toFixed(1)} → {plan.nativeMeterAlias.leadBpm.toFixed(1)} BPM without changing the backing. Full incoming singer and drums stay together. The original backing restarts after {(plan.nativeMeterAlias.backingRestart.gapFrames/44.1).toFixed(0)} ms of additional quiet space; audition for musical feel.</p>}
+   {plan.nativeSharedClockDrumRestart&&<p data-testid="native-shared-clock-drum-proof">Independently verified source pulse: {plan.nativeSharedClockDrumRestart.sourceBpm.toFixed(2)} BPM. Incoming drums and the complete backing restart have measured pocket support. Audition for musical feel.</p>}
+   {plan.nativeDrumPhysicalClock&&<p data-testid="native-physical-drum-proof">Verified drum clock: {plan.nativeDrumPhysicalClock.leadBpm.toFixed(2)} BPM from the actual native drum and retained bass pulse. The full original backing restarts together after {(plan.nativeDrumPhysicalClock.backingRestart.gapFrames/44.1).toFixed(0)} ms of measured space. Audition for musical feel.</p>}
+   {plan.nativeMelodicRestart&&<p data-testid="native-melodic-restart-proof">The complete original drum performance restarts on the measured lead pulse, after {(plan.nativeMelodicRestart.gapFrames/44.1).toFixed(0)} ms of verified space. The singer plays once and the original drum entrance is preserved.</p>}
+   {plan.nativeMelodicGroupClock&&<p data-testid="native-melodic-group-proof">Verified Bass + Instruments as a coherent pair: actual prepared timing, pitch, level and repeat phase checked; original vocalist and drums stay on their own clock. Audition for musical feel.</p>}
+   {plan.nativeVariableDrumProof&&<p data-testid="native-variable-drum-proof">Independently measured variable drum tempo and tested withheld groove sections, including repeat. The complete original stem remains editable.</p>}
+   {plan.nativeDrumAttackProof&&<p data-testid="native-drum-attack-proof">Drum attack timing and strength independently checked with a saved preparation version. Groove still needs auditioning.</p>}
+   {plan.nativeFusedVocal&&<p data-testid="native-fused-vocal-proof">The incoming vocal passed the single-pass tempo and pitch comparison. Its measured phrase edges improved while the source pitch and pauses remained verified. Audition for musical feel.</p>}
+   {(plan.nativeMelodicGroupClock?.bassRenderMode==="bass-source-envelope-v1"||plan.nativeMelodicGroupClock?.bassRenderMode==="bass-source-envelope-v2")&&<p data-testid="native-melodic-bass-envelope-proof">Source Bass dynamics restored within bounded gain; the original level and paired attack checks passed. Audition for musical feel.</p>}
+   {plan.nativeMelodicGroupClock?.bassTransientLevels&&<p data-testid="native-melodic-bass-transient-proof">Short Bass notes verified separately: original note pitch and energy preserved, with the actual paired attacks and quiet intervals checked.</p>}
+   {plan.nativeRhythmSourceBudget?.status==="measured-loss"&&<div role="alert" data-testid="native-rhythm-source-budget-warning"><p><b>Low-end source loss:</b> {name(plan.nativeRhythmSourceBudget.sourceId)} loses {plan.nativeRhythmSourceBudget.halves?.map(h=>Math.abs(h.combinedDeltaDb).toFixed(1)).join(" / ")} dB in the separated original's two halves, before tempo or pitch fitting.</p><small>Try a complete Deep separation or a different source. Simply raising Bass may also raise bleed; the current stem choices and levels remain unchanged.</small></div>}
+   {plan.nativeRhythmSourceBudget?.deepInstrumentSupport?.length? <div role="status" data-testid="native-deep-instrument-low-support"><p><b>Keep the full backing:</b> The Guitar/Piano lanes contribute measurable low end together in {plan.nativeRhythmSourceBudget.deepInstrumentSupport.map(h=>h.half===0?"the first half":"the second half").join(" and ")}. Leaving those two lanes out would reduce the backing low end by {plan.nativeRhythmSourceBudget.deepInstrumentSupport.map(h=>h.contributionDb.toFixed(1)).join(" / ")} dB.</p><small>All five backing lanes are retained on their original clock. This is source energy evidence, not a Bass note or pitch judgment.</small></div>:null}
+   {plan.nativeFusedBass&&<p data-testid="native-fused-bass-proof">Automatic bass preparation verified pitch, matched drum and bass attacks throughout the complete source, and checked quiet intervals before fitting. Audition for musical feel.</p>}
+   {plan.nativeDrumEntry&&<p data-testid="native-drum-entry">Measured drum pocket correction: {(plan.nativeDrumEntry.entryAdjustmentFrames/44.1).toFixed(0)} ms entry adjustment. Independently checked rendered drum timing against the native pulse and bass in every quarter; audition for musical feel.</p>}
+   {!plan.nativeDrumEntry&&plan.roles.some(r=>r.role==="drums"&&!r.native)&&<p role="status" data-testid="native-drum-entry-unverified">No independently verified drum-pocket correction was selected. Audition the fitted drums against the retained groove before saving.</p>}
+   {plan.nativeBackingRestart&&<p data-testid="native-backing-restart">Measured backing restart: {(plan.nativeBackingRestart.gapFrames/44.1).toFixed(0)} ms of additional quiet space before all five backing stems restart together. The full first pass and incoming vocal are preserved.</p>}
+   {plan.bassRestartTiming&&<p data-testid="native-bass-restart-timing">Measured bass restart: {(plan.bassRestartTiming.gapFrames/44.1).toFixed(0)} ms of quiet space before the second pass. Actual prepared edges, source beats, attacks and note starts were checked. The complete first bass performance, pitch, tempo and retained stems stay intact.</p>}
+   {plan.vocalRestartTiming&&<p data-testid="native-vocal-restart-timing">Measured vocal restart: {(plan.vocalRestartTiming.gapFrames/44.1).toFixed(0)} ms extra quiet space between passes to retain the original pulse phase. The first complete vocal and backing stay intact.</p>}
+   {plan.groupBalance&&<p>{plan.groupBalance.reason}</p>}{plan.deepVocalBalance&&<p>{plan.deepVocalBalance.reason}{plan.deepVocalBalance.status==="applied"?" The saved Studio vocal automation is editable.":""}</p>}
+   {harmonyNotice&&<div data-testid="native-harmony-notice" role={harmonyNotice.warning?"alert":"status"}><p><b>{harmonyNotice.title}</b>: {harmonyNotice.message}</p>{harmonyNotice.reason&&<p><small>{harmonyNotice.reason}</small></p>}</div>}
+   {vocalTimingNotice&&<div role="status" data-testid="native-vocal-timing-notice"><p><b>{vocalTimingNotice.title}</b>: {vocalTimingNotice.message}</p></div>}
+   {plan.nativeDrumQuietTail&&<p role="status" data-testid="native-drum-quiet-tail">Preserved the lead's verified quiet ending by skipping only a {(plan.nativeDrumQuietTail.gapFrames/44.1).toFixed(0)} ms new drum repeat. The complete fitted drum performance and original lead length stay intact.</p>}
+   {plan.nativeVocalEnding&&<p role="status" data-testid="native-vocal-quiet-ending">Vocal repeat ends at a verified quiet boundary {(plan.nativeVocalEnding.gapFrames/44.1).toFixed(0)} ms before the backing ends. The complete first performance and backing remain intact.</p>}
+   {plan.nativeVocalBackingTiming&&<p role="status" data-testid="native-vocal-loop-timing-proof">Vocal entry and backing loop fitted together: {Math.abs((plan.nativeVocalBackingTiming.entryFrame-plan.nativeVocalBackingTiming.oldEntryFrame)/44.1).toFixed(0)} ms entry correction, {(plan.nativeVocalBackingTiming.gapFrames/44.1).toFixed(0)} ms quiet restart. Measured prepared vocal attack phase after the loop improved from {plan.nativeVocalBackingTiming.preparedAttacks.passes[1]!.beforeMeanMs.toFixed(0)} to {plan.nativeVocalBackingTiming.preparedAttacks.passes[1]!.afterMeanMs.toFixed(0)} ms. Audition for musical feel.</p>}
+   {result?.warnings?.filter(w=>typeof w==="string"&&w.startsWith("Source groove context:")).map(w=><p role="status" data-testid="native-source-groove-context" key={w}>{w}</p>)}
+   {result?.warnings?.filter(w=>typeof w==="string"&&w.startsWith("Vocal ending:")).map(w=><p role="status" data-testid="native-vocal-ending-risk" key={w}>{w}</p>)}
+   <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void run("render")}>{busy==="render"?"Rendering full blend…":"Audition full blend"}</button>
+   {preview&&<div><audio controls preload="metadata" src={preview} data-testid="audio-native-source" onPlay={e=>e.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(a=>{if(a!==e.currentTarget&&!a.paused)a.pause();})}/><a download="waveyard-source-clock.wav" href={preview}>Download preview WAV</a></div>}
+   <button type="button" className="button" disabled={!enabled||Boolean(busy)||!preview||saved} onClick={()=>void run("save")}>{busy==="save"?"Saving…":saved?"Saved editable remix":"Keep in Studio"}</button>
+   {saved&&<p role="status">The audition was saved as a new editable remix. Open the arrangement list to refine it.</p>}
+   <p><small>Preview/save use the same source clocks, pitches and faders. The saved mixer remains editable; timing and added fades may require a new fit. This is not a listening-quality verdict.</small></p>
+  </div>}
+  </details>
+ </section>;
+}

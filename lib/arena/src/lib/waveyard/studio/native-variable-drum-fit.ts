@@ -1,0 +1,18 @@
+import type {NativeRoleClockPlan,NativeRoleClock} from "./native-lead-role-clock";
+import type {NativeRolePcm} from "./native-lead-role-render";
+import {detectVariableDrumClock,measureVariableClockRender} from "./variable-drum-clock";
+import {VARIABLE_DRUM_RENDER_MODE,interpolateVariableClock,validateNativeVariableDrumPlan,variableClockRenderAccepted} from "./variable-drum-geometry";
+import {donorClipTempoMap} from "./local-tempo-map";
+export type VerifiedClockOriginal={sourceId:string;checksum:string;pcm:Float32Array};
+export function fitNativeVariableDrum(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],originals:readonly VerifiedClockOriginal[],leadDrums:NativeRolePcm,selected:readonly NativeRolePcm[]):NativeRoleClockPlan{
+ const d=plan.roles.find(r=>r.role==="drums"),v=plan.roles.find(r=>r.role==="vocals");
+ if(!d||!v||plan.roles.length!==4||d.native||!v.native||d.entryFrame!==0||d.pitchSemitones!==0||d.passes.length!==2||d.preparedOutputFrames>=plan.durationFrames||d.restartGapFrames||plan.durationFrames!==v.preparedSourceFrames||plan.nativeDeepBacking||plan.nativeDrumEntry||plan.nativeDrumPhysicalClock||plan.nativeSharedClockDrumRestart||plan.nativeMeterAlias||plan.crossPulse||plan.nativeCoherentRhythm||plan.groupBalance||plan.nativeVariableDrumProof||plan.roles.some(r=>r.role!=="drums"&&(!r.native||r.sourceId!==plan.leadSourceId||r.renderMode!==undefined))||d.renderMode!==undefined&&d.renderMode!=="drum-attack-aligned-v1")return plan;
+ const l=clocks.find(x=>x.sourceId===plan.leadSourceId),s=clocks.find(x=>x.sourceId===d.sourceId),lo=originals.find(x=>x.sourceId===plan.leadSourceId),so=originals.find(x=>x.sourceId===d.sourceId),dr=selected.find(x=>x.role==="drums"&&x.sourceId===d.sourceId),other=selected.find(x=>x.role==="other"&&x.sourceId===plan.leadSourceId);
+ if(!l||!s||!lo||!so||!dr||!other||lo.checksum!==l.sourceChecksumSha256||so.checksum!==s.sourceChecksumSha256||dr.stemChecksumSha256!==d.stemChecksumSha256||dr.sourceChecksumSha256!==d.sourceChecksumSha256||leadDrums.sourceId!==plan.leadSourceId||leadDrums.sourceChecksumSha256!==lo.checksum||leadDrums.pcm.length!==lo.pcm.length||dr.pcm.length!==so.pcm.length)return plan;
+ const input={leadOriginal:lo.pcm,leadDrums:leadDrums.pcm,donorOriginal:so.pcm,donorDrums:dr.pcm,leadNominalBpm:l.bpm,donorNominalBpm:s.bpm},g=detectVariableDrumClock(input);if(!g)return plan;
+ const render=measureVariableClockRender(input,g,d.durationRatio,d.renderMode==="drum-attack-aligned-v1",other.pcm);if(!variableClockRenderAccepted(render))return plan;
+ const remaining=plan.durationFrames-g.restartFrame,partial=Math.round(interpolateVariableClock(g.points,remaining,true)!);
+ const nextRole={...d,renderMode:VARIABLE_DRUM_RENDER_MODE,warpPoints:g.points,durationRatio:g.ratio,preparedOutputFrames:g.frames,restartGapFrames:g.gapFrames,passes:[{timelineStartFrame:0,durationFrames:g.frames,sourceOffsetFrame:0,sourceDurationFrames:d.preparedSourceFrames,tempoMap:donorClipTempoMap(d.preparedSourceFrames/44.1,g.frames/44.1,g.ratio)},{timelineStartFrame:g.restartFrame,durationFrames:remaining,sourceOffsetFrame:0,sourceDurationFrames:partial,tempoMap:donorClipTempoMap(remaining/g.ratio/44.1,remaining/44.1,g.ratio)}]};
+ const next:NativeRoleClockPlan={...plan,nativeDrumAttackProof:undefined,roles:plan.roles.map(r=>r===d?nextRole:r),nativeVariableDrumProof:{version:VARIABLE_DRUM_RENDER_MODE,leadSourceId:plan.leadSourceId,leadSourceChecksumSha256:lo.checksum,leadDrumChecksumSha256:leadDrums.stemChecksumSha256,donorSourceId:d.sourceId,donorSourceChecksumSha256:d.sourceChecksumSha256,donorDrumChecksumSha256:d.stemChecksumSha256,geometry:g,render}};
+ return validateNativeVariableDrumPlan(next)?next:plan;
+}

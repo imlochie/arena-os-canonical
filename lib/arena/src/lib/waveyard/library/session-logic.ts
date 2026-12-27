@@ -39,7 +39,26 @@ import { normalizePerformance, type PerformanceSettings } from "./performance";
 export const TRANSITION_MODES = ["manual", "beat", "bar"] as const;
 export type TransitionMode = (typeof TRANSITION_MODES)[number];
 
+export type LeadClock = {
+  trackId: string;
+  start: number;
+  offsetMs: number;
+  stretch: number;
+};
+
+export function readLeadClock(value: unknown): LeadClock | null {
+  if (!value || typeof value !== "object") return null;
+  const { trackId, start, offsetMs, stretch } = value as Partial<LeadClock>;
+  if (typeof trackId !== "string" || !trackId || trackId.length > 64
+    || typeof start !== "number" || !Number.isFinite(start) || start < 0 || start > 86400
+    || typeof offsetMs !== "number" || !Number.isFinite(offsetMs) || Math.abs(offsetMs) > 86400000
+    || typeof stretch !== "number" || !(stretch >= .25 && stretch <= 4)) return null;
+  return { trackId, start, offsetMs, stretch };
+}
+
 export interface TransitionConfig {
+  /** Fixed B clock on an independent blend copy, even when its drums are restored. */
+  leadClock?: LeadClock;
   mode: TransitionMode;
   /** Live mute/isolate behavior and fader recall, stored with this track. */
   performance?: PerformanceSettings;
@@ -71,7 +90,9 @@ export function normalizeTransitionConfig(raw: unknown): TransitionConfig | null
     : [];
   const performance = value.performance === undefined ? undefined : normalizePerformance(value.performance);
   if (performance === null) return null;
-  return { mode, crossfadeSeconds: seconds, keepStems, ...(performance ? { performance } : {}) };
+  const leadClock = readLeadClock(value.leadClock);
+  return { mode, crossfadeSeconds: seconds, keepStems, ...(performance ? { performance } : {}),
+    ...(leadClock ? { leadClock } : {}) };
 }
 
 export function defaultTransitionConfig(): TransitionConfig {
@@ -2102,4 +2123,4 @@ export function validateStemSwap(
   return { ok: true };
 }
 
-export { planRecipientDrumRests } from "./recipient-drum-rests";
+export { planRecipientDrumRests, recipientDrumRestOptions } from "./recipient-drum-rests";

@@ -2,6 +2,17 @@ import type { SourceSection } from "../types/source-sections";
 
 export type RecipientDrumRest = { startMs: number; endMs: number };
 
+/** A's muted drum channel stays in the graph on both decks. Only the
+ * A-led blend follows its rests. When B leads, its selected drum audio
+ * already contains B's breaks. A null plan alone would still let A's
+ * analyser duck B, so switch off that fallback as well. */
+export function recipientDrumRestOptions(
+  role: string, donorLeads: boolean, rests: readonly RecipientDrumRest[] | null,
+) {
+  const follow = !donorLeads && (role === "drums" || role === "percussion");
+  return { preserveRecipientDrumRests: follow, recipientDrumRests: follow ? rests : null };
+}
+
 const QUIET_DRUM_DB = -48;
 const MIN_REST_MS = 900;
 
@@ -11,6 +22,15 @@ export function measuredDrumBeatLevels(
   sections: readonly SourceSection[] | null | undefined,
   stemAssetId: string,
 ): Map<number, number> {
+  return measuredRhythmBeatLevels(grid, sections, stemAssetId, "drums");
+}
+
+export function measuredRhythmBeatLevels(
+  grid: readonly number[] | null | undefined,
+  sections: readonly SourceSection[] | null | undefined,
+  stemAssetId: string,
+  role: "drums" | "bass",
+): Map<number, number> {
   const points = new Map<number, number>();
   if (!grid || !sections || !stemAssetId) return points;
   for (const section of sections) {
@@ -18,8 +38,9 @@ export function measuredDrumBeatLevels(
     if (!section.sourceChecksumSha256 || !f || f.sourceChecksumSha256 !== section.sourceChecksumSha256
       || f.startBeatIndex !== section.startBeatIndex || f.endBeatIndex !== section.endBeatIndex
       || f.stemActivity.status !== "measured") continue;
-    const levels = f.stemActivity.value.find(role => role.stemAssetId === stemAssetId
-      && (role.stemType === "drums" || role.stemType === "percussion"))?.drumBeatRmsDb;
+    const stem = f.stemActivity.value.find(s => s.stemAssetId === stemAssetId
+      && (s.stemType === role || (role === "drums" && s.stemType === "percussion")));
+    const levels = role === "drums" ? stem?.drumBeatRmsDb : stem?.bassBeatRmsDb;
     if (!levels || levels.length !== section.endBeatIndex - section.startBeatIndex) continue;
     for (const [i, level] of levels.entries()) {
       const k = section.startBeatIndex + i;

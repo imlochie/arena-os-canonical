@@ -39,7 +39,7 @@ test("safeLocalPath rejects traversal keys on every platform", () => {
 test("REGRESSION (Windows upload bug): containment must be separator-agnostic", () => {
   const win = path.win32;
   // Exactly the scenario from the Windows field report: valid project file.
-  const root = win.resolve("C:\\Users\\lochi\\arena-os\\.data\\waveyard-storage");
+  const root = win.resolve("C:\\Users\\Example\\arena-os\\.data\\waveyard-storage");
   const target = win.resolve(root, "projects\\p1\\source\\file.mp3");
 
   // The OLD, buggy check — pin that it rejects valid win32 paths, so nobody

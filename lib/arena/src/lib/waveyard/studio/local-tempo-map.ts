@@ -1,10 +1,45 @@
-import { timeStretch, type TimeStretchMapPoint } from "../elastic";
+import { pitchShift, timeStretch, timeStretchDrumAttacks,timeStretchMappedDrumAttacks, resampleBuffer, type TimeStretchMapPoint } from "../elastic";
+import { SOURCE_DURATION_ROUNDING_TOLERANCE_MS } from "../types/clip-editing";
+import {restoreBassSourceEnvelope} from "./native-bass-source-envelope";
+
+/** Exact prepared role extent. UI milliseconds are only an editable projection;
+ * this is a checksum-bound whole-source transform and sample-clock crop. */
+import {DRUM_ATTACK_RENDER_MODE,drumAttackTransformEligible} from "./native-drum-attack-proof";
+import {VARIABLE_DRUM_RENDER_MODE,validVariableClockPoints} from "./variable-drum-geometry";
+import {FUSED_VOCAL_RENDER_MODE,fusedVocalTransformEligible} from "./fused-vocal-geometry";
+export type PreparedRoleRenderMode = typeof FUSED_VOCAL_RENDER_MODE | "fused-bass-v1" | "bass-source-envelope-v1" | "bass-source-envelope-v2" | typeof DRUM_ATTACK_RENDER_MODE | typeof VARIABLE_DRUM_RENDER_MODE;
+/** Limited to the independently tested near-unity combined stretch domain.
+ * Absent mode is the original legacy transform, including older saves. */
+export function bassSourceEnvelopeEligible(ratio:number,pitch:number):boolean{return Number.isFinite(ratio)&&ratio>=.75&&ratio<=1.33&&ratio!==1&&pitch===0;}
+export function fusedBassTransformEligible(ratio:number,pitch:number):boolean{
+  const fused=ratio*2**(pitch/12);
+  return Number.isFinite(ratio)&&ratio>=.75&&ratio<=1.33&&Number.isInteger(pitch)&&pitch!==0&&Math.abs(pitch)<=4&&fused>=.94&&fused<=1.08;
+}
+
+export type PreparedRoleExtent = {
+  sourceFrames:number;
+  preparedFrames:number;
+  timelineStartFrame:number;
+  clipFrames:number;
+  pitchSemitones:number;
+  taper:boolean;
+  renderMode?:PreparedRoleRenderMode;
+  warpPoints?:TimeStretchMapPoint[];
+  /** An exact crop of the already prepared parent clip, not a new stretch. */
+  draftSlice?:{startFrame:number;parentClipFrames:number};
+};
 
 export type LocalTempoMap = {
   points: Array<{ sourceMs: number; outputMs: number }>;
   baselineFit: { matchedBeats: number; comparedBeats: number; meanErrorMs: number };
   correctedFit: { matchedBeats: number; comparedBeats: number; meanErrorMs: number };
   maximumRateDeviationPercent: number;
+  /** Deliberately wider correction only for a measured full-track source grid. */
+  rateMode?: "measured-full-track";
+  /** A persisted whole vocal that the Instant preview stretched uniformly,
+   * without WSOLA's explicit anchor interpolation. Bound to the exact ratio. */
+  uniformStretchRatio?: number;
+  preparedRole?: PreparedRoleExtent;
   entryShiftMs: number;
 };
 
@@ -49,8 +84,30 @@ export function donorClipTempoMap(
     baselineFit: { matchedBeats: 0, comparedBeats: 1, meanErrorMs: 0 },
     correctedFit: { matchedBeats: 0, comparedBeats: 1, meanErrorMs: 0 },
     maximumRateDeviationPercent: phraseMap?.maximumRateDeviationPercent ?? 0,
+    ...(phraseMap?.rateMode ? {rateMode:phraseMap.rateMode} : {}),
     entryShiftMs: 0,
   };
+}
+
+/** Preserve the exact complete preview performance, not the integer UI clip
+ * duration. A fractional final frame changes the anchored WSOLA search.
+ * A genuinely cropped or extended clip still requires donorClipTempoMap. */
+export function completeInstantVocalTempoMap(
+  availableSourceMs:number, sourceSpanMs:number, durationMs:number, ratio:number,
+  phraseMap?:LocalTempoMap,
+):LocalTempoMap|null {
+  if (![availableSourceMs,sourceSpanMs,durationMs,ratio].every(n=>Number.isFinite(n)&&n>0)
+    || sourceSpanMs>availableSourceMs) return null;
+  if (phraseMap) {
+    const end=phraseMap.points.at(-1);
+    if (!end || end.sourceMs!==sourceSpanMs || Math.abs(end.outputMs-durationMs)>1) return null;
+    // entryShift was already applied to the persisted clip position.
+    return parseLocalTempoMap({...phraseMap,entryShiftMs:0},ratio);
+  }
+  const output=sourceSpanMs*ratio;
+  if (Math.abs(output-durationMs)>1) return null;
+  const map=donorClipTempoMap(sourceSpanMs,output,ratio);
+  return map?{...map,uniformStretchRatio:ratio}:null;
 }
 
 /**
@@ -85,6 +142,8 @@ export type ClipTempoMapIdentity = {
   durationMs: number;
   sessionTempoBpm: number;
   stemDurationMs: number;
+  /** True only for the integer-seconds database catalog, never decoded PCM. */
+  stemDurationIsRounded?: boolean;
 };
 
 export type LocalTempoMapRenderWindow = {
@@ -97,12 +156,15 @@ export type LocalTempoMapRenderWindow = {
   renderMap: TimeStretchMapPoint[];
   cropStartFrame: number;
   cropEndFrame: number;
+  uniformStretchRatio?: number;
+  preparedRole?: PreparedRoleExtent;
 };
 
 const FORMAT = "waveyard-clip-tempo-map-v1" as const;
 const MAX_MAP_POINTS = 512;
 const MAX_SOURCE_SPAN_MS = 60 * 60 * 1_000;
 const MAX_RATE_DEVIATION_PERCENT = 1.5;
+export const FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT = 4;
 const TIMING_TOLERANCE_MS = 1;
 const SHA256 = /^[a-f0-9]{64}$/i;
 
@@ -135,10 +197,11 @@ function fit(raw: unknown) {
 
 export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): LocalTempoMap | null {
   const value = record(raw);
-  if (!value || !Array.isArray(value.points) || value.points.length < 3 || value.points.length > MAX_MAP_POINTS
+  const rateBound = value?.rateMode === "measured-full-track" ? FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT : MAX_RATE_DEVIATION_PERCENT;
+  if (!value || (value.rateMode !== undefined && value.rateMode !== "measured-full-track") || !Array.isArray(value.points) || value.points.length < 3 || value.points.length > MAX_MAP_POINTS
     || !finite(baseStretchRatio) || baseStretchRatio < 0.1 || baseStretchRatio > 10
     || !finite(value.maximumRateDeviationPercent) || value.maximumRateDeviationPercent < 0
-    || value.maximumRateDeviationPercent > MAX_RATE_DEVIATION_PERCENT + 0.001
+    || value.maximumRateDeviationPercent > rateBound + 0.001
     || !finite(value.entryShiftMs) || Math.abs(value.entryShiftMs) > 60_000) return null;
 
   const points: LocalTempoMap["points"] = [];
@@ -165,10 +228,44 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
     const segmentRate = (current.outputMs - previous.outputMs) / (current.sourceMs - previous.sourceMs);
     const deviationPercent = Math.abs(segmentRate / baseStretchRatio - 1) * 100;
     if (!Number.isFinite(segmentRate) || segmentRate <= 0
-      || deviationPercent > MAX_RATE_DEVIATION_PERCENT + 0.001) return null;
+      || deviationPercent > rateBound + 0.001) return null;
     actualMaximumDeviation = Math.max(actualMaximumDeviation, deviationPercent);
   }
   if (value.maximumRateDeviationPercent + 0.001 < actualMaximumDeviation) return null;
+  const uniformStretchRatio=value.uniformStretchRatio;
+  if(uniformStretchRatio!==undefined&&(!finite(uniformStretchRatio)
+    ||Math.abs(uniformStretchRatio-baseStretchRatio)>1e-10
+    ||value.rateMode!==undefined||value.maximumRateDeviationPercent!==0
+    ||points.some(p=>Math.abs(p.outputMs-p.sourceMs*uniformStretchRatio)>1e-5)))return null;
+  const rawPrepared=value.preparedRole;
+  let preparedRole:PreparedRoleExtent|undefined;
+  if(rawPrepared!==undefined){
+    const p=record(rawPrepared);
+    if(!p||uniformStretchRatio===undefined||uniformStretchRatio<.75||uniformStretchRatio>1.33||
+      !Number.isSafeInteger(p.sourceFrames)||!Number.isSafeInteger(p.preparedFrames)||
+      !Number.isSafeInteger(p.timelineStartFrame)||!Number.isSafeInteger(p.clipFrames)||
+      !Number.isSafeInteger(p.pitchSemitones)||typeof p.taper!=="boolean")return null;
+    const sourceFrames=p.sourceFrames as number,preparedFrames=p.preparedFrames as number,
+      timelineStartFrame=p.timelineStartFrame as number,clipFrames=p.clipFrames as number,pitchSemitones=p.pitchSemitones as number;
+    if(sourceFrames<=0||sourceFrames>44100*900||preparedFrames!==Math.round(sourceFrames*uniformStretchRatio)
+      ||timelineStartFrame<0||clipFrames<=0||clipFrames>preparedFrames||timelineStartFrame+clipFrames>44100*900
+      ||Math.abs(pitchSemitones)>4||Math.abs(last.outputMs*44.1-clipFrames)>1
+      ||last.sourceMs*44.1>sourceFrames+1||(!p.taper&&(uniformStretchRatio!==1||pitchSemitones!==0||clipFrames!==sourceFrames)))return null;
+    const rawSlice=p.draftSlice; let draftSlice:PreparedRoleExtent["draftSlice"];
+    if(rawSlice!==undefined){
+      const q=record(rawSlice);
+      if(!q||!p.taper||p.renderMode!==undefined&&p.renderMode!==FUSED_VOCAL_RENDER_MODE||!Number.isSafeInteger(q.startFrame)||!Number.isSafeInteger(q.parentClipFrames))return null;
+      const startFrame=q.startFrame as number,parentClipFrames=q.parentClipFrames as number;
+      if(startFrame<0||parentClipFrames<=clipFrames||parentClipFrames>preparedFrames||startFrame+clipFrames>parentClipFrames)return null;
+      draftSlice={startFrame,parentClipFrames};
+    }
+    const warpPoints=p.warpPoints as TimeStretchMapPoint[]|undefined;
+    if(p.renderMode===VARIABLE_DRUM_RENDER_MODE?(!p.taper||pitchSemitones!==0||!warpPoints||!validVariableClockPoints(warpPoints,sourceFrames,preparedFrames)):warpPoints!==undefined)return null;
+    if(p.renderMode!==undefined&&p.renderMode!==VARIABLE_DRUM_RENDER_MODE&&(!p.taper||!(p.renderMode==="fused-bass-v1"?fusedBassTransformEligible(uniformStretchRatio,pitchSemitones):(p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2")?bassSourceEnvelopeEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_VOCAL_RENDER_MODE?fusedVocalTransformEligible(uniformStretchRatio,pitchSemitones):p.renderMode===DRUM_ATTACK_RENDER_MODE&&drumAttackTransformEligible(uniformStretchRatio,pitchSemitones))))return null;
+    preparedRole={sourceFrames,preparedFrames,timelineStartFrame,clipFrames,pitchSemitones,taper:p.taper,
+      ...(draftSlice?{draftSlice}:{}),
+      ...(p.renderMode==="fused-bass-v1"||p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2"||p.renderMode===FUSED_VOCAL_RENDER_MODE||p.renderMode===DRUM_ATTACK_RENDER_MODE||p.renderMode===VARIABLE_DRUM_RENDER_MODE?{renderMode:p.renderMode}:{}),...(warpPoints?{warpPoints:warpPoints.map(x=>({inputFrame:x.inputFrame,outputFrame:x.outputFrame}))}:{})};
+  }
   const baselineFit = fit(value.baselineFit);
   const correctedFit = fit(value.correctedFit);
   if (!baselineFit || !correctedFit) return null;
@@ -178,6 +275,9 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
     baselineFit,
     correctedFit,
     maximumRateDeviationPercent: value.maximumRateDeviationPercent,
+    ...(value.rateMode === "measured-full-track" ? {rateMode: value.rateMode} : {}),
+    ...(uniformStretchRatio!==undefined?{uniformStretchRatio}:{}),
+    ...(preparedRole?{preparedRole}:{}),
     entryShiftMs: value.entryShiftMs,
   };
 }
@@ -197,7 +297,10 @@ export function parsePersistedClipTempoMap(raw: unknown): PersistedClipTempoMap 
     || !finite(value.durationMs) || value.durationMs <= 0
     || !finite(value.sessionTempoBpm) || value.sessionTempoBpm < 20 || value.sessionTempoBpm > 300
     || !finite(value.baseStretchRatio) || value.baseStretchRatio < 0.1 || value.baseStretchRatio > 10
-    || Math.abs(map.points.at(-1)!.outputMs - value.durationMs) > TIMING_TOLERANCE_MS) return null;
+    || Math.abs(map.points.at(-1)!.outputMs - value.durationMs) > TIMING_TOLERANCE_MS
+    || (map.preparedRole && (value.sourceOffsetMs!==0
+       ||Math.round(map.preparedRole.timelineStartFrame/44.1)!==value.timelineStartMs
+       ||Math.round((map.preparedRole.timelineStartFrame+map.preparedRole.clipFrames)/44.1)-value.timelineStartMs!==value.durationMs))) return null;
 
   return {
     ...map,
@@ -220,7 +323,7 @@ export function clipTempoMapMatches(
   map: PersistedClipTempoMap,
   identity: ClipTempoMapIdentity,
 ): boolean {
-  const sourceSpan = map.points.at(-1)!.sourceMs;
+  const sourceSpan = map.preparedRole ? map.preparedRole.sourceFrames/44.1 : map.points.at(-1)!.sourceMs;
   const outputSpan = map.points.at(-1)!.outputMs;
   return map.clipId === identity.clipId
     && map.remixTrackId === identity.remixTrackId
@@ -233,7 +336,7 @@ export function clipTempoMapMatches(
     && map.durationMs === identity.durationMs
     && map.sessionTempoBpm === identity.sessionTempoBpm
     && Math.abs(outputSpan - identity.durationMs) <= TIMING_TOLERANCE_MS
-    && map.sourceOffsetMs + sourceSpan <= identity.stemDurationMs + TIMING_TOLERANCE_MS;
+    && map.sourceOffsetMs + sourceSpan <= identity.stemDurationMs + (identity.stemDurationIsRounded ? SOURCE_DURATION_ROUNDING_TOLERANCE_MS : TIMING_TOLERANCE_MS);
 }
 
 export function localTempoSourceAtOutputMs(map: LocalTempoMap, outputMs: number): number {
@@ -265,6 +368,22 @@ export function makeLocalTempoMapWindow(
   if (!Number.isSafeInteger(sampleRate) || sampleRate < 8_000 || sampleRate > 192_000
     || !finite(outputStartMs) || !finite(outputDurationMs) || outputStartMs < 0 || outputDurationMs <= 0
     || !finite(contextMs) || contextMs < 0 || contextMs > 2_000) return null;
+  if(map.preparedRole){
+    const p=map.preparedRole;
+    if(sampleRate!==44100||map.uniformStretchRatio===undefined)return null;
+    const start=Math.min(p.clipFrames,Math.round(outputStartMs*44.1));
+    const projectedDuration=Math.round((p.timelineStartFrame+p.clipFrames)/44.1)-Math.round(p.timelineStartFrame/44.1);
+    const requestedEnd=outputStartMs+outputDurationMs;
+    const end=requestedEnd>=projectedDuration&&requestedEnd>=p.clipFrames/44.1-1?p.clipFrames:
+      Math.min(p.clipFrames,Math.round(requestedEnd*44.1));
+    if(end<=start)return null;
+    if(!p.taper)return {inputStartFrame:start,inputEndFrame:end,outputStartFrame:start,outputEndFrame:end,
+      renderMap:[{inputFrame:0,outputFrame:0},{inputFrame:end-start,outputFrame:end-start}],
+      cropStartFrame:0,cropEndFrame:end-start,uniformStretchRatio:1};
+    return {inputStartFrame:0,inputEndFrame:p.sourceFrames,outputStartFrame:start,outputEndFrame:end,
+      renderMap:[{inputFrame:0,outputFrame:0},{inputFrame:p.sourceFrames,outputFrame:p.preparedFrames}],
+      cropStartFrame:start,cropEndFrame:end,uniformStretchRatio:map.uniformStretchRatio,preparedRole:p};
+  }
   const totalOutputFrames = Math.round(map.points.at(-1)!.outputMs * sampleRate / 1_000);
   const outputStartFrame = Math.max(0, Math.min(totalOutputFrames, Math.round(outputStartMs * sampleRate / 1_000)));
   const outputEndFrame = Math.max(outputStartFrame, Math.min(
@@ -278,7 +397,11 @@ export function makeLocalTempoMapWindow(
   const windowOutputEnd = Math.min(totalOutputFrames, outputEndFrame + contextFrames);
   const mapAtFrame = (frame: number) => localTempoSourceAtOutputMs(map, frame * 1_000 / sampleRate);
   const inputStartFrame = Math.max(0, Math.round(mapAtFrame(windowOutputStart) * sampleRate / 1_000));
-  const inputEndFrame = Math.round(mapAtFrame(windowOutputEnd) * sampleRate / 1_000);
+  // At the complete map endpoint, round the measured source endpoint
+  // directly. Inverting an already-rounded output frame can move the
+  // source boundary by one sample and alter WSOLA on a cropped repeat.
+  const inputEndFrame = Math.round((windowOutputEnd===totalOutputFrames
+    ?map.points.at(-1)!.sourceMs:mapAtFrame(windowOutputEnd))*sampleRate/1_000);
   if (inputEndFrame <= inputStartFrame) return null;
 
   const anchors = [
@@ -319,7 +442,28 @@ export function makeLocalTempoMapWindow(
     renderMap,
     cropStartFrame: outputStartFrame - windowOutputStart,
     cropEndFrame: outputEndFrame - windowOutputStart,
+    ...(map.uniformStretchRatio!==undefined&&windowOutputStart===0&&windowOutputEnd===totalOutputFrames
+      ?{uniformStretchRatio:map.uniformStretchRatio}:{}),
   };
+}
+
+/** Reconcile a legacy whole uniform tempo map's integer-millisecond endpoint
+ * with the verified decoded source. Only a sub-millisecond source shortfall is
+ * permitted. Render the actual samples; leave timeline-end padding to the
+ * arrangement mixer. Never stretch or synthesize an extra tail to fill it.
+ */
+export function reconcileRoundedUniformSourceEnd(
+  window:LocalTempoMapRenderWindow, actualInputFrames:number, sampleRate:number,
+): LocalTempoMapRenderWindow|null {
+  const ratio=window.uniformStretchRatio;
+  if(ratio===undefined || window.inputStartFrame!==0 || window.outputStartFrame!==0
+    || window.cropStartFrame!==0 || window.cropEndFrame!==window.renderMap.at(-1)?.outputFrame
+    || !Number.isSafeInteger(actualInputFrames) || actualInputFrames<=0
+    || actualInputFrames>window.inputEndFrame || window.inputEndFrame-actualInputFrames>Math.round(sampleRate/1000))return null;
+  const out=Math.round(actualInputFrames*ratio);
+  if(out<=0||out>window.cropEndFrame || window.cropEndFrame-out>Math.ceil(sampleRate*ratio/1000)+2)return null;
+  return {...window,inputEndFrame:actualInputFrames,outputEndFrame:out,cropEndFrame:out,
+    renderMap:[{outputFrame:0,inputFrame:0},{outputFrame:out,inputFrame:actualInputFrames}]};
 }
 
 /** Apply a previously bounded source window and return only its requested
@@ -329,15 +473,35 @@ export function renderLocalTempoMapRange(
   sourceWindow: Float32Array,
   sampleRate: number,
   window: LocalTempoMapRenderWindow,
+  explicitPitchSemitones = 0,
 ): Float32Array | null {
+  if(window.preparedRole){
+    const p=window.preparedRole;
+    if(sampleRate!==44100||window.uniformStretchRatio===undefined||explicitPitchSemitones!==p.pitchSemitones
+      ||sourceWindow.length!==p.sourceFrames*2)return null;
+    const prepared=prepareWholeRoleSource(sourceWindow,window.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints);
+    return cropPreparedRole(prepared,p,window.cropStartFrame,window.cropEndFrame);
+  }
   const inputFrames = window.inputEndFrame - window.inputStartFrame;
   const outputFrames = window.renderMap.at(-1)!.outputFrame;
   if (sourceWindow.length !== inputFrames * 2 || inputFrames <= 0 || outputFrames <= 0) return null;
-  const stretched = timeStretch(sourceWindow, outputFrames / inputFrames, sampleRate, window.renderMap);
+  // Never turn a formerly uniform render into a different anchored WSOLA
+  // performance merely because the saved UI timeline rounded the endpoint.
+  // Bounded preview chunks still use their contextual anchors.
+  const stretched=window.uniformStretchRatio===undefined
+    ?timeStretch(sourceWindow,outputFrames/inputFrames,sampleRate,window.renderMap)
+    :timeStretch(sourceWindow,window.uniformStretchRatio,sampleRate);
   const from = window.cropStartFrame * 2;
   const to = window.cropEndFrame * 2;
-  if (from < 0 || to > stretched.length || to <= from) return null;
-  return stretched.slice(from, to);
+  if (from < 0 || to <= from || to-stretched.length>(window.uniformStretchRatio===undefined?0:4))return null;
+  // Apply the same length-preserving pitch transform as the Instant Mashups
+  // preview, before cropping the rendered window. Export uses the whole clip.
+  const pitched = explicitPitchSemitones === 0 ? stretched : pitchShift(stretched, explicitPitchSemitones, sampleRate);
+  if(to<=pitched.length)return pitched.slice(from,to);
+  // Only the sub-frame disagreement between rounded source and output clocks
+  // is padded; never fabricate missing musical audio.
+  const rounded=new Float32Array(to-from);
+  rounded.set(pitched.subarray(from));return rounded;
 }
 
 export function renderLocalTempoMapWhole(
@@ -383,4 +547,52 @@ export function createPersistedClipTempoMap(input: {
     sessionTempoBpm: input.sessionTempoBpm,
     baseStretchRatio: input.baseStretchRatio,
   });
+}
+
+
+/** Prepare once, then use the same sample positions for every repeat/crop. */
+export function prepareWholeRoleSource(source:Float32Array,ratio:number,pitch:number,mode?:PreparedRoleRenderMode,warpPoints?:readonly TimeStretchMapPoint[]):Float32Array{
+  if(mode===VARIABLE_DRUM_RENDER_MODE){if(pitch!==0||!warpPoints||!validVariableClockPoints(warpPoints,source.length/2,Math.round(source.length/2*ratio)))throw Error("Invalid verified variable drum map.");return timeStretchMappedDrumAttacks(source,ratio,44100,warpPoints);}
+  if(warpPoints!==undefined)throw Error("Unexpected variable drum map.");
+  if(mode===DRUM_ATTACK_RENDER_MODE){if(!drumAttackTransformEligible(ratio,pitch))throw Error("Invalid drum attack transform.");return timeStretchDrumAttacks(source,ratio,44100);}
+  if(mode===FUSED_VOCAL_RENDER_MODE){if(!fusedVocalTransformEligible(ratio,pitch)||source.length<2||source.length%2)throw Error("Invalid fused vocal transform.");const frames=Math.round(source.length/2*ratio),expanded=timeStretch(source,ratio*2**(pitch/12),44100);return resampleBuffer(expanded,expanded.length/2,frames);}
+  if(mode==="bass-source-envelope-v1"||mode==="bass-source-envelope-v2"){if(!bassSourceEnvelopeEligible(ratio,pitch))throw Error("Invalid bass source-envelope transform.");return restoreBassSourceEnvelope(source,timeStretch(source,ratio,44100,undefined,"bass"),ratio,mode==="bass-source-envelope-v2"?"v2":"v1");}
+  if(mode!==undefined){
+    if(mode!=="fused-bass-v1"||!fusedBassTransformEligible(ratio,pitch)||source.length<2||source.length%2)
+      throw Error("Invalid fused bass transform.");
+    const frames=Math.round(source.length/2*ratio);
+    // One coherent WSOLA search, then the same sinc resampler used by the
+    // legacy pitch shift. Exact original source span and planned output frames.
+    const expanded=timeStretch(source,ratio*2**(pitch/12),44100,undefined,"bass");
+    return resampleBuffer(expanded,expanded.length/2,frames);
+  }
+  const stretched=ratio===1?source:timeStretch(source,ratio,44100);
+  return pitch===0?stretched:pitchShift(stretched,pitch,44100);
+}
+/** Map clip-relative preview ranges to the exact whole prepared source.
+ * The browser still schedules the returned range relative to its own clip. */
+export function preparedRoleSourceRange(p:PreparedRoleExtent,start:number,end:number):{from:number;to:number}|null{
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>p.clipFrames||
+    !Number.isSafeInteger(p.preparedFrames)||!Number.isSafeInteger(p.clipFrames)||p.clipFrames>p.preparedFrames)return null;
+  const at=p.draftSlice?.startFrame??0,parent=p.draftSlice?.parentClipFrames??p.clipFrames;
+  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(parent)||at<0||parent>p.preparedFrames||at+p.clipFrames>parent||
+    p.draftSlice&&(!p.taper||p.renderMode!==undefined&&p.renderMode!==FUSED_VOCAL_RENDER_MODE||parent<=p.clipFrames))return null;
+  return {from:at+start,to:at+end};
+}
+export function cropPreparedRole(prepared:Float32Array,p:PreparedRoleExtent,start:number,end:number):Float32Array|null{
+  const range=preparedRoleSourceRange(p,start,end);
+  if(!range||prepared.length!==p.preparedFrames*2)return null;
+  return taperPreparedRoleRange(prepared.slice(range.from*2,range.to*2),p,start,end);
+}
+/** Apply the exact whole-clip edge gain to an already bounded, owned range.
+ * Disk-backed preview ranges must use the same frame origin as the mixer. */
+export function taperPreparedRoleRange(out:Float32Array,p:PreparedRoleExtent,start:number,end:number):Float32Array|null{
+  const range=preparedRoleSourceRange(p,start,end);
+  if(!range||out.length!==(end-start)*2)return null;
+  if(p.taper)for(let i=0;i<out.length;i+=2){
+    const at=range.from+i/2,parent=p.draftSlice?.parentClipFrames??p.clipFrames;
+    const g=Math.max(0,Math.min(1,at/(.008*44100),(parent-1-at)/(.008*44100)));
+    out[i]=out[i]!*g;out[i+1]=out[i+1]!*g;
+  }
+  return out;
 }

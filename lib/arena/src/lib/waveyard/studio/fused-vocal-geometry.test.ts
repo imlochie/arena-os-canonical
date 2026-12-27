@@ -1,0 +1,27 @@
+import test from "node:test";import assert from "node:assert/strict";import {fusedVocalEvidenceAccepted,FUSED_VOCAL_RENDER_MODE,type FusedVocalEvidence} from "./fused-vocal-geometry";import {prepareWholeRoleSource} from "./local-tempo-map";import {timeStretch,resampleBuffer,pitchShift} from "../elastic";
+const quarter=(lag:number)=>({sourceEvents:40,matched:40,ambiguous:0,unmatched:0,absoluteLagP90Ms:lag,largeLagEvents:0});
+const pitch={n:100,stable:100,median:3,exact:.92};
+const sp={count:16,expectedMedian:.93,expectedP10:.75,wrongSupport:0,expectedSupport:14};
+const proof:FusedVocalEvidence={version:FUSED_VOCAL_RENDER_MODE,sourceId:"a",sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),sourceFrames:44100*120,preparedFrames:Math.round(44100*120*1.07),ratio:1.07,pitch:3,baselineTiming:[quarter(25),quarter(15),quarter(40),quarter(30)],candidateTiming:[quarter(20),quarter(15),quarter(25),quarter(20)],baselinePitch:[pitch,pitch,pitch,pitch],candidatePitch:[pitch,pitch,pitch,pitch],baselineSpectrum:[sp,sp,sp,sp],candidateSpectrum:[sp,sp,{...sp,expectedSupport:15},sp],sourceGaps:3,baselinePreservedGaps:3,candidatePreservedGaps:3,activeWindows:200,quietWindows:30,quietViolations:0,levelDeltaP90Db:1,stereoDeltaP90:.05,baselineSourceLevelP90Db:2,candidateSourceLevelP90Db:1};
+test("only full-source timing improvement with independent pitch and silence support is eligible",()=>{assert(fusedVocalEvidenceAccepted(proof));assert(!fusedVocalEvidenceAccepted({...proof,candidateTiming:proof.baselineTiming}));assert(!fusedVocalEvidenceAccepted({...proof,candidatePreservedGaps:2}));assert(!fusedVocalEvidenceAccepted({...proof,quietViolations:1}));assert(!fusedVocalEvidenceAccepted({...proof,candidatePitch:[{...pitch,exact:.86},pitch,pitch,pitch]}));assert(!fusedVocalEvidenceAccepted({...proof,candidateSpectrum:[{...sp,wrongSupport:1},sp,sp,sp]}));assert(!fusedVocalEvidenceAccepted({...proof,candidateTiming:[quarter(20),quarter(15),{...quarter(25),matched:20,unmatched:20},quarter(20)]}));});
+test("new version has exact output frames and legacy defaults stay untouched",()=>{
+ const s=Float32Array.from({length:44100*2*2},(_,i)=>.1*Math.sin(i*.22));
+ const ratio=1.07,p=3,frames=Math.round(s.length/2*ratio),expanded=timeStretch(s,ratio*2**(p/12),44100);
+ const candidate=prepareWholeRoleSource(s,ratio,p,FUSED_VOCAL_RENDER_MODE);
+ assert.deepEqual(prepareWholeRoleSource(s,ratio,p),pitchShift(timeStretch(s,ratio,44100),p,44100));assert.deepEqual(prepareWholeRoleSource(s,ratio,0),timeStretch(s,ratio,44100));assert.equal(prepareWholeRoleSource(s,1,0),s);
+ assert.equal(candidate.length/2,frames);assert.deepEqual(candidate,resampleBuffer(expanded,expanded.length/2,frames));assert.throws(()=>prepareWholeRoleSource(s,ratio,0,FUSED_VOCAL_RENDER_MODE),/Invalid fused vocal/);
+});
+
+import {validateFusedVocalPlan,fusedVocalPlacement} from "./fused-vocal-geometry";import {fitNativeFusedVocal} from "./native-fused-vocal-fit";import type {NativeRoleClockPlan,NativeRolePlacement,NativePhysicalRole} from "./native-lead-role-clock";
+test("a fused proof cannot authorize a different source, role, duration or backing configuration",()=>{
+ const voice:NativeRolePlacement={role:"vocals",sourceId:proof.sourceId,sourceChecksumSha256:proof.sourceChecksumSha256,stemChecksumSha256:proof.stemChecksumSha256,preparedSourceFrames:proof.sourceFrames,preparedOutputFrames:proof.preparedFrames,native:false,durationRatio:proof.ratio,pitchSemitones:proof.pitch,renderMode:FUSED_VOCAL_RENDER_MODE,entryFrame:0,passes:[{timelineStartFrame:0,durationFrames:proof.preparedFrames,sourceOffsetFrame:0,sourceDurationFrames:proof.sourceFrames,tempoMap:null}]};
+ const backing=(["drums","bass","other","guitar","piano"] as NativePhysicalRole[]).map(role=>({...voice,role,sourceId:"lead",sourceChecksumSha256:"c".repeat(64),stemChecksumSha256:"d".repeat(64),preparedSourceFrames:proof.preparedFrames,native:true,durationRatio:1,pitchSemitones:0,renderMode:undefined,passes:[{timelineStartFrame:0,durationFrames:proof.preparedFrames,sourceOffsetFrame:0,sourceDurationFrames:proof.preparedFrames,tempoMap:null}]}));
+ const plan:NativeRoleClockPlan={nativeDeepBacking:true,leadSourceId:"lead",durationFrames:proof.preparedFrames,masterBpm:120,nativeDeepHarmony:{status:"measured",reason:"fixture",pitchSemitones:proof.pitch,stableFrames:400,matchedFrames:400,scores:[],renderCheck:{frames:proof.preparedFrames,quarters:proof.candidatePitch}},nativeFusedVocal:proof,roles:[voice,...backing]};
+ assert(validateFusedVocalPlan(plan));assert(!validateFusedVocalPlan({...plan,nativeFusedVocal:undefined}));
+ assert(!validateFusedVocalPlan({...plan,nativeFusedVocal:{...proof,stemChecksumSha256:"f".repeat(64)}}));
+ assert(!validateFusedVocalPlan({...plan,roles:[{...voice,preparedOutputFrames:voice.preparedOutputFrames+1},...backing]}));
+ assert(!validateFusedVocalPlan({...plan,roles:[voice,...backing.slice(0,4),backing[0]!]}));
+ assert(!validateFusedVocalPlan({...plan,roles:[voice,...backing.map(r=>r.role==="drums"?{...r,renderMode:FUSED_VOCAL_RENDER_MODE}:r)]}));
+ const original={...plan,nativeFusedVocal:undefined,roles:[{...voice,renderMode:undefined},...backing]};
+ assert(fusedVocalPlacement(original));assert.equal(fitNativeFusedVocal(original,[]),original);
+});

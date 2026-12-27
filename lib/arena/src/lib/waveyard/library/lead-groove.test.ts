@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planLeadGroove, type GrooveRoute } from "./lead-groove";
+import { defaultTransitionConfig, normalizeTransitionConfig } from "./session-logic";
+import type { SourceSection } from "../types/source-sections";
+import { firstRhythmGap, planLeadGroove, type GrooveRoute } from "./lead-groove";
 
 const mix = Array.from({ length: 112 }, (_, i) => i * 450);
 const b = mix.map((_, i) => i * 500 + (i % 2 ? 15 : 0));
@@ -52,4 +54,73 @@ test("all stems must last through the vocal, even when the first sixteen beats f
   const shortened = parts.map(p => p.role === "bass" ? { ...p, durationMs: 24600 } : p);
   assert.match(fit(shortened).problem!, /bass/);
   assert.equal(fit().groove?.phraseEndMs, 16200);
+});
+
+test("playable range crosses the entry phrase and ends at the first exhausted take", () => {
+  const limited = parts.map(r => r.role === "vocals" ? { ...r, durationMs: 29200 } : r);
+  const { groove } = fit(limited);
+  assert.ok(groove);
+  assert.equal(groove.phraseEndMs, 16200);
+  assert.equal(groove.endMs, mix[50]);
+  assert.match(groove.limit, /vocals/);
+  assert.equal(groove.mixAt(groove.leadAt(groove.endMs)), groove.endMs);
+  const broken = b.slice();
+  broken[86]! += 200;
+  const halted = fit(parts, broken).groove;
+  assert.equal(halted?.endMs, mix[45]);
+  assert.match(halted!.limit, /drums/);
+});
+
+test("reopening and restoring the clock anchor keeps the same take on the same B timeline", () => {
+  const original = fit().groove!;
+  const pin = JSON.parse(JSON.stringify(original.pin));
+  for (const routes of [parts, parts.filter(r => r.role !== "drums"), [], parts.slice().reverse()]) {
+    const next = planLeadGroove(mix, b, 7200, .9, routes, .8, 1.2, undefined, pin).groove;
+    assert.ok(next);
+    for (let at = 7200; at < original.endMs; at += 321) {
+      assert.equal(next.leadAt(at), original.leadAt(at));
+      assert.equal(next.rateAt(at), original.rateAt(at));
+    }
+  }
+  assert.equal(fit([parts[0]!]).groove!.leadAt(7200), 12000);
+  assert.equal(original.leadAt(7200), 28000);
+});
+
+test("measured rhythm gaps end the blend before an active section loses a part", () => {
+  const grid = Array.from({ length: 81 }, (_, i) => i * 500);
+  const measured = (id: string, levels: (number | null)[]) => ({
+    beatGridMs: grid,
+    sections: [{
+      startBeatIndex: 0, endBeatIndex: 80, sourceChecksumSha256: id,
+      passageFingerprint: {
+        startBeatIndex: 0, endBeatIndex: 80, sourceChecksumSha256: id,
+        stemActivity: { status: "measured", value: [{
+          stemAssetId: id, stemType: "bass", bassBeatRmsDb: levels,
+        }] },
+      },
+    }] as unknown as SourceSection[],
+  });
+  const route = { role: "bass", offsetMs: 4000, stretch: 1, startMs: 0, durationMs: 40000 };
+  const original = measured("a", Array(80).fill(-24));
+  const donor = measured("b", Array(80).fill(-22).fill(-90, 48, 52));
+  const gapMs = firstRhythmGap(grid, route, 0, original, "a", donor, "b");
+  assert.equal(gapMs, 20000);
+  const check = (cue: number) => planLeadGroove(grid, grid, cue, 1, [{ ...route, gapMs }], .8, 1.2);
+  assert.equal(check(0).groove?.endMs, 20000);
+  assert.match(check(15000).problem!, /bass.*20.00/);
+  assert.equal(firstRhythmGap(grid, route, 0, original, "a", donor, "wrong-id"), undefined);
+  const shared = measured("a", Array(80).fill(-24).fill(-80, 40, 44));
+  assert.equal(firstRhythmGap(grid, route, 0, shared, "a", donor, "b"), undefined);
+  const incomplete = measured("b", Array(80).fill(-22).fill(-90, 48, 52).fill(null, 49, 50));
+  assert.equal(firstRhythmGap(grid, route, 0, original, "a", incomplete, "b"), undefined);
+});
+
+test("the lead clock survives a transition round trip and rejects invalid values", () => {
+  const leadClock = { trackId: "track-b", start: 7.2, ...fit().groove!.pin };
+  const config = { ...defaultTransitionConfig(), leadClock };
+  assert.deepEqual(normalizeTransitionConfig(JSON.parse(JSON.stringify(config))), config);
+  for (const field of [{ trackId: "" }, { start: -1 }, { stretch: 0 }, { offsetMs: NaN }]) {
+    assert.deepEqual(normalizeTransitionConfig({ ...config, leadClock: { ...leadClock, ...field } }),
+      defaultTransitionConfig());
+  }
 });

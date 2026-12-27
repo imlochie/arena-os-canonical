@@ -12,7 +12,7 @@
  * session, and API layers share ONE definition of these rules.
  */
 
-import { DEEP_MODEL_ID, DEEP_STEM_TYPES } from "../separation/modes";
+import { DEEP_FOUR_MODEL_ID, DEEP_MODEL_ID, DEEP_STEM_TYPES } from "../separation/modes";
 import { isDeepStemModel, stemDisplayName } from "../separation/stem-display";
 
 /** The canonical default stem channels, in player order. `other` is the
@@ -72,7 +72,7 @@ export type LibraryStemRefresh = {
 };
 
 export type StemAvailability =
-  | { status: "separated"; stemCount: number; stemTypes: string[]; deepReady?: boolean; refresh?: LibraryStemRefresh }
+  | { status: "separated"; stemCount: number; stemTypes: string[]; deepReady?: boolean; deepFourReady?: boolean; alternateDeepFour?: boolean; alternateDeepSix?: boolean; refresh?: LibraryStemRefresh }
   | { status: "source-only"; reason: string }
   | { status: "processing"; reason: string; stage?: string; progress?: SeparationProgress; cancelJobId?: string }
   | { status: "rejected"; reason: string; retryJobId: string }
@@ -85,6 +85,8 @@ export interface StemAvailabilityInput {
   stems: Array<{ stemType: string; engine: string; model?: string | null }>;
   /** A separation job for the source exists and has not finished/failed. */
   separationPending?: boolean;
+  deepFourAvailable?: boolean;
+  deepSixAvailable?: boolean;
   /** The newest separation attempt, when one exists. */
   separationJob?: {
     id: string;
@@ -178,16 +180,22 @@ export function resolveStemAvailability(input: StemAvailabilityInput): StemAvail
     const deepReady = DEEP_STEM_TYPES.every(type =>
       real.some(stem => stem.stemType === type && stem.model === DEEP_MODEL_ID),
     );
+    const deepFourReady = DEFAULT_STEM_CHANNEL_TYPES.every(type =>
+      real.some(stem => stem.stemType === type && stem.model === DEEP_FOUR_MODEL_ID),
+    );
     const active = input.separationPending === true;
-    const deep = job?.model === DEEP_MODEL_ID;
+    const deep = job?.model === DEEP_MODEL_ID || job?.model === DEEP_FOUR_MODEL_ID;
     const refresh: LibraryStemRefresh | undefined = active
       ? { status: "processing", deep, stage: job?.stage ?? undefined, progress: parseSeparationProgress(job?.metadata) }
-      : deep && job?.status === "failed" && !deepReady ? { status: "failed", deep } : undefined;
+      : deep && job?.status === "failed" && !(job.model === DEEP_FOUR_MODEL_ID ? deepFourReady : deepReady) ? { status: "failed", deep } : undefined;
     return {
       status: "separated",
       stemCount: real.length,
       stemTypes: [...new Set(real.map((stem) => stem.stemType))].sort(),
       ...(deepReady ? { deepReady } : {}),
+      ...(deepFourReady ? { deepFourReady } : {}),
+      ...(input.deepFourAvailable && !deepFourReady ? { alternateDeepFour: true } : {}),
+      ...(input.deepSixAvailable && !deepReady ? { alternateDeepSix: true } : {}),
       ...(refresh ? { refresh } : {}),
     };
   }

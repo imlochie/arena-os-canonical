@@ -18,6 +18,7 @@ import type { StereoBuffer } from "./mixer/dsp";
 
 export type TimeStretchMapPoint = { outputFrame: number; inputFrame: number };
 export type TimeStretchSearchMode = "quality" | "fast" | "bass";
+export type TimeStretchChoice = { outputFrame: number; inputFrame: number };
 
 const MAX_RATIO = 10;
 const MIN_RATIO = 0.1;
@@ -84,36 +85,27 @@ class SincTable {
   }
 }
 
-function resampleChannel(
-  x: Float64Array,
-  ratio: number,
-  outLen: number,
-  table: SincTable,
-): Float64Array {
-  const len = x.length;
-  const hw = table.halfWidth;
-  const out = new Float64Array(outLen);
-  for (let n = 0; n < outLen; n += 1) {
-    const t = n / ratio;
-    const lo = Math.max(0, Math.ceil(t - hw));
-    const hi = Math.min(len - 1, Math.floor(t + hw));
-    let acc = 0;
-    for (let j = lo; j <= hi; j += 1) {
-      acc += x[j] * table.at(t - j);
+/** Stereo shares the exact same kernel weight and sample clock.
+ * Float32 source values are already exactly representable in JS Number;
+ * each channel's summation order is unchanged. No planar copies or
+ * doubled Float64 outputs are required. */
+function resampleStereo(x:StereoBuffer,ratio:number,outLen:number):StereoBuffer{
+  const out=new Float32Array(outLen*2);
+  if(!Number.isFinite(ratio)||ratio<=0)return out;
+  const cutoff=ratio<1?ratio*.94:.97,table=new SincTable(cutoff);
+  const len=x.length/2,hw=table.halfWidth;
+  for(let n=0;n<outLen;n++){
+    const t=n/ratio,lo=Math.max(0,Math.ceil(t-hw)),hi=Math.min(len-1,Math.floor(t+hw));
+    let l=0,r=0;
+    for(let j=lo;j<=hi;j++){
+      const weight=table.at(t-j);
+      l+=x[2*j]!*weight;
+      r+=x[2*j+1]!*weight;
     }
-    out[n] = acc;
+    out[2*n]=l;
+    out[2*n+1]=r;
   }
   return out;
-}
-
-function resampleRatio(left: Float64Array, right: Float64Array, ratio: number, outLen: number) {
-  if (!Number.isFinite(ratio) || ratio <= 0) {
-    return [new Float64Array(outLen), new Float64Array(outLen)] as const;
-  }
-  // Anti-alias below the lower of the two Nyquists, with transition room.
-  const cutoff = ratio < 1 ? ratio * 0.94 : 0.97;
-  const table = new SincTable(cutoff);
-  return [resampleChannel(left, ratio, outLen, table), resampleChannel(right, ratio, outLen, table)] as const;
 }
 
 /** High-quality sample-rate conversion; returns a new buffer. */
@@ -129,15 +121,7 @@ export function resampleBuffer(
   if (fromSampleRate === toSampleRate) return Float32Array.from(buffer);
   const ratio = toSampleRate / fromSampleRate;
   const outLen = Math.max(0, Math.round(frames * ratio));
-  const left = Float64Array.from(buffer.filter((_, i) => i % 2 === 0));
-  const right = Float64Array.from(buffer.filter((_, i) => i % 2 === 1));
-  const [outL, outR] = resampleRatio(left, right, ratio, outLen);
-  const out = new Float32Array(outLen * 2);
-  for (let i = 0; i < outLen; i += 1) {
-    out[i * 2] = outL[i];
-    out[i * 2 + 1] = outR[i];
-  }
-  return out;
+  return resampleStereo(buffer,ratio,outLen);
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +143,37 @@ export function timeStretch(
   searchMode: TimeStretchSearchMode = "quality",
 ): StereoBuffer {
   return timeStretchCore(buffer, null, null, ratio, sampleRate, timeMap, searchMode, false) as StereoBuffer;
+}
+
+/** Report the exact overlap choices used by the production stretch. This
+ * is diagnostic evidence, not a substitute for measuring audible attacks.
+ * The ordinary renderer keeps its original decisions and allocates no trace. */
+export function inspectTimeStretchChoices(
+  buffer: StereoBuffer, ratio: number, sampleRate: number,
+  searchMode: TimeStretchSearchMode = "quality",
+): { pcm: StereoBuffer; choices: TimeStretchChoice[] } {
+  const choices: TimeStretchChoice[] = [];
+  const pcm = timeStretchCore(buffer, null, null, ratio, sampleRate, undefined,
+    searchMode, false, choices) as StereoBuffer;
+  return { pcm, choices };
+}
+
+/** Optional versioned drum-only preparation. The default stretch, time maps,
+ * fitted Bass and pitchShift retain the original rendering decisions. */
+export function timeStretchDrumAttacks(
+  buffer: StereoBuffer, ratio: number, sampleRate: number,
+  searchMode: Exclude<TimeStretchSearchMode, "bass"> = "quality",
+): StereoBuffer {
+  return timeStretchCore(buffer, null, null, ratio, sampleRate, undefined, searchMode, false, undefined, true) as StereoBuffer;
+}
+
+/** Separate, explicit drum-only map transform. Keep default mapped WSOLA
+ * and the uniform drum attack mode byte-identical. */
+export function timeStretchMappedDrumAttacks(buffer: StereoBuffer, ratio:number, sampleRate:number, points:readonly TimeStretchMapPoint[]):StereoBuffer {
+  const frames=buffer.length/2,out=Math.round(frames*ratio);
+  if(!Number.isFinite(ratio)||ratio<.95||ratio>1.09||points[0]?.inputFrame!==0||points[0]?.outputFrame!==0||points.at(-1)?.inputFrame!==frames||points.at(-1)?.outputFrame!==out||
+     points.some((p,i)=>i>0&&((p.outputFrame-points[i-1]!.outputFrame)/(p.inputFrame-points[i-1]!.inputFrame)<.95||(p.outputFrame-points[i-1]!.outputFrame)/(p.inputFrame-points[i-1]!.inputFrame)>1.09)))throw new RangeError("Unbounded drum attack map.");
+  return timeStretchCore(buffer,null,null,ratio,sampleRate,points,"quality",false,undefined,true,true) as StereoBuffer;
 }
 
 /**
@@ -186,6 +201,9 @@ function timeStretchCore(
   timeMap: readonly { outputFrame: number; inputFrame: number }[] | undefined,
   searchMode: TimeStretchSearchMode,
   planarOutput: boolean,
+  choices?: TimeStretchChoice[],
+  alignAttacks = false,
+  alignMappedAttacks = false,
 ): StereoBuffer | readonly [Float32Array, Float32Array] {
   const frames = buffer ? buffer.length / 2 : planarLeft!.length;
   const leftAt = (frame: number) => buffer ? buffer[frame * 2]! : planarLeft![frame]!;
@@ -267,6 +285,14 @@ function timeStretchCore(
     return Math.round(left.inputFrame + fraction * (right.inputFrame - left.inputFrame));
   };
 
+  const strongestFrame = (position: number): number => {
+    let peak=-1,at=Math.max(0,position);
+    for(let i=Math.max(0,position);i<Math.min(frames,position+frame);i++){
+      const m=Math.max(Math.abs(leftAt(i)),Math.abs(rightAt(i)));
+      if(m>peak){peak=m;at=i;}
+    }
+    return at;
+  };
   // Keep attack-bearing windows on the nominal tempo clock. Correlation with
   // sustained tonal content can otherwise move short drum hits to low-weight
   // Hann edges and attenuate or duplicate them. Inspect channels separately so
@@ -309,7 +335,17 @@ function timeStretchCore(
     } else {
       const nominal = nominalInputFrameAt(outPos);
       const transient = hasTransient(nominal);
-      if (transient) {
+      if (transient && alignAttacks && r >= .8 && r <= 1.4 && (mapping === null || alignMappedAttacks) && searchMode !== "bass") {
+        const attack=strongestFrame(nominal);
+        let aligned:number;
+        if(mapping){
+          let low=0,high=mapping.length-1;
+          while(low+1<high){const middle=(low+high)>>>1;if(mapping[middle]!.inputFrame<=attack)low=middle;else high=middle;}
+          const a=mapping[low]!,b=mapping[low+1]!,target=a.outputFrame+(attack-a.inputFrame)*(b.outputFrame-a.outputFrame)/(b.inputFrame-a.inputFrame);
+          aligned=Math.round(outPos+attack-target);
+        }else aligned=Math.round(outPos+(1-r)*attack);
+        inPos=aligned>=0&&aligned<frames?aligned:Math.max(nominal,0);
+      } else if (transient) {
         inPos = Math.max(nominal, 0);
       } else {
         const natural = prevIn + hop;
@@ -357,6 +393,7 @@ function timeStretchCore(
         inPos = best;
       }
     }
+    choices?.push({ outputFrame: outPos, inputFrame: inPos });
     const maxI = Math.min(frame, outFrames - outPos);
     for (let i = 0; i < maxI; i += 1) {
       const w = window[i]!;
@@ -449,13 +486,5 @@ export function pitchShift(
   if (slen === 0) return new Float32Array(buffer.length);
 
   const ratio = frames / slen;
-  const left = Float64Array.from(stretched.filter((_, i) => i % 2 === 0));
-  const right = Float64Array.from(stretched.filter((_, i) => i % 2 === 1));
-  const [outL, outR] = resampleRatio(left, right, ratio, frames);
-  const out = new Float32Array(frames * 2);
-  for (let i = 0; i < frames; i += 1) {
-    out[i * 2] = outL[i];
-    out[i * 2 + 1] = outR[i];
-  }
-  return out;
+  return resampleStereo(stretched,ratio,frames);
 }

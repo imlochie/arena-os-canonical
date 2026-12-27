@@ -1,11 +1,12 @@
 import { isUuid } from "@workspace/arena/lib/api/ids";
 
-import { eq } from "drizzle-orm";
+import { desc,eq } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   remixClips,
   remixSessions,
   remixTracks,
+  remixVersions,
   sourceAnalyses,
   stemAssets,
 } from "@workspace/db/waveyardSchema";
@@ -47,6 +48,8 @@ function clipValues(clip: typeof remixClips.$inferSelect) {
     fadeOutMs: clip.fadeOutMs,
     tempoSyncEnabled: clip.tempoSyncEnabled,
     keySyncEnabled: clip.keySyncEnabled,
+    pitchShiftSemitones: clip.pitchShiftSemitones,
+    sourceRate: clip.sourceRate,
     beatSnapEnabled: clip.beatSnapEnabled,
     chopStepIndex: clip.chopStepIndex,
     chopSampleDurationMs: clip.chopSampleDurationMs,
@@ -64,6 +67,8 @@ function persistedValues(clip: RemixClipInput) {
     fadeOutMs: clip.fadeOutMs,
     tempoSyncEnabled: clip.tempoSyncEnabled,
     keySyncEnabled: clip.keySyncEnabled,
+    pitchShiftSemitones: clip.pitchShiftSemitones ?? null,
+    sourceRate: clip.sourceRate ?? null,
     beatSnapEnabled: clip.beatSnapEnabled,
     chopStepIndex: clip.chopStepIndex ?? null,
     chopSampleDurationMs: clip.chopSampleDurationMs ?? null,
@@ -87,29 +92,47 @@ export async function POST(
     if (!operations.has(operation) || !clipId)
       return Response.json({ error: "A supported edit operation and clip are required." }, { status: 400 });
     
-    const [remix] = await db.select().from(remixSessions).where(eq(remixSessions.id, id)).limit(1);
-    if (!remix) return Response.json({ error: "Remix session not found." }, { status: 404 });
-    await requireProjectRole(user.id, remix.projectId, "editor");
+    const [discovered] = await db.select().from(remixSessions).where(eq(remixSessions.id, id)).limit(1);
+    if (!discovered) return Response.json({ error: "Remix session not found." }, { status: 404 });
+    await requireProjectRole(user.id, discovered.projectId, "editor");
     if (!UUID_RE.test(clipId))
       return Response.json({ error: "Clip not found." }, { status: 404 });
-    const [clip] = await db.select().from(remixClips).where(eq(remixClips.id, clipId)).limit(1);
+    return await db.transaction(async (tx)=>{
+    const [remix]=await tx.select().from(remixSessions).where(eq(remixSessions.id,id)).for("update").limit(1);
+    if(!remix||remix.projectId!==discovered.projectId)return Response.json({error:"Remix session changed."},{status:409});
+    if(body.expectedVersion!==undefined&&(!Number.isSafeInteger(body.expectedVersion)||body.expectedVersion!==remix.version))
+      return Response.json({error:"Another Studio edit was saved first. Reload before editing.",code:"REMIX_VERSION_CONFLICT"},{status:409});
+    const [latest]=await tx.select({snapshot:remixVersions.snapshot}).from(remixVersions).where(eq(remixVersions.remixSessionId,id)).orderBy(desc(remixVersions.createdAt)).limit(1);
+    if(latest){
+      let plan:unknown;
+      try{plan=JSON.parse(latest.snapshot)?.mashupPlan;}catch{return Response.json({error:"The saved timing plan could not be verified."},{status:422});}
+      if(plan!==null&&plan!==undefined){
+       if(typeof plan!=="object"||Array.isArray(plan))return Response.json({error:"The saved timing plan could not be verified."},{status:422});
+       const maps=(plan as Record<string,unknown>).clipTimingMaps;
+       if(maps!==undefined&&(!Array.isArray(maps)||maps.some(m=>!m||typeof m!=="object"||typeof m.clipId!=="string")))return Response.json({error:"The saved timing bindings could not be verified."},{status:422});
+       if(Array.isArray(maps)&&maps.some(m=>m.clipId===clipId))return Response.json({error:"This clip has a saved musical fit. Use Draft timing to cut or place it without discarding the fit.",code:"FITTED_CLIP_REFINEMENT_REQUIRED"},{status:422});
+      }
+    }
+    const [clip] = await tx.select().from(remixClips).where(eq(remixClips.id, clipId)).limit(1);
     if (!clip) return Response.json({ error: "Clip not found." }, { status: 404 });
-    const [track] = await db.select().from(remixTracks).where(eq(remixTracks.id, clip.remixTrackId)).limit(1);
+    const [track] = await tx.select().from(remixTracks).where(eq(remixTracks.id, clip.remixTrackId)).limit(1);
     if (!track || track.remixSessionId !== remix.id)
       return Response.json({ error: "Clip is outside this remix session." }, { status: 403 });
-    const [stem] = await db.select().from(stemAssets).where(eq(stemAssets.id, clip.stemAssetId)).limit(1);
+    const [stem] = await tx.select().from(stemAssets).where(eq(stemAssets.id, clip.stemAssetId)).limit(1);
     if (!stem || stem.projectId !== remix.projectId)
       return Response.json({ error: "Clip source stem is unavailable." }, { status: 409 });
     const sourceDurationMs = Math.round(stem.durationSeconds * 1000);
-    const [analysis] = await db.select().from(sourceAnalyses).where(eq(sourceAnalyses.sourceAssetId, stem.sourceAssetId)).limit(1);
+    const [analysis] = await tx.select().from(sourceAnalyses).where(eq(sourceAnalyses.sourceAssetId, stem.sourceAssetId)).limit(1);
     const sourceBpm = analysis?.status === "complete" && analysis.projectId === remix.projectId ? analysis.bpm : null;
-    const tempoRatio = clip.tempoSyncEnabled
-      ? tempoRatioForBpm(remix.tempoBpm, sourceBpm ?? Number.NaN)
+    const tempoRatio = clip.sourceRate !== null
+      ? clip.sourceRate
+      : clip.tempoSyncEnabled
+        ? tempoRatioForBpm(remix.tempoBpm, sourceBpm ?? Number.NaN)
       : 1;
     if (!tempoRatio)
       return Response.json({ error: "Tempo-synced editing requires usable source BPM analysis." }, { status: 422 });
     const original = { ...clipValues(clip), id: clip.id };
-    const trackClips = await db
+    const trackClips = await tx
       .select()
       .from(remixClips)
       .where(eq(remixClips.remixTrackId, track.id));
@@ -158,7 +181,7 @@ export async function POST(
         : null;
       if (!duplicate || !clipWindowIsValid(duplicate, sourceDurationMs, tempoRatio, SOURCE_DURATION_ROUNDING_TOLERANCE_MS))
         return Response.json({ error: "Duplicate placement is outside the arrangement timeline." }, { status: 422 });
-      const current = await db.select({ id: remixClips.id }).from(remixClips).where(eq(remixClips.remixTrackId, track.id));
+      const current = await tx.select({ id: remixClips.id }).from(remixClips).where(eq(remixClips.remixTrackId, track.id));
       if (current.length >= MAX_CLIPS_PER_TRACK)
         return Response.json({ error: `This track has reached the ${MAX_CLIPS_PER_TRACK}-clip limit.` }, { status: 422 });
       const crossfadeMessage = crossfadeError({
@@ -166,15 +189,12 @@ export async function POST(
       });
       if (crossfadeMessage)
         return Response.json({ error: crossfadeMessage }, { status: 422 });
-      const created = await db.transaction(async (tx) => {
-        const [inserted] = await tx.insert(remixClips).values({ remixTrackId: track.id, ...persistedValues(duplicate) }).returning();
-        await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));
-        return inserted;
-      });
+      const [created] = await tx.insert(remixClips).values({ remixTrackId: track.id, ...persistedValues(duplicate) }).returning();
+      await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));
       return Response.json({ operation, clip: created, version: remix.version + 1 }, { status: 201 });
     }
     if (operation === "split") {
-      const current = await db.select({ id: remixClips.id }).from(remixClips).where(eq(remixClips.remixTrackId, track.id));
+      const current = await tx.select({ id: remixClips.id }).from(remixClips).where(eq(remixClips.remixTrackId, track.id));
       if (current.length >= MAX_CLIPS_PER_TRACK)
         return Response.json({ error: `This track has reached the ${MAX_CLIPS_PER_TRACK}-clip limit.` }, { status: 422 });
       const splitAt = asFinite(body.timelineMs);
@@ -194,13 +214,11 @@ export async function POST(
       });
       if (crossfadeMessage)
         return Response.json({ error: crossfadeMessage }, { status: 422 });
-      const created = await db.transaction(async (tx) => {
-        const [left] = await tx.insert(remixClips).values({ remixTrackId: track.id, ...persistedValues(splitClips[0]!) }).returning();
-        const [right] = await tx.insert(remixClips).values({ remixTrackId: track.id, ...persistedValues(splitClips[1]!) }).returning();
-        await tx.delete(remixClips).where(eq(remixClips.id, clip.id));
-        await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));
-        return [left, right];
-      });
+      const [left] = await tx.insert(remixClips).values({ remixTrackId: track.id, ...persistedValues(splitClips[0]!) }).returning();
+      const [right] = await tx.insert(remixClips).values({ remixTrackId: track.id, ...persistedValues(splitClips[1]!) }).returning();
+      await tx.delete(remixClips).where(eq(remixClips.id, clip.id));
+      await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));
+      const created=[left,right];
       return Response.json({ operation, replacedClipId: clip.id, clips: created, version: remix.version + 1 });
     }
     if (!next || !clipWindowIsValid(next, sourceDurationMs, tempoRatio, SOURCE_DURATION_ROUNDING_TOLERANCE_MS))
@@ -217,12 +235,10 @@ export async function POST(
     });
     if (crossfadeMessage)
       return Response.json({ error: crossfadeMessage }, { status: 422 });
-    const [updated] = await db.transaction(async (tx) => {
-      const result = await tx.update(remixClips).set(persistedValues(next)).where(eq(remixClips.id, clip.id)).returning();
-      await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));
-      return result;
-    });
+    const [updated] = await tx.update(remixClips).set(persistedValues(next)).where(eq(remixClips.id, clip.id)).returning();
+    await tx.update(remixSessions).set({ version: remix.version + 1, updatedAt: new Date() }).where(eq(remixSessions.id, remix.id));
     return Response.json({ operation, clip: updated, version: remix.version + 1 });
+    });
   } catch (error) {
     if (error instanceof Response) return error;
     console.error("arrangement clip edit failed", error);

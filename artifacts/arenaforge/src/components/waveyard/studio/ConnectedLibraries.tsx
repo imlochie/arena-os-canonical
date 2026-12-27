@@ -94,10 +94,12 @@ export function ConnectedLibraries({
   projectId,
   allowedServices = DEFAULT_STREAMING_SERVICES,
   dispatchEnabled = true,
+  onQueueLocal,
 }: {
   projectId: string;
   allowedServices?: readonly StreamingService[];
   dispatchEnabled?: boolean;
+  onQueueLocal?: (trackId: string) => Promise<boolean>;
 }) {
   const [accounts, setAccounts] = useState<AccountSummary[] | null>(null);
   const [spotifyClientId, setSpotifyClientId] = useState("");
@@ -113,6 +115,9 @@ export function ConnectedLibraries({
   const [selectedPlaylist, setSelectedPlaylist] = useState<string>("liked");
   const [search, setSearch] = useState("");
   const [dispatchTrack, setDispatchTrack] = useState<ExternalTrack | null>(null);
+  const [localQueueBusy, setLocalQueueBusy] = useState<string | null>(null);
+  const localQueueRef = useRef(false);
+  const [providerPreview, setProviderPreview] = useState<string | null>(null);
   const [dispatchUrl, setDispatchUrl] = useState("");
   const [dispatching, setDispatching] = useState(false);
   const bootstrappedRef = useRef(false);
@@ -378,6 +383,18 @@ export function ConnectedLibraries({
     if (snapshot === null || localAudioTracks === null) return null;
     return reconcileSnapshotAudio(snapshot.library, localAudioTracks);
   }, [localAudioTracks, snapshot]);
+  useEffect(()=>setProviderPreview(null),[snapshot,selectedPlaylist,search]);
+  const localMatchesByKey=useMemo(()=>new Map((audioCoverage?.matches??[]).map(m=>[m.track.service+":"+m.track.externalId,m])),[audioCoverage]);
+  async function queueLocal(candidateId:string,track:ExternalTrack){
+    if(!onQueueLocal||localQueueRef.current)return;
+    const match=localMatchesByKey.get(track.service+":"+track.externalId);
+    const record=localAudioTracks?.find(x=>x.id===candidateId);
+    if(!record||!match?.candidates.some(c=>c.id===candidateId)){setError("That local version is no longer available. Refresh the comparison.");return;}
+    localQueueRef.current=true;setLocalQueueBusy(candidateId);setError(null);setNotice(null);
+    try{const ok=await onQueueLocal(candidateId);if(!ok)throw Error("The selected local recording could not be queued.");setNotice(record.title+" added to the listening order using existing local audio.");}
+    catch(error){setError(error instanceof Error?error.message:"Could not queue that local recording.");}
+    finally{localQueueRef.current=false;setLocalQueueBusy(null);}
+  }
   const visibleCatalogKeys = useMemo(
     () => new Set(tracksShown.map((track) => `${track.service}:${track.externalId}`)),
     [tracksShown],
@@ -595,6 +612,18 @@ export function ConnectedLibraries({
                       <b>{track.title}</b>
                       <small>{track.artists.join(", ") || "unknown artist"}{track.album !== null ? ` · ${track.album}` : ""}{track.durationMs !== null ? ` · ${Math.round(track.durationMs / 1000)}s` : ""}</small>
                     </div>
+                    {track.service==="youtube"&&/^[A-Za-z0-9_-]{11}$/.test(track.externalId)&&<div>
+                      <a href={"https://www.youtube.com/watch?v="+track.externalId} target="_blank" rel="noopener noreferrer">Open on YouTube</a>{" "}
+                      <button type="button" className="deck-chip" onClick={()=>setProviderPreview(current=>current===track.externalId?null:track.externalId)}>{providerPreview===track.externalId?"Close official player":"Official player"}</button>
+                      {providerPreview===track.externalId&&<iframe title={"YouTube player for "+track.title} src={"https://www.youtube-nocookie.com/embed/"+track.externalId} width="320" height="200" style={{maxWidth:"100%",border:0,display:"block"}} allow="encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/>}
+                    </div>}
+                    {track.service==="spotify"&&/^[A-Za-z0-9]{22}$/.test(track.externalId)&&<a href={"https://open.spotify.com/track/"+track.externalId} target="_blank" rel="noopener noreferrer">Open on Spotify</a>}
+                    {onQueueLocal&&<div className="stream-local-choices">
+                      {(()=>{const match=localMatchesByKey.get(track.service+":"+track.externalId);const candidates=match?.candidates??[];return candidates.length>0?<details><summary>{match?.status==="matched"?"Review likely local recording":"Review possible local versions"}</summary>
+                        <p><small>Metadata identifies candidates, not an exact master. Choose the recording you recognise.</small></p>
+                        {candidates.map(c=>{const record=localAudioTracks?.find(r=>r.id===c.id);return record?<div key={c.id} className="stream-local-option"><span><b>{record.title}</b><small>{record.artist} · {record.album??"Unknown release"} · {Math.round(record.durationSeconds)}s · {Math.round(c.score*100)}% metadata match</small></span><button type="button" className="deck-chip" disabled={localQueueBusy!==null} data-testid={"queue-catalogue-local-"+c.id} onClick={()=>void queueLocal(c.id,track)}>{localQueueBusy===c.id?"Adding…":"Queue this local version"}</button></div>:null;})}
+                      </details>:<small>{localAudioLoading?"Checking local library…":localAudioTracks===null?"Local comparison unavailable":"Metadata only — add an audio file you can use."}</small>;})()}
+                    </div>}
                     {dispatchEnabled && <button className="deck-chip" onClick={() => { setDispatchTrack(track); setDispatchUrl(""); }}>Bring into studio</button>}
                   </div>
                 ))}

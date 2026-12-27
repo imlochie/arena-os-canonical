@@ -380,6 +380,95 @@ test("plan: bed owns the tempo, vocal stretch + entry are explained", () => {
   assert.ok(plan.rationale.some((line) => line.includes("master tempo")));
 });
 
+test("plan: a retained-backing clock never displaces a verified source clock", () => {
+  // The reported failure: a bed verified at 121.998 BPM whose retained stems
+  // measure 80.75 BPM after the drums and bass are removed. The bed's own
+  // clock is the composition's clock, so a re-measurement of the reduced mix
+  // must not rewrite it.
+  const bed = profile({
+    role: "instrumental",
+    bpm: 121.998,
+    bpmConfidence: 0.94,
+    beatConfidence: 0.91,
+    beatGridMs: Array.from({ length: 240 }, (_, index) => Math.round(index * 491.8)),
+    durationMs: 120_000,
+    tempoEvidenceScope: "source-clock",
+  });
+  const vocals = profile({
+    role: "vocals",
+    bpm: 121.998,
+    bpmConfidence: 0.92,
+    durationMs: 30_000,
+    sections: [section("verse", 0, 20_000)],
+  });
+
+  const result = planMashup(vocals, bed, { strategy: "continuous", jointTempo: false });
+  assert.ok(result.ok);
+  assert.ok(Math.abs(result.plan.masterBpm - 121.998) < 0.01,
+    `the verified clock must survive, got ${result.plan.masterBpm}`);
+  assert.ok(Math.abs(result.plan.vocalsStretchRatio - 1) < 1e-9,
+    "the lead must not be warped onto the retained backing's pulse");
+});
+
+test("plan: a retained-backing clock that the live Fit policy cannot fit leaves the lead's clock in charge", () => {
+  // The bed has no verified clock of its own, so the retained backing's
+  // 80.75 BPM reading is all the backing evidence there is. That pulse is
+  // outside the live Fit range against the lead's verified 121.998 BPM, so it
+  // must not drag the lead onto it.
+  const bed = profile({
+    role: "instrumental",
+    bpm: 80.75,
+    bpmConfidence: 0.81,
+    beatConfidence: 0.79,
+    beatGridMs: Array.from({ length: 160 }, (_, index) => Math.round(index * 743.3)),
+    durationMs: 120_000,
+    tempoEvidenceScope: "retained-backing",
+  });
+  const vocals = profile({
+    role: "vocals",
+    bpm: 121.998,
+    bpmConfidence: 0.92,
+    durationMs: 30_000,
+    sections: [section("verse", 0, 20_000)],
+  });
+
+  const result = planMashup(vocals, bed, { strategy: "continuous", jointTempo: false });
+  assert.ok(result.ok);
+  assert.ok(Math.abs(result.plan.masterBpm - 121.998) < 0.01,
+    `the lead's verified clock must govern, got ${result.plan.masterBpm}`);
+  assert.equal(result.plan.vocalsStretchRatio, 1,
+    "a pulse the live Fit policy refuses to fit must not be forced onto the lead");
+  assert.ok(result.plan.rationale.some((line) => /lead's verified/i.test(line)));
+  assert.ok(result.plan.warnings.some((warning) => /retained backing measures 80\.75 BPM/i.test(warning)));
+});
+
+test("plan: a retained-backing clock that agrees with the lead still governs the arrangement", () => {
+  // The opposite direction: the retained reading is not a conflict, so the
+  // bed keeps owning the tempo exactly as before.
+  const bed = profile({
+    role: "instrumental",
+    bpm: 120,
+    bpmConfidence: 0.85,
+    beatConfidence: 0.85,
+    beatGridMs: Array.from({ length: 120 }, (_, index) => index * 500),
+    durationMs: 60_000,
+    tempoEvidenceScope: "retained-backing",
+  });
+  const vocals = profile({
+    role: "vocals",
+    bpm: 140,
+    bpmConfidence: 0.9,
+    durationMs: 30_000,
+    sections: [section("verse", 0, 20_000)],
+  });
+
+  const result = planMashup(vocals, bed, { strategy: "continuous", jointTempo: false });
+  assert.ok(result.ok);
+  assert.equal(result.plan.masterBpm, 120);
+  assert.ok(Math.abs(result.plan.vocalsStretchRatio - 140 / 120) < 1e-9);
+  assert.ok(!result.plan.warnings.some((warning) => /retained backing measures/i.test(warning)));
+});
+
 test("alignment lab keeps continuous timing separate and requires real downbeat evidence", () => {
   const vocals = profile({
     role: "vocals",
@@ -1602,26 +1691,38 @@ test("render: bed ducks under active vocals, crossfades, and is limited rather t
   }
   assert.equal(atFullScale, 0, "hard-clipped samples must not appear in a limited mix");
 
-  // Ducking still behaves: the bed at the top, before the vocal crossfade
-  // completes, is louder than the ducked bed under the vocal once the
-  // vocal's own contribution is removed by rendering the bed alone.
-  // Loudness matching is disabled here so the bed-only render is comparable
-  // with the mixed render: otherwise the vocal (silence) would measure no
-  // loudness and a real vocal would be gain-matched, changing absolute gain.
-  const bedOnly = renderMashupWithBus(result.plan, {
-    vocals: new Float32Array(10 * RATE * 2),
+  // Ducking follows the VOCAL, not the plan's segment window.
+  //
+  // The unlimited, unmatched render is used so the arithmetic is exact:
+  //   mixed = bed * bedGain + vocal * trapezoidGain
+  // With a constant 0.9 bed and a constant 0.9 vocal whose trapezoid gain
+  // is 1 away from the segment edges, the bed's gain is recoverable as
+  //   bedGain = mixed / 0.9 - 1
+  // A silent stretch of vocal must leave the bed at unity: ducking the bed
+  // across a whole segment scoops the instrumental out of every rest.
+  const silentFirstHalf = new Float32Array(10 * RATE * 2).fill(0.9);
+  for (let index = 0; index < 5 * RATE * 2; index += 1) silentFirstHalf[index] = 0;
+  const unlimited = { limit: false as const, matchVocalLoudness: false as const };
+  const mixed = renderMashupWithBus(result.plan, {
+    vocals: silentFirstHalf,
     bed: loudBed,
     sampleRate: RATE,
-    mix: { matchVocalLoudness: false },
+    mix: unlimited,
   });
-  const staticGain = 10 ** (bedOnly.mix.staticGainDb / 20);
-  const bedMid = bedOnly.pcm[5 * RATE * 2]!;
-  const expectedDuckedBed = 0.9 * staticGain * (1 - 0.28);
-  assert.ok(Math.abs(bedMid - expectedDuckedBed) < 0.01,
-    `bed must sit 28% down under the vocal: ${bedMid.toFixed(3)} vs ${expectedDuckedBed.toFixed(3)}`);
-  const bedEarly = bedOnly.pcm[Math.round(0.05 * RATE) * 2]!;
-  assert.ok(bedEarly > bedMid * 1.15,
-    `bed starts unducked and drops into the vocal pocket: ${bedEarly.toFixed(3)} → ${bedMid.toFixed(3)}`);
+  const bedGainUnder = (frame: number, vocalPresent: boolean): number => {
+    const value = mixed.pcm[frame * 2]!;
+    return vocalPresent ? value / 0.9 - 1 : value / 0.9;
+  };
+  // Where the vocal is loud (second half of the segment) the bed sits 28% down.
+  const loudFrame = Math.round(8 * RATE);
+  const ducked = bedGainUnder(loudFrame, true);
+  assert.ok(Math.abs(ducked - 0.72) < 0.02,
+    `bed must sit 28% down under an active vocal: ${ducked.toFixed(3)} vs 0.72`);
+  // Where the vocal is silent the bed is left alone.
+  const quietFrame = Math.round(2 * RATE);
+  const unducked = bedGainUnder(quietFrame, false);
+  assert.ok(Math.abs(unducked - 1) < 0.02,
+    `bed must NOT be ducked where the vocal is silent: ${unducked.toFixed(3)} vs 1`);
 });
 
 // --- extension -------------------------------------------------------------
@@ -1972,6 +2073,15 @@ test("plan and render: bounded local tempo correction reduces slow donor-to-bed 
       / (point.sourceMs - segment.localTempoMap!.points[index]!.sourceMs));
   assert.ok(ratios.every((ratio) => ratio >= result.plan.vocalsStretchRatio * 0.985 - 1e-6
     && ratio <= result.plan.vocalsStretchRatio * 1.015 + 1e-6), "local tempo must stay inside the documented rate bound");
+
+  const full = planMashup(vocals, { ...bed, durationMs: 40_000, beatGridMs: Array.from({length: 81}, (_, i) => i * 500) }, { strategy: "full-length" });
+  assert.ok(full.ok);
+  const fullSegment = full.plan.segments[0]!;
+  assert.equal(fullSegment.vocalsFromMs, 0);
+  assert.equal(fullSegment.vocalsToMs, vocals.durationMs);
+  assert.ok(fullSegment.localTempoMap, "Full Length should use measured local correction too");
+  assert.ok(fullSegment.localTempoMap.correctedFit.meanErrorMs < fullSegment.localTempoMap.baselineFit.meanErrorMs);
+  assert.equal(fullSegment.mashupEndMs - fullSegment.mashupStartMs, Math.round(fullSegment.localTempoMap.points.at(-1)!.outputMs));
 
   const donorClicks = new Float32Array(30 * RATE * 2);
   for (const beatMs of donorBeats) {
@@ -2333,4 +2443,43 @@ test("plan: an unverifiable harmonic placement says so in its own warning", () =
   assert.equal(unmeasured, true, "the plan records that the check applied but was unmeasurable");
   assert.ok(result.plan.warnings.some((warning) => warning.includes("not harmonically verified")),
     `the plan must disclose the unverified placement: ${JSON.stringify(result.plan.warnings)}`);
+});
+
+
+test("full-length doubled donor beat grid corrects common pulses without snapping subdivisions", () => {
+  // A swung subdivision is not a second simultaneous bed beat. The slow
+  // progressive drift is in every shared pulse, not in the swung offbeats.
+  const donorBeats = Array.from({ length: 161 }, (_, index) => {
+    const pair = Math.floor(index / 2);
+    return Math.round(pair * 500 + pair * pair * 0.045 + (index % 2 ? 285 : 0));
+  });
+  const vocals = profile({
+    role: "vocals", durationMs: 41_000, bpm: 240, bpmConfidence: 0.95,
+    beatConfidence: 0.95, beatGridMs: donorBeats,
+  });
+  const bed = profile({
+    role: "instrumental", durationMs: 60_000, bpm: 120, bpmConfidence: 0.95,
+    beatConfidence: 0.95, beatGridMs: Array.from({length: 121}, (_, index) => index * 500),
+  });
+  const result = planMashup(vocals, bed, {strategy: "full-length"});
+  assert.ok(result.ok);
+  const segment = result.plan.segments[0]!;
+  const map = segment.localTempoMap;
+  assert.ok(map, "measured shared-pulse drift earns bounded correction");
+  assert.equal(map.baselineFit.comparedBeats, 81, "only actual shared pulses count");
+  assert.equal(map.correctedFit.comparedBeats, 81);
+  assert.ok(map.correctedFit.meanErrorMs < 45, "actual common pulse clock must improve");
+  assert.ok(map.correctedFit.matchedBeats >= 75);
+  assert.equal(segment.vocalsFromMs, 0);
+  assert.equal(segment.vocalsToMs, vocals.durationMs);
+
+  const repeated = planMashup(vocals, {...bed, durationMs: 25_000,
+    beatGridMs: bed.beatGridMs!.filter(t => t <= 25_000)}, {strategy: "full-length"});
+  assert.ok(repeated.ok);
+  assert.equal(repeated.plan.backingLoopMs, 25_000);
+  const acrossRestart = repeated.plan.segments[0]!;
+  assert.ok(acrossRestart.localTempoMap, "verified common pulses cover the actual backing restart");
+  assert.equal(acrossRestart.localTempoMap.correctedFit.comparedBeats, 81);
+  assert.equal(acrossRestart.vocalsToMs, vocals.durationMs);
+  assert.ok(acrossRestart.mashupEndMs > 25_000);
 });

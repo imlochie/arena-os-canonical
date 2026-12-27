@@ -261,6 +261,30 @@ after(async () => {
   if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
 });
 
+test("Instant mix schedules independent editable gains and timeline ducking in Chromium", {timeout:20_000}, async t=>{
+  const page=await openFixture(t);
+  await page.evaluate(()=>{
+    window.__mixCurves=[];
+    const actual=AudioParam.prototype.setValueCurveAtTime;
+    AudioParam.prototype.setValueCurveAtTime=function(values,start,duration){
+      if(values.length>1000)window.__mixCurves.push({values:[...values],duration});
+      return actual.call(this,values,start,duration);
+    };
+  });
+  await page.getByRole("button",{name:"Play Instant mix"}).click();
+  await waitForOutput(page,"playing","true");
+  const curves=await page.evaluate(()=>window.__mixCurves);
+  assert.equal(curves.length,2);
+  const voice=curves.find(c=>Math.abs(c.values[0]-.7)<1e-5);
+  const bed=curves.find(c=>Math.abs(c.values[0]-.4)<1e-5);
+  assert.ok(voice&&bed);
+  const at=(curve,t)=>curve.values[Math.round(t/curve.duration*(curve.values.length-1))];
+  assert.ok(Math.abs(at(voice,3)-.7)<.001);
+  assert.ok(Math.abs(at(bed,3)-.5*(.8-.4*3/8)*.72)<.001);
+  assert.ok(Math.abs(at(bed,6)-.5*(.8-.4*6/8))<.001);
+  await page.getByRole("button",{name:"Stop preview"}).click();
+});
+
 test("foreground arrangement interruption resumes from its playhead and manual pause stays paused", { timeout: 20_000 }, async (t) => {
   const page = await openFixture(t);
   await page.evaluate(() => {
@@ -725,11 +749,17 @@ test("muted stems are excluded from both preview fetches and the memory estimate
 test("switching arrangements releases inactive decoded donors before loading the next one", { timeout: 15_000 }, async (t) => {
   const page = await openFixture(t);
   const before = assetRequests.length;
+  // Playing can remain true while a different arrangement is being decoded.
+  // Await the actual pending-generation completion before asserting that its
+  // range/asset requests and buffer-release effects have completed.
   await page.getByRole("button", { name: "Play switch arrangement A" }).click();
+  await waitForOutput(page, "pending", "false");
   await waitForOutput(page, "playing", "true");
   await page.getByRole("button", { name: "Play switch arrangement B" }).click();
+  await waitForOutput(page, "pending", "false");
   await waitForOutput(page, "playing", "true");
   await page.getByRole("button", { name: "Play switch arrangement A" }).click();
+  await waitForOutput(page, "pending", "false");
   await waitForOutput(page, "playing", "true");
 
   assert.deepEqual(

@@ -104,6 +104,7 @@ export function ArrangementInspector({
     ? tempoRatioForBpm(remix.tempoBpm, sourceBpm ?? Number.NaN)
     : 1;
   const localTempoMapActive = clip.tempoSyncEnabled && Boolean(clip.localTempoMap);
+  const preparedFit=clip.localTempoMap?.preparedRole,preparedSlice=preparedFit?.draftSlice;
   const sourceAlignment = sourceAlignmentByStemId?.get(clip.stemAssetId);
   const clipTempoRatioValue = clipTempoRatio(clip.tempoSyncEnabled, sourceAlignment?.bpm, remix.tempoBpm);
   const sourceConsumedMs = clipTempoRatioValue
@@ -132,7 +133,8 @@ export function ArrangementInspector({
     analysisComplete: sourceAlignment?.analysisStatus === "complete",
     beatGridAvailable: Boolean(sourceAlignment?.beatGrid?.length),
     tempoSyncEnabled: clip.tempoSyncEnabled,
-    keySyncEnabled: clip.keySyncEnabled,
+    keySyncEnabled: clip.keySyncEnabled
+      || clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null && clip.pitchShiftSemitones !== 0,
     beatSnapEnabled: clip.beatSnapEnabled,
   });
   const sourceKeyShift = sourceAlignment?.musicalKey && remix.targetKey
@@ -198,6 +200,7 @@ export function ArrangementInspector({
     operation: "move" | "nudge" | "trim-left" | "trim-right" | "slip" | "duplicate" | "split",
     payload: Record<string, unknown>,
   ) => {
+    if(preparedFit){setActionError("Use Draft timing for fitted clips so their prepared audio is preserved.");return;}
     if (!clip.id || !onClipEdit || editing) return;
     setEditing(true);
     setActionError("");
@@ -222,7 +225,8 @@ export function ArrangementInspector({
   return <aside className="clip-inspector" aria-label="Arrangement inspector">
     <h3>Arrangement inspector</h3>
     <p><strong>{track.name}</strong> · clip {selection.clipIndex + 1}</p>
-    <fieldset className="clip-edit-tools"><legend>Position · source · edit</legend>
+    {preparedFit&&<p className="notice">This clip has a sample-exact fit. Use Draft timing below to cut or position it without discarding that fit. {preparedSlice&&<>Prepared audio {(preparedSlice.startFrame/44100).toFixed(3)}s to {((preparedSlice.startFrame+preparedFit.clipFrames)/44100).toFixed(3)}s.</>}</p>}
+    <fieldset className="clip-edit-tools" disabled={!!preparedFit}><legend>Position · source · edit</legend>
       <div className="clip-edit-row"><label>Move snap <select aria-label="Clip move snap" value={moveSnap} onChange={(event) => setMoveSnap(event.target.value as "free" | "beat" | "bar")}><option value="free">Free</option><option value="beat">Beat</option><option value="bar">Bar</option></select></label><button className="button secondary" disabled={!clip.id || editing} onClick={() => void applyClipEdit("move", { timelineStartMs: positionMs, snapMode: moveSnap })}>Move to playhead</button></div>
       <div className="clip-edit-row"><span>Nudge</span>{(["1ms", "10ms", "beat", "bar"] as const).map((amount) => <span className="nudge-pair" key={amount}><button className="button secondary" aria-label={`Nudge ${amount} backward`} disabled={!clip.id || editing} onClick={() => void applyClipEdit("nudge", { amount, direction: "back" })}>−</button><button className="button secondary" aria-label={`Nudge ${amount} forward`} disabled={!clip.id || editing} onClick={() => void applyClipEdit("nudge", { amount, direction: "forward" })}>+ {amount}</button></span>)}</div>
       <div className="clip-edit-row"><label>Edit ms <input aria-label="Clip edit amount" type="number" min="1" value={editAmountMs} onChange={(event) => setEditAmountMs(Math.max(1, Number(event.target.value) || 1))} /></label><button className="button secondary" disabled={!clip.id || editing} onClick={() => void applyClipEdit("trim-left", { timelineDeltaMs: editAmountMs })}>Trim left</button><button className="button secondary" disabled={!clip.id || editing} onClick={() => void applyClipEdit("trim-right", { timelineDeltaMs: -editAmountMs })}>Trim right</button><button className="button secondary" disabled={!clip.id || editing} onClick={() => void applyClipEdit("slip", { sourceOffsetMs: clip.sourceOffsetMs + editAmountMs })}>Slip source +</button><button className="button secondary" disabled={!clip.id || editing || clip.sourceOffsetMs < editAmountMs} onClick={() => void applyClipEdit("slip", { sourceOffsetMs: clip.sourceOffsetMs - editAmountMs })}>Slip source −</button></div>
@@ -234,16 +238,16 @@ export function ArrangementInspector({
       <small>{volumeLane.length} volume / {panLane.length} pan points. Click a lane to add, drag a point to move it, or right-click a point to delete it.</small>
       <p className="notice">V1 points are saved in immutable remix versions and applied by the authoritative worker export. Studio keeps its existing source-audition preview; it does not become a second render authority.</p>
     </fieldset>
-    <label>Timeline start (ms)<input type="number" min="0" value={clip.timelineStartMs} onChange={(event) => update((item) => ({ ...item, timelineStartMs: Math.max(0, Number(event.target.value) || 0) }))} /></label>
-    <label>Duration (ms)<input type="number" min="1" value={clip.durationMs} onChange={(event) => update((item) => {
+    <label>Timeline start (ms)<input type="number" min="0" disabled={!!preparedFit} value={clip.timelineStartMs} onChange={(event) => update((item) => ({ ...item, timelineStartMs: Math.max(0, Number(event.target.value) || 0) }))} /></label>
+    <label>Duration (ms)<input type="number" min="1" disabled={!!preparedFit} value={clip.durationMs} onChange={(event) => update((item) => {
       const durationMs = Math.max(1, Number(event.target.value) || 1);
       const fadeOutMs = Math.min(item.fadeOutMs, durationMs);
       const fadeInMs = Math.min(item.fadeInMs, durationMs - fadeOutMs);
       return snapSourceWindow({ ...item, fadeInMs, fadeOutMs }, durationMs);
     })} /></label>
-    <label>Source offset (ms)<input type="number" min="0" value={clip.sourceOffsetMs} onChange={(event) => update((item) => snapSourceOffset(item, Math.max(0, Number(event.target.value) || 0)))} /></label>
+    <label>Source offset (ms)<input type="number" min="0" disabled={!!preparedFit} value={clip.sourceOffsetMs} onChange={(event) => update((item) => snapSourceOffset(item, Math.max(0, Number(event.target.value) || 0)))} /></label>
     <label>Clip gain<input type="range" min="0" max="4" step="0.01" value={clip.gain} onChange={(event) => update((item) => ({ ...item, gain: Number(event.target.value) }))} /><output>{clip.gain.toFixed(2)}×</output></label>
-    <fieldset className="tempo-sync"><legend>Tempo sync</legend>
+    <fieldset className="tempo-sync" disabled={!!preparedFit}><legend>Tempo sync</legend>
       <label><input aria-label="Tempo sync" type="checkbox" checked={clip.tempoSyncEnabled} onChange={(event) => update((item) => ({ ...item, tempoSyncEnabled: event.target.checked }))} /> {clip.tempoSyncEnabled ? "Sync to remix BPM" : "Off"}</label>
       {usableBpm
         ? (clip.tempoSyncEnabled
@@ -253,13 +257,15 @@ export function ArrangementInspector({
           ? "Source BPM is unavailable, but the checksum-verified paired-grid timing map remains usable for preview and export."
           : `Source tempo unavailable. ${clip.tempoSyncEnabled ? "Export will fail until this source has complete BPM analysis." : "Tempo sync cannot be rendered until BPM analysis completes."}`}</p>}
     </fieldset>
-    <fieldset className="key-sync"><legend>Key Sync</legend>
-      <label><input aria-label="Key sync" type="checkbox" checked={clip.keySyncEnabled} onChange={(event) => update((item) => ({ ...item, keySyncEnabled: event.target.checked }))} /> {clip.keySyncEnabled ? "Sync to remix key" : "Off"}</label>
-      {sourceKey && remix.targetKey && keyShift !== null
+    <fieldset className="key-sync" disabled={!!preparedFit}><legend>Key Sync</legend>
+      <label><input aria-label="Key sync" type="checkbox" checked={clip.keySyncEnabled} onChange={(event) => update((item) => ({ ...item, keySyncEnabled: event.target.checked, pitchShiftSemitones: null }))} /> {clip.keySyncEnabled ? "Sync to remix key" : "Off"}</label>
+      {clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null
+        ? <p>Saved player fit: {clip.pitchShiftSemitones >= 0 ? "+" : ""}{clip.pitchShiftSemitones} semitones. Studio preview and WAV export use this exact shift.</p>
+        : sourceKey && remix.targetKey && keyShift !== null
         ? (clip.keySyncEnabled && <p>Source {sourceKey} → remix {remix.targetKey} · {keyShift >= 0 ? "+" : ""}{keyShift} semitones. Studio preview and WAV export both apply this clip's key shift.</p>)
         : <p>{!sourceKey ? "Source key unavailable." : "Target remix key unavailable."} {clip.keySyncEnabled ? "Studio preview and export require complete source-key analysis and a target key." : "Key sync cannot be rendered until both are available."}</p>}
     </fieldset>
-    <fieldset className="beat-snap"><legend>Beat Snap</legend>
+    <fieldset className="beat-snap" disabled={!!preparedFit}><legend>Beat Snap</legend>
       <label><input aria-label="Beat snap" type="checkbox" checked={clip.beatSnapEnabled} onChange={(event) => update((item) => {
         const enabled = event.target.checked;
         const snapped = enabled && beatState !== "unavailable"
@@ -271,7 +277,7 @@ export function ArrangementInspector({
         ? <p>Beat grid analysis is not available for this source. Free positioning remains available.</p>
         : <p>Beat grid {beatState === "low-confidence" ? "available with low confidence" : "available"} · {beatInfo!.beatGrid!.length} beats · confidence {beatInfo!.beatConfidence === null ? "unknown" : beatInfo!.beatConfidence.toFixed(2)}. Source beat alignment: {clip.sourceOffsetMs} ms. Source offset and trim boundaries resolve to analyzed beats{clip.tempoSyncEnabled ? " using the existing tempo ratio" : ""}.</p>}
     </fieldset>
-    {sourceAlignment && <fieldset className="cross-source-alignment"><legend>Cross-source alignment</legend>
+    {sourceAlignment && !preparedSlice && <fieldset className="cross-source-alignment" disabled={!!preparedFit}><legend>Cross-source alignment</legend>
       <p><b>{sourceAlignment.sourceName}</b> · <span className={`alignment-state ${alignmentState}`}>{alignmentState.replaceAll("-", " ")}</span></p>
       <dl>
         <dt>Source BPM</dt><dd>{sourceAlignment.bpm?.toFixed(1) ?? "Unknown"}</dd>
@@ -300,7 +306,7 @@ export function ArrangementInspector({
         : <div className="align-beat-controls"><label>Source beat <select aria-label="Align source beat" value={selectedAlignBeatIndex} onChange={(event) => setAlignBeatIndex(Number(event.target.value))}>{alignableBeatIndices.map((index) => <option key={index} value={index}>Beat {index + 1} · {sourceAlignment.beatGrid![index]} ms</option>)}</select></label><button className="button secondary" disabled={!clip.id || !onAlignBeat || aligning} onClick={() => void alignBeatToPlayhead()}>{aligning ? "Aligning…" : "Align Beat to Playhead"}</button></div>}
       {alignmentMessage && <p className="notice">{alignmentMessage}</p>}
     </fieldset>}
-    <fieldset className="beat-slice"><legend>Slice</legend>
+    <fieldset className="beat-slice" disabled={!!preparedFit}><legend>Slice</legend>
       {beatState === "unavailable" ? <p>Beat slicing unavailable. Use freehand trimming instead.</p> : <>
         {prefillMatches && <p className="notice">Selected source section is using beats {startBeatIndex}–{endBeatIndex}. Section actions create ordinary clips from this same canonical slice range.</p>}
         <label>Start beat <select aria-label="Slice start beat" value={startBeatIndex} onChange={(event) => { setDismissedPrefill(prefillKey); setStartBeatIndex(Number(event.target.value)); }}>{beatInfo!.beatGrid!.map((beat, index) => <option key={index} value={index}>Beat {index + 1} · {beat} ms</option>)}</select></label>
@@ -309,18 +315,18 @@ export function ArrangementInspector({
         <button className="button secondary" disabled={!clip.id || endBeatIndex <= startBeatIndex} onClick={() => void createBeatSlice()}>Create Slice</button>
       </>}
     </fieldset>
-    <fieldset className="beat-loop"><legend>Loop</legend>
+    <fieldset className="beat-loop" disabled={!!preparedFit}><legend>Loop</legend>
       <label>Add repeats <input aria-label="Loop repetitions" type="number" min="1" max="64" value={repetitions} onChange={(event) => setRepetitions(Math.max(1, Math.min(64, Number(event.target.value) || 1)))} /></label>
       <p>Creates independent clips after this region; each remains individually editable.</p>
       <button className="button secondary" disabled={!clip.id || !clip.beatSnapEnabled} onClick={() => void createBeatLoop()}>Create Loop</button>
     </fieldset>
     {actionError && <p className="notice">{actionError}</p>}
-    <label>Fade in (ms)<input type="number" min="0" max={maxFade} value={clip.fadeInMs} onChange={(event) => update((item) => ({ ...item, fadeInMs: Math.min(Math.max(0, Number(event.target.value) || 0), item.durationMs - item.fadeOutMs) }))} /></label>
-    <label>Fade out (ms)<input type="number" min="0" max={Math.max(0, clip.durationMs - clip.fadeInMs)} value={clip.fadeOutMs} onChange={(event) => update((item) => ({ ...item, fadeOutMs: Math.min(Math.max(0, Number(event.target.value) || 0), item.durationMs - item.fadeInMs) }))} /></label>
+    <label>Fade in (ms)<input type="number" min="0" max={maxFade} disabled={!!preparedFit} value={clip.fadeInMs} onChange={(event) => update((item) => ({ ...item, fadeInMs: Math.min(Math.max(0, Number(event.target.value) || 0), item.durationMs - item.fadeOutMs) }))} /></label>
+    <label>Fade out (ms)<input type="number" min="0" max={Math.max(0, clip.durationMs - clip.fadeInMs)} disabled={!!preparedFit} value={clip.fadeOutMs} onChange={(event) => update((item) => ({ ...item, fadeOutMs: Math.min(Math.max(0, Number(event.target.value) || 0), item.durationMs - item.fadeInMs) }))} /></label>
     <div className="inspector-actions">
-      <button className="button secondary" disabled={!clip.id || editing} onClick={splitAtPlayhead}>Split at playhead</button>
-      <button className="button secondary" disabled={!clip.id || editing} onClick={() => void applyClipEdit("duplicate", {})}>Duplicate clip</button>
-      <button className="button danger" onClick={() => {
+      <button className="button secondary" disabled={!!preparedFit || !clip.id || editing} onClick={splitAtPlayhead}>Split at playhead</button>
+      <button className="button secondary" disabled={!!preparedFit || !clip.id || editing} onClick={() => void applyClipEdit("duplicate", {})}>Duplicate clip</button>
+      <button className="button danger" disabled={!!preparedFit} onClick={() => {
         onChange((current) => ({ ...current, tracks: current.tracks.map((candidate) => candidate.id !== selection.trackId ? candidate : { ...candidate, clips: candidate.clips.filter((_, index) => index !== selection.clipIndex) }) }));
         onSelection(null);
       }}>Delete clip</button>

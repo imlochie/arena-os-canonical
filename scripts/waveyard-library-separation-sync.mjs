@@ -45,8 +45,8 @@ try {
       const track = tracks.find((candidate) => candidate.id === trackId);
       if (!track) return route.fulfill({ status: 404, json: { error: "Track not found." } });
       if (trackId === "separation-sync-d") {
-        assert.equal(url.searchParams.get("model"), "deep_6s");
-        track.stemAvailability = { status: "separated", stemCount: 4,
+        assert.equal(url.searchParams.get("model"), track.stemAvailability.deepReady ? "deep_4s" : "deep_6s");
+        track.stemAvailability = { ...track.stemAvailability,
           refresh: { status: "processing", deep: true } };
         return route.fulfill({ status: 202, json: { state: "queued", jobId: "deep-test", stemCount: null } });
       }
@@ -100,7 +100,7 @@ try {
       return addEventListener.call(this, type, listener, options);
     };
   });
-  await Promise.all([activePage, currentMirror, staleMirror].map((page) => page.goto(new URL("/waveyard", process.env.WAVEYARD_TEST_BASE_URL ?? "http://localhost:80").href)));
+  await Promise.all([activePage, currentMirror, staleMirror].map((page) => page.goto(new URL(process.env.WAVEYARD_TEST_ROUTE ?? "/waveyard", process.env.WAVEYARD_TEST_BASE_URL ?? "http://localhost:80").href)));
   const startButton = (page, id) => page.getByTestId(`button-start-separation-separation-sync-${id}`);
   const stopButton = (page, id) => page.getByTestId(`button-cancel-separation-separation-sync-${id}`);
 
@@ -152,6 +152,15 @@ try {
   tracks.at(-1).stemAvailability = { status: "separated", stemCount: 6, deepReady: true };
   await activePage.getByText(/6 STEMS.*DEEP/).waitFor({ state: "visible" });
   assert.equal(await deepButton.count(), 0, "the ready Deep bank is not re-queued");
+  const deepFourButton = activePage.getByTestId("button-deep-four-separation-separation-sync-d");
+  await deepFourButton.waitFor({ state: "visible" });
+  await deepFourButton.click();
+  await activePage.getByText(/6 STEMS.*DEEP IN PROGRESS/).waitFor({ state: "visible" });
+  assert.equal(await deepFourButton.count(), 0, "the existing six-stem bank remains visible while Deep 4 runs");
+  tracks.at(-1).stemAvailability = { status: "separated", stemCount: 4, deepFourReady: true, alternateDeepSix: true };
+  await activePage.getByText(/4 STEMS.*DEEP 4/).waitFor({ state: "visible" });
+  assert.equal(await deepFourButton.count(), 0);
+  assert.equal(await deepButton.count(), 0, "already completed alternate six-source bank is not re-queued");
   assert.deepEqual(pageErrors, [], `the library pages stay free of runtime errors: ${pageErrors.join("; ")}`);
 
   console.log("PASS: separation start updates a live library tab, stale clicks reuse the active job, focus recovery refreshes missed status, and Deep keeps the old bank ready until completion");

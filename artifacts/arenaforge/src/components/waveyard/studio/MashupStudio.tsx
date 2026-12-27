@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { MashupArrangement } from "@workspace/arena/lib/waveyard/studio/mashup";
 import type { Source } from "./types";
+import { NativeSourceAudition } from "./NativeSourceAudition";
 import { compactMusicAnalysisLabel } from "@workspace/arena/lib/waveyard/types";
 import { applyEvidenceStemRecommendations } from "@workspace/arena/lib/waveyard/studio/mashup-bed";
 import {
@@ -268,6 +269,7 @@ export function MashupStudio({
     },
   });
   const [savingRemix, setSavingRemix] = useState(false);
+  const [nativeBusy,setNativeBusy]=useState(false);
   // A composition change invalidates the previous render: the mix report and
   // the saved-session claim describe audio that no longer matches the choice.
   const invalidateCompositionResults = () => {
@@ -437,6 +439,7 @@ export function MashupStudio({
   };
 
   const planMashup = async (decisions: Record<string, "retain" | "replace" | "layer"> = stemDecisions) => {
+    if(nativeBusy)return;
     const sourceGeneration = sourceGenerationRef.current;
     setPlanning(true);
     setError(null);
@@ -485,7 +488,7 @@ export function MashupStudio({
   };
 
   const compareBothDirections = async () => {
-    if (vocalsId === "" || bedId === "" || vocalsId === bedId || planning || candidateRendering !== null || rendering !== null) return;
+    if (vocalsId === "" || bedId === "" || vocalsId === bedId || nativeBusy || planning || candidateRendering !== null || rendering !== null) return;
     const sourceGeneration = sourceGenerationRef.current;
     const decisions = { ...stemDecisions };
     const directions = [
@@ -589,7 +592,7 @@ export function MashupStudio({
 
   const renderAlignment = async (id: CandidateAlignmentId) => {
     const candidate = alignmentCandidates.find((item) => item.id === id);
-    if (!candidate?.available || candidateRendering !== null || rendering !== null) {
+    if (nativeBusy || !candidate?.available || candidateRendering !== null || rendering !== null) {
       if (candidateRendering !== null || rendering !== null) setError("Wait for the current render to finish before starting another.");
       return;
     }
@@ -652,13 +655,13 @@ export function MashupStudio({
   };
 
   const keepOneCandidatePlaying = (playingId: CandidateAlignmentId) => {
-    document.querySelectorAll<HTMLAudioElement>('[data-testid^="audio-candidate-"]').forEach((audio) => {
+    document.querySelectorAll<HTMLAudioElement>('[data-testid^="audio-candidate-"], [data-testid="audio-native-source"]').forEach((audio) => {
       if (audio.dataset.testid !== `audio-candidate-${playingId}` && !audio.paused) audio.pause();
     });
   };
 
   const saveMashupAsRemix = async () => {
-    if (plan === null || selectedAlignment === null) return;
+    if (nativeBusy || plan === null || selectedAlignment === null) return;
     setSavingRemix(true);
     setError(null);
     setSaveSuccess(null);
@@ -688,7 +691,7 @@ export function MashupStudio({
   };
 
   const extendTrack = async () => {
-    if (bedId === "") return;
+    if (nativeBusy || bedId === "") return;
     if (candidateRendering !== null) {
       setError("Wait for the current mashup render to finish before extending the track.");
       return;
@@ -803,18 +806,24 @@ export function MashupStudio({
               <option value="downbeat">Measured downbeat</option>
             </select>
           </label>
-          <button className="button" disabled={planning || candidateRendering !== null || rendering !== null || vocalsId === "" || bedId === "" || vocalsId === bedId} onClick={() => void planMashup()}>
+          <button className="button" disabled={nativeBusy || planning || candidateRendering !== null || rendering !== null || vocalsId === "" || bedId === "" || vocalsId === bedId} onClick={() => void planMashup()}>
             {planning ? "Comparing real alternatives…" : "Compare alignment options"}
           </button>
           <button
             className="button secondary"
             data-testid="button-compare-mashup-directions"
-            disabled={planning || candidateRendering !== null || rendering !== null || vocalsId === "" || bedId === "" || vocalsId === bedId}
+            disabled={nativeBusy || planning || candidateRendering !== null || rendering !== null || vocalsId === "" || bedId === "" || vocalsId === bedId}
             onClick={() => void compareBothDirections()}
           >
             {planning ? "Checking both directions…" : "Compare both song directions"}
           </button>
         </div>
+      )}
+      {canEdit && arrangementMode === "full-length" && vocalsId !== bedId && (
+        <NativeSourceAudition key={`${projectId}:${vocalsId}:${bedId}`} projectId={projectId} vocalsId={vocalsId} bedId={bedId}
+          vocalName={sources.find(source=>source.id===vocalsId)?.originalFilename??"Vocal source"}
+          bedName={sources.find(source=>source.id===bedId)?.originalFilename??"Backing source"}
+          stemDecisions={stemDecisions} disabled={planning||candidateRendering!==null||rendering!==null||savingRemix} onBusyChange={setNativeBusy}/>
       )}
       {directionComparisons.length > 0 && (
         <section className="mashup-direction-comparison" data-testid="mashup-direction-comparison" aria-labelledby="mashup-direction-heading">
@@ -849,7 +858,7 @@ export function MashupStudio({
                   </div>
                   <button
                     className="button secondary"
-                    disabled={available.length === 0 || Boolean(comparison.error) || planning || candidateRendering !== null || rendering !== null}
+                    disabled={nativeBusy || available.length === 0 || Boolean(comparison.error) || planning || candidateRendering !== null || rendering !== null}
                     onClick={() => useDirectionComparison(comparison)}
                   >
                     Use this direction
@@ -1076,7 +1085,7 @@ export function MashupStudio({
           )}
           {canEdit && (
             <div className="remix-actions">
-              <button className="button secondary" disabled={savingRemix || selectedAlignment === null || candidateRendering !== null} onClick={() => void saveMashupAsRemix()}>
+              <button className="button secondary" disabled={nativeBusy || savingRemix || selectedAlignment === null || candidateRendering !== null} onClick={() => void saveMashupAsRemix()}>
                 {savingRemix ? "Saving…" : "Save as project remix"}
               </button>
               <small>Save the selected alignment as an editable project remix. Rendering a candidate above creates a separate WAV to audition.</small>
@@ -1156,7 +1165,7 @@ export function MashupStudio({
             type="button"
             className="button secondary"
             data-testid="button-apply-supported-stem-decisions"
-            disabled={!canEdit || evidenceDecisionPreview.changedRoles.length === 0}
+            disabled={nativeBusy || !canEdit || evidenceDecisionPreview.changedRoles.length === 0}
             onClick={applyEvidenceComposition}
           >
             Apply supported drum/bass choices
@@ -1250,7 +1259,7 @@ export function MashupStudio({
 
       {canEdit && (
         <div className="remix-actions mashup-extend">
-          <button className="button secondary" disabled={rendering !== null || candidateRendering !== null || bedId === ""} onClick={() => void extendTrack()}>
+          <button className="button secondary" disabled={nativeBusy || rendering !== null || candidateRendering !== null || bedId === ""} onClick={() => void extendTrack()}>
             {rendering === "extend" ? "Extending…" : "Extend the instrumental (+2 chorus loops)"}
           </button>
         </div>
@@ -1258,7 +1267,7 @@ export function MashupStudio({
 
       {renderUrl !== null && (
         <div className="chop-render-result">
-          <audio controls src={renderUrl} />
+          <audio controls src={renderUrl} onPlay={event=>event.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(audio=>{if(audio!==event.currentTarget&&!audio.paused)audio.pause();})} />
           <a className="button secondary" href={renderUrl} download={`waveyard-${renderKind}.wav`}>Download WAV</a>
         </div>
       )}

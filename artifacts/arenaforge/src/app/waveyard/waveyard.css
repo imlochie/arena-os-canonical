@@ -1625,3 +1625,95 @@
 .wy-ab dialog [data-role=lead-preview]{border-top:1px solid var(--line);margin-top:16px;padding-top:4px}
 .wy-ab dialog [data-role=lead-preview] p:first-of-type{font-variant-numeric:tabular-nums}
 .wy-ab dialog output{font-variant-numeric:tabular-nums}
+
+/* Reference-inspired instant player. Own artwork/identity; no provider assets.
+   Four native source pads, compact responsive geometry, real preset actions. */
+.wy-reference-routing{background:#0e0e10;color:#f5f2f0;border-radius:20px;padding:14px 16px 16px;margin:12px 0;min-width:0}
+.wy-reference-routing header{display:flex;align-items:center;justify-content:space-between;gap:8px;color:rgba(245,242,240,.6);font-size:12px}
+.wy-reference-routing header strong{color:#f5f2f0;font-weight:600}
+.wy-reference-stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,390px) minmax(0,1fr);align-items:center;gap:12px;min-height:370px}
+.wy-reference-pads{display:grid;grid-template:repeat(3,minmax(0,1fr))/repeat(3,minmax(0,1fr));align-items:center;justify-items:center;aspect-ratio:1;position:relative;width:100%;max-width:390px;isolation:isolate}
+.wy-reference-pad{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-width:0;width:100%}
+.wy-reference-vocals{grid-area:1/2}.wy-reference-bass{grid-area:2/1}.wy-reference-other{grid-area:2/3}.wy-reference-drums{grid-area:3/2;flex-direction:column-reverse}
+.wy-reference-role-icon{font-size:22px;line-height:1;color:#f5f2f0}
+.wy-reference-disc{border-radius:50%;width:100%;aspect-ratio:1;min-width:0;border:1px solid transparent;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;padding:8px;overflow:hidden;color:#f5f2f0;text-align:center;background:#292839;cursor:pointer}
+.wy-reference-disc.from-a{background:radial-gradient(circle at 33% 20%,#786eb0,#33324f 70%)}.wy-reference-disc.from-b{background:radial-gradient(circle at 33% 20%,#9b9184,#3f3a34 72%)}
+.wy-reference-disc>span{font-weight:700;font-size:clamp(20px,4vw,36px);letter-spacing:.04em;line-height:1.1}.wy-reference-disc strong{font-size:clamp(10px,1vw,13px)}.wy-reference-disc small{font-size:10px;width:100%;opacity:.8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wy-reference-disc:disabled{cursor:default;opacity:.86}.wy-reference-disc:not(:disabled):hover,.wy-reference-disc:focus-visible{border-color:#f5f2f0;outline:2px solid #f5f2f0;outline-offset:2px}
+.wy-reference-audition{grid-area:2/2;border:0;border-radius:50%;width:68px;height:68px;display:flex;flex-direction:column;justify-content:center;align-items:center;background:#181818;color:#f5f2f0;cursor:pointer}
+.wy-reference-audition span{font-size:21px}.wy-reference-audition small{font-size:9px;white-space:nowrap}.wy-reference-audition:disabled{opacity:.45;cursor:default}
+.wy-reference-track{display:flex;align-items:center;gap:8px;text-align:left;padding:8px;border:0;background:transparent;color:rgba(245,242,240,.65);min-width:0;cursor:pointer;border-radius:12px}
+.wy-reference-track>span:last-child{display:grid;gap:4px;min-width:0}.wy-reference-track b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wy-reference-track small{font-size:11px}.wy-reference-track[aria-pressed="true"]{color:#f5f2f0;background:rgba(255,255,255,.06)}.wy-reference-track:disabled{cursor:default}
+.wy-reference-art{flex:none;border-radius:50%;height:42px;width:42px;display:grid;place-items:center;background:#474063;color:#f5f2f0;font-weight:700}.wy-reference-b .wy-reference-art{background:#655a49}
+.wy-reference-routing p{font-size:11px;color:rgba(245,242,240,.65);text-align:center;margin:4px 0}
+@media(max-width:760px){.wy-reference-stage{grid-template-columns:1fr 1fr;min-height:0;gap:8px}.wy-reference-pads{grid-row:2;grid-column:1/-1;justify-self:center;max-width:340px}.wy-reference-track{grid-row:1}.wy-reference-b{grid-column:2}.wy-reference-art{width:32px;height:32px}.wy-reference-audition{width:60px;height:60px}}
+
+.stream-local-choices{flex:1;min-width:0}.stream-local-option{display:grid;gap:5px;border-top:1px solid var(--line);padding:8px 0}.stream-local-option span{display:grid;gap:3px}.stream-local-option small{color:var(--muted)}.stream-local-option button{justify-self:start}
+/* Live expanded player: retain the compact host's mounted audio graph. */
+.wy-player-expand{justify-self:center;border:0;border-radius:999px;background:#ffffff0a;color:var(--ink);padding:8px 18px;cursor:pointer;font-size:12px;min-height:36px}
+.wy-player-expand:focus-visible,.wy-live-disc:focus-visible,.wy-live-all:focus-visible{outline:2px solid var(--wy-a);outline-offset:3px}
+.wy-host-compact:has(.wy-reference-expanded){inset:0;max-width:none;max-height:100dvh;overflow:auto;background:#0e0e10}
+.wy-host-compact .wy-reference-expanded{min-height:100dvh;padding:12px max(16px,env(safe-area-inset-left)) 24px;background:#0e0e10;border:0;box-shadow:none;backdrop-filter:none}
+.wy-host-compact .wy-reference-expanded .wy-full-only{display:block}
+.wy-host-compact .wy-reference-expanded .wy-master{display:flex}
+.wy-live-reference{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,420px) minmax(100px,1fr);align-items:center;justify-items:center;min-height:min(57vh,540px);gap:16px}
+.wy-live-source{display:grid;gap:5px;max-width:220px;min-width:0;overflow-wrap:anywhere;text-align:center}
+.wy-live-source>span,.wy-live-source>small{color:var(--muted);font-size:12px}
+.wy-live-source>strong{font-size:18px}
+.wy-live-disc-grid{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr));width:min(100%,400px);aspect-ratio:1;gap:0;align-items:center;justify-items:center}
+.wy-live-disc{border:1px solid #ffffff26;border-radius:50%;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:4px;background:radial-gradient(circle at 30% 25%,#4c433e,#19191c 65%);color:#faf9f6;width:min(139px,100%);aspect-ratio:1;min-width:0;overflow:hidden;cursor:pointer;padding:8px}
+.wy-live-disc strong{text-transform:capitalize;font-size:13px}.wy-live-disc small{font-size:11px;line-height:1.2;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wy-live-disc span{font-size:10px;color:#bdb9b7}
+.wy-live-disc[aria-pressed=true]{border:2px solid var(--wy-a);box-shadow:0 0 20px #d6fb5433}.wy-live-disc:disabled,.wy-live-all:disabled{opacity:.55;cursor:not-allowed}
+.wy-live-vocals{grid-area:1/2}.wy-live-bass{grid-area:2/1}.wy-live-other{grid-area:2/3}.wy-live-drums{grid-area:3/2}.wy-live-guitar{grid-area:3/1}.wy-live-piano{grid-area:3/3}
+.wy-live-all{grid-area:2/2;background:#faf9f6;color:#111;border:0;width:68px;height:68px;border-radius:50%;font-weight:750;cursor:pointer;z-index:1}
+.wy-live-full-track{display:grid;place-items:center;width:min(320px,100%);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#656369,#202025 60%,#101012);font-size:20px;color:#fff}
+.wy-reference-expanded .wy-transport{position:sticky;bottom:0;z-index:4;padding:10px 14px;background:#171719;border:1px solid #ffffff12;border-radius:18px;order:10}
+@media(max-width:640px){.wy-live-reference{grid-template-columns:1fr 1fr;min-height:0;gap:8px}.wy-live-disc-grid,.wy-live-full-track{grid-column:1/-1;grid-row:2;width:min(100%,330px)}.wy-live-source-a{grid-area:1/1}.wy-live-source-b{grid-area:1/2}.wy-live-source>strong{font-size:14px}.wy-live-disc{font-size:11px}.wy-live-all{width:62px;height:62px}.wy-reference-expanded .wy-transport{grid-template-columns:minmax(0,1fr) auto;gap:8px}.wy-reference-expanded .wy-master{grid-column:1/-1}}
+/* The actual deck controls remain mounted, even while their drawer is hidden. */
+.wy-host-compact .wy-reference-expanded:not(.wy-reference-controls) .wy-full-only,.wy-reference-expanded:not(.wy-reference-controls) .wy-compact-stems{display:none}
+.wy-reference-expanded .wy-player-controls-toggle{align-self:center}
+.wy-reference-expanded:not(.wy-reference-controls){grid-template-rows:auto minmax(0,1fr) auto auto}
+.wy-reference-expanded:not(.wy-reference-controls) .wy-live-reference{min-height:0}
+.wy-reference-expanded .wy-transport{grid-template-columns:minmax(0,1.2fr) auto minmax(0,1.5fr) minmax(90px,.7fr) auto;max-width:1180px;width:100%;justify-self:center}
+.wy-reference-expanded .wy-open{display:none}
+.wy-reference-expanded [data-testid=session-peak-protection]{font-size:10px;color:var(--muted)}
+.wy-reference-expanded .wy-seek input,.wy-reference-expanded .wy-master input{accent-color:#eae5e3}
+@media(max-width:640px){.wy-reference-expanded:not(.wy-reference-controls){grid-template-rows:auto minmax(0,1fr) auto auto}.wy-reference-expanded .wy-transport{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:8px 10px}.wy-reference-expanded .wy-seek,.wy-reference-expanded .wy-master{grid-column:1/-1}.wy-reference-expanded .wy-now b{font-size:14px}.wy-reference-expanded .wy-now small{font-size:10px}.wy-reference-expanded [data-testid=session-peak-protection]{font-size:10px}.wy-reference-expanded .wy-live-reference{align-content:center}}
+.wy-live-cell{position:relative;width:min(139px,100%);aspect-ratio:1;display:grid;place-items:center;min-width:0}
+.wy-live-cell .wy-live-disc{width:100%;height:100%;padding-bottom:16px}
+.wy-live-source-choice{position:absolute;bottom:0;left:50%;transform:translate(-50%,24%);border:1px solid #ffffff30;border-radius:999px;background:#2a2728;color:#efeeed;font-size:11px;min-height:28px;padding:4px 13px;cursor:pointer;z-index:2}
+.wy-live-source-choice:hover,.wy-live-source-choice[aria-expanded=true]{border-color:var(--wy-a);color:var(--wy-a)}
+.wy-live-source-choice:disabled{opacity:.55;cursor:not-allowed}
+.wy-live-source-choice:focus-visible{outline:2px solid var(--wy-a);outline-offset:2px}
+@media(max-width:640px){.wy-live-source-choice{min-height:32px;padding:4px 10px}}
+/* Full workspace and compact dock can open the same presentation. */
+.wy-host-full .wy-reference-expanded{position:fixed;inset:0;z-index:65;margin:0;padding:12px max(16px,env(safe-area-inset-left)) 24px;max-width:none;width:100%;height:100dvh;min-height:0;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;background:#0e0e10;border:0}
+.wy-host-full .wy-reference-expanded:not(.wy-reference-controls) .wy-full-only{display:none}
+.wy-host-full .wy-reference-expanded .wy-transport{position:sticky;left:auto;right:auto;bottom:0;transform:none;pointer-events:auto;z-index:4}
+.wy-host-full .wy-reference-expanded .wy-master{display:flex}
+.wy-reference-expanded:not(.wy-reference-controls) .wy-ab{display:none}
+/* Keep each source action above its own isolation disc even in full app styles. */
+.wy-reference-expanded .wy-live-cell{isolation:isolate}
+.wy-reference-expanded .wy-live-cell>.wy-live-disc{position:relative;z-index:0;padding-bottom:32px}
+.wy-reference-expanded .wy-live-cell>.wy-live-source-choice{position:absolute;z-index:10;left:50%;bottom:3px;transform:translateX(-50%);pointer-events:auto;min-height:30px}
+@media(max-width:640px){.wy-reference-expanded .wy-live-cell>.wy-live-source-choice{min-height:34px}}
+/* Expanded stage queue controls reuse the existing transition state and transport. */
+.wy-live-transition-bar{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px 14px;width:100%;max-width:850px;justify-self:center;padding:8px 0;color:#eee}
+.wy-live-transition-label{font-size:11px;text-transform:uppercase;letter-spacing:.10em;color:#9f9fa8}
+.wy-live-transition-presets{display:flex;gap:8px;align-items:center;justify-content:center}
+.wy-live-transition-presets>button,.wy-live-transition-auto{border:1px solid #ffffff22;background:#1c1c20;color:#ccc;border-radius:22px;padding:5px 12px;min-height:40px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;line-height:1.15}
+.wy-live-transition-presets>button>strong{font-size:12px;font-weight:600}
+.wy-live-transition-presets>button>small{font-size:10px;color:inherit;opacity:.72}
+.wy-live-transition-presets>button[aria-pressed=true],.wy-live-transition-auto[aria-pressed=true]{background:#ebe8e6;color:#151518;border-color:#ebe8e6}
+.wy-live-transition-presets>button:focus-visible,.wy-live-transition-auto:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.wy-live-transition-auto{min-width:114px;font-size:12px;font-weight:600}
+.wy-live-transition-state{flex-basis:100%;text-align:center;font-size:10px;color:#a4a4ae;min-height:12px}
+.wy-reference-expanded:not(.wy-reference-controls){grid-template-rows:auto minmax(0,1fr) auto auto auto}
+@media(max-width:640px){.wy-live-transition-bar{gap:6px 8px;padding:5px 0}.wy-live-transition-label{flex-basis:100%;text-align:center}.wy-live-transition-presets>button{padding:5px 10px;min-height:44px}.wy-live-transition-auto{min-width:94px;min-height:44px}.wy-live-transition-state{font-size:10px}.wy-reference-expanded:not(.wy-reference-controls){grid-template-rows:auto minmax(0,1fr) auto auto auto}}
+
+.wy-master-volume{display:flex;align-items:center;gap:6px;min-width:0;width:100%}
+.wy-master-volume>input{min-width:0;flex:1}
+.wy-reference-expanded .wy-master-mute{width:30px;height:30px;flex:0 0 30px}
+.wy-reference-expanded .wy-master-mute[aria-pressed=true]{color:#eaa;background:#642f36}
+.wy-reference-expanded .wy-master-mute:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media(max-width:640px){.wy-reference-expanded .wy-master-mute{width:44px;height:44px;flex-basis:44px}.wy-reference-expanded .wy-buttons{gap:4px;flex-wrap:wrap;justify-content:flex-end}}

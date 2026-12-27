@@ -147,7 +147,7 @@ function validClock(clock: Clock) {
 
 // Project the measured source intervals onto the actual selected playback clock.
 // An isolated percussion pulse can have a different beat count from the source.
-function project(part: Part, grid: number[], selectedAsset?: string, measuredDrums?: Set<number>, bassLevels?: Map<number, number>) {
+function project(part: Part, grid: number[], selectedAsset?: string, measuredDrums?: Set<number>, bassLevels?: Map<number, number>, otherLevels?: Map<number, number>) {
   const timeline: Beat[] = Array.from({ length: grid.length }, () => ({}));
   const source = part.beatGridMs;
   if (!source) return timeline;
@@ -174,6 +174,10 @@ function project(part: Part, grid: number[], selectedAsset?: string, measuredDru
             if (bassLevels && stem.stemType === "bass") {
               const db = stem.bassBeatRmsDb?.[j - s.startBeatIndex] ?? row?.[0];
               if (typeof db === "number" && Number.isFinite(db)) bassLevels.set(i, db);
+            }
+            if (otherLevels && stem.stemType === "other") {
+              const db = stem.otherBeatRmsDb ? stem.otherBeatRmsDb[j - s.startBeatIndex] : row?.[0];
+              if (typeof db === "number" && Number.isFinite(db)) otherLevels.set(i, db);
             }
             // A measured quiet beat is different from a missing fingerprint.
             if (stem.stemType === "drums" && row !== undefined) measuredDrums?.add(i);
@@ -350,12 +354,13 @@ function instrumentContinuationIsMeasured(
 // Presence and consonance do not guarantee that a replacement can carry
 // an audible part: a quiet tone can still produce a confident chroma row.
 function instrumentRunway(
-  lead: Beat[], donor: Beat[], aligned: boolean[], leadGrid: number[], donorGrid: number[],
+  lead: ReadonlyMap<number, number>, donor: ReadonlyMap<number, number>,
+  aligned: boolean[], leadGrid: number[], donorGrid: number[],
   match: LivePassage, tolerance: number,
 ) {
   const u = nearest(leadGrid, match.entryMs), v = nearest(donorGrid, match.donorMs);
   if (u + 32 >= leadGrid.length || v + 32 >= donorGrid.length) return null;
-  const gaps: number[] = [], supported = new Set<number>();
+  const gaps: number[] = [], supported = new Set<number>(), sharedRests = new Set<number>(), quiet = new Set<number>();
   let run: number[] = [];
   const flush = () => {
     if (run.length >= 3) gaps.push(...run);
@@ -364,7 +369,11 @@ function instrumentRunway(
   for (let k = 16; k <= 32; k++) {
     if (!aligned[u + k] || Math.abs(donorGrid[v + k]! * match.stretch - leadGrid[u + k]! - match.offsetMs) > tolerance) return null;
     if (k === 32) break;
-    const host = lead[u + k]?.other?.level, guest = donor[v + k]?.other?.level;
+    const host = lead.get(u + k), guest = donor.get(v + k);
+    if (guest !== undefined && guest <= -42) {
+      quiet.add(k);
+      if (host !== undefined && host <= -50) sharedRests.add(k);
+    }
     if (host !== undefined && guest !== undefined && host >= -38 && guest <= -42 && host - guest >= 12) {
       run.push(k);
     } else {
@@ -373,7 +382,7 @@ function instrumentRunway(
     }
   }
   flush();
-  return { gaps, supported };
+  return { gaps, supported, sharedRests, quiet };
 }
 
 // A whole bar of verified absent bass over an active lead is not a clean fit.
@@ -597,8 +606,10 @@ export function findLivePassages(
   const measuredDonorDrums = role === "drums" ? new Set<number>() : undefined;
   const leadBass = role === "bass" ? new Map<number, number>() : undefined;
   const donorBass = role === "bass" ? new Map<number, number>() : undefined;
-  const A = project(recipient, a, undefined, undefined, leadBass);
-  const B = project(donor, b, undefined, measuredDonorDrums, donorBass);
+  const leadOther = role === "other" ? new Map<number, number>() : undefined;
+  const donorOther = role === "other" ? new Map<number, number>() : undefined;
+  const A = project(recipient, a, undefined, undefined, leadBass, leadOther);
+  const B = project(donor, b, undefined, measuredDonorDrums, donorBass, donorOther);
   if (backing.length && (role === "drums" || backing.some(layer => layer.role === role))) return [];
   // An intentionally muted part is not harmony evidence. Keep the original
   // target measurements for comparing the replacement with its own role.
@@ -780,17 +791,18 @@ export function findLivePassages(
       Math.abs(a.shift) - Math.abs(b.shift) ||
       a.maxDriftMs - b.maxDriftMs,
   );
-  if (role === "other" && results.length > 1) {
+  if (leadOther && donorOther && results.length > 1) {
     const first = results[0]!;
     const runway = (match: LivePassage) =>
-      instrumentRunway(A, B, aligned, a, b, match, Math.min(65, period / 8));
+      instrumentRunway(leadOther, donorOther, aligned, a, b, match, Math.min(65, period / 8));
     const original = runway(first);
     if (original?.gaps.length) {
       const index = results.findIndex((match, i) => {
         if (!i || match.entryMs !== first.entryMs || !match.instrumentContinuationVerified
           || (match.tonalContinuationClash && !first.tonalContinuationClash)) return false;
         const alt = runway(match);
-        return alt !== null && !alt.gaps.length && original.gaps.every(beat => alt.supported.has(beat));
+        return alt !== null && !alt.gaps.length && original.gaps.every(beat => alt.supported.has(beat))
+          && [...original.sharedRests].every(beat => alt.quiet.has(beat));
       });
       if (index > 0) results.unshift(results.splice(index, 1)[0]!);
     }

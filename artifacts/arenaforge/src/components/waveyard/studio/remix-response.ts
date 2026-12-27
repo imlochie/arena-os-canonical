@@ -8,7 +8,8 @@ import type { ArrangementPreviewAssetMetadata } from "@workspace/arena/lib/wavey
  * than dropping the field altogether.
  */
 export type PersistedRemixResponse = {
-  remix: Omit<Remix, "tracks" | "automation" | "previewAssets">;
+  remix: Omit<Remix, "tracks" | "automation" | "previewAssets" | "instantMixContract">;
+  instantMixContract?: Remix["instantMixContract"];
   tracks: Remix["tracks"];
   automation: Remix["automation"];
   stems?: ArrangementPreviewAssetMetadata[];
@@ -32,6 +33,7 @@ export function remixFromResponse(response: PersistedRemixResponse): Remix {
     ...(masterInserts !== undefined ? { masterInserts } : {}),
     tracks: response.tracks,
     automation: response.automation,
+    ...(response.instantMixContract ? {instantMixContract:response.instantMixContract} : {}),
     previewAssets: Array.isArray(response.stems) ? response.stems : [],
   };
 }

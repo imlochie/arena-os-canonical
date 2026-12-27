@@ -9,6 +9,7 @@ import {
   ARRANGEMENT_PREVIEW_STREAM_WINDOW_MS,
 } from "./arrangement-preview-memory";
 import { useArrangementPreview } from "./useArrangementPreview";
+import { makeInstantMixContract } from "./studio/instant-mix-contract";
 
 function asset(
   id: string,
@@ -62,7 +63,7 @@ function stateFor(
   };
 }
 
-type PreviewScenarioName = "normal" | "long" | "longEncoded" | "oversized" | "many" | "muted" | "switchA" | "switchB";
+type PreviewScenarioName = "instantMix" | "normal" | "long" | "longEncoded" | "oversized" | "many" | "muted" | "switchA" | "switchB";
 type PreviewInput = Parameters<ReturnType<typeof useArrangementPreview>["play"]>[0];
 
 declare global {
@@ -85,7 +86,14 @@ const longAudioConfig = window.__previewFixtureConfig ?? {
   oversizedAudioFileSizeBytes: ARRANGEMENT_PREVIEW_MAX_STREAM_ASSET_BYTES + 1,
 };
 
+const instantState=stateFor(["fixture-stem","preview-switch-a"],[asset("fixture-stem",8,705_644),asset("preview-switch-a",8,705_644)]);
+const instantDepth=new Float32Array(Math.ceil(8*44100/44));
+instantDepth.fill(1,Math.floor(2*44100/44),Math.floor(5*44100/44));
+instantState.tracks[0]!.volume=.7;
+instantState.tracks[1]!.clips[0]!.gain=.5;
 const previewScenarios: Record<PreviewScenarioName, PreviewInput> = {
+  instantMix:{...instantState,instantMixContract:makeInstantMixContract({hop:44,depth:instantDepth},44100,8*44100,.28,["fixture-track-preview-switch-a"]),
+    automation:[{remixTrackId:"fixture-track-preview-switch-a",parameter:"volume",points:[{timelineMs:0,value:.8},{timelineMs:8000,value:.4}]}]},
   normal: stateFor(["fixture-stem"], [asset("fixture-stem", 8, 705_644)]),
   long: stateFor(
     ["preview-long"],
@@ -154,6 +162,7 @@ function Fixture() {
   return (
     <main>
       <button onClick={() => void preview.play(previewScenarios.normal, position)}>Play preview</button>
+      <button onClick={() => void preview.play(previewScenarios.instantMix, 0)}>Play Instant mix</button>
       <button onClick={() => void preview.play(previewScenarios.long, 0)}>Play long preview</button>
       <button onClick={() => void preview.play(previewScenarios.longEncoded, 0)}>Play realistic long encoded preview</button>
       <button onClick={() => void preview.play(previewScenarios.oversized, 0)}>Reject oversized encoded preview</button>

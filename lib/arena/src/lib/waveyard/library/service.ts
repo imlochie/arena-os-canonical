@@ -62,7 +62,7 @@ import {
 } from "./collections";
 import { ingestSourceFile } from "@workspace/arena/lib/waveyard/source-ingest"
 import { defaultSeparationModel } from "@workspace/arena/lib/waveyard/separation/selection";
-import { DEEP_MODEL_ID, DEEP_STEM_TYPES } from "../separation/modes";
+import { DEEP_FOUR_MODEL_ID, DEEP_MODEL_ID, DEEP_STEM_TYPES } from "../separation/modes";
 import { deepEngineStatusForThisRuntime } from "../separation/deep";
 import { startSeparationJob, type ProcessingJobRow, type StartSeparationDeps } from "../separation/claim";
 import {
@@ -76,7 +76,9 @@ import {
   type StemMix,
 } from "./model";
 
-import { selectPlaybackStemBank } from "./playback-stem-bank";
+import { hasCompleteNativeBank, selectPlaybackStemBank } from "./playback-stem-bank";
+import { getStorage } from "../storage";
+import { coherentFullBankDuration, readExactStemGeometryFromStorage, type StemPcmGeometry } from "./pcm-stem-geometry";
 
 // ---------------------------------------------------------------- track views
 
@@ -107,6 +109,8 @@ export interface TrackStem {
   stemType: string;
   engine: string;
   durationSeconds: number;
+  /** Exact decoded PCM geometry when the stored canonical header is verified. */
+  pcmGeometry?: StemPcmGeometry;
 }
 
 export interface TrackAnalysis {
@@ -127,6 +131,8 @@ export interface TrackDetail extends TrackSummary {
     sampleRate: number;
     channels: number;
     bitrate: number | null;
+    /** Keep source-mode transport independent of separated-bank geometry. */
+    durationSeconds?: number;
   };
   stems: TrackStem[];
   /** Previous exact assets for saved donor choices, never part of playback. */
@@ -221,6 +227,8 @@ async function availabilityBySource(
       id,
       resolveStemAvailability({
         stems,
+        deepFourAvailable: hasCompleteNativeBank(rowsBySource.get(id) ?? [], DEEP_FOUR_MODEL_ID),
+        deepSixAvailable: hasCompleteNativeBank(rowsBySource.get(id) ?? [], DEEP_MODEL_ID),
         separationPending: pendingBySource.has(id),
         separationJob: latestJobBySource.get(id),
       }),
@@ -670,6 +678,12 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
       stemType: stemAssets.stemType,
       engine: stemAssets.engine,
       durationSeconds: stemAssets.durationSeconds,
+      codec: stemAssets.codec,
+      format: stemAssets.format,
+      sampleRate: stemAssets.sampleRate,
+      channels: stemAssets.channels,
+      fileSizeBytes: stemAssets.fileSizeBytes,
+      storageKey: stemAssets.storageKey,
       separationJobId: stemAssets.separationJobId,
       model: stemAssets.model,
       createdAt: stemAssets.createdAt,
@@ -678,13 +692,26 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     .where(and(eq(stemAssets.sourceAssetId, row.sourceAssetId), eq(stemAssets.projectId, row.projectId)));
   const stemBank = selectPlaybackStemBank(stemRows);
   const mixCorrectionAssetId = stemBank.find((stem) => stem.stemType === "mix-correction")?.id ?? null;
-  const toTrackStem = ({ id, stemType, engine, durationSeconds }: typeof stemRows[number]) =>
-    ({ id, stemType, engine, durationSeconds });
-  const visibleStemRows = stemBank.filter((stem) => stem.stemType !== "mix-correction").map(toTrackStem);
   const activeIds = new Set(stemBank.map(stem => stem.id));
-  const alternateStems = stemRows.filter(stem => !activeIds.has(stem.id)
+  const alternateRows = stemRows.filter(stem => !activeIds.has(stem.id)
     && stem.engine !== "passthrough-unseparated" && stem.stemType !== "mix-correction"
-    && !stem.stemType.includes("/")).map(toTrackStem);
+    && !stem.stemType.includes("/"));
+  const geometries = new Map<string, StemPcmGeometry>();
+  const storage = getStorage();
+  // At most 44 bytes per candidate, sequentially; do not read the full audio
+  // or assume arbitrary WAV file sizes represent decoded frame counts.
+  for (const stem of [...stemBank, ...alternateRows]) {
+    const exact = await readExactStemGeometryFromStorage(stem, storage);
+    if (exact) geometries.set(stem.id, exact);
+  }
+  const exactBankSeconds = coherentFullBankDuration(stemBank, geometries);
+  const toTrackStem = ({ id, stemType, engine, durationSeconds }: typeof stemRows[number]): TrackStem => {
+    const pcmGeometry = geometries.get(id);
+    return { id, stemType, engine, durationSeconds: pcmGeometry ? pcmGeometry.frames / pcmGeometry.sampleRate : durationSeconds,
+      ...(pcmGeometry ? { pcmGeometry } : {}) };
+  };
+  const visibleStemRows = stemBank.filter((stem) => stem.stemType !== "mix-correction").map(toTrackStem);
+  const alternateStems = alternateRows.map(toTrackStem);
 
   const [analysis] = await db
     .select({
@@ -721,6 +748,8 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     .limit(1);
   const availability = resolveStemAvailability({
     stems: stemBank,
+    deepFourAvailable: hasCompleteNativeBank(stemRows, DEEP_FOUR_MODEL_ID),
+    deepSixAvailable: hasCompleteNativeBank(stemRows, DEEP_MODEL_ID),
     separationPending: latestJob !== undefined && isActiveSeparation(latestJob.status),
     separationJob: latestJob,
   });
@@ -733,6 +762,7 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
 
   return {
     ...toSummary(row, availability),
+    ...(playback.kind === "stems" && exactBankSeconds !== null ? { durationSeconds: exactBankSeconds } : {}),
     source: {
       id: source.id,
       originalFilename: source.originalFilename,
@@ -740,6 +770,7 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
       sampleRate: source.sampleRate,
       channels: source.channels,
       bitrate: source.bitrate,
+      durationSeconds: row.durationSeconds,
     },
     stems: visibleStemRows,
     ...(alternateStems.length > 0 ? { alternateStems } : {}),
@@ -768,8 +799,8 @@ function isActiveSeparation(status: string): boolean {
 export async function startSeparationForTrack(
   ownerId: string,
   trackId: string,
-  deps?: StartSeparationDeps & { deepStatus?: () => { prepared: true } | { prepared: false; reason: string } },
-  requestedModel?: typeof DEEP_MODEL_ID,
+  deps?: StartSeparationDeps & { deepStatus?: (model: typeof DEEP_MODEL_ID | typeof DEEP_FOUR_MODEL_ID) => { prepared: true } | { prepared: false; reason: string } },
+  requestedModel?: typeof DEEP_MODEL_ID | typeof DEEP_FOUR_MODEL_ID,
 ): Promise<StartTrackSeparationResult> {
   const [track] = await db
     .select({ projectId: tracks.projectId, sourceAssetId: tracks.sourceAssetId })
@@ -800,14 +831,16 @@ export async function startSeparationForTrack(
   const realStems = selectPlaybackStemBank(stemRows).filter((stem) =>
     stem.engine !== "passthrough-unseparated" && stem.stemType !== "mix-correction",
   );
-  const deep = requestedModel === DEEP_MODEL_ID;
+  const deep = requestedModel === DEEP_MODEL_ID || requestedModel === DEEP_FOUR_MODEL_ID;
   if (deep && realStems.length === 0) {
     return { outcome: "deep-needs-stems", reason: "Start standard separation before running a Deep pass." };
   }
-  if (realStems.length > 0 && (!deep || DEEP_STEM_TYPES.every(type =>
-    realStems.some(stem => stem.model === DEEP_MODEL_ID && stem.stemType === type),
+  const requestedBank = deep ? selectPlaybackStemBank(stemRows.filter(stem => stem.model === requestedModel)).filter(stem => stem.stemType !== "mix-correction") : [];
+  const requiredRoles = requestedModel === DEEP_FOUR_MODEL_ID ? ["vocals", "drums", "bass", "other"] : DEEP_STEM_TYPES;
+  if (realStems.length > 0 && (!deep || requiredRoles.every(type =>
+    requestedBank.some(stem => stem.stemType === type),
   ))) {
-    return { outcome: "already-separated", stemCount: realStems.length };
+    return { outcome: "already-separated", stemCount: deep ? requestedBank.length : realStems.length };
   }
 
   const previousJob = previousJobs[0];
@@ -819,7 +852,7 @@ export async function startSeparationForTrack(
   }
 
   if (deep) {
-    const status = (deps?.deepStatus ?? deepEngineStatusForThisRuntime)();
+    const status = deps?.deepStatus ? deps.deepStatus(requestedModel!) : deepEngineStatusForThisRuntime(process.env, requestedModel);
     if (!status.prepared) return { outcome: "deep-unavailable", reason: status.reason };
   }
   const model = requestedModel ?? defaultSeparationModel();
@@ -832,7 +865,7 @@ export async function startSeparationForTrack(
       status: "queued",
       stage: "queued",
       idempotencyKey: deep
-        ? `separation-deep:${track.sourceAssetId}`
+        ? `separation-deep:${track.sourceAssetId}${requestedModel === DEEP_FOUR_MODEL_ID ? ":four" : ""}`
         : `separation:${track.sourceAssetId}:${model}`,
       model,
       requestedDevice: "auto",

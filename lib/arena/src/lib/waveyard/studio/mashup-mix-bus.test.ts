@@ -21,7 +21,7 @@ import {
   renderMashupWithBus,
   type MashupSourceProfile,
 } from "./mashup";
-import { MASHUP_MAX_BALANCE_CORRECTION_DB, measurePresentLoudness, planMashupBalance } from "./mashup-mix-bus";
+import { MASHUP_MAX_BALANCE_CORRECTION_DB, finishMashupMix, measurePresentLoudness, planMashupBalance } from "./mashup-mix-bus";
 import { measureLoudness, samplePeak } from "../mixer/meters";
 import { InstrumentalBedError, sumInstrumentalStems } from "./mashup-bed";
 
@@ -583,4 +583,29 @@ test("drum replacement leaves exactly one rhythm section, and refuses to leave n
     () => sumInstrumentalStems(bedStems(all), { omitStemTypes: all }),
     (error: unknown) => error instanceof InstrumentalBedError && error.code === "all-stems-replaced",
   );
+});
+
+test("offline limiter drains its delayed tail without shifting or padding the timeline", () => {
+  for (const frames of [37, 8000]) {
+    const signal = new Float32Array(frames * 2);
+    for (let i = 0; i < frames; i++) {
+      signal[i * 2] = (i % 9 + 1) / 100;
+      signal[i * 2 + 1] = -(i % 7 + 1) / 100;
+    }
+    const result = finishMashupMix({ summed: signal, sampleRate: RATE });
+    assert.equal(result.pcm.length, signal.length);
+    assert.deepEqual(result.pcm, signal);
+  }
+});
+
+test("offline limiter drains a strong terminal transient without bypassing its ceiling", () => {
+  const mixed = new Float32Array(8000 * 2);
+  mixed.fill(0.2);
+  mixed[mixed.length - 2] = 1.2;
+  mixed[mixed.length - 1] = -1.2;
+  const result = finishMashupMix({ summed: mixed, sampleRate: RATE });
+  assert.equal(result.pcm.length, mixed.length);
+  assert.ok(Math.abs(result.pcm.at(-2)!) > 0.5);
+  assert.ok(Math.abs(result.pcm.at(-1)!) > 0.5);
+  assert.ok(samplePeak(result.pcm) <= 0.98);
 });

@@ -1,3 +1,4 @@
+import type { NativeBankCorrectionRouter } from "./native-bank-correction";
 import { isInRecipientDrumRest, type RecipientDrumRest } from "./library/recipient-drum-rests";
 import type { TimeStretchMapPoint } from "./elastic";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
@@ -181,12 +182,21 @@ export class LiveStemPitchMemoryBudgetError extends Error {
   }
 }
 
+export type LiveRecipientClock = Pick<HTMLMediaElement, "currentTime" | "paused" | "ended" | "playbackRate"> & {
+  readonly startContextTime?: number | null;
+  positionAtContextTime?: (contextTime: number) => number;
+  contextTimeAtPosition?: (seconds: number) => number | null;
+};
 type Channel = {
   source: MediaElementAudioSourceNode;
   inputGain: GainNode;
   gain: GainNode;
   sourceAnalyser?: AnalyserNode;
+  recipientClock?: LiveRecipientClock;
 };
+function recipientClock(channel: Channel | null | undefined): LiveRecipientClock | undefined {
+  return channel?.recipientClock ?? channel?.source.mediaElement;
+}
 type Layer = {
   channelId: string;
   savedPassageStartSeconds?: number;
@@ -196,6 +206,8 @@ type Layer = {
   keyShiftSemitones: number;
   keyShiftNode: AudioWorkletNode | null;
   renderedPitch: boolean;
+  donorGrid?: readonly number[] | null;
+  recipientGrid?: readonly number[] | null;
   buffer: AudioBuffer | null;
   pcmBytes: number;
   duration: number;
@@ -283,6 +295,8 @@ export type LiveStemSwapOptions = {
   progressiveLiveDonor?: boolean;
   /** Render a stable low fundamental instead of cycling short delay taps. */
   fitBassPitch?: boolean;
+  /** Only a paused A/B comparison can borrow a matching deck's PCM. */
+  compareLead?: boolean;
   /** Measured same-role trim, separate from the user level fader. */
   fittedGain?: number;
 };
@@ -435,6 +449,12 @@ export function createStemTransportClosedGate() {
 }
 
 const workletModules = new WeakMap<AudioContext, Promise<void>>();
+function sameBeatGrid(a?: readonly number[] | null, b?: readonly number[] | null): boolean {
+  // Reopening the picker or saving a fit can deserialize the same analysis again.
+  if (a == null || b == null) return a == null && b == null;
+  return a === b || (a.length === b.length && a.every((beat, i) => beat === b[i]));
+}
+
 const pitchLockBudgetOwners = new WeakMap<AudioContext, Set<LiveStemLayers>>();
 
 function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -596,7 +616,7 @@ export class LiveStemLayers {
     if (before !== this.playbackRate) {
       for (const [id, layer] of this.layers) {
         if (layer.savedPassageStartSeconds === undefined || this.pending.has(id)) continue;
-        const media = this.channel(id)?.source.mediaElement;
+        const media = recipientClock(this.channel(id));
         if (media && !media.paused && media.currentTime < layer.savedPassageStartSeconds) {
           this.sync([id]);
         }
@@ -627,7 +647,7 @@ export class LiveStemLayers {
     for (const [id, layer] of this.layers) {
       if (!layer.preserveRecipientDrumRests) continue;
       const channel = this.channel(id);
-      const media = channel?.source.mediaElement;
+      const media = recipientClock(channel);
       const analyser = channel?.sourceAnalyser;
       if (!media || media.paused || media.ended) {
         layer.quietSince = null;
@@ -729,7 +749,7 @@ export class LiveStemLayers {
         for (const item of migrated) item.source.port.postMessage({ type: "pitch", enabled: false });
         throw error;
       }
-      const media = channel.source.mediaElement;
+      const media = recipientClock(channel)!;
       const offset = layer.duration > 0
         ? this.alignedOffset(layer, media.currentTime) * layer.sampleRate
         : 0;
@@ -846,6 +866,22 @@ export class LiveStemLayers {
   }
 
   private readonly fadeEnds = new WeakMap<GainNode, number>();
+  private readonly nativeRampOwners = new WeakMap<GainNode, object>();
+  nativeCorrectionRouter: NativeBankCorrectionRouter | null = null;
+
+  private rampNativeAt(id: string, gain: GainNode, value: 0 | 1, time: number, owner: object) {
+    const edge = this.rampAt(gain, value, time);
+    this.nativeRampOwners.set(gain, owner);
+    this.nativeCorrectionRouter?.rampNative(id, gain, value, edge.startAt, edge.endAt, edge.now);
+  }
+
+  private cancelNative(id: string, gain: GainNode, time: number, value?: 0 | 1, owner?: object) {
+    // A superseded same-bank operation must not cancel the newer native fade.
+    if (owner && this.nativeRampOwners.get(gain) !== owner) return;
+    this.nativeRampOwners.delete(gain);
+    this.cancelFutureRamp(gain, time, value);
+    this.nativeCorrectionRouter?.cancelNative(id, gain, time, value);
+  }
 
   private ramp(gain: GainNode, value: number) {
     this.rampAt(gain, value, gain.context.currentTime);
@@ -863,7 +899,11 @@ export class LiveStemLayers {
       // Leave new inputs and in-flight crossfades alone. An interrupted
       // ramp needs the interpolated value held by the browser.
       const previousEnd = this.fadeEnds.get(gain);
-      if (previousEnd !== undefined && previousEnd <= now && startAt === now) {
+      // Chromium can interpolate from the last event to a future ramp even
+      // after cancelAndHold if there was no upcoming event to hold. Explicitly
+      // pin a settled gain at the cue; leave live envelopes to the browser.
+      const futureFromSettled = startAt > now && (previousEnd === undefined || previousEnd <= now);
+      if (futureFromSettled || (previousEnd !== undefined && previousEnd <= now && startAt === now)) {
         gain.gain.setValueAtTime(current, startAt);
       }
     } else {
@@ -872,6 +912,7 @@ export class LiveStemLayers {
     }
     gain.gain.linearRampToValueAtTime(value, startAt + 0.04);
     this.fadeEnds.set(gain, startAt + 0.04);
+    return { now, startAt, endAt: startAt + 0.04 };
   }
 
   private cancelFutureRamp(gain: GainNode, time: number, value?: number) {
@@ -1083,13 +1124,15 @@ export class LiveStemLayers {
   ): Promise<boolean> {
     if (this.disposed) return false;
     const context = this.context();
-    const media = channel.source.mediaElement;
+    const media = recipientClock(channel)!;
     const effectiveRate = Number.isFinite(media.playbackRate) && media.playbackRate > 0
       ? media.playbackRate
       : this.playbackRate;
-    const scheduledAt = activationTime !== undefined && activationTime > context.currentTime + 0.01
-      ? activationTime
-      : undefined;
+    const desiredAt = activationTime === undefined ? media.startContextTime ?? undefined
+      : Math.max(activationTime, media.startContextTime ?? activationTime);
+    const scheduledAt = desiredAt !== undefined && desiredAt > context.currentTime + 0.01 ? desiredAt : undefined;
+    const positionAt = (time: number) => media.positionAtContextTime?.(time)
+      ?? media.currentTime + (time - context.currentTime) * Math.max(0.01, effectiveRate);
     if (layer.sourceMode === "media" && layer.source && layer.mediaElement) {
       layer.mediaElement.playbackRate = this.playbackRate;
       // Unlike AudioBufferSourceNode, a media element cannot be started at a
@@ -1106,8 +1149,7 @@ export class LiveStemLayers {
     if (layer.sourceMode === "worklet" && layer.source) {
       const worklet = layer.source as AudioWorkletNode;
       if (scheduledAt !== undefined && !media.paused && !media.ended) {
-        const futurePosition = media.currentTime
-          + (scheduledAt - context.currentTime) * Math.max(0.01, effectiveRate);
+        const futurePosition = positionAt(scheduledAt);
         worklet.port.postMessage({
           type: "schedule",
           frame: layer.duration > 0 ? this.alignedOffset(layer, futurePosition) * layer.sampleRate : 0,
@@ -1133,7 +1175,7 @@ export class LiveStemLayers {
       this.assertPitchLockMemoryBudget(additionalPcmBytes);
       const futurePosition = scheduledAt === undefined
         ? media.currentTime
-        : media.currentTime + (scheduledAt - context.currentTime) * Math.max(0.01, effectiveRate);
+        : positionAt(scheduledAt);
       const offset = layer.duration > 0
         ? this.alignedOffset(layer, futurePosition) * layer.sampleRate
         : 0;
@@ -1167,7 +1209,7 @@ export class LiveStemLayers {
     source.connect(layer.input);
     const futurePosition = scheduledAt === undefined
       ? media.currentTime
-      : media.currentTime + (scheduledAt - context.currentTime) * Math.max(0.01, effectiveRate);
+      : positionAt(scheduledAt);
     source.start(scheduledAt ?? 0, this.alignedOffset(layer, futurePosition));
     layer.source = source;
     layer.sourceMode = "buffer";
@@ -1699,7 +1741,7 @@ export class LiveStemLayers {
       if (!options.snapRequested) {
         this.layers.delete(id);
         const channel = this.channel(id);
-        if (channel) this.ramp(channel.inputGain, 1);
+        if (channel) this.rampNativeAt(id, channel.inputGain, 1, this.context().currentTime, {});
         this.retire(previous);
         return;
       }
@@ -1810,8 +1852,25 @@ export class LiveStemLayers {
       const preparedRatio = renderBass
         ? fittedBassPreparationRatio(tempoStretchRatio, keyShiftSemitones)
         : tempoStretchRatio;
-      const retainedBuffer = !renderBass && !previous?.renderedPitch && previous?.url === url
-        && previous.tempoStretchRatio === tempoStretchRatio ? previous.buffer : null;
+      // A and B have independent gain, transport and worklet state. The
+      // immutable rendered samples can be reused without another download,
+      // stretch or bass render. Never retain a buffer after both decks close.
+      let comparisonBuffer: AudioBuffer | null = null;
+      if (options.compareLead) {
+        for (const owner of pitchLockBudgetOwners.get(this.context()) ?? []) {
+          if (owner === this || owner.disposed || owner.assetPool !== this.assetPool) continue;
+          const layer = owner.layers.get(id);
+          if (layer?.buffer && layer.url === url && layer.tempoStretchRatio === tempoStretchRatio
+            && layer.beatOffsetSeconds === beatOffsetSeconds && layer.keyShiftSemitones === keyShiftSemitones
+            && layer.renderedPitch === renderBass && sameBeatGrid(layer.donorGrid, options.donorBeatGridMs)
+            && sameBeatGrid(layer.recipientGrid, options.recipientBeatGridMs) && recipientClock(owner.channel(id))?.paused) {
+            comparisonBuffer = layer.buffer;
+            break;
+          }
+        }
+      }
+      const retainedBuffer = comparisonBuffer ?? (!renderBass && !previous?.renderedPitch && previous?.url === url
+        && previous.tempoStretchRatio === tempoStretchRatio ? previous.buffer : null);
       let prepared: PreparedAudio | null = streamCandidate ? null : await Promise.race([
         retainedBuffer ? Promise.resolve({
           buffer: retainedBuffer, selectedAt, downloadMs: 0, decodeMs: 0,
@@ -1824,7 +1883,7 @@ export class LiveStemLayers {
         deadline,
       ]);
       if (operation.controller.signal.aborted || this.pending.get(id) !== operation) return false;
-      if (renderBass && prepared) {
+      if (renderBass && prepared && !comparisonBuffer) {
         // Use the existing WSOLA pass for the combined ratio. Resample back
         // to the requested duration once, with no moving delay-line modulation.
         const input = prepared.buffer;
@@ -1844,7 +1903,7 @@ export class LiveStemLayers {
         const started = performance.now();
         const buffer = await Promise.race([render.startRendering(), deadline]);
         prepared = { ...prepared, buffer, tempoMatchMs: prepared.tempoMatchMs + performance.now() - started };
-      } else if (keyShiftSemitones !== 0) {
+      } else if (!renderBass && keyShiftSemitones !== 0) {
         replacementKeyNode = await this.createKeyShiftNode(keyShiftSemitones, operation.controller.signal);
       }
       if (operation.controller.signal.aborted || this.pending.get(id) !== operation || this.disposed) {
@@ -1898,6 +1957,8 @@ export class LiveStemLayers {
         keyShiftSemitones,
         keyShiftNode: replacementKeyNode,
         renderedPitch: renderBass,
+        donorGrid: options.donorBeatGridMs,
+        recipientGrid: options.recipientBeatGridMs,
         buffer: prepared?.buffer ?? null,
         pcmBytes: prepared ? audioBufferPcmBytes(prepared.buffer) : 0,
         duration: streamCandidate?.duration ?? prepared!.buffer.duration,
@@ -1926,7 +1987,7 @@ export class LiveStemLayers {
         if (options.snapRequested) snapResult = "unavailable";
         // Only an already armed handoff can resume this way. On initial
         // preparation the resolver must still reject a genuinely missed cue.
-        const media = channel.source.mediaElement;
+        const media = recipientClock(channel)!;
         const resumeSaved = scheduledAt !== undefined && layer.savedPassageStartSeconds !== undefined
           && (media.paused || media.ended || media.currentTime >= layer.savedPassageStartSeconds);
         const resolved = options.snapRequested && !resumeSaved
@@ -1966,7 +2027,7 @@ export class LiveStemLayers {
         }
         const activation = scheduledAt ?? ctx.currentTime;
         this.rampAt(input, layer.fittedGain, activation);
-        this.rampAt(channel.inputGain, 0, activation);
+        this.rampNativeAt(id, channel.inputGain, 0, activation, operation);
         if (scheduledAt !== undefined && previous) this.rampAt(previous.input, 0, activation);
         if (scheduledAt === undefined) break;
         // The donor is already prepared and scheduled. Waiting for a saved
@@ -1984,7 +2045,7 @@ export class LiveStemLayers {
         // Cancel the stale future start and ramps, then re-plan on the live clock.
         const now = ctx.currentTime;
         this.cancelFutureRamp(input, now, 0);
-        this.cancelFutureRamp(channel.inputGain, now);
+        this.cancelNative(id, channel.inputGain, now, undefined, operation);
         if (previous) this.cancelFutureRamp(previous.input, now);
         if (layer.sourceMode === "buffer") this.stop(layer);
         else if (layer.sourceMode === "media") layer.mediaElement?.pause();
@@ -1992,7 +2053,7 @@ export class LiveStemLayers {
       if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
         this.cancelFutureRamp(input, ctx.currentTime, 0);
         if (scheduledAt !== undefined) {
-          this.cancelFutureRamp(channel.inputGain, ctx.currentTime);
+          this.cancelNative(id, channel.inputGain, ctx.currentTime, undefined, operation);
           if (previous) this.cancelFutureRamp(previous.input, ctx.currentTime);
         }
         this.stop(layer);
@@ -2016,7 +2077,7 @@ export class LiveStemLayers {
         const now = this.context().currentTime;
         this.cancelFutureRamp(replacementLayer.input, now, 0);
         if (scheduledAt !== undefined && activationChannel) {
-          this.cancelFutureRamp(activationChannel.inputGain, now);
+          this.cancelNative(id, activationChannel.inputGain, now, undefined, operation);
           if (scheduledPrevious) this.cancelFutureRamp(scheduledPrevious.input, now);
         }
         this.stop(replacementLayer);
@@ -2058,7 +2119,7 @@ export class LiveStemLayers {
       let snapResult: LiveStemSwapResult["snap"] = "unavailable";
       while (true) {
         snapResult = "unavailable";
-        const media = channel.source.mediaElement;
+        const media = recipientClock(channel)!;
         if (media.paused || media.ended) {
           scheduledAt = undefined;
           operation.activationTime = undefined;
@@ -2085,7 +2146,7 @@ export class LiveStemLayers {
         }
         snapResult = "scheduled";
         operation.activationTime = scheduledAt;
-        this.rampAt(channel.inputGain, 1, scheduledAt);
+        this.rampNativeAt(id, channel.inputGain, 1, scheduledAt, operation);
         this.rampAt(previous.input, 0, scheduledAt);
         const outcome = await this.waitForAudioTime(ctx, scheduledAt, operation.controller.signal, (trigger) => {
           operation.reschedule = trigger;
@@ -2093,32 +2154,55 @@ export class LiveStemLayers {
         operation.reschedule = undefined;
         if (outcome === "reached") break;
         const now = ctx.currentTime;
-        this.cancelFutureRamp(channel.inputGain, now);
+        this.cancelNative(id, channel.inputGain, now, undefined, operation);
         this.cancelFutureRamp(previous.input, now);
         scheduledAt = undefined;
       }
       if (this.disposed || operation.controller.signal.aborted || this.pending.get(id) !== operation) {
         if (scheduledAt !== undefined) {
           const now = ctx.currentTime;
-          this.cancelFutureRamp(channel.inputGain, now);
+          this.cancelNative(id, channel.inputGain, now, undefined, operation);
           this.cancelFutureRamp(previous.input, now);
         }
         return false;
       }
       this.layers.delete(id);
-      if (scheduledAt === undefined) this.ramp(channel.inputGain, 1);
+      if (scheduledAt === undefined) this.rampNativeAt(id, channel.inputGain, 1, ctx.currentTime, operation);
       this.retire(previous, scheduledAt !== undefined);
       return { installed: true, snap: snapResult };
     } catch (error) {
       if (scheduledAt !== undefined && activationChannel) {
         const now = this.context().currentTime;
-        this.cancelFutureRamp(activationChannel.inputGain, now);
+        this.cancelNative(id, activationChannel.inputGain, now, undefined, operation);
         this.cancelFutureRamp(previous.input, now);
       }
       if (!operation.controller.signal.aborted) throw error;
       return false;
     } finally {
       if (this.pending.get(id) === operation) this.pending.delete(id);
+    }
+  }
+
+  /** Transferring a full stem to a pitch worklet after media.play() misses
+   * the opening attack. Load one at a time while the primed deck is paused.
+   * sync() will supply the final position and start all ready sources. */
+  async preparePausedStart(ids: string[]) {
+    if (!this.pitchPreserving || this.disposed) return;
+    for (const id of ids) {
+      const layer = this.layers.get(id);
+      if (!layer?.buffer || layer.source || !recipientClock(this.channel(id))?.paused) continue;
+      this.assertPitchLockMemoryBudget();
+      const source = await this.createWorkletSource(layer.buffer, layer.input, 0, false, true);
+      if (this.disposed || !this.pitchPreserving || this.layers.get(id) !== layer || layer.source
+        || !recipientClock(this.channel(id))?.paused) {
+        this.stopEngine(source, "worklet");
+        if (this.disposed) return;
+        throw new Error("The selected stems changed while preparing playback. Try Play again.");
+      }
+      layer.source = source;
+      layer.sourceMode = "worklet";
+      this.discardRecent(this.preparedKey(layer.url, layer.tempoStretchRatio));
+      layer.buffer = null;
     }
   }
 
@@ -2141,15 +2225,15 @@ export class LiveStemLayers {
         let activation: number | undefined;
         const cue = layer.savedPassageStartSeconds;
         if (cue !== undefined && Number.isFinite(cue)) {
-          const media = channel.source.mediaElement;
+          const media = recipientClock(channel)!;
           const now = this.context().currentTime;
           const remaining = cue - media.currentTime;
           const waiting = remaining > 0;
-          this.cancelFutureRamp(channel.inputGain, now, waiting ? 1 : 0);
+          this.cancelNative(id, channel.inputGain, now, waiting ? 1 : 0);
           this.cancelFutureRamp(layer.input, now, waiting ? 0 : layer.fittedGain);
           if (waiting && !media.paused && !media.ended) {
-            activation = now + remaining / (media.playbackRate || this.playbackRate);
-            this.rampAt(channel.inputGain, 0, activation);
+            activation = media.contextTimeAtPosition?.(cue) ?? now + remaining / (media.playbackRate || this.playbackRate);
+            this.rampNativeAt(id, channel.inputGain, 0, activation, layer);
             this.rampAt(layer.input, layer.fittedGain, activation);
           }
         }

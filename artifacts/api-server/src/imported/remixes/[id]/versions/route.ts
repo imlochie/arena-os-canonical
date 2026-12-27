@@ -21,12 +21,8 @@ async function access(userId: string, id: string, minimum: "viewer" | "editor") 
   return remix;
 }
 
-async function priorMashupPlan(remixSessionId: string): Promise<unknown | null> {
-  const [latest] = await db.select({ snapshot: remixVersions.snapshot })
-    .from(remixVersions)
-    .where(eq(remixVersions.remixSessionId, remixSessionId))
-    .orderBy(desc(remixVersions.createdAt))
-    .limit(1);
+type VersionTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+async function priorMashupPlan(latest: {snapshot:string}|undefined): Promise<unknown | null> {
   if (!latest) return null;
   try {
     const parsed = JSON.parse(latest.snapshot) as { mashupPlan?: unknown } | null;
@@ -42,13 +38,13 @@ async function priorMashupPlan(remixSessionId: string): Promise<unknown | null> 
 // contract — including insert chains — is covered by regression tests. Mashup
 // provenance is carried forward from the initial plan version when the user
 // saves later edits, so the selected passages remain auditable.
-function snapshot(remix: typeof remixSessions.$inferSelect) {
+function snapshot(tx:VersionTransaction,remix: typeof remixSessions.$inferSelect,latest:{snapshot:string}|undefined) {
   return (async () => {
-    const tracks = await db.select().from(remixTracks).where(eq(remixTracks.remixSessionId, remix.id)).orderBy(asc(remixTracks.sortOrder));
-    const clips = tracks.length ? await db.select().from(remixClips).where(inArray(remixClips.remixTrackId, tracks.map((track) => track.id))) : [];
-    const automation = await db.select().from(remixAutomationPoints).where(eq(remixAutomationPoints.remixSessionId, remix.id)).orderBy(asc(remixAutomationPoints.timelineMs));
+    const tracks = await tx.select().from(remixTracks).where(eq(remixTracks.remixSessionId, remix.id)).orderBy(asc(remixTracks.sortOrder));
+    const clips = tracks.length ? await tx.select().from(remixClips).where(inArray(remixClips.remixTrackId, tracks.map((track) => track.id))) : [];
+    const automation = await tx.select().from(remixAutomationPoints).where(eq(remixAutomationPoints.remixSessionId, remix.id)).orderBy(asc(remixAutomationPoints.timelineMs));
     const state = buildVersionSnapshot({ remix, tracks, clips, automation });
-    const mashupPlan = await priorMashupPlan(remix.id);
+    const mashupPlan = await priorMashupPlan(latest);
     return mashupPlan === null ? state : { ...state, mashupPlan };
   })();
 }
@@ -70,19 +66,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const remix = await access(user.id, id, "editor");
     const body = await request.json().catch(() => ({}));
     const name = String(body.name ?? `Version ${remix.version}`).trim().slice(0, 120) || `Version ${remix.version}`;
-    const versionSnapshot = await snapshot(remix);
-    const state = normaliseRemixState(versionSnapshot);
-    if (!state)
-      return Response.json({ error: "Current remix state cannot be versioned." }, { status: 422 });
-    const crossfadeMessage = state.tracks.map(crossfadeError).find(Boolean);
-    if (crossfadeMessage)
-      return Response.json({ error: crossfadeMessage }, { status: 422 });
-    const [version] = await db.insert(remixVersions).values({
-      remixSessionId: remix.id,
-      createdById: user.id,
-      name,
-      snapshot: JSON.stringify(versionSnapshot),
-    }).returning({ id: remixVersions.id, name: remixVersions.name, createdAt: remixVersions.createdAt });
+    const version = await db.transaction(async (tx) => {
+      // Serialize version creation with restoring the same remix. A concurrent
+      // restore cannot put a later plan onto an earlier set of clip rows.
+      const [current] = await tx.select().from(remixSessions)
+        .where(eq(remixSessions.id,remix.id)).for("update").limit(1);
+      if(!current || current.version!==remix.version)
+        throw Response.json({error:"The arrangement changed before the version was saved. Reload and try again."},{status:409});
+      const [latest] = await tx.select({snapshot:remixVersions.snapshot,createdAt:remixVersions.createdAt})
+        .from(remixVersions).where(eq(remixVersions.remixSessionId,remix.id))
+        .orderBy(desc(remixVersions.createdAt)).limit(1);
+      const versionSnapshot = await snapshot(tx,current,latest);
+      const state = normaliseRemixState(versionSnapshot);
+      if (!state)
+        throw Response.json({ error: "Current remix state cannot be versioned." }, { status: 422 });
+      const crossfadeMessage = state.tracks.map(crossfadeError).find(Boolean);
+      if (crossfadeMessage)
+        throw Response.json({ error: crossfadeMessage }, { status: 422 });
+      const [saved] = await tx.insert(remixVersions).values({
+        remixSessionId: remix.id,
+        createdById: user.id,
+        name,
+        snapshot: JSON.stringify(versionSnapshot),
+        createdAt:new Date(Math.max(Date.now(),(latest?.createdAt.getTime()??0)+1)),
+      }).returning({ id: remixVersions.id, name: remixVersions.name, createdAt: remixVersions.createdAt });
+      return saved;
+    });
     return Response.json({ version }, { status: 201 });
   } catch (error) { if (error instanceof Response) return error; console.error("remix version failed", error); return Response.json({ error: "Could not create a remix version." }, { status: 500 }); }
 }

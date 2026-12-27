@@ -731,6 +731,24 @@ test("measured silence and incomplete bass beats stay distinct in passage eviden
   assert.equal(activity.value?.[0]?.beatTones?.[6], null);
 });
 
+test("measured silence and incomplete Instruments beats stay distinct in passage evidence", () => {
+  const rate = ANALYSIS_PCM_RATE;
+  const grid = Array.from({ length: 9 }, (_, k) => 500 * k);
+  // Two seconds of instrument tone, one second of digital silence, then an incomplete file.
+  const pcm = Float32Array.from({ length: rate * 3 }, (_, i) =>
+    i < rate * 2 ? .1 * Math.sin(2 * Math.PI * 55 * i / rate) : 0);
+  const profile = buildStemActivityProfile(pcm, grid, {
+    stemType: "other", stemAssetId: "other", separationJobId: "deep",
+    stemChecksumSha256: "b".repeat(64),
+  });
+  assert.ok(profile);
+  const activity = passageStemActivityEvidence([profile], 0, 8, []);
+  assert.equal(activity.status, "measured");
+  assert.deepEqual(activity.value?.[0]?.otherBeatRmsDb, [-23, -23, -23, -23, -120, -120, null, null]);
+  assert.equal(activity.value?.[0]?.beatTones?.[4], null);
+  assert.equal(activity.value?.[0]?.beatTones?.[6], null);
+});
+
 test("fine drum measurements preserve a short rest masked by a loud beat", () => {
   const rate = ANALYSIS_PCM_RATE;
   const grid = Array.from({ length: 9 }, (_, k) => 500 * k);

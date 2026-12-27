@@ -28,7 +28,7 @@ import {
   isMultiPassSeparationPhase,
   type LibraryStemRefresh,
 } from "@workspace/arena/lib/waveyard/library/model";
-import { DEEP_MODEL_ID } from "@workspace/arena/lib/waveyard/separation/modes";
+import { DEEP_FOUR_MODEL_ID, DEEP_MODEL_ID } from "@workspace/arena/lib/waveyard/separation/modes";
 import type { LibraryTrackSeparationStartResponse } from "@workspace/api-client-react";
 import {
   SMART_RULE_FIELDS,
@@ -43,7 +43,7 @@ import {
 const AUDIO_ACCEPT = "audio/wav,audio/mpeg,audio/flac,audio/mp4,audio/aac,audio/ogg,.wav,.mp3,.flac,.m4a,.aac,.ogg";
 const MAX_PARALLEL_LIBRARY_UPLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_AUDIO_RESTORE_BYTES = 2 * 1024 ** 3;
-const APPLE_BACKUP_SERVICES = ["apple"] as const;
+const CONNECTED_CATALOGUE_SERVICES = ["apple","spotify","youtube"] as const;
 
 interface TrackSummary {
   id: string;
@@ -66,6 +66,9 @@ interface TrackSummary {
     stage?: string;
     progress?: { percent: number; phase?: string };
     deepReady?: boolean;
+    deepFourReady?: boolean;
+    alternateDeepFour?: boolean;
+    alternateDeepSix?: boolean;
     refresh?: LibraryStemRefresh;
   };
   studioProjectId: string;
@@ -158,7 +161,7 @@ function StemBadge({ availability }: { availability: TrackSummary["stemAvailabil
   const label = progress
     ? `${finishing ? "FINISHING" : "SEPARATING"} · ${progressDetail}`
     :
-    availability.status === "separated" ? `${availability.stemCount} STEMS${availability.deepReady ? " ? DEEP" : ""}`
+    availability.status === "separated" ? `${availability.stemCount} STEMS${availability.deepFourReady ? " / DEEP 4" : availability.deepReady ? " ? DEEP" : ""}`
     : availability.status === "source-only" ? "SOURCE"
     : availability.status === "processing" ? stageLabel
     : availability.status === "rejected" ? "SEPARATION REJECTED"
@@ -207,7 +210,7 @@ function TrackRow({
   onAddToPlaylist: (playlistId: string, track: TrackSummary) => void;
   onRate: (track: TrackSummary, rating: number) => void;
   onLabels: (track: TrackSummary, labels: string[]) => void;
-  onStartSeparation: (track: TrackSummary, deep?: boolean) => void;
+  onStartSeparation: (track: TrackSummary, deep?: typeof DEEP_MODEL_ID | typeof DEEP_FOUR_MODEL_ID) => void;
   onRetrySeparation: (track: TrackSummary) => void;
   onCancelSeparation: (track: TrackSummary) => void;
   audioBackupSelected: boolean;
@@ -323,7 +326,7 @@ function TrackRow({
             {starting ? "Starting…" : "Start separation"}
           </button>
         )}
-        {track.stemAvailability.status === "separated" && !track.stemAvailability.deepReady &&
+        {track.stemAvailability.status === "separated" && !track.stemAvailability.deepReady && !track.stemAvailability.alternateDeepSix &&
           track.stemAvailability.refresh?.status !== "processing" && (
           <button
             type="button"
@@ -332,9 +335,20 @@ function TrackRow({
             data-testid={`button-deep-separation-${track.id}`}
             title="Separate the original with the six-stem engine. Current stems stay playable until the new set is ready."
             disabled={starting}
-            onClick={() => onStartSeparation(track, true)}
+            onClick={() => onStartSeparation(track, DEEP_MODEL_ID)}
           >
             {starting ? "Starting?" : track.stemAvailability.refresh?.status === "failed" ? "Retry Deep" : "Separate with Deep"}
+          </button>
+        )}
+        {track.stemAvailability.status === "separated" && !track.stemAvailability.deepFourReady && !track.stemAvailability.alternateDeepFour &&
+          track.stemAvailability.refresh?.status !== "processing" && (
+          <button type="button" className="button secondary"
+            aria-label={`Separate ${track.title} with Deep four stems`}
+            data-testid={`button-deep-four-separation-${track.id}`}
+            title="Run native four-stem Demucs for complete Instruments, rather than separate Guitar and Piano. Your current stems remain playable until it finishes."
+            disabled={starting}
+            onClick={() => onStartSeparation(track, DEEP_FOUR_MODEL_ID)}>
+            {starting ? "Starting..." : "Separate with Deep 4"}
           </button>
         )}
         {(track.stemAvailability.status === "rejected" || track.stemAvailability.status === "failed") && (
@@ -911,12 +925,12 @@ export function MusicHome() {
     }
   }, []);
 
-  const startSeparation = useCallback(async (track: TrackSummary, deep = false) => {
+  const startSeparation = useCallback(async (track: TrackSummary, deep?: typeof DEEP_MODEL_ID | typeof DEEP_FOUR_MODEL_ID) => {
     if (busySeparationTrackIds.has(track.id)) return;
     setBusySeparationTrackIds((previous) => new Set(previous).add(track.id));
     setMessage(null);
     try {
-      const selection = deep ? `?model=${DEEP_MODEL_ID}` : "";
+      const selection = deep ? `?model=${deep}` : "";
       const response = await fetch(`/api/library/tracks/${track.id}/separation${selection}`, { method: "POST" });
       const body = await response.json().catch(() => ({})) as Partial<LibraryTrackSeparationStartResponse> & { error?: string };
       if (deep) {
@@ -1968,14 +1982,15 @@ export function MusicHome() {
           open={streamingBackupsOpen}
           onToggle={(event) => setStreamingBackupsOpen(event.currentTarget.open)}
         >
-          <summary>Apple Music metadata snapshots (CSV, XML, JSON)</summary>
+          <summary>Connected music libraries and metadata snapshots</summary>
           <p className="library-backup-note">
             Import a CSV, XML or JSON library metadata snapshot, then download it as CSV or JSON. The catalog snapshot is metadata only—not protected Apple Music subscription audio. You can also package likely matching originals already stored in Waveyard.
           </p>
           {streamingBackupsOpen && (
             <ConnectedLibraries
               projectId=""
-              allowedServices={APPLE_BACKUP_SERVICES}
+              allowedServices={CONNECTED_CATALOGUE_SERVICES}
+              onQueueLocal={async trackId=>await host.enqueueTracks([trackId])}
               dispatchEnabled={false}
             />
           )}

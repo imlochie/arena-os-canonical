@@ -26,6 +26,10 @@ export type DrumEvent = {
 };
 
 export type VocalAnalysis = {
+  sourceAssetId?: string;
+  stemAssetId?: string;
+  sourceChecksumSha256?: string;
+  stemChecksumSha256?: string;
   id: string;
   status: "queued" | "processing" | "complete" | "failed" | "cancelled";
   stage: string;
@@ -204,6 +208,8 @@ export type Remix = {
   targetKey: string | null;
   tracks: PersistedTrack[];
   automation: RemixAutomationLane[];
+  /** Generated timeline gain, independent of the user's editable faders. */
+  instantMixContract?: import("@workspace/arena/lib/waveyard/studio/instant-mix-contract").InstantMixContract;
   /** Read-only asset metadata used to keep browser arrangement previews bounded. */
   previewAssets?: ArrangementPreviewAssetMetadata[];
 };

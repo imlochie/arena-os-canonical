@@ -683,6 +683,22 @@ test("instrument Fit prefers measured level through the next phrase, not just ch
   donor.fill(null, 32, 36);
   donor.fill(tone(-28), 36, 45);
   assert.equal(fit()[0]?.donorMs, 9600, "unknown rows do not trigger the quiet-run rule");
+  const activity = b.sections[0]!.passageFingerprint!.stemActivity;
+  if (activity.status !== "measured") throw Error("Missing donor measurement");
+  const measured = activity.value.find(stem => stem.stemType === "other")!;
+  // Typical analyzer output: digital silence has RMS but no tonal vector.
+  donor[35] = tone(-28);
+  const isolatedLevels = donor.map(row => row?.[0] ?? null);
+  measured.otherBeatRmsDb = isolatedLevels;
+  isolatedLevels.fill(-120, 32, 35);
+  assert.ok(fit()[0]!.donorMs >= 35000, "measured silence without chroma must not beat a sustained donor");
+  // An alternate should not fill a deliberate rest just to repair that gap.
+  notes(a, "other").fill(tone(-56), 37, 38);
+  donor[45] = null;
+  isolatedLevels[45] = -120;
+  assert.equal(fit()[0]?.donorMs, 9600, "a measured rest should stay quiet");
+  notes(a, "other").fill(tone(-28), 37, 38);
+  delete measured.otherBeatRmsDb;
   donor.fill(tone(-46), 32, 45);
   notes(a, "other").fill(tone(-56), 24, 40);
   assert.equal(fit()[0]?.donorMs, 9600, "a quiet lead does not require extra instrumentation");

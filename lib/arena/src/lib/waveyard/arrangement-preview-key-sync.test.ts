@@ -45,3 +45,18 @@ test("preview does not add pitch instructions to clips with key sync disabled", 
   const preview = withArrangementPreviewKeySync(disabled, new Map([["stem", "C major"]]));
   assert.equal("previewKeyShiftSemitones" in preview.tracks[0]!.clips[0]!, false);
 });
+
+test("preview uses the saved player pitch shift without requiring key analysis", () => {
+  const fixed = {
+    ...state,
+    targetKey: null,
+    tracks: [{
+      ...state.tracks[0]!,
+      clips: [{ ...clip, keySyncEnabled: false, pitchShiftSemitones: 3 }],
+    }],
+  };
+  assert.equal(
+    withArrangementPreviewKeySync(fixed, new Map()).tracks[0]?.clips[0]?.previewKeyShiftSemitones,
+    3,
+  );
+});

@@ -1,4 +1,6 @@
 import { shareStablePulse } from "./live-passage";
+import { measuredRhythmBeatLevels } from "./recipient-drum-rests";
+import type { SourceSection } from "../types/source-sections";
 
 /** The mix keeps its saved source positions. Change the clock that advances
  * those positions, so a lead reversal never needs replacement audio or a seek. */
@@ -8,6 +10,7 @@ export type GrooveRoute = {
   offsetMs: number;
   startMs: number;
   durationMs: number;
+  gapMs?: number;
 };
 export type LeadGroove = {
   anchor: string;
@@ -15,6 +18,9 @@ export type LeadGroove = {
   firstMs: number;
   lastMs: number;
   phraseEndMs: number;
+  endMs: number;
+  limit: string;
+  pin: Pick<GrooveRoute, "offsetMs" | "stretch">;
   leadAt: (mixMs: number) => number;
   mixAt: (leadMs: number) => number;
   rateAt: (mixMs: number) => number;
@@ -42,10 +48,42 @@ function interpolate(from: number[], to: number[], t: number) {
   return to[i]! + fraction * (to[i + 1]! - to[i]!);
 }
 
+type MeasuredPart = { beatGridMs: number[] | null; sections?: SourceSection[] | null };
+
+/** Use the actual selected asset and its own analysis grid. A rest shared
+ * by both songs is intentional. Missing measurements never imply silence. */
+export function firstRhythmGap(
+  beats: readonly number[], route: GrooveRoute, cueMs: number,
+  original: MeasuredPart, originalId: string, donor: MeasuredPart, donorId: string,
+) {
+  const { role } = route;
+  if (role !== "drums" && role !== "bass") return;
+  const reader = (part: MeasuredPart, id: string) => {
+    const grid = part.beatGridMs;
+    const levels = measuredRhythmBeatLevels(grid, part.sections, id, role);
+    return (ms: number) => grid && grid.length > 1 && ms >= grid[0]! && ms < grid[grid.length - 1]!
+      ? levels.get(interval(grid, ms)) : undefined;
+  };
+  const before = reader(original, originalId);
+  const after = reader(donor, donorId);
+  let missing = 0;
+  for (let i = 0; i + 1 < beats.length; i++) {
+    if (beats[i]! < Math.max(cueMs, route.startMs)) continue;
+    const mid = (beats[i]! + beats[i + 1]!) / 2;
+    const a = before(mid);
+    const b = after((mid + route.offsetMs) / route.stretch);
+    // Same four-beat active/quiet distinction as the live drum fitter.
+    missing = a != null && a >= -42 && b != null && b <= -48 ? missing + 1 : 0;
+    if (missing >= 4) return beats[i - 3];
+  }
+  return undefined;
+}
+
 export function planLeadGroove(
   mix: readonly number[], lead: readonly number[], cueMs: number,
   nominalRate: number, routes: GrooveRoute[], minRate: number, maxRate: number,
   bpms?: [number, number],
+  pinned?: Pick<GrooveRoute, "offsetMs" | "stretch">,
 ): Plan {
   const fail = (problem: string): Plan => ({ problem });
   if (!Number.isFinite(cueMs) || !Number.isFinite(nominalRate) || nominalRate < minRate || nominalRate > maxRate
@@ -53,10 +91,15 @@ export function planLeadGroove(
       !Number.isFinite(v) || v < 0 || (i > 0 && v <= grid[i - 1]!)))) {
     return fail("The two beat grids aren't reliable enough here.");
   }
-  const anchor = ["drums", "bass", "other", "vocals"].map(role => routes.find(r => r.role === role)).find(Boolean);
+  const anchor = pinned ? { ...pinned, role: "lead", durationMs: lead[lead.length - 1]! }
+    : ["drums", "bass", "other", "vocals"].map(role => routes.find(r => r.role === role)).find(Boolean);
   if (!anchor) return fail("No measured lead passage here. Fit a part from B first.");
   const first = Math.max(0, interval(mix, cueMs));
-  let anchorDelta = 0;
+  // Recover the same B beat on reopen. Never elect a new clock just because
+  // a user added or restored drums after saving the blend.
+  const pin = { stretch: anchor.stretch, offsetMs: anchor.offsetMs };
+  const anchorDelta = nearest(lead, (mix[first]! + pin.offsetMs) / pin.stretch) - first;
+  const aligned = new Map<GrooveRoute, number>();
   let last = first + 16;
   for (const route of routes) {
     const name = route.role === "other" ? "instruments" : route.role;
@@ -76,12 +119,16 @@ export function planLeadGroove(
   for (const route of routes) {
     const name = route.role === "other" ? "instruments" : route.role;
     const sourceAt = (ms: number) => (ms + route.offsetMs) / route.stretch;
+    if (route.gapMs != null && route.gapMs < mix[last]!) {
+      return fail("The selected " + name + " drops out over an active groove at "
+        + (route.gapMs / 1000).toFixed(2) + " s on A. Try another passage for this part.");
+    }
     if (sourceAt(mix[last]!) > route.durationMs) {
       return fail("The selected " + name + " runs out before the end of this phrase.");
     }
     const index = interval(mix, Math.max(cueMs, route.startMs));
     const offset = nearest(lead, sourceAt(mix[index]!)) - index;
-    if (route === anchor) anchorDelta = offset;
+    aligned.set(route, offset);
     for (let i = index; i <= last; i++) {
       const beat = lead[i + offset];
       if (beat == null || Math.abs(beat - sourceAt(mix[i]!)) > 40) {
@@ -104,7 +151,34 @@ export function planLeadGroove(
   const phraseEndMs = mix[last]!;
   let lo = first;
   while (safeInterval(lo - 1)) lo--;
-  while (safeInterval(last)) last++;
+  // The first phrase qualifies a take. Play everything after it that all
+  // chosen takes can cover without a wrap, discontinuity or new placement.
+  let limit = "End of the shared beat grid";
+  outer: while (safeInterval(last)) {
+    const next = last + 1;
+    for (const [route, delta] of aligned) {
+      const name = route.role === "other" ? "instruments" : route.role;
+      if (route.gapMs != null && mix[next]! > route.gapMs) {
+        limit = "The selected " + name + " drops out over an active groove";
+        break outer;
+      }
+      const at = (mix[next]! + route.offsetMs) / route.stretch;
+      const beat = lead[next + delta];
+      if (beat == null || at > route.durationMs) {
+        limit = "End of the selected " + name + " passage";
+        break outer;
+      }
+      if (Math.abs(at - beat) > 40) {
+        limit = "The selected " + name + " would drift off beat";
+        break outer;
+      }
+    }
+    last++;
+  }
+  if (last + 1 < mix.length && last + anchorDelta + 1 < lead.length && !safeInterval(last)) {
+    limit = "Abrupt tempo change in the " + anchor.role + " grid";
+  }
+  const endMs = mix[last]!;
   const a = mix.slice(lo, last + 1);
   const b = lead.slice(lo + anchorDelta, last + anchorDelta + 1);
   if (cueMs < a[0]!) {
@@ -125,13 +199,13 @@ export function planLeadGroove(
   if (bpms && anchor.stretch === 1 && shareStablePulse(mix, lead, ...bpms)) {
     const offset = anchor.offsetMs;
     return { groove: {
-      anchor: anchor.role, native: true, phraseEndMs,
+      anchor: anchor.role, native: true, phraseEndMs, endMs, limit, pin,
       firstMs: Math.max(0, a[0]! + offset), lastMs: Math.min(anchor.durationMs, a[a.length - 1]! + offset),
       leadAt: ms => ms + offset, mixAt: ms => ms - offset, rateAt: () => 1,
     } };
   }
   return { groove: {
-    anchor: anchor.role, native: false, phraseEndMs,
+    anchor: anchor.role, native: false, phraseEndMs, endMs, limit, pin,
     firstMs: b[0]!, lastMs: b[b.length - 1]!,
     leadAt: ms => interpolate(a, b, ms),
     mixAt: ms => interpolate(b, a, ms),

@@ -118,3 +118,14 @@ export function pcm16WavSegmentRange(
     durationMs: frameCount * 1_000 / header.sampleRate,
   };
 }
+
+/** Prepared clips have an exact output sample clock. UI millisecond values
+ * are display projections, not the source of a prepared range's start/end. */
+export function arrangementPreviewClipBounds(clip:{timelineStartMs:number;durationMs:number;tempoSyncEnabled?:boolean;localTempoMap?:{preparedRole?:{timelineStartFrame:number;clipFrames:number}}}){
+ const p=clip.tempoSyncEnabled?clip.localTempoMap?.preparedRole:undefined;
+ if(p&&Number.isSafeInteger(p.timelineStartFrame)&&p.timelineStartFrame>=0&&Number.isSafeInteger(p.clipFrames)&&p.clipFrames>0&&
+  Math.round(p.timelineStartFrame/44.1)===clip.timelineStartMs&&Math.round((p.timelineStartFrame+p.clipFrames)/44.1)-clip.timelineStartMs===clip.durationMs){
+  return {startMs:p.timelineStartFrame/44.1,endMs:(p.timelineStartFrame+p.clipFrames)/44.1};
+ }
+ return {startMs:clip.timelineStartMs,endMs:clip.timelineStartMs+clip.durationMs};
+}

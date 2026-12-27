@@ -146,8 +146,13 @@ export function ffmpegAutomationExpression(points: AutomationPoint[], defaultVal
 }
 
 /** Equal-power pan is the existing static panning law, expressed per frame. */
-export function ffmpegPanGainExpressions(panPoints: AutomationPoint[], staticPan: number, volumeExpression: string) {
+export function ffmpegPanGainExpressions(panPoints: AutomationPoint[], staticPan: number, volumeExpression: string,
+  unityCenter = false) {
   const pan = ffmpegAutomationExpression(panPoints, staticPan);
+  if (unityCenter) return {
+    left: `(${volumeExpression})*min(1\\,sqrt(2)*cos(((${pan})+1)*PI/4))`,
+    right: `(${volumeExpression})*min(1\\,sqrt(2)*sin(((${pan})+1)*PI/4))`,
+  };
   return {
     left: `(${volumeExpression})*cos(((${pan})+1)*PI/4)`,
     right: `(${volumeExpression})*sin(((${pan})+1)*PI/4)`,
@@ -201,17 +206,26 @@ export function mixSumFilters(labels: string[], outputLabel: string): string[] {
   return filters;
 }
 
+/** New Instant snapshots place clips on the same nearest-sample clock as
+ * the preview. FFmpeg's millisecond adelay truncates fractional frames. */
+export function ffmpegClipDelay(timelineStartMs:number,sampleRate:number,exactSamples=false):string{
+  return exactSamples?`${Math.round(timelineStartMs*sampleRate/1000)}S`:String(Math.round(timelineStartMs));
+}
+
 /** Pad a stereo clip stream so it spans the full render timeline. */
 export function padToTimeline(sampleRate: number, timelineSamples: number, streamEndMs: number): string {
-  const streamSamples = Math.ceil((streamEndMs / 1000) * sampleRate);
-  const padSamples = Math.max(0, timelineSamples - streamSamples);
-  return `apad=pad_len=${padSamples}`;
+  const streamSamples = Math.round((streamEndMs / 1000) * sampleRate);
+  // At tempo ratios other than 1, filters such as `atempo` can produce a
+  // stream a few frames shorter than its nominal clip duration. `pad_len`
+  // based only on the nominal end preserves that shortfall, so require the
+  // delayed stream to reach the absolute render sample count.
+  return `apad=whole_len=${Math.max(timelineSamples, streamSamples)}`;
 }
 
 /** Total render length in samples: the end of the last clip. */
 export function timelineSampleCount(clips: readonly { timelineStartMs: number; durationMs: number }[], sampleRate: number): number {
   const endMs = clips.reduce((maximum, clip) => Math.max(maximum, clip.timelineStartMs + clip.durationMs), 0);
-  return Math.ceil((endMs / 1000) * sampleRate);
+  return Math.round((endMs / 1000) * sampleRate);
 }
 
 /** Track-bus filters keep clip gain/fades separate from track automation. */
@@ -222,9 +236,10 @@ export function automatedTrackBusFilters(
   panPoints: AutomationPoint[],
   staticVolume: number,
   staticPan: number,
+  unityCenter = false,
 ) {
   const volume = ffmpegAutomationExpression(volumePoints, staticVolume);
-  const gains = ffmpegPanGainExpressions(panPoints, staticPan, volume);
+  const gains = ffmpegPanGainExpressions(panPoints, staticPan, volume, unityCenter);
   const raw = `${trackLabel}raw`;
   const left = `${trackLabel}left`;
   const right = `${trackLabel}right`;

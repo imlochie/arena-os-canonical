@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {measureNativePhaseTransfer} from "./native-role-phase-transfer";
+const sourceGrid=Array.from({length:201},(_,i)=>500*i),leadGrid=Array.from({length:221},(_,i)=>520*i);
+const attacks=Array.from({length:198},(_,i)=>({timestampMs:500*i+(i%2?350:90),strength:.9,confidence:.9}));
+const base={sourceGrid,leadGrid,sourceDurationMs:100000,leadDurationMs:114400,attacks,durationRatio:1.04,entryMs:520};
+test("preserves deliberately off-grid source attacks",()=>{const x=measureNativePhaseTransfer(base)!;assert(x.stable);assert(x.sourceCoverage>.99);assert(x.leadCoverage<.95);assert(Math.abs(x.trainingOffsetBeats-1)<1e-9);assert(x.quarter.every(q=>q.meanAbsoluteBeats<1e-9));});
+test("detects cumulative beat drift instead of wrapping whole beat errors",()=>{const x=measureNativePhaseTransfer({...base,durationRatio:1.035})!;assert(!x.stable);assert(x.quarter[3]!.meanAbsoluteBeats>.4);});
+test("does not let first-half offset conceal late grid mismatch",()=>{const late=leadGrid.map((t,i)=>i>110?t+(i-110)*4:t);const x=measureNativePhaseTransfer({...base,leadGrid:late,leadDurationMs:late.at(-1)!})!;assert(!x.stable);assert(x.quarter[3]!.meanAbsoluteBeats>x.quarter[0]!.meanAbsoluteBeats);});
+test("rejects missing beats and insufficient evidence",()=>{assert.equal(measureNativePhaseTransfer({...base,sourceGrid:sourceGrid.filter((_,i)=>i!==100)}),null);assert.equal(measureNativePhaseTransfer({...base,attacks:attacks.slice(0,5)}),null);});

@@ -13,6 +13,7 @@ import {
   automatedTrackBusFilters,
   ffmpegAutomationExpression,
   ffmpegFadeFilters,
+  ffmpegClipDelay,
   mixSumFilters,
   padToTimeline,
   pitchFilterChain,
@@ -102,8 +103,8 @@ test("padToTimeline + timelineSampleCount compute exact render length", () => {
     { timelineStartMs: 2000, durationMs: 1000 },
   ];
   assert.equal(timelineSampleCount(clips, 44100), 132300); // 3 s
-  assert.equal(padToTimeline(44100, 132300, 1000), "apad=pad_len=88200"); // clip A pads 2 s
-  assert.equal(padToTimeline(44100, 132300, 3000), "apad=pad_len=0"); // clip B ends at the timeline end
+  assert.equal(padToTimeline(44100, 132300, 1000), "apad=whole_len=132300"); // clip A reaches 3 s after its delay
+  assert.equal(padToTimeline(44100, 132300, 3000), "apad=whole_len=132300"); // tempo-filter shortfalls are filled
 });
 
 test("ffmpegFadeFilters: linear clips produce the historical byte-identical filters", () => {
@@ -169,3 +170,16 @@ function readExportSource(): string {
   const here = new URL(".", import.meta.url);
   return readFileSync(new URL("./export.ts", here), "utf8");
 }
+
+
+test("new Instant clip delay uses nearest sample and leaves historical delay in milliseconds",()=>{
+ assert.equal(ffmpegClipDelay(1648,44100,true),"72677S");
+ assert.equal(ffmpegClipDelay(129925,44100,true),"5729693S");
+ assert.equal(ffmpegClipDelay(1648,44100),"1648");
+});
+
+test("odd-millisecond timeline uses the same nearest-frame rounding as preview",()=>{
+ const length=timelineSampleCount([{timelineStartMs:3104,durationMs:270019}],44100);
+ assert.equal(length,12044724);
+ assert.equal(padToTimeline(44100,length,273123),"apad=whole_len=12044724");
+});

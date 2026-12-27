@@ -8,6 +8,7 @@ import { CinematicVisual } from "./visual/CinematicVisual";
 import { AutomaticRemixPrompt } from "./remix/AutomaticRemixPrompt";
 import { AutomaticRemixEvidence } from "./remix/AutomaticRemixEvidence";
 import { ArrangementTimeline, type ClipSelection } from "./studio/ArrangementTimeline";
+import {draftPlacementMatches,type DraftPlacement} from "./studio/draft-placement";
 import { ArrangementInspector } from "./studio/ArrangementInspector";
 import { ClipInspector } from "./studio/ClipInspector";
 import { MixerConsole } from "./studio/MixerConsole";
@@ -59,9 +60,12 @@ import {
 } from "./studio/recovery-draft";
 import { useArrangementHistory } from "./studio/useArrangementHistory";
 import { VersionHistory } from "./studio/VersionHistory";
+import { FittedVocalRefinement } from "./studio/FittedVocalRefinement";
+import { checkedOffsetAudition,type CheckedOffsetProposal } from "./studio/checked-offset-audition";
 import type { MixerValues } from "@workspace/arena/lib/waveyard/useStemTransport";
 import { useStemTransport } from "@workspace/arena/lib/waveyard/useStemTransport";
 import { useArrangementPreview } from "@workspace/arena/lib/waveyard/useArrangementPreview";
+import { eligibleNativeResidualTrackId } from "@workspace/arena/lib/waveyard/studio/native-residual-track";
 import { withArrangementPreviewKeySync } from "@workspace/arena/lib/waveyard/arrangement-preview-key-sync";
 import { snapTimelineMs, type GridDivision } from "@workspace/arena/lib/waveyard/timing";
 import { useReducedMotion } from "@workspace/arena/lib/waveyard/useReducedMotion";
@@ -109,10 +113,14 @@ function StudioDisclosure({ title, children }: { title: string; children: ReactN
   );
 }
 
-export function StudioCore({ editorId, projectId, remixSessionId, stems, sources, initialPresentation, onDerivedAnalysisRequested, onRetryWaveformJob }: { editorId?: string; projectId: string; remixSessionId?: string | null; stems: Stem[]; sources: Source[]; initialPresentation?: "studio"; onDerivedAnalysisRequested?: () => void; onRetryWaveformJob?: (jobId: string) => Promise<{ ok: boolean; message?: string }> }) {
+export function StudioCore({ editorId, projectId, remixSessionId, stems: allStems, sources, initialPresentation, onDerivedAnalysisRequested, onRetryWaveformJob }: { editorId?: string; projectId: string; remixSessionId?: string | null; stems: Stem[]; sources: Source[]; initialPresentation?: "studio"; onDerivedAnalysisRequested?: () => void; onRetryWaveformJob?: (jobId: string) => Promise<{ ok: boolean; message?: string }> }) {
+  // Keep the whole-bank correction out of all source-inspection mixing,
+  // arbitrary source placement and solo controls. It belongs only to the
+  // persisted arrangement, where the exact bank can be checked.
+  const stems = useMemo(() => allStems.filter(stem => stem.stemType !== "mix-correction"), [allStems]);
   const ids = useMemo(() => stems.map((stem) => stem.id), [stems]);
   const duration = useMemo(() => Math.max(0, ...stems.map((stem) => stem.durationSeconds)), [stems]);
-  const sourceDurationById = useMemo(() => new Map(stems.map((stem) => [stem.id, Math.round(stem.durationSeconds * 1000)])), [stems]);
+  const sourceDurationById = useMemo(() => new Map(allStems.map((stem) => [stem.id, Math.round(stem.durationSeconds * 1000)])), [allStems]);
   const previewAssets = useMemo(
     () => stems.map(({ id, durationSeconds, sampleRate, channels, fileSizeBytes, codec }) => ({
       id, durationSeconds, sampleRate, channels, fileSizeBytes, codec,
@@ -131,10 +139,12 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
   const [clipSelection, setClipSelection] = useState<ClipSelection>(null);
   // UI-only selection. RemixClip IDs remain the only persisted arrangement primitive.
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [draftPlacement,setDraftPlacement]=useState<DraftPlacement|null>(null);
   const [slicePrefill, setSlicePrefill] = useState<{ sourceAssetId: string; startBeatIndex: number; endBeatIndex: number; token: string } | null>(null);
   const [selectedSourceSectionId, setSelectedSourceSectionId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(80);
   const [remix, setRemix] = useState<Remix | null>(null);
+  const fittedVocalClip=selectedClipIds.length===1?remix?.tracks.flatMap(t=>t.clips).find(c=>c.id===selectedClipIds[0]&&c.localTempoMap&&stems.some(s=>s.id===c.stemAssetId&&s.stemType==="vocals")):undefined;
   const [recoveryDraft, setRecoveryDraft] = useState<Remix | null>(null);
   const [recoveryDraftConflicts, setRecoveryDraftConflicts] = useState(false);
   const [localDraftUnavailable, setLocalDraftUnavailable] = useState(false);
@@ -207,6 +217,19 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
   const { setLoop, seek: seekTransport } = transport;
   const seekArrangementPosition = useCallback((milliseconds: number) => seekTransport(milliseconds / 1000), [seekTransport]);
   const arrangementPreview = useArrangementPreview(seekArrangementPosition, previewAssets);
+  const correctionTrackId = remix ? eligibleNativeResidualTrackId(remix.tracks, remix.previewAssets ?? [], remix.automation) : null;
+  const correctionDurationMs=remix?.tracks.find(t=>t.stemAssetId===correctionTrackId)?.clips[0]?.durationMs??0;
+  const correctionScopeKey=correctionTrackId ? `${correctionTrackId}:${correctionDurationMs}` : null;
+  const priorCorrectionTrackId = useRef(correctionScopeKey);
+  useLayoutEffect(() => {
+    // An edit to the native group invalidates its already scheduled residual.
+    // Pause the audition before paint; the next Play uses the new exact gate.
+    if (priorCorrectionTrackId.current !== correctionScopeKey) {
+      priorCorrectionTrackId.current = correctionScopeKey;
+      if (arrangementPreview.playing || arrangementPreview.pending) arrangementPreview.pause();
+    }
+  }, [correctionScopeKey, arrangementPreview.playing, arrangementPreview.pending, arrangementPreview.pause]);
+  const draftAuditionActive=useRef(false);
   const sourceById = useMemo(
     () => new Map(sources.map((source) => [source.id, source])),
     [sources],
@@ -916,12 +939,20 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
     setRemix(next);
     void persist(next);
   }, [historyRedo, persist, remix]);
+  const stopDraftAudition=useCallback(()=>{if(draftAuditionActive.current){draftAuditionActive.current=false;arrangementPreview.pause();}},[arrangementPreview]);
+  const auditionCheckedOffset=useCallback((proposal:CheckedOffsetProposal,mode:"original"|"offset",startMs:number)=>{
+    const current=remixRef.current;if(!current||dirtyRef.current||saveState!=="saved"||saveConflict||recoveryDraft||selectedClipIds.length!==1||selectedClipIds[0]!==proposal.clipId||!Number.isFinite(startMs)||startMs<0)return false;
+    const candidate=checkedOffsetAudition(current,proposal,mode);if(!candidate)return false;
+    transport.pause();arrangementPreview.pause();draftAuditionActive.current=true;void arrangementPreview.play({...prepareArrangementPreview(candidate),preparedPreviewExpectedVersion:current.version},startMs);return true;
+  },[arrangementPreview,prepareArrangementPreview,transport,saveState,saveConflict,recoveryDraft,selectedClipIds]);
   const toggleStemPreview = useCallback(() => {
+    draftAuditionActive.current=false;
     arrangementPreview.stop();
     if (transport.playing) transport.pause();
     else void transport.play();
   }, [arrangementPreview, transport]);
   const toggleArrangementPreview = useCallback(() => {
+    draftAuditionActive.current=false;
     if (!remix) return;
     if (arrangementPreview.playing || arrangementPreview.pending) { arrangementPreview.pause(); return; }
     transport.pause();
@@ -997,7 +1028,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
     const response = await fetch(`/api/remixes/${before.id}/clips/batch-edit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clipIds, operation, ...payload }),
+      body: JSON.stringify({ clipIds, operation, ...payload, expectedVersion: before.version }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -1106,7 +1137,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
     const response = await fetch(`/api/remixes/${remix.id}/clips/edit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clipId, operation, ...payload }),
+      body: JSON.stringify({ clipId, operation, expectedVersion:remix.version, ...payload }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) return body.error ?? "Could not apply the clip edit.";
@@ -1337,8 +1368,16 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems, sources
           <label><input aria-label="Snap enabled" type="checkbox" checked={remix.snapEnabled} onChange={(event) => changeRemix((current) => ({ ...current, snapEnabled: event.target.checked }))} /> Snap</label>
           <label>Zoom <input aria-label="Timeline zoom" type="range" min="40" max="180" step="10" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /></label>
         </div>
-        <ArrangementTimeline remix={arrangementRemix ?? remix} duration={arrangementDuration} positionMs={transport.position * 1000} timing={timing} zoom={zoom} selection={clipSelection} selectedClipIds={selectedClipIds} sourceDurationById={sourceDurationById} sourceBeatByStemId={sourceBeatByStemId} sourceBpmByStemId={sourceBpmByStemId} onSelection={setClipSelection} onSelectedClipIds={setSelectedClipIds} onPreview={previewTimeline} onCommit={commitTimeline} onBatchCommit={batchEditClips} onAutomationEdit={editAutomation} onChange={changeRemix} onSeek={(milliseconds) => transport.seek(milliseconds / 1000)} onDuplicateTrack={(trackId) => void duplicateTrack(trackId)} />
+        {remix.previewAssets?.some(asset => asset.stemType === "mix-correction") && <p className="notice" role="status" data-testid="native-residual-status">{correctionTrackId ? correctionDurationMs < arrangementDuration*1000-1 ? `Source reconstruction covers the verified original intro through ${(correctionDurationMs/1000).toFixed(2)}s, then stops at the first donor entry.` : "Source reconstruction is active with all four original stems at unity. Editing any lane disables it automatically." : "Source reconstruction is off because the original four-lane bank is no longer intact. No hidden residual is mixed into edited stems."}</p>}
+        <ArrangementTimeline remix={arrangementRemix ?? remix} duration={arrangementDuration} positionMs={transport.position * 1000} timing={timing} zoom={zoom} selection={clipSelection} selectedClipIds={selectedClipIds} sourceDurationById={sourceDurationById} sourceBeatByStemId={sourceBeatByStemId} sourceBpmByStemId={sourceBpmByStemId} onSelection={setClipSelection} onSelectedClipIds={setSelectedClipIds} onPreview={previewTimeline} onCommit={commitTimeline} onBatchCommit={batchEditClips} onAutomationEdit={editAutomation} onChange={changeRemix} onSeek={(milliseconds) => transport.seek(milliseconds / 1000)} onDuplicateTrack={(trackId) => void duplicateTrack(trackId)} onDraftPlacement={saveState==="saved"&&!saveConflict&&!recoveryDraft?(placement)=>{const current=remixRef.current;const clip=current?.tracks.flatMap(t=>t.clips).find(c=>c.id===placement.clipId);if(current&&clip&&!dirtyRef.current&&clip.localTempoMap?.preparedRole?.draftSlice&&stems.some(s=>s.id===clip.stemAssetId&&s.stemType==="vocals")&&draftPlacementMatches(placement,current.id,current.version,clip))setDraftPlacement(placement);}:undefined} />
         <ArrangementInspector remix={arrangementRemix ?? remix} selection={clipSelection} positionMs={transport.position * 1000} timing={timing} sourceBpmByStemId={sourceBpmByStemId} sourceKeyByStemId={sourceKeyByStemId} sourceBeatByStemId={sourceBeatByStemId} sourceAssetIdByStemId={sourceAssetIdByStemId} sourceAlignmentByStemId={sourceAlignmentByStemId} comparisonSource={selected ? sourceAlignmentByStemId.get(selected.id) : null} slicePrefill={slicePrefill} onAlignBeat={alignClipBeat} onClipEdit={editClip} onAutomationEdit={(operation, payload) => editAutomation(remix, operation, payload)} onChange={changeRemix} onSelection={setClipSelection} onReload={() => void loadRemix(remix.id)} />
+        {fittedVocalClip?.id&&<FittedVocalRefinement key={remix.id+":"+remix.version+":"+fittedVocalClip.id} remixId={remix.id} version={remix.version} clipId={fittedVocalClip.id} allowSplit={!!fittedVocalClip.localTempoMap?.preparedRole?.taper} isDraftSlice={!!fittedVocalClip.localTempoMap?.preparedRole?.draftSlice} durationMs={fittedVocalClip.durationMs} clipStartMs={fittedVocalClip.timelineStartMs} playheadMs={transport.position*1000} roughPlacement={draftPlacement&&draftPlacementMatches(draftPlacement,remix.id,remix.version,fittedVocalClip)?draftPlacement:undefined} onRoughPlacementConsumed={placement=>setDraftPlacement(current=>current===placement?null:current)}
+          disabled={saveState!=="saved"||saveConflict||!!recoveryDraft} onAudition={auditionCheckedOffset} onStopAudition={stopDraftAudition} onApplied={async(id,previousVersion)=>{
+            const current=remixRef.current;
+            if(current?.id!==id)return false;
+            if(current.version!==previousVersion||dirtyRef.current){setSaveConflict(true);return false;}
+            return loadRemix(id);
+          }}/>}
         <VersionHistory versions={versions} onRestore={(id) => void restoreVersion(id)} />
       </> : <p className="notice">Create a remix only after genuine separated stems exist. Waveyard will create tracks and clips that point to those existing assets.</p>}
     </section>

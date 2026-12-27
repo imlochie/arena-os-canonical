@@ -1,0 +1,21 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {donorClipTempoMap} from "./local-tempo-map";
+import {fitNativeVocalEnding} from "./native-vocal-ending-fit";
+import {validateNativeVocalEndingGeometry} from "./native-vocal-ending-geometry";
+import {renderNativeRoleTrack} from "./native-lead-role-render";
+import type {NativeRoleClockPlan} from "./native-lead-role-clock";import type {NativeRolePcm} from "./native-lead-role-render";
+const sr=44100,frames=sr*6,cut=Math.round(sr*2.8),lead=frames+cut;
+const pass=(start:number,n:number,s:number)=>({timelineStartFrame:start,durationFrames:n,sourceOffsetFrame:0,sourceDurationFrames:s,tempoMap:donorClipTempoMap(s/44.1,n/44.1,1)});
+const v={role:"vocals",native:false,sourceId:"v",sourceChecksumSha256:"s",stemChecksumSha256:"h",preparedSourceFrames:frames,preparedOutputFrames:frames,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,frames,frames),pass(frames,cut,cut)]};
+const roles=[v,...["drums","bass","other"].map(role=>({role,native:true,sourceId:"lead"}))];
+const plan={durationFrames:lead,masterBpm:90,leadSourceId:"lead",roles} as unknown as NativeRoleClockPlan;
+function bank(quiet:boolean):NativeRolePcm{const pcm=new Float32Array(frames*2);for(let i=0;i<frames;i++){const t=i/sr,x=quiet&&t>=2.45&&t<2.76?0:.4*Math.sin(2*Math.PI*220*t);pcm[i*2]=x;pcm[i*2+1]=x;}return {sourceId:"v",sourceChecksumSha256:"s",stemChecksumSha256:"h",role:"vocals",sampleRate:44100,pcm};}
+test("only shorten the partial repeat at a corroborated quiet boundary, preserving first pass and lead length",()=>{
+ const s=bank(true),next=fitNativeVocalEnding(plan,[s]);assert.ok(next.nativeVocalEnding);assert.equal(next.durationFrames,lead);assert.ok(validateNativeVocalEndingGeometry(next));
+ const voice=next.roles[0]!,old=renderNativeRoleTrack(plan.roles[0]!,s,lead),after=renderNativeRoleTrack(voice,s,lead);
+ assert.deepEqual(after.slice(0,frames*2),old.slice(0,frames*2));assert.ok(after.slice((lead-voice.vocalEndingGapFrames!)*2).every(x=>x===0));
+ assert.equal(next.roles[1],plan.roles[1]);assert.equal(validateNativeVocalEndingGeometry({...next,nativeVocalEnding:{...next.nativeVocalEnding!,gapFrames:99999}}),false);
+});
+test("continuous vocal, wrong source and unproved geometry abstain",()=>{
+ assert.equal(fitNativeVocalEnding(plan,[bank(false)]),plan);assert.equal(fitNativeVocalEnding(plan,[{...bank(true),stemChecksumSha256:"wrong"}]),plan);
+});

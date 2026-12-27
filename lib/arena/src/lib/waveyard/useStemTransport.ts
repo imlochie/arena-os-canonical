@@ -1,16 +1,21 @@
 "use client";
 
+import { NativeBankCorrectionRouter, nativeCorrectionBankMap, type NativeCorrectionBank } from "./native-bank-correction";
+import { NativePcmBankClock } from "./native-pcm-bank-clock";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
+import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
 import {
   LIVE_STEM_SWITCH_TIMEOUT_MS,
   createStemTransportClosedGate,
   ensureLiveStemWorklet,
   LiveStemLayers,
+  type LiveRecipientClock,
   normalizeSessionPlaybackRate,
 } from "./live-stem-layers";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
@@ -35,6 +40,9 @@ export type MixerValues = {
 };
 type AudioGraph = {
   source: MediaElementAudioSourceNode;
+  mediaGate: GainNode;
+  nativeBus: GainNode;
+  recipientClock: LiveRecipientClock;
   inputGain: GainNode;
   gain: GainNode;
   pan: StereoPannerNode | null;
@@ -48,18 +56,24 @@ type AudioGraph = {
   inserts: InsertSubgraph | null;
   /** The tail node feeding mono (pan or gain). */
   tail: AudioNode;
-  /** Dry/wet split keeps live key-shift preparation from interrupting audio. */
+  /** Dry/wet split applies deck pitch to the native source only, before its swap fader. */
   keyShiftDry: GainNode;
   keyShiftWet: GainNode;
   keyShiftNode: AudioWorkletNode | null;
+  /** Serial role gates are present ONLY on the hidden correction source. */
+  correctionNodes: GainNode[];
+  correctionNativeIds: readonly string[] | null;
 };
 
 function disconnectGraph(graph: AudioGraph) {
   graph.source.mediaElement.pause();
   graph.source.disconnect();
+  graph.mediaGate.disconnect();
+  graph.nativeBus.disconnect();
   graph.sourceAnalyser.disconnect();
   graph.sourceMonitorSilence.disconnect();
   graph.inputGain.disconnect();
+  for (const gate of graph.correctionNodes) gate.disconnect();
   graph.gain.disconnect();
   graph.pan?.disconnect();
   graph.keyShiftDry.disconnect();
@@ -337,6 +351,8 @@ export function useStemTransport(
   playbackAssetIds: string[] = assetIds,
   outputGroup?: string,
   assetPool?: SessionAudioAssetPool,
+  nativeCorrectionBanks: readonly NativeCorrectionBank[] = [],
+  preferNativePcm = false,
 ) {
   // Polling may construct a fresh array for identical assets. Treat equal IDs
   // as the same deck so renders do not restart its audio clock or effects.
@@ -344,6 +360,24 @@ export function useStemTransport(
   const ids = useMemo<string[]>(() => JSON.parse(idsKey), [idsKey]);
   const playbackIdsKey = JSON.stringify(playbackAssetIds);
   const playbackIds = useMemo<string[]>(() => JSON.parse(playbackIdsKey), [playbackIdsKey]);
+  const correctionRouter = useRef<NativeBankCorrectionRouter | null>(null);
+  if (!correctionRouter.current) correctionRouter.current = new NativeBankCorrectionRouter();
+  const bankKey = JSON.stringify(nativeCorrectionBanks);
+  const bankDescriptors = useMemo(() => nativeCorrectionBankMap(JSON.parse(bankKey) as NativeCorrectionBank[]), [bankKey]);
+  const bankDescriptorsRef = useRef(bankDescriptors);
+  bankDescriptorsRef.current = bankDescriptors;
+  const preferNativePcmRef = useRef(preferNativePcm);
+  preferNativePcmRef.current = preferNativePcm;
+  const nativePcm = useRef<{ clock: NativePcmBankClock; ids: readonly string[] } | null>(null);
+  const nativeSeekRestart = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const replayCurrent = useRef<() => Promise<void>>(async () => undefined);
+  const exactNativePcmBank = useCallback((channelIds: readonly string[]) => {
+    const selected = new Set(channelIds);
+    if (!preferNativePcmRef.current || selected.size !== channelIds.length) return false;
+    return [...bankDescriptorsRef.current].some(([correctionId, nativeIds]) =>
+      (nativeIds.length === 4 || nativeIds.length === 6) && selected.has(correctionId)
+      && selected.size === nativeIds.length + 1 && nativeIds.every(id => selected.has(id)));
+  }, []);
   const currentIds = useRef(ids);
   currentIds.current = ids;
   const currentPlaybackIds = useRef(playbackIds);
@@ -389,6 +423,23 @@ export function useStemTransport(
   const masterVolumeRef = useRef(1);
   const [loop, setLoop] = useState({ enabled: false, start: 0, end: 0 });
   const [error, setError] = useState<string | null>(null);
+  const [nativePcmStatus, setNativePcmStatus] = useState<"idle" | "preparing" | "shared" | "fallback">("idle");
+  const [nativePcmNotice, setNativePcmNotice] = useState<string | null>(null);
+  const [nativePcmEndCount, setNativePcmEndCount] = useState(0);
+  const stopNativePcm = useCallback((keepPosition: boolean) => {
+    const session = nativePcm.current;
+    if (!session) return;
+    const seconds = session.clock.active ? session.clock.positionSeconds() : positionRef.current;
+    nativePcm.current = null;
+    session.clock.stop();
+    for (const id of session.ids) {
+      const graph = graphs.current[id];
+      if (graph) graph.mediaGate.gain.value = preferNativePcmRef.current && graph.correctionNativeIds !== null ? 0 : 1;
+      const element = media.current[id];
+      if (keepPosition && element) element.currentTime = seconds;
+    }
+    if (keepPosition) { positionRef.current = seconds; setPosition(seconds); }
+  }, []);
 
   const applyMasterVolumeRealtime = useCallback((volume: number) => {
     const audioContext = context.current;
@@ -447,35 +498,61 @@ export function useStemTransport(
       const sourceMonitorSilence = ctx.createGain();
       sourceMonitorSilence.gain.value = 0;
       const inputGain = ctx.createGain();
+      // Native media and sample-locked PCM share the original pitch path.
+      // A separate media gate never touches the donor or the channel fader.
+      const mediaGate = ctx.createGain(), nativeBus = ctx.createGain();
+      source.connect(mediaGate);
+      mediaGate.connect(nativeBus);
       const keyShiftDry = ctx.createGain();
       const keyShiftWet = ctx.createGain();
       keyShiftDry.gain.value = 1;
       keyShiftWet.gain.value = 0;
-      source.connect(inputGain);
-      source.connect(sourceAnalyser);
+      const correctionNativeIds = bankDescriptorsRef.current.get(id) ?? null;
+      mediaGate.gain.value = preferNativePcmRef.current && correctionNativeIds !== null ? 0 : 1;
+      const activeClock = () => {
+        const session = nativePcm.current;
+        return session?.ids.includes(id) ? session.clock : null;
+      };
+      const recipientClock: LiveRecipientClock = {
+        get currentTime() { const clock = activeClock(); return clock ? clock.active ? clock.positionSeconds() : positionRef.current : element.currentTime; },
+        get paused() { const clock = activeClock(); return clock ? !clock.active : element.paused; },
+        get ended() { const clock = activeClock(); return clock?.active ? clock.currentFrame() >= (clock.totalFrames ?? Infinity) : element.ended; },
+        get playbackRate() { return activeClock() ? 1 : element.playbackRate; },
+        get startContextTime() { return activeClock()?.contextStartTime ?? null; },
+        get positionAtContextTime() { const clock = activeClock(); return clock?.active ? (time: number) => clock.positionAtContextTime(time) : undefined; },
+        get contextTimeAtPosition() { const clock = activeClock(); return clock?.active ? (seconds: number) => clock.contextTimeAtPosition(seconds) : undefined; },
+      };
+      const correctionNodes: GainNode[] = correctionNativeIds === null ? [] : Array.from(
+        { length: correctionNativeIds.length || 1 }, () => {
+          const gate = ctx.createGain();
+          gate.gain.value = 0; // fail closed until the exact native role graphs exist
+          return gate;
+        },
+      );
+      correctionNodes.forEach((gate, index) => gate.connect(correctionNodes[index + 1] ?? gain));
+      connectOriginalPitchRoute({ source: nativeBus, dry: keyShiftDry, wet: keyShiftWet, originalInput: inputGain, mixGain: correctionNodes[0] ?? gain });
+      nativeBus.connect(sourceAnalyser);
       sourceAnalyser.connect(sourceMonitorSilence);
       sourceMonitorSilence.connect(masterGain.current!);
-      inputGain.connect(gain);
       const tail: AudioNode = pan ?? gain;
       if (pan) gain.connect(pan);
       let insertSubgraph: InsertSubgraph | null = null;
       const chain = insertChains.current[id];
-      tail.connect(keyShiftDry);
       if (chain !== undefined && chain.length > 0) {
         insertSubgraph = buildChainSubgraph(ctx, chain);
-        keyShiftDry.connect(insertSubgraph.input);
-        keyShiftWet.connect(insertSubgraph.input);
+        tail.connect(insertSubgraph.input);
         insertSubgraph.output.connect(mono);
       } else {
-        keyShiftDry.connect(mono);
-        keyShiftWet.connect(mono);
+        tail.connect(mono);
       }
       mono.connect(analyser);
       analyser.connect(masterGain.current!);
       graphs.current[id] = {
-        source, inputGain, gain, pan, mono, analyser, sourceAnalyser, sourceMonitorSilence, inserts: insertSubgraph, tail,
-        keyShiftDry, keyShiftWet, keyShiftNode: null,
+        source, mediaGate, nativeBus, recipientClock, inputGain, gain, pan, mono, analyser, sourceAnalyser, sourceMonitorSilence, inserts: insertSubgraph, tail,
+        keyShiftDry, keyShiftWet, keyShiftNode: null, correctionNodes, correctionNativeIds,
       };
+      if (correctionNativeIds !== null) correctionRouter.current!.registerCorrection(id, correctionNativeIds, correctionNodes.map(node => node.gain), ctx.currentTime);
+      else correctionRouter.current!.registerNative(id, inputGain, ctx.currentTime);
     }
     return graphs.current[id];
   }, []);
@@ -501,7 +578,38 @@ export function useStemTransport(
       void liveLayers.current.setPitchPreserving(true).catch(() => undefined);
     }
   }
+  liveLayers.current.nativeCorrectionRouter = correctionRouter.current;
   liveLayers.current.setAssetPool(assetPool);
+  const detachCorrectionGraph = useCallback((id: string, graph: AudioGraph) => {
+    const now = graph.inputGain.context.currentTime;
+    correctionRouter.current!.unregisterCorrection(id, now);
+    correctionRouter.current!.removeNative(id, graph.inputGain, now);
+  }, []);
+  useEffect(() => {
+    // An existing correction asset is bound to an immutable bank identity. If
+    // a stale deck describes it differently, keep it closed, never repurpose.
+    for (const [id, graph] of Object.entries(graphs.current)) {
+      const expected = bankDescriptors.get(id);
+      const now = graph.inputGain.context.currentTime;
+      if (graph.correctionNativeIds === null) {
+        if (expected) {
+          // No ordinary audio graph may become a residual graph in place.
+          graph.inputGain.gain.cancelScheduledValues(now);
+          graph.inputGain.gain.setValueAtTime(0, now);
+        }
+        continue;
+      }
+      if (JSON.stringify(expected) !== JSON.stringify(graph.correctionNativeIds)) {
+        correctionRouter.current!.unregisterCorrection(id, now);
+        for (const gate of graph.correctionNodes) {
+          gate.gain.cancelScheduledValues(now);
+          gate.gain.setValueAtTime(0, now);
+        }
+      } else if (!correctionRouter.current!.hasCorrection(id) && expected?.length) {
+        correctionRouter.current!.registerCorrection(id, expected, graph.correctionNodes.map(node => node.gain), now);
+      }
+    }
+  }, [bankDescriptors]);
   const replaceStem = useCallback((
     id: string,
     url: string | null,
@@ -514,6 +622,7 @@ export function useStemTransport(
     return transportClosed.current!.run<ReturnType<LiveStemLayers["replace"]>>(
       Promise.resolve(false),
       () => {
+        if (bankDescriptorsRef.current.has(id)) return Promise.resolve(false);
         if (url) ensureGraph(id);
         return liveLayers.current!.replace(id, url, tempoStretchRatio, selectedAt, beatOffsetSeconds, keyShiftSemitones, options);
       },
@@ -534,6 +643,15 @@ export function useStemTransport(
   const preloadStemAsset = useCallback((url: string) => {
     return transportClosed.current!.run(Promise.resolve(), () => liveLayers.current!.preloadAsset(url));
   }, []);
+  const exitNativePcmForTransform = useCallback(() => {
+    if (!nativePcm.current) return;
+    stopNativePcm(true);
+    liveLayers.current?.pause();
+    if (!wantsPlayback.current) return;
+    const request = ++playRequest.current;
+    setPlaying(false); setStarting(true);
+    queueMicrotask(() => { if (request === playRequest.current && wantsPlayback.current) void replayCurrent.current(); });
+  }, [stopNativePcm]);
   const setPlaybackRate = useCallback((value: number) => {
     const rate = normalizeSessionPlaybackRate(value);
     playbackRate.current = rate;
@@ -541,7 +659,8 @@ export function useStemTransport(
       if (element) applyMediaPlaybackRate(element, rate, pitchPreserving.current);
     }
     liveLayers.current?.setPlaybackRate(rate);
-  }, []);
+    if (Math.abs(rate - 1) > 1e-6) exitNativePcmForTransform();
+  }, [exitNativePcmForTransform]);
   const setPitchPreserving = useCallback(async (enabled: boolean) => {
     if (enabled === pitchPreserving.current) return;
     const elements = Object.values(media.current).filter((element): element is HTMLAudioElement => element !== null);
@@ -599,7 +718,7 @@ export function useStemTransport(
         ) return;
         for (const graph of graphsToUpdate) {
           if (!graph.keyShiftNode || !Object.values(graphs.current).includes(graph)) continue;
-          graph.tail.disconnect(graph.keyShiftNode);
+          detachOriginalPitchProcessor({ source: graph.nativeBus, dry: graph.keyShiftDry, wet: graph.keyShiftWet, originalInput: graph.inputGain, mixGain: graph.gain }, graph.keyShiftNode);
           graph.keyShiftNode.port.postMessage({ type: "dispose" });
           graph.keyShiftNode.port.close();
           graph.keyShiftNode.disconnect();
@@ -666,8 +785,7 @@ export function useStemTransport(
     }
 
     for (const { graph, node } of pendingNodes) {
-      graph.tail.connect(node);
-      node.connect(graph.keyShiftWet);
+      attachOriginalPitchProcessor({ source: graph.nativeBus, dry: graph.keyShiftDry, wet: graph.keyShiftWet, originalInput: graph.inputGain, mixGain: graph.gain }, node);
       graph.keyShiftNode = node;
     }
     for (const graph of graphsToUpdate) {
@@ -683,7 +801,8 @@ export function useStemTransport(
       graph.keyShiftDry.gain.linearRampToValueAtTime(0, now + 0.04);
       graph.keyShiftWet.gain.linearRampToValueAtTime(1, now + 0.04);
     }
-  }, []);
+    exitNativePcmForTransform();
+  }, [exitNativePcmForTransform]);
   const cancelPendingStem = useCallback((id: string) => liveLayers.current!.cancelPending(id), []);
   const prepareChannels = useCallback((channelIds: string[]) => {
     for (const id of channelIds) {
@@ -705,16 +824,25 @@ export function useStemTransport(
     (id: string, element: HTMLAudioElement | null) => {
       const graph = graphs.current[id];
       if (element && graph && graph.source.mediaElement !== element) {
+        if (nativePcm.current?.ids.includes(id)) {
+          stopNativePcm(true);
+          liveLayers.current?.pause();
+          setPlaying(false);
+          setStarting(false);
+          wantsPlayback.current = false;
+          playRequest.current++;
+        }
         // Returning to a track creates new media elements. A source node
         // belongs to its original element, not merely to its asset id.
         liveLayers.current?.remove(id);
+        detachCorrectionGraph(id, graph);
         disconnectGraph(graph);
         delete graphs.current[id];
       }
       media.current[id] = element;
       if (element) applyMediaPlaybackRate(element, playbackRate.current, pitchPreserving.current);
     },
-    [],
+    [detachCorrectionGraph, stopNativePcm],
   );
   const seek = useCallback(
     (seconds: number) => {
@@ -723,6 +851,20 @@ export function useStemTransport(
         duration || Number.MAX_SAFE_INTEGER,
         Math.max(0, seconds),
       );
+      if (wantsPlayback.current && (nativePcm.current || nativeSeekRestart.current !== null)) {
+        if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
+        stopNativePcm(false);
+        liveLayers.current?.pause();
+        const request = ++playRequest.current;
+        positionRef.current = next; setPosition(next);
+        for (const id of ids) { const element = media.current[id]; if (element) element.currentTime = next; }
+        setPlaying(false); setStarting(true);
+        nativeSeekRestart.current = setTimeout(() => {
+          nativeSeekRestart.current = null;
+          if (request === playRequest.current && wantsPlayback.current) void replayCurrent.current();
+        }, 35);
+        return;
+      }
       positionRef.current = next;
       for (const id of ids) {
         const element = media.current[id];
@@ -732,10 +874,12 @@ export function useStemTransport(
       setPosition(next);
       liveLayers.current?.sync(ids);
     },
-    [duration, ids],
+    [duration, ids, stopNativePcm],
   );
 
   const currentPosition = useCallback(() => {
+    const pcm = nativePcm.current?.clock;
+    if (pcm) return pcm.active ? pcm.positionSeconds() : positionRef.current;
     const anchor = playbackIds
       .map((id) => media.current[id])
       .find((element) => element && !element.paused)
@@ -750,6 +894,8 @@ export function useStemTransport(
 
   const contextTimeAtPosition = useCallback((targetPosition: number) => {
     const ctx = context.current;
+    const pcm = nativePcm.current?.clock;
+    if (pcm) return pcm.contextTimeAtPosition(targetPosition);
     const anchor = playbackIds
       .map((id) => media.current[id])
       .find((element) => element && !element.paused && !element.ended);
@@ -773,27 +919,29 @@ export function useStemTransport(
       masterChain.current = master;
       for (const [id, graph] of Object.entries(graphs.current)) {
         const chain = chains[id];
-        if (graph.inserts !== null) {
-          try { graph.inserts.input.disconnect(); graph.inserts.output.disconnect(); } catch {}
-          graph.inserts = null;
-          try {
-            graph.keyShiftDry.disconnect();
-            graph.keyShiftWet.disconnect();
-            graph.keyShiftDry.connect(graph.mono);
-            graph.keyShiftWet.connect(graph.mono);
-          } catch {}
+        const previous = graph.inserts;
+        const next = chain !== undefined && chain.length > 0
+          ? buildChainSubgraph(context.current!, chain)
+          : null;
+        if (previous === null && next === null) continue;
+        const previousInput = previous?.input ?? graph.mono;
+        const nextInput = next?.input ?? graph.mono;
+        // Pitch is now local to the original source. Both original and donor
+        // still share the same fader, pan, inserts, mono monitor and analyser.
+        graph.tail.disconnect(previousInput);
+        try {
+          graph.tail.connect(nextInput);
+          next?.output.connect(graph.mono);
+        } catch (error) {
+          try { graph.tail.disconnect(nextInput); } catch {}
+          try { next?.input.disconnect(); next?.output.disconnect(); } catch {}
+          graph.tail.connect(previousInput);
+          throw error;
         }
-        if (chain !== undefined && chain.length > 0) {
-          const sub = buildChainSubgraph(context.current!, chain);
-          try {
-            graph.keyShiftDry.disconnect();
-            graph.keyShiftWet.disconnect();
-          } catch {}
-          graph.keyShiftDry.connect(sub.input);
-          graph.keyShiftWet.connect(sub.input);
-          sub.output.connect(graph.mono);
-          graph.inserts = sub;
+        if (previous !== null) {
+          try { previous.input.disconnect(); previous.output.disconnect(); } catch {}
         }
+        graph.inserts = next;
       }
       // Master chain sits between masterGain and its analyser/splitter/destination.
       if (context.current && masterGain.current && masterAnalyser.current) {
@@ -855,6 +1003,10 @@ export function useStemTransport(
     clockId.current = null;
   }, []);
   const pause = useCallback(() => {
+    if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
+    nativeSeekRestart.current = null;
+    stopNativePcm(true);
+    setNativePcmStatus("idle");
     playRequest.current += 1;
     wantsPlayback.current = false;
     setStarting(false);
@@ -862,13 +1014,19 @@ export function useStemTransport(
     liveLayers.current?.pause();
     stopClock();
     setPlaying(false);
-  }, [stopClock]);
+  }, [stopClock, stopNativePcm]);
 
   useEffect(() => {
     const previous = previousIds.current;
     const replacedDeck =
       previous.length > 0 && !previous.some((id) => ids.includes(id));
     previousIds.current = ids;
+    const activePcm = nativePcm.current;
+    if (activePcm && (activePcm.ids.some(id => !ids.includes(id)) || activePcm.ids.some(id => !playbackIds.includes(id)))) {
+      stopNativePcm(false);
+      setNativePcmStatus("fallback");
+      setNativePcmNotice("Source correction awaits a shared-clock restart after the bank handoff.");
+    }
     if (replacedDeck) {
       pause();
       positionRef.current = 0;
@@ -877,11 +1035,12 @@ export function useStemTransport(
     for (const [id, graph] of Object.entries(graphs.current)) {
       if (ids.includes(id)) continue;
       liveLayers.current?.remove(id);
+      detachCorrectionGraph(id, graph);
       disconnectGraph(graph);
       delete graphs.current[id];
       delete media.current[id];
     }
-  }, [ids, pause]);
+  }, [ids, playbackIds, pause, detachCorrectionGraph, stopNativePcm]);
   const stop = useCallback(() => {
     pause();
     seek(0);
@@ -909,6 +1068,9 @@ export function useStemTransport(
   }, []);
 
   const play = useCallback(async () => {
+    if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
+    nativeSeekRestart.current = null;
+    if (nativePcm.current) { stopNativePcm(true); liveLayers.current?.pause(); }
     const request = ++playRequest.current;
     wantsPlayback.current = true;
     setStarting(true);
@@ -983,6 +1145,46 @@ export function useStemTransport(
       const start = duration > 0 && positionRef.current >= duration - 0.01 ? 0 : positionRef.current;
       positionRef.current = start;
       setPosition(start);
+      if (exactNativePcmBank(playbackIds) && Math.abs(playbackRate.current - 1) <= 1e-6 && keyShiftSemitones.current === 0 && context.current) {
+        setNativePcmStatus("preparing"); setNativePcmNotice(null);
+        for (const element of elements) { element.pause(); element.currentTime = start; }
+        await liveLayers.current?.preparePausedStart(playbackIds);
+        if (request !== playRequest.current) return;
+        const audio = context.current;
+        const settlePcm = (error: unknown | null, frame: number) => {
+          if (nativePcm.current?.clock !== clock) return;
+          const seconds = frame / 44100;
+          stopNativePcm(false);
+          positionRef.current = seconds; setPosition(seconds);
+          for (const element of elements) element.currentTime = seconds;
+          if (error) setError(error instanceof Error ? error.message : "Native PCM playback stalled. Retry from the last complete window.");
+          else setNativePcmEndCount(count => count + 1);
+          pause();
+        };
+        const clock = new NativePcmBankClock(audio, (error, frame) => settlePcm(error, frame), () => settlePcm(null, clock.currentFrame()));
+        nativePcm.current = { clock, ids: [...playbackIds] };
+        const lanes = playbackIds.map(id => {
+          const graph = graphs.current[id]!;
+          graph.mediaGate.gain.value = 0;
+          return { id, url: "/api/assets/" + encodeURIComponent(id), input: graph.nativeBus };
+        });
+        try {
+          await clock.start(lanes, start);
+          if (request !== playRequest.current || nativePcm.current?.clock !== clock) { clock.stop(); return; }
+          liveLayers.current?.sync(playbackIds);
+          setNativePcmStatus("shared"); setStarting(false); setPlaying(true);
+          return;
+        } catch (cause) {
+          if (request !== playRequest.current || nativePcm.current?.clock !== clock) return;
+          stopNativePcm(false);
+          setNativePcmStatus("fallback");
+          setNativePcmNotice(cause instanceof Error ? "Source correction disabled: " + cause.message : "Source correction disabled: shared PCM clock unavailable.");
+        }
+      } else if (exactNativePcmBank(playbackIds)) {
+        setNativePcmStatus("fallback"); setNativePcmNotice("Source correction needs a native-speed, unpitched shared clock.");
+      } else if (preferNativePcmRef.current && playbackIds.some(id => bankDescriptorsRef.current.has(id))) {
+        setNativePcmStatus("fallback"); setNativePcmNotice("Source correction disabled: the complete PCM bank is unverified.");
+      } else { setNativePcmStatus("idle"); setNativePcmNotice(null); }
       for (const element of elements) {
         if (sessionOutput.current && elements.length > 1 && element.paused) element.preload = "auto";
         element.currentTime = start;
@@ -992,6 +1194,7 @@ export function useStemTransport(
         // A new choice during the seek owns this start, too.
         if (paused && playReadiness.hasSelection && request === playRequest.current) {
           await playReadiness.wait(LIVE_STEM_SWITCH_TIMEOUT_MS);
+          if (request === playRequest.current) await liveLayers.current?.preparePausedStart(playbackIds);
         }
         if (request !== playRequest.current || playbackIds.some((id) => !currentPlaybackIds.current.includes(id))) {
           settleSupersededRequest(elements);
@@ -1049,7 +1252,8 @@ export function useStemTransport(
       );
       pause();
     }
-  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness]);
+  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm]);
+  replayCurrent.current = play;
 
   useEffect(() => {
     const recover = () => {
@@ -1065,7 +1269,7 @@ export function useStemTransport(
       const needsRecovery =
         returnedFromBackground ||
         interrupted ||
-        elements.some((element) => !element || element.paused);
+        (!nativePcm.current?.clock.active && elements.some((element) => !element || element.paused));
       if (!needsRecovery) return;
       const current = currentPosition();
       positionRef.current = current;
@@ -1099,6 +1303,15 @@ export function useStemTransport(
       // animation frame is already queued. Do not validate removed elements
       // against that stale closure during the commit before effect cleanup.
       if (playbackIds !== currentPlaybackIds.current) return;
+      const pcm = nativePcm.current?.clock;
+      if (pcm?.active) {
+        const current = pcm.positionSeconds(); positionRef.current = current;
+        if (loop.enabled && loop.end > loop.start && current >= loop.end) { seek(loop.start); return; }
+        liveLayers.current?.updateRecipientDrumRests();
+        if (now - lastUiUpdate.current > 100) { lastUiUpdate.current = now; setPosition(current); }
+        clockId.current = requestAnimationFrame(tick);
+        return;
+      }
       if (playbackIds.some((id) => !media.current[id] || media.current[id]?.error)) {
         setError("A required stem became unavailable during playback. Reopen the track and retry.");
         pause();
@@ -1153,6 +1366,9 @@ export function useStemTransport(
   useEffect(
     () => () => {
       transportClosed.current!.close();
+      if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
+      nativeSeekRestart.current = null;
+      stopNativePcm(false);
       // Track changes replace ids/pause callbacks, but must NOT close this
       // physical deck's AudioContext. Close only when the deck unmounts.
       playRequest.current += 1;
@@ -1162,7 +1378,10 @@ export function useStemTransport(
       stopClock();
       if (contextStateHandler.current)
         context.current?.removeEventListener("statechange", contextStateHandler.current);
-      for (const graph of Object.values(graphs.current)) disconnectGraph(graph);
+      for (const [id, graph] of Object.entries(graphs.current)) {
+        detachCorrectionGraph(id, graph);
+        disconnectGraph(graph);
+      }
       masterGain.current?.disconnect();
       masterAnalyser.current?.disconnect();
       masterInsertsSubgraph.current?.output.disconnect();
@@ -1172,7 +1391,7 @@ export function useStemTransport(
       context.current = null;
       graphs.current = {};
     },
-    [stopClock],
+    [stopClock, detachCorrectionGraph, stopNativePcm],
   );
   /**
    * Frequency-domain tap for one stem (post gain/pan/inserts — the signal
@@ -1324,6 +1543,9 @@ export function useStemTransport(
     applyInserts,
     playing,
     starting,
+    nativePcmStatus,
+    nativePcmNotice,
+    nativePcmEndCount,
     position,
     currentPosition,
     contextTimeAtPosition,

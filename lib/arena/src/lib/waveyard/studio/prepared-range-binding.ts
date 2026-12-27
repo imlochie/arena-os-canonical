@@ -1,0 +1,14 @@
+import {parsePersistedClipTempoMap,type PersistedClipTempoMap} from "./local-tempo-map";
+/** A prepared range's sample identity excludes timeline placement on purpose:
+ * checking a draft offset must request the same parent audio and crop. */
+export function preparedRangeSourceBinding(input:PersistedClipTempoMap):string|null{
+ const m=parsePersistedClipTempoMap(input),p=m?.preparedRole;
+ if(!m||!p||m.uniformStretchRatio===undefined)return null;
+ return JSON.stringify(["prepared-range-v1",m.clipId,m.remixTrackId,m.stemAssetId,m.sourceAssetId,m.sourceChecksumSha256,m.stemChecksumSha256,m.sourceOffsetMs,m.durationMs,m.uniformStretchRatio,p.sourceFrames,p.preparedFrames,p.clipFrames,p.pitchSemitones,p.taper,p.renderMode??null,p.draftSlice?.startFrame??null,p.draftSlice?.parentClipFrames??null,...(p.warpPoints?[p.warpPoints]:[])]);
+}
+export function preparedRangeBindingMatches(input:PersistedClipTempoMap,binding:string|null,expectedVersion:string|null,currentVersion:number):boolean{
+ if(expectedVersion!==null&&(!/^\d+$/.test(expectedVersion)||Number(expectedVersion)!==currentVersion))return false;
+ if(binding===null)return true; // historical direct range callers
+ const actual=preparedRangeSourceBinding(input);
+ return actual!==null&&actual===binding;
+}

@@ -8,6 +8,8 @@
     "waveyard-audio-restore": "node ./waveyard-audio-restore.mjs",
     "waveyard-audio-restore-integration": "tsx --test ./waveyard-audio-restore.integration.test.ts",
     "waveyard-audio-capture-ui": "node ./waveyard-audio-capture-ui.mjs",
+    "waveyard-separation-benchmark": "tsx ./waveyard-separation-benchmark.ts",
+    "waveyard-separation-benchmark-test": "tsx --test ./waveyard-separation-benchmark.test.ts",
     "waveyard-quality-synthetic": "tsx ./waveyard-musical-fixtures.ts --out generated-artifacts/waveyard-quality-lab-fixtures --seed=659 && tsx ./waveyard-musical-fixture-evaluation.ts --out generated-artifacts/waveyard-quality-lab/evaluation.json --seed=659",
     "waveyard-quality-fast": "tsx --test ./waveyard-musical-fixtures.test.ts ./waveyard-pitched-artifacts.test.ts ./waveyard-production-render-quality.test.ts ./waveyard-review-gate.test.ts ./waveyard-separation-quality.test.ts ./waveyard-review-readiness.test.ts ./waveyard-real-audio-corpus.test.ts ./waveyard-real-audio-acceptance.test.ts ./waveyard-quality-full.test.ts ../lib/arena/src/lib/waveyard/separation/mix-correction.test.ts",
     "waveyard-quality-real-audio": "tsx ./waveyard-real-audio-corpus.ts && ARENA_FFMPEG_PATH=${ARENA_FFMPEG_PATH:-$(command -v ffmpeg)} tsx ./waveyard-real-audio-acceptance.ts --out generated-artifacts/waveyard-quality-lab/real-audio-acceptance.json",

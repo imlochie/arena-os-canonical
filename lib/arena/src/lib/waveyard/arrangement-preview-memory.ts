@@ -5,6 +5,12 @@ export type ArrangementPreviewAssetMetadata = {
   channels: number;
   fileSizeBytes?: number;
   codec?: string;
+  stemType?: string | null;
+  engine?: string | null;
+  projectId?: string | null;
+  sourceAssetId?: string | null;
+  separationJobId?: string | null;
+  checksumSha256?: string | null;
 };
 
 export const ARRANGEMENT_PREVIEW_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;

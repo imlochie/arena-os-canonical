@@ -108,6 +108,8 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
           projectId: stemAssets.projectId,
           sourceAssetId: stemAssets.sourceAssetId,
           stemType: stemAssets.stemType,
+          engine: stemAssets.engine,
+          separationJobId: stemAssets.separationJobId,
           durationSeconds: stemAssets.durationSeconds,
           sampleRate: stemAssets.sampleRate,
           channels: stemAssets.channels,
@@ -142,6 +144,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const stemById = new Map(stems.map((stem) => [stem.id, stem]));
   const mapByClipId = new Map<string, ReturnType<typeof parsePersistedClipTempoMap>>();
+  let instantMixContract: import("@workspace/arena/lib/waveyard/studio/instant-mix-contract").InstantMixContract | null = null;
   for (const { snapshot } of mapVersions) {
     let parsed: unknown;
     try {
@@ -152,6 +155,13 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     const mashupPlan = (parsed as Record<string, unknown>).mashupPlan;
     if (!mashupPlan || typeof mashupPlan !== "object" || Array.isArray(mashupPlan)) continue;
+    const rawMix = (mashupPlan as Record<string, unknown>).instantMixContract;
+    if (rawMix !== undefined) {
+      const {parseInstantMixContract} = await import("@workspace/arena/lib/waveyard/studio/instant-mix-contract");
+      const verifiedMix = parseInstantMixContract(rawMix);
+      if (!verifiedMix) throw Response.json({error:"The saved Instant Mashup mix automation is invalid."},{status:422});
+      instantMixContract = verifiedMix.contract;
+    }
     const bindings = (mashupPlan as Record<string, unknown>).clipTimingMaps;
     if (!Array.isArray(bindings)) continue;
     for (const rawBinding of bindings) {
@@ -182,11 +192,18 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
         durationMs: clip.durationMs,
         sessionTempoBpm: remix.tempoBpm,
         stemDurationMs: stem.durationSeconds * 1_000,
-      })) return clip;
+        stemDurationIsRounded: true,
+      })) {
+      if(map.preparedRole)throw Response.json({error:"A saved native role clip no longer matches its source or timeline. Regenerate its fit instead of silently changing the audio."},{status:422});
+      return clip;
+    }
+    if(map.preparedRole&&(clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||!clip.tempoSyncEnabled||clip.sourceRate!==null))
+      throw Response.json({error:"The saved native role transform has changed. Regenerate its fit."},{status:422});
     return { ...clip, localTempoMap: map };
   };
   return {
     remix,
+    ...(instantMixContract ? {instantMixContract} : {}),
     tracks: tracks.map((track) => ({
       ...track,
       inserts: parseStoredInserts(track.inserts),
@@ -403,6 +420,33 @@ export async function PUT(
         { error: "A clip extends beyond its source stem." },
         { status: 422 },
       );
+    // Native fits bind to the exact analyzed master tempo and sample clock.
+    // Ordinary Studio normalization rounds BPM to two decimals; a mixer-only
+    // edit must not round away the persisted native clock. Validate before
+    // the transaction so a rejected transform never corrupts the saved blend.
+    const currentState = await stateFor(remix);
+    const nativeClips = new Map(currentState.tracks.flatMap(track =>
+      track.clips.flatMap(clip => "localTempoMap" in clip && clip.localTempoMap?.preparedRole
+        ? [[clip.id, clip] as const] : [])));
+    if (nativeClips.size) {
+      if (rawInput.tempoBpm !== remix.tempoBpm) {
+        return Response.json({ error: "Regenerate the native fit before changing its master tempo." }, { status: 422 });
+      }
+      input = { ...input, tempoBpm: remix.tempoBpm };
+      for (const track of input.tracks) {
+        for (const clip of track.clips) {
+          const original = clip.id ? nativeClips.get(clip.id) : undefined;
+          if (original && (clip.sourceOffsetMs !== original.sourceOffsetMs
+            || clip.timelineStartMs !== original.timelineStartMs
+            || clip.durationMs !== original.durationMs
+            || clip.pitchShiftSemitones !== original.pitchShiftSemitones
+            || clip.tempoSyncEnabled !== original.tempoSyncEnabled
+            || clip.sourceRate !== original.sourceRate)) {
+            return Response.json({ error: "Regenerate the native fit before changing its source or timeline." }, { status: 422 });
+          }
+        }
+      }
+    }
     const crossfadeMessage = input.tracks.map(crossfadeError).find(Boolean);
     if (crossfadeMessage)
       return Response.json({ error: crossfadeMessage }, { status: 422 });
@@ -487,6 +531,8 @@ export async function PUT(
           fadeOutMs: clip.fadeOutMs,
           tempoSyncEnabled: clip.tempoSyncEnabled,
           keySyncEnabled: clip.keySyncEnabled,
+          pitchShiftSemitones: clip.pitchShiftSemitones,
+          sourceRate: clip.sourceRate,
           beatSnapEnabled: clip.beatSnapEnabled,
           chopStepIndex: clip.chopStepIndex ?? null,
           chopSampleDurationMs: clip.chopSampleDurationMs ?? null,

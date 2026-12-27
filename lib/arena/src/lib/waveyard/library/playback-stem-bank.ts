@@ -9,6 +9,13 @@ type BankRow = {
   createdAt: Date;
 };
 
+/** A completed alternate native bank is distinct from the currently playing bank. */
+export function hasCompleteNativeBank<T extends BankRow>(rows: readonly T[], model: typeof DEEP_MODEL_ID | typeof DEEP_FOUR_MODEL_ID): boolean {
+  const bank = selectPlaybackStemBank(rows.filter(row => row.model === model));
+  const required = model === DEEP_MODEL_ID ? DEEP_STEM_TYPES : DEFAULT_STEM_CHANNEL_TYPES;
+  return required.every(role => bank.some(row => row.stemType === role && row.engine !== PASSTHROUGH_ENGINE));
+}
+
 /**
  * One full-song separation is one set of lanes. Different jobs each explain
  * the same source, and layered stems explain a parent lane, not new audio

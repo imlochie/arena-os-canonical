@@ -1471,6 +1471,26 @@ test("a prepared donor starts and crossfades on the scheduled AudioContext beat"
   } finally { f.layers.dispose(); }
 });
 
+test("a future fitted entry anchors both settled gains at the cue", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  try {
+    const pending = f.layers.replace("vocals", "/delayed-first-donor", 1, undefined, 0, 0,
+      { snapRequested: true, activationTime: 5.5, savedPassageStartSeconds: 7.5 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(f.channel.inputGain.automation.slice(-2), [
+      { type: "set", value: 1, time: 5.5 },
+      { type: "ramp", value: 0, time: 5.54 },
+    ]);
+    assert.deepEqual(f.gains.at(-1)?.automation.slice(-2), [
+      { type: "set", value: 0, time: 5.5 },
+      { type: "ramp", value: 1, time: 5.54 },
+    ]);
+    f.context.currentTime = 5.5;
+    await pending;
+  } finally { f.layers.dispose(); }
+});
+
 test("refreshing the same saved vocal at its handoff does not cancel scheduled audio", async () => {
   const f = fixture();
   globalThis.fetch = async () => response();
@@ -2675,6 +2695,87 @@ test("a live pitch-locked session rejects a donor that would exceed its aggregat
     });
     assert.equal(f.sources.length, 0, "an over-budget donor never replaces the active original audio");
     assert.equal(f.channel.inputGain.gain.value, 1, "the current original mix remains unmuted");
+  } finally {
+    f.layers.dispose();
+  }
+});
+
+test("cold pitch-locked playback transfers PCM before releasing the paused lead", async () => {
+  const pcm = new Float32Array(48_000).fill(.1);
+  const f = fixture(undefined, undefined, {
+    duration: 1, length: pcm.length, numberOfChannels: 2, sampleRate: 48_000, getChannelData: () => pcm,
+  });
+  f.media.paused = true;
+  const globals = globalThis as unknown as { AudioWorkletNode?: unknown };
+  const previous = globals.AudioWorkletNode;
+  const messages: string[] = [];
+  Object.assign(f.context, { audioWorklet: { addModule: async () => undefined } });
+  globals.AudioWorkletNode = class {
+    readonly port = {
+      onmessage: null as null | ((event: { data: { type: string } }) => void),
+      postMessage: (message: { type: string; playing?: boolean }) => {
+        messages.push(message.type);
+        if (message.type === "load") {
+          assert.equal(message.playing, false);
+          queueMicrotask(() => this.port.onmessage?.({ data: { type: "ready" } }));
+        }
+      },
+      close() {},
+    };
+    connect() {}
+    disconnect() {}
+  };
+  globalThis.fetch = async () => response();
+  try {
+    await f.layers.setPitchPreserving(true);
+    await f.layers.replace("vocals", "/cold-locked");
+    await f.layers.preparePausedStart(["vocals"]);
+    await f.layers.preparePausedStart(["vocals"]);
+    assert.deepEqual(messages, ["load"]);
+    f.media.paused = false;
+    f.layers.sync(["vocals"]);
+    assert.deepEqual(messages, ["load", "rate", "seek", "play"]);
+  } finally {
+    f.layers.dispose();
+    if (previous === undefined) delete globals.AudioWorkletNode;
+    else globals.AudioWorkletNode = previous;
+  }
+});
+
+test("lead comparison reuses only the paused deck's exact rendered take", async () => {
+  const f = fixture();
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return response(); };
+  const grid = [0, 500, 1000];
+  const options = { donorBeatGridMs: grid, recipientBeatGridMs: grid };
+  const compare = async (cue: number, sameGrid: boolean) => {
+    const other = fixture();
+    const preview = new LiveStemLayers(
+      () => f.context as unknown as AudioContext,
+      () => other.channel as unknown as ReturnType<ConstructorParameters<typeof LiveStemLayers>[1]>,
+      undefined, undefined, "/test/live-stem-worklet.js",
+    );
+    try {
+      await preview.replace("vocals", "/same", 1, undefined, cue, 0, {
+        ...options, compareLead: true, donorBeatGridMs: sameGrid ? [...grid] : [0, 510, 1020],
+      });
+    } finally {
+      preview.dispose();
+      other.layers.dispose();
+    }
+  };
+  try {
+    await f.layers.replace("vocals", "/same", 1, undefined, .25, 0, options);
+    f.media.paused = true;
+    await compare(.25, true);
+    assert.equal(requests, 1);
+    assert.equal(f.decodeCount, 1);
+    assert.equal(f.sources[0]?.stopped, false);
+    await compare(.5, true);
+    await compare(.25, false);
+    f.media.paused = false;
+    await compare(.25, true);
+    assert.equal(requests, 4);
   } finally {
     f.layers.dispose();
   }

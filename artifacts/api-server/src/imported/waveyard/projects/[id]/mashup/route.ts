@@ -1,5 +1,5 @@
 /**
- * Mashup plan + render — song × song (vision: "Waveyard's main goal will
+ * Mashup plan + render â€” song Ã— song (vision: "Waveyard's main goal will
  * always be making mashups").
  *
  * POST /api/waveyard/projects/[id]/mashup
@@ -7,7 +7,7 @@
  *         { action: "compare", vocalsSourceId, instrumentalSourceId }
  *         { action: "render", vocalsSourceId, instrumentalSourceId, alignmentStrategy? }
  *         { action: "extend", sourceAssetId, sectionLabel?, repeats? }
- *   → plan: the full explained decision (tempo master, stretch, key move,
+ *   â†’ plan: the full explained decision (tempo master, stretch, key move,
  *     segment placement, rationale, warnings). render: the mashup as a real
  *     PCM WAV (vocals stretched/pitched over the instrumental bed, ducked,
  *     crossfaded). extend: the source with a section looped to lengthen it.
@@ -33,6 +33,7 @@ import {
   drumEvents,
   processingJobs,
   remixClips,
+  remixAutomationPoints,
   remixSessions,
   remixTracks,
   remixVersions,
@@ -41,10 +42,43 @@ import {
   stemAssets,
 } from "@workspace/db/waveyardSchema";
 import { requireProjectRole, requireUser } from "@workspace/arena/lib/waveyard/local-context";
+import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
+import { planNativeRoleClock, fusedNativeBassPlan, NATIVE_ROLES, NATIVE_DEEP_ROLES, type NativePhysicalRole, type NativeRoleClock, type NativeRole } from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
+import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
+import {fitNativeDrumAttackPreparation} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {fitNativeVariableDrum,type VerifiedClockOriginal} from "@workspace/arena/lib/waveyard/studio/native-variable-drum-fit";
+import {fitNativeDrumEntry} from "@workspace/arena/lib/waveyard/studio/native-drum-entry";
+import {fitNativeFusedBass} from "@workspace/arena/lib/waveyard/studio/native-fused-bass-fit";
+import {fitNativeMeterAlias} from "@workspace/arena/lib/waveyard/studio/native-meter-alias";
+import {fitSharedClockDrumRestart} from "@workspace/arena/lib/waveyard/studio/native-shared-clock-drum";
+import {analysePhysicalDrumSource,fitNativeDrumPhysicalClock,type PhysicalSourcePulse} from "@workspace/arena/lib/waveyard/studio/native-drum-physical-clock";
+import {weightedPulseEnvelope} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
+import {fitNativeMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
+import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/native-role-harmony";
+import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
+import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
+import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
+import {fitNativeFusedVocal} from "@workspace/arena/lib/waveyard/studio/native-fused-vocal-fit";
+import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-harmony";
+import {fitNativeDeepBassBudget} from "@workspace/arena/lib/waveyard/studio/native-deep-bass-budget";
+import {fitExtendedVocalEntry} from "@workspace/arena/lib/waveyard/studio/native-extended-vocal-entry";
+import {fitNativeDeepBackingRestart} from "@workspace/arena/lib/waveyard/studio/native-deep-backing-restart";
+import {fitNativeDeepVocalBalance,measureDeepVocalSourceEvidence,type DeepVocalBalance,type DeepVocalSourceEvidence} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-balance";
+import { fitNativeRoleGroupBalance,fitNativeVocalSpace } from "@workspace/arena/lib/waveyard/studio/native-role-group-balance";
+import { renderNativeRoleStaticMaster, type NativeRolePcm } from "@workspace/arena/lib/waveyard/studio/native-lead-role-render";
+import {analyseDrumTexture} from "@workspace/arena/lib/waveyard/studio/drum-texture-context";
+import {measureRecurringSubdivisionFamilies,summarizeRecurringSubdivisionEvidence,compareMappedRecurringSubdivisions,type BoundRecurringSubdivisionEvidence} from "@workspace/arena/lib/waveyard/studio/groove-subdivision-context";
+import { measureNativeVocalEndingRisk } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-risk";
+import {fitNativeDrumQuietTail} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail";
+import { fitNativeVocalEnding } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-fit";
+import { fitNativeVocalLoopTiming } from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing";
+import { preparedRoleRanges, preparedRoleKey } from "../../../../assets/prepared-role-range-cache";
 import { getStorage } from "@workspace/arena/lib/waveyard/storage";
 import { ensureBassAnalysis } from "@workspace/arena/lib/waveyard/bass-analysis";
 import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { decodeSourceToStereoPcm } from "@workspace/arena/lib/waveyard/measure/pcm";
+import { selectLiveTempoAnalysis } from "@workspace/arena/lib/waveyard/library/session-logic";
+import { normaliseIsolatedDrumTempoEvidence } from "@workspace/arena/lib/waveyard/types/drum-analysis";
 import { loadSourceProfile } from "@workspace/arena/lib/waveyard/studio/mashup-sources";
 import {
   INSTRUMENTAL_BED_STEM_TYPES,
@@ -55,18 +89,42 @@ import {
 } from "@workspace/arena/lib/waveyard/studio/mashup-bed";
 import {
   analyseStereoPcm,
+  downsampleToAnalysisPcm,
+  warpRatioForTempoCandidates,
   compareMashupAlignmentCandidates,
   MASHUP_ALIGNMENT_CANDIDATES,
   planMashup,
+  planDonorLayerPasses,
+  measureGrooveOpening,
+  measurePhrasePocket,
+  measuredIsolatedDrumPhaseGrid,
+  measureBackbeatParity,
+  fitFullLengthBass,
+  fitFullLengthInstrument,
+  fitFullLengthVocalHarmony,
+  chooseJointLoopVocalPlacement,
+  measureVocalBackingPitchBank,
+  type HarmonicSalienceWindow,
+  fitFullLengthRoleEntries,
   planSongExtension,
   renderMashupWithBus,
   renderSongExtension,
   type MashupAlignmentStrategy,
+  type MashupPlan,
+  type MashupSourceProfile,
   type MashupTransientEvent,
 } from "@workspace/arena/lib/waveyard/studio/mashup";
-import { deriveSectionsForComposition } from "@workspace/arena/lib/waveyard/studio/composed-bed-sections";
-import { invalidateCompositionEvidence } from "@workspace/arena/lib/waveyard/studio/composition-evidence";
-import { detectBassAttacks, detectDrumTransients, detectSpectralAttacks } from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
+import { measureFullLengthDeliveryFit } from "@workspace/arena/lib/waveyard/studio/delivery-fit";
+import { makeInstantMixContract } from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
+import {InstantMixRecipeCache,instantMixRecipeKey,type InstantMixRecipe} from "./instant-mix-cache";
+import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,type NativeMasterGainMetadata} from "./native-analysis-cache";
+import {analyseNativeSourceClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
+import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch} from "./native-bank-identity";
+import { deliverySpaceVolumePoints, applyDeliverySpacePoints, deliveryMelodicBank } from "@workspace/arena/lib/waveyard/studio/delivery-space";
+import { bedProfileFromComposition } from "@workspace/arena/lib/waveyard/studio/composition-profile";
+import { retainFullLengthLeadClock } from "@workspace/arena/lib/waveyard/studio/composition-evidence";
+import {measureThreeToTwoMeterAlias,type MeterAliasEvidence} from "@workspace/arena/lib/waveyard/studio/meter-alias";
+import { onsetEnvelope, chromaFromPcm, detectBassAttacks, detectBassPitchSegments, detectDrumTransients, detectSpectralAttacks } from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
 import {
   DESKTOP_ANALYSIS_ENGINE,
   DESKTOP_ANALYSIS_ENGINE_VERSION,
@@ -104,17 +162,63 @@ import {
   type DonorBassBedDecision,
 } from "@workspace/arena/lib/waveyard/types";
 import { isUuid } from "@workspace/arena/lib/api/ids";
-import { createPersistedClipTempoMap, donorClipTempoMap } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
+import { createPersistedClipTempoMap, donorClipTempoMap, completeInstantVocalTempoMap } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
+import { assessFullLengthDrumPlacement } from "@workspace/arena/lib/waveyard/studio/full-length-drum-fit";
 
 export const dynamic = "force-dynamic";
 
 const RENDER_SAMPLE_RATE = 44_100;
+const instantMixRecipes=new InstantMixRecipeCache();
 const MAX_STEM_BYTES = 128 * 1024 * 1024;
 const MAX_RENDER_SECONDS = 900;
 const GROOVE_EVIDENCE_CACHE_TTL_MS = 10 * 60_000;
 const GROOVE_EVIDENCE_CACHE_MAX_ENTRIES = 8;
 const GROOVE_EVIDENCE_VERSION = "waveyard-persisted-first-stem-transients-v4-melodic";
 const STEM_TIMING_CACHE_MAX_ENTRIES = 8;
+const retainedPitchClassCache = new Map<string, HarmonicSalienceWindow[]>();
+
+function retainedPitchClassWindows(
+  parts: readonly {stemType:string;pcm:Float32Array;stemAssetId:string;stemChecksumSha256:string}[],
+  grid: readonly number[] | null,
+  roles: readonly string[] = ["other","guitar","piano"],
+): HarmonicSalienceWindow[] {
+  if(!grid || grid.length<9) return [];
+  const pitched=parts.filter(p=>roles.includes(p.stemType));
+  if(!pitched.length || pitched.some(p=>p.pcm.length!==pitched[0]!.pcm.length))return [];
+  const key=JSON.stringify([pitched.map(p=>[p.stemAssetId,p.stemChecksumSha256]), grid]);
+  const cached=retainedPitchClassCache.get(key); if(cached)return cached;
+  const mono=stemPcmToAnalysisMono(pitched[0]!.pcm);
+  for(const part of pitched.slice(1)){
+    const next=stemPcmToAnalysisMono(part.pcm);
+    for(let i=0;i<mono.length;i++)mono[i]+=next[i]!;
+  }
+  const result:HarmonicSalienceWindow[]=[];
+  for(let i=0;i<grid.length-1;i++){
+    const startMs=grid[i]!,endMs=grid[i+1]!;
+    const pcm=mono.subarray(Math.round(startMs*22.05),Math.round(endMs*22.05));
+    if(!pcm.length)continue;
+    let energy=0;for(const v of pcm)energy+=v*v;
+    if(energy/pcm.length<1e-5)continue;
+    const chroma=chromaFromPcm(pcm),peak=Math.max(...chroma);
+    if(!Number.isFinite(peak)||peak<1e-7)continue;
+    result.push({startMs,endMs,relativeChroma:chroma.map(v=>Math.max(0,Math.min(1,v/peak)))});
+  }
+  if(retainedPitchClassCache.size>=8)retainedPitchClassCache.delete(retainedPitchClassCache.keys().next().value!);
+  retainedPitchClassCache.set(key,result);return result;
+}
+
+
+const vocalBackingPitchCache = new Map<string, ReturnType<typeof measureVocalBackingPitchBank>>();
+function measuredVocalBackingBank(pcm:Float32Array,role:"bass"|"melody",checksums:string[]){
+  const key=JSON.stringify([role,checksums]);
+  const cached=vocalBackingPitchCache.get(key);
+  if(cached)return cached;
+  const measured=measureVocalBackingPitchBank(pcm,RENDER_SAMPLE_RATE,role);
+  if(vocalBackingPitchCache.size>=6)vocalBackingPitchCache.delete(vocalBackingPitchCache.keys().next().value!);
+  vocalBackingPitchCache.set(key,measured);
+  return measured;
+}
+
 const separatedStemTimingCache = new Map<string, ReturnType<typeof analyseStereoPcm>>();
 
 type MeasuredBedGrooveEvidence = {
@@ -148,6 +252,22 @@ type MashupBody = {
   vocalsSourceId?: unknown;
   instrumentalSourceId?: unknown;
   alignmentStrategy?: unknown;
+  /** Explicit opt-in source clock for native-singer role swaps; never inferred from the number of picks. */
+  nativeLeadSourceId?: unknown;
+  nativeDeepBacking?: unknown;
+  nativeDeepVocalBalance?: unknown;
+  /** Experimental automatic group faders. Absent means unity. */
+  nativeGroupBalance?: unknown;
+  nativeSourceSubdivisionContext?: unknown;
+  /** Bind render/save to the exact previously previewed native plan. */
+  nativePlanFingerprint?: unknown;
+  /** Auto only after actual render proof. Explicit legacy remains available for comparison. */
+  nativeBassRenderMode?: unknown;
+  nativeBankFingerprint?: unknown;
+  nativeVocalBankJobId?: unknown;
+  nativeBedBankJobId?: unknown;
+  auditBankJobIds?: unknown;
+  auditBankFingerprints?: unknown;
   /**
    * Donor stem types the caller deliberately wants brought in (e.g.
    * `["drums"]`). Absent/empty means the default composition: the donor
@@ -272,6 +392,7 @@ type BedLoadResult =
     pcm: Float32Array;
     info: BedSourceInfo;
     components: Float32Array[];
+    appliedGain: number;
     /** Analysis-only component roles; deliberately separate from render components. */
     analysisStemPcms: Array<{
       stemType: string;
@@ -291,7 +412,7 @@ async function stemPcm(storageKey: string, expectedChecksumSha256: string | null
   const decoded = decodeWav16(new Uint8Array(bytes));
   if (decoded === null) return null;
   // Stems are rendered at 44.1 kHz stereo. A foreign rate or channel layout
-  // is NOT acceptable — refuse rather than degrade silently.
+  // is NOT acceptable â€” refuse rather than degrade silently.
   if (decoded.sampleRate === RENDER_SAMPLE_RATE && decoded.channels === 2) {
     return decoded.samples;
   }
@@ -306,7 +427,7 @@ async function stemPcm(storageKey: string, expectedChecksumSha256: string | null
  * checksum-matching completed run and only its non-vocal stems. Never combine
  * stems across runs or use a separation published for different source bytes.
  */
-async function findBedSource(projectId: string, bedId: string): Promise<BedSource> {
+async function findBedSource(projectId: string, bedId: string, requestedJobId?: string): Promise<BedSource> {
   const [source] = await db
     .select({ checksumSha256: sourceAssets.checksumSha256 })
     .from(sourceAssets)
@@ -356,7 +477,7 @@ async function findBedSource(projectId: string, bedId: string): Promise<BedSourc
     .orderBy(desc(stemAssets.createdAt))
     .limit(1);
 
-  if (instrumental && currentJobIds.has(instrumental.separationJobId)) {
+  if (!requestedJobId && instrumental && currentJobIds.has(instrumental.separationJobId)) {
     const allStems = await db
       .select()
       .from(stemAssets)
@@ -378,7 +499,7 @@ async function findBedSource(projectId: string, bedId: string): Promise<BedSourc
     };
   }
 
-  const job = currentJobs[0];
+  const job = requestedJobId ? currentJobs.find(candidate=>candidate.id===requestedJobId) : currentJobs[0];
   if (!job) {
     return {
       info: {
@@ -429,6 +550,26 @@ async function findBedSource(projectId: string, bedId: string): Promise<BedSourc
     stems: usable,
     allStems: stems,
   };
+}
+
+/** List only completed, checksum-current, exact native banks. Do not combine
+ * rows from different jobs, advertise partial banks, or infer model quality. */
+async function listNativeAuditionBanks(projectId:string,sourceId:string) {
+  const [source]=await db.select({checksumSha256:sourceAssets.checksumSha256}).from(sourceAssets)
+    .where(and(eq(sourceAssets.id,sourceId),eq(sourceAssets.projectId,projectId))).limit(1);
+  if(!source?.checksumSha256)return [];
+  const jobs=await db.select({id:processingJobs.id,model:processingJobs.model,metadata:processingJobs.metadata})
+    .from(processingJobs).where(and(eq(processingJobs.projectId,projectId),eq(processingJobs.sourceAssetId,sourceId),
+      eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete")))
+    .orderBy(desc(processingJobs.completedAt),desc(processingJobs.createdAt));
+  const current=jobs.filter(job=>{try{return JSON.parse(job.metadata??"{}").sourceChecksumSha256===source.checksumSha256;}catch{return false;}});
+  if(!current.length)return [];
+  const rows=await db.select().from(stemAssets).where(and(eq(stemAssets.projectId,projectId),eq(stemAssets.sourceAssetId,sourceId),
+    inArray(stemAssets.separationJobId,current.map(job=>job.id))));
+  return current.flatMap(job=>{
+    const bank=describeNativeAuditionBank(sourceId,{info:{source:"separated",separationJobId:job.id},allStems:rows.filter(row=>row.separationJobId===job.id)});
+    return bank.fingerprint&&bank.jobId?[{...bank,jobId:bank.jobId,model:job.model}]:[];
+  });
 }
 
 /** Downmix and 2:1 decimate the validated 44.1 kHz stereo WAV for local DSP. */
@@ -493,6 +634,7 @@ async function loadMeasuredBedGrooveEvidence(
   projectId: string,
   bedId: string,
   expectedSeparationJobId?: string,
+  requestBassPitch = false,
 ): Promise<MeasuredBedGrooveEvidence> {
   const bedSource = await findBedSource(projectId, bedId);
   if (bedSource.info.source !== "separated" || !bedSource.info.separationJobId
@@ -609,7 +751,7 @@ async function loadMeasuredBedGrooveEvidence(
     bedId,
     source.checksumSha256,
     bedSource.info.separationJobId,
-    GROOVE_EVIDENCE_VERSION,
+    GROOVE_EVIDENCE_VERSION, requestBassPitch ? "with-pitch" : "attacks-only",
     ...relevantStems.map((stem) => `${stem.id}:${stem.checksumSha256}`),
     ...persistedDrumAnalyses.map((analysis) =>
       `${analysis.id}:${analysis.status}:${analysis.sourceChecksumSha256}:${analysis.stemChecksumSha256}:${analysis.analysisEngine}:${analysis.analysisEngineVersion}:${analysis.updatedAt?.getTime() ?? 0}`),
@@ -814,6 +956,20 @@ async function loadMeasuredBedGrooveEvidence(
       if (stem.stemType === "bass") {
         evidence.bassEvents.push(...mapped);
         bassContributors.push(runtimeProvenance);
+        if (requestBassPitch) {
+          const exactMs = Math.round(decoded.frames / decoded.sampleRate * 1000);
+          const segments = normaliseBassPitchSegments(
+            detectBassPitchSegments(mono).filter(segment => segment.endMs <= exactMs + 1), exactMs,
+          )?.filter(segment => segment.confidence >= BASS_PITCH_MIN_CONFIDENCE) ?? [];
+          if (segments.length) {
+            evidence.bassPitchNotes.push(...segments.map(({startMs,endMs,midiNote,confidence}) => ({startMs,endMs,midiNote,confidence})));
+            bassPitchContributors.push({
+              ...runtimeProvenance, analysisEngine: LOCAL_BASS_ANALYSIS_ENGINE,
+              analysisEngineVersion: LOCAL_BASS_ANALYSIS_ENGINE_VERSION,
+              subject: "separated-stem", stemType: "bass",
+            });
+          }
+        }
       } else if (stem.stemType === "other") {
         evidence.melodicEvents.push(...mapped);
         melodicContributors.push(runtimeProvenance);
@@ -937,7 +1093,7 @@ function recommendDonorBassForMashup(input: {
  *
  * Returns ok:false only when no usable separation exists, so the original-file
  * fallback applies. Throws InstrumentalBedError when stems exist but are
- * undecodable, or their provenance or exact alignment cannot be established —
+ * undecodable, or their provenance or exact alignment cannot be established â€”
  * those must not be silently replaced with the original file.
  */
 async function loadInstrumentalBed(
@@ -963,6 +1119,7 @@ async function loadInstrumentalBed(
       ok: true,
       pcm,
       components: [pcm],
+      appliedGain: 1,
       // A combined instrumental has no trustworthy per-role channels.
       analysisStemPcms: [],
       info,
@@ -1010,7 +1167,7 @@ async function loadInstrumentalBed(
     replacedStemTypes: bed.replacedStemTypes,
   };
   return {
-    ok: true, pcm: bed.pcm, info: infoWithStems,
+    ok: true, pcm: bed.pcm, info: infoWithStems, appliedGain: bed.appliedGain,
     components: decodedStems
       .filter((stem) => new Set<string>(bed.includedStemTypes).has(stem.stemType))
       .map((stem) => stem.samples),
@@ -1030,13 +1187,29 @@ async function loadInstrumentalBed(
   };
 }
 
+/** Exactly the same retained bed balance for preview and editable save. */
+function renderBedWithDelivery(
+  bedResult: Extract<BedLoadResult, {ok:true}>,
+  deliverySpace: { points: Parameters<typeof applyDeliverySpacePoints>[2]; roles?: readonly string[] } | undefined,
+  bedId: string,
+  separationJobId: string,
+): { pcm: Float32Array; appliedGain: number } {
+  if (!deliverySpace) return {pcm:bedResult.pcm,appliedGain:bedResult.appliedGain};
+  const roles = new Set<string>(deliverySpace.roles ?? ["other"]);
+  return sumInstrumentalStems(bedResult.analysisStemPcms.map(part=>({
+    stemType:part.stemType,sourceAssetId:bedId,separationJobId,
+    startMs:0,sampleRate:RENDER_SAMPLE_RATE,channels:2,frames:part.pcm.length/2,
+    samples:roles.has(part.stemType)?applyDeliverySpacePoints(part.pcm,RENDER_SAMPLE_RATE,deliverySpace.points):part.pcm,
+  })));
+}
+
 async function inspectBed(projectId: string, bedId: string): Promise<BedSourceInfo> {
   const { info } = await findBedSource(projectId, bedId);
   return info;
 }
 
 /**
- * Decide — and prove — the stem composition before a single sample is summed.
+ * Decide â€” and prove â€” the stem composition before a single sample is summed.
  *
  * A donor stem is only "verified" when it was loaded from the donor's one
  * authoritative completed separation run. A bed stem is only removable when
@@ -1045,142 +1218,6 @@ async function inspectBed(projectId: string, bedId: string): Promise<BedSourceIn
  * the caller gets an error and nothing is omitted, so no response can claim a
  * replacement the audio does not contain.
  */
-/**
- * Recompute the bed-side planning evidence after omitted bed roles are removed.
- *
- * The input is the sum of retained bed stems on the bed's source clock. Donor
- * material is analyzed on its own source and mapped only after the planner has
- * selected a placement. Treating donor sample zero as bed sample zero would
- * contaminate tempo and section analysis with a cross-song overlay that is not
- * the audio the renderer will produce.
- */
-function bedProfileFromComposition(
-  original: NonNullable<Awaited<ReturnType<typeof loadSourceProfile>>>,
-  retainedBedPcm: Float32Array,
-  replacedStemTypes: readonly string[],
-  analysisStemPcms: readonly {
-    stemType: string;
-    pcm: Float32Array;
-    stemAssetId: string;
-    stemChecksumSha256: string;
-  }[] = [],
-): NonNullable<Awaited<ReturnType<typeof loadSourceProfile>>> {
-  // No musical material changed: keep the existing analysis untouched.
-  if (replacedStemTypes.length === 0) return original;
-  original = invalidateCompositionEvidence(original, replacedStemTypes);
-
-  let analysis: ReturnType<typeof analyseStereoPcm>;
-  try {
-    analysis = analyseStereoPcm(retainedBedPcm);
-  } catch {
-    return {
-      ...original,
-      grooveWarnings: [
-        ...(original.grooveWarnings ?? []),
-        `The stem change (${replacedStemTypes.join(", ")}) could not be re-analysed. Previous mix evidence was invalidated; the planner must use its unverified continuous fallback.`,
-      ],
-    };
-  }
-
-  const measuredDurationMs = Math.round((retainedBedPcm.length / 2 / RENDER_SAMPLE_RATE) * 1000);
-  // Sections are re-derived from the retained bed roles. Removed bed stems
-  // cannot contribute stale activity, and donor events cannot create boundaries
-  // at unaligned sample indices.
-  const derivedSections = deriveSectionsForComposition(retainedBedPcm, {
-    sampleRate: RENDER_SAMPLE_RATE,
-    stemPcms: analysisStemPcms.map(({ stemType, pcm }) => ({ stemType, pcm })),
-  });
-  // Missing replacement measurements remain unavailable. The planner must not
-  // restore an old confident grid merely because the source file ID survives.
-  const hasNewBeatGrid = Array.isArray(analysis.beatGridMs) && analysis.beatGridMs.length > 1;
-  const composedSections = derivedSections.ok ? derivedSections.sections : [];
-
-  /**
-   * The re-measured values MUST also be written into the evidence packet.
-   *
-   * This is not bookkeeping. `planMashup` starts by calling
-    * `profileFromCurrentEvidence`, which overwrites `bpm`, `musicalKey`,
-    * `beatGridMs` and `sections` from `profile.evidence` whenever the packet's
-    * checksum still matches the source. So retained-bed measurements must also
-    * replace stale evidence there, or planning silently restores the removed
-    * role's analysis. The packet is addressed to the original source asset
-    * because that is the identity the rest of the session references; its
-    * request-time provenance applies only to retained bed stems.
-   */
-  const retainedBedProvenance: MusicalEvidenceProvenance = {
-    analysisEngine: DESKTOP_ANALYSIS_ENGINE,
-    analysisEngineVersion: DESKTOP_ANALYSIS_ENGINE_VERSION,
-    sourceChecksumSha256: original.sourceChecksumSha256 ?? "",
-    subject: "source-mix",
-    persistence: "request" as const,
-    contributors: analysisStemPcms.map((stem) => ({
-      analysisEngine: DESKTOP_ANALYSIS_ENGINE,
-      analysisEngineVersion: DESKTOP_ANALYSIS_ENGINE_VERSION,
-      sourceChecksumSha256: original.sourceChecksumSha256 ?? "",
-      subject: "separated-stem",
-      stemAssetId: stem.stemAssetId,
-      stemType: stem.stemType,
-      stemChecksumSha256: stem.stemChecksumSha256,
-      persistence: "request",
-    })),
-  };
-  const evidence = original.evidence
-    ? {
-      ...original.evidence,
-      features: {
-        ...original.evidence.features,
-        ...(analysis.bpm !== null
-          ? { tempo: measuredEvidence({ bpm: analysis.bpm, confidence: analysis.bpmConfidence }, retainedBedProvenance) }
-          : {}),
-        ...(analysis.musicalKey !== null
-          ? { key: measuredEvidence({ key: analysis.musicalKey, confidence: analysis.keyConfidence }, retainedBedProvenance) }
-          : {}),
-        ...(hasNewBeatGrid
-          ? { beatGrid: measuredEvidence({ beatsMs: analysis.beatGridMs!, confidence: analysis.beatConfidence }, retainedBedProvenance) }
-          : {}),
-        ...(derivedSections.ok
-          ? {
-            sections: measuredEvidence(
-              composedSections.map((section) => ({
-                label: section.label,
-                startMs: section.startMs,
-                endMs: section.endMs,
-              })),
-              retainedBedProvenance,
-            ),
-          }
-          : {}),
-      },
-    }
-    : original.evidence;
-
-  return {
-    ...original,
-    evidence,
-    bpm: analysis.bpm ?? null,
-    bpmConfidence: analysis.bpmConfidence ?? null,
-    bpmCandidates: analysis.bpmCandidates ?? null,
-    musicalKey: analysis.musicalKey ?? null,
-    keyConfidence: analysis.keyConfidence ?? null,
-    sections: composedSections,
-    beatGridMs: hasNewBeatGrid ? analysis.beatGridMs : null,
-    beatConfidence: hasNewBeatGrid ? analysis.beatConfidence : null,
-    downbeatGridMs: analysis.downbeatGridMs ?? null,
-    downbeatConfidence: analysis.downbeatConfidence ?? null,
-    durationMs: measuredDurationMs > 0 ? measuredDurationMs : original.durationMs,
-    grooveWarnings: [
-      ...(original.grooveWarnings ?? []),
-      ...(hasNewBeatGrid ? [] : [
-        "The changed composition produced no measurable beat grid; previous beat and downbeat grids are unavailable, not timing evidence for this mix.",
-      ]),
-      `Bed-side beat grid, tempo, key and sections were re-measured on the retained bed source clock after removing ${replacedStemTypes.join(", ")}. Donor evidence stays source-relative until its selected placement is rendered.`,
-      derivedSections.ok
-        ? derivedSections.note
-        : `Section boundaries could NOT be re-derived for the retained bed (${derivedSections.reason}). Previous sections and passage fingerprints were invalidated; entry uses the planner's unverified fallback.`,
-    ],
-  };
-}
-
 async function resolveStemComposition(input: {
   projectId: string;
   vocalsId: string;
@@ -1304,7 +1341,7 @@ async function resolveStemComposition(input: {
 }
 
 /** Decode a source's ORIGINAL file (any codec) via the pcm pipeline. */
-async function sourcePcm(projectId: string, sourceAssetId: string, tempDir: string): Promise<{ pcm: Float32Array; checksumSha256: string } | null> {
+async function sourcePcm(projectId: string, sourceAssetId: string, tempDir: string, verifyBytes = false): Promise<{ pcm: Float32Array; checksumSha256: string } | null> {
   const [asset] = await db
     .select({ storageKey: sourceAssets.storageKey, checksumSha256: sourceAssets.checksumSha256 })
     .from(sourceAssets)
@@ -1313,6 +1350,7 @@ async function sourcePcm(projectId: string, sourceAssetId: string, tempDir: stri
   if (!asset) return null;
   const filePath = join(tempDir, `source-${randomUUID()}`);
   await getStorage().getToFile(asset.storageKey, filePath);
+  if (verifyBytes && await checksumFile(filePath) !== asset.checksumSha256) return null;
   const decoded = await decodeSourceToStereoPcm(filePath, {}, {}, { requireSampleRate: RENDER_SAMPLE_RATE });
   return { pcm: decoded.pcm, checksumSha256: asset.checksumSha256 };
 }
@@ -1329,7 +1367,7 @@ function recordRuntimeSourceAnalysis(
     sourceChecksumSha256,
     persistence: "request",
   };
-  if (analysis.bpm !== null) {
+  if (analysis.bpm !== null && !(profile.evidence.features.tempo.status === "measured" && profile.evidence.features.tempo.provenance.subject === "separated-stem")) {
     profile.evidence.features.tempo = measuredEvidence({
       bpm: analysis.bpm,
       confidence: analysis.bpmConfidence,
@@ -1341,7 +1379,7 @@ function recordRuntimeSourceAnalysis(
       confidence: analysis.keyConfidence,
     }, provenance);
   }
-  if (analysis.beatGridMs !== null) {
+  if (analysis.beatGridMs !== null && !(profile.evidence.features.beatGrid.status === "measured" && profile.evidence.features.beatGrid.provenance.subject === "separated-stem")) {
     profile.evidence.features.beatGrid = measuredEvidence({
       beatsMs: analysis.beatGridMs,
       confidence: analysis.beatConfidence,
@@ -1414,6 +1452,67 @@ async function applySeparatedDrumTiming(
     return;
   }
 
+  // Prefer the exact isolated drum clock already used by the live fitter,
+  // rather than re-detecting it with the broad-band source analyser.
+  const [durable] = await db.select().from(drumAnalyses).where(and(
+    eq(drumAnalyses.projectId, projectId),
+    eq(drumAnalyses.sourceAssetId, profile.sourceAssetId),
+    eq(drumAnalyses.stemAssetId, stem.id),
+    eq(drumAnalyses.sourceChecksumSha256, profile.sourceChecksumSha256),
+    eq(drumAnalyses.stemChecksumSha256, actualChecksum),
+    eq(drumAnalyses.analysisEngine, LOCAL_DRUM_ANALYSIS_ENGINE),
+    eq(drumAnalyses.analysisEngineVersion, LOCAL_DRUM_ANALYSIS_ENGINE_VERSION),
+    eq(drumAnalyses.status, "complete"),
+  )).limit(1);
+  if (durable) {
+    let storedGrid: unknown = null;
+    try { storedGrid = durable.beatGrid === null ? null : JSON.parse(durable.beatGrid); } catch {}
+    const timing = normaliseIsolatedDrumTempoEvidence({
+      bpm: durable.bpm,
+      bpmConfidence: durable.bpmConfidence,
+      beatGrid: storedGrid,
+      beatConfidence: durable.beatConfidence,
+      durationMs: Math.min(profile.durationMs, Math.round(stem.durationSeconds * 1000)),
+    });
+    const usable = timing ? selectLiveTempoAnalysis({
+      bpm: profile.bpm,
+      bpmConfidence: profile.bpmConfidence,
+      beatGridMs: profile.beatGridMs ?? null,
+      beatConfidence: profile.beatConfidence,
+      isolatedDrumTempo: {
+        ...timing,
+        stemAssetId: stem.id,
+        sourceChecksumSha256: profile.sourceChecksumSha256,
+        stemChecksumSha256: actualChecksum,
+        analysisEngine: durable.analysisEngine,
+        analysisEngineVersion: durable.analysisEngineVersion,
+      },
+    }) : null;
+    if (usable?.evidenceSource === "isolated-drums" && timing) {
+      profile.bpm = timing.bpm;
+      profile.bpmConfidence = timing.bpmConfidence;
+      profile.beatGridMs = timing.beatGridMs;
+      profile.beatConfidence = timing.beatConfidence;
+      profile.beatGridAlignmentConfidence = timing.beatConfidence;
+      if (profile.evidence) {
+        const provenance: MusicalEvidenceProvenance = {
+          analysisEngine: durable.analysisEngine,
+          analysisEngineVersion: durable.analysisEngineVersion,
+          sourceChecksumSha256: profile.sourceChecksumSha256,
+          subject: "separated-stem",
+          stemAssetId: stem.id,
+          stemType: stem.stemType,
+          stemChecksumSha256: actualChecksum,
+          persistence: "database",
+        };
+        profile.evidence.features.tempo = measuredEvidence({ bpm: timing.bpm, confidence: timing.bpmConfidence }, provenance);
+        profile.evidence.features.beatGrid = measuredEvidence({ beatsMs: timing.beatGridMs, confidence: timing.beatConfidence }, provenance);
+      }
+      profile.grooveWarnings = [...(profile.grooveWarnings ?? []), "Timing uses the same checksum-current isolated drum clock as live stem fitting."];
+      return;
+    }
+  }
+
   const cacheKey = `${stem.id}:${stem.checksumSha256}:${DESKTOP_ANALYSIS_ENGINE_VERSION}`;
   let analysis = separatedStemTimingCache.get(cacheKey);
   if (!analysis) {
@@ -1426,7 +1525,8 @@ async function applySeparatedDrumTiming(
     separatedStemTimingCache.set(cacheKey, analysis);
   }
   const stemBpm = trustedAnalysisBpm(analysis.bpm, analysis.bpmConfidence);
-  const stemBeatGrid = trustedAnalysisBeatGrid(analysis.beatGridMs, analysis.bpmConfidence, analysis.beatConfidence);
+  const phaseGrid = measuredIsolatedDrumPhaseGrid(analysis, Math.round(decoded.frames * 1000 / RENDER_SAMPLE_RATE));
+  const stemBeatGrid = trustedAnalysisBeatGrid(analysis.beatGridMs, analysis.bpmConfidence, analysis.beatConfidence) ?? phaseGrid;
   if (stemBpm === null && stemBeatGrid === null) return;
 
   const provenance: MusicalEvidenceProvenance = {
@@ -1440,17 +1540,18 @@ async function applySeparatedDrumTiming(
     persistence: "request",
   };
   const currentBpmConfidence = profile.bpmConfidence ?? 0;
-  if (stemBpm !== null && stemBeatGrid !== null) {
+  if ((stemBpm !== null || phaseGrid !== null) && stemBeatGrid !== null) {
     // Keep the tempo and beat grid from the same isolated drum signal. Mixing
     // full-mix BPM with a different stem's beat phase can produce an
     // internally inconsistent alignment map.
-    profile.bpm = stemBpm;
+    profile.bpm = stemBpm ?? analysis.bpm;
     profile.bpmConfidence = analysis.bpmConfidence;
     profile.beatGridMs = stemBeatGrid;
     profile.beatConfidence = analysis.beatConfidence;
+    profile.beatGridAlignmentConfidence = analysis.beatConfidence;
     if (profile.evidence) {
       profile.evidence.features.tempo = measuredEvidence({
-        bpm: stemBpm,
+        bpm: profile.bpm!,
         confidence: analysis.bpmConfidence,
       }, provenance);
       profile.evidence.features.beatGrid = measuredEvidence({
@@ -1489,6 +1590,91 @@ async function applySeparatedDrumTiming(
   ];
 }
 
+// A small derived result cache; decode and checksum the current bank before
+// looking it up. Never let a new model or changed source inherit this clock.
+const nativeMeterCache=new Map<string,MeterAliasEvidence|null>();
+async function applyNativeMeterAliasTiming(projectId:string,profile:MashupSourceProfile,source:BedSource){
+  const packet=profile.evidence;
+  const bpm=profile.bpm,confidence=profile.bpmConfidence;
+  if(!packet||bpm===null||bpm<70||bpm>120||confidence===null||confidence===undefined||confidence>=.6
+    ||!profile.sourceAssetId||!profile.sourceChecksumSha256||packet.source.checksumSha256!==profile.sourceChecksumSha256
+    ||source.allStems.length!==4||!source.info.separationJobId)return;
+  const roles=["drums","bass","other"] as const;
+  const stems=roles.map(role=>source.allStems.find(s=>s.stemType===role));
+  if(stems.some(s=>!s||s.projectId!==projectId||s.sourceAssetId!==profile.sourceAssetId
+    ||s.separationJobId!==source.info.separationJobId||!/^[a-f0-9]{64}$/i.test(s.checksumSha256??"")))return;
+  const [drums,bass,other]=stems as [typeof stemAssets.$inferSelect,typeof stemAssets.$inferSelect,typeof stemAssets.$inferSelect];
+  const currentTempo=packet.features.tempo,currentGrid=packet.features.beatGrid;
+  if(currentTempo.status!=="measured"||currentGrid.status!=="measured"
+    ||[currentTempo,currentGrid].some(e=>e.provenance.subject!=="separated-stem"
+      ||e.provenance.stemAssetId!==drums.id||e.provenance.stemChecksumSha256!==drums.checksumSha256
+      ||e.provenance.sourceChecksumSha256!==profile.sourceChecksumSha256))return;
+  const decoded=await Promise.all([drums,bass,other].map(s=>stemPcm(s.storageKey,s.checksumSha256).catch(()=>null)));
+  if(decoded.some(p=>!p))return;
+  const [d,b,o]=decoded as [Float32Array,Float32Array,Float32Array];
+  if(d.length!==b.length||d.length!==o.length||Math.abs(d.length/2/44.1-profile.durationMs)>1100)return;
+  const key=JSON.stringify([projectId,profile.sourceAssetId,profile.sourceChecksumSha256,bpm,confidence,...[drums,bass,other].map(s=>[s.id,s.checksumSha256])]);
+  let result=nativeMeterCache.get(key);
+  if(result===undefined){
+    result=measureThreeToTwoMeterAlias({bpm,bpmConfidence:confidence,drums:d,bass:b,other:o});
+    while(nativeMeterCache.size>=6)nativeMeterCache.delete(nativeMeterCache.keys().next().value!);
+    nativeMeterCache.set(key,result);
+  }
+  if(!result)return;
+  const provenanceFor=(s:typeof stemAssets.$inferSelect):MusicalEvidenceProvenance=>({
+    analysisEngine:DESKTOP_ANALYSIS_ENGINE,analysisEngineVersion:DESKTOP_ANALYSIS_ENGINE_VERSION,
+    sourceChecksumSha256:profile.sourceChecksumSha256!,subject:"separated-stem",
+    stemAssetId:s.id,stemType:s.stemType,stemChecksumSha256:s.checksumSha256!,persistence:"request",
+  });
+  const provenance:MusicalEvidenceProvenance={...provenanceFor(drums),
+    analysisEngine:"waveyard-three-to-two-meter",analysisEngineVersion:"1",
+    contributors:[provenanceFor(bass),provenanceFor(other)]};
+  profile.bpm=result.bpm;profile.bpmConfidence=result.bpmConfidence;
+  profile.beatGridMs=result.beatGridMs;profile.beatConfidence=result.beatConfidence;
+  profile.beatGridAlignmentConfidence=result.beatConfidence;profile.bpmCandidates=null;
+  profile.downbeatGridMs=null;profile.downbeatConfidence=null;
+  // Keep measured source-time labels, not beat indices/fingerprints derived
+  // from the rejected alias. No new downbeat or semantic phrase is invented.
+  profile.sections=profile.sections.map(s=>({...s,startBeatIndex:undefined,endBeatIndex:undefined,passageFingerprint:null}));
+  const sections=packet.features.sections;
+  profile.evidence={...packet,features:{...packet.features,
+    tempo:measuredEvidence({bpm:result.bpm,confidence:result.bpmConfidence},provenance),
+    beatGrid:measuredEvidence({beatsMs:result.beatGridMs,confidence:result.beatConfidence},provenance),
+    sections:sections.status==="measured"?{...sections,value:sections.value.map(s=>({...s,startBeatIndex:undefined,endBeatIndex:undefined,passageFingerprint:null}))}:sections,
+  }};
+  profile.grooveWarnings=[...(profile.grooveWarnings??[]),
+    `A competing 3:2 drum pulse was resolved by independent recurring bass and instrumental motifs (${result.oldCycle} overlong alias beats versus ${result.newCycle} beats) and stronger alternating drum accents. Using ${result.bpm.toFixed(3)} instead of ${result.oldBpm.toFixed(3)} BPM; bar phase is not claimed.`];
+}
+
+const nativeSourceClockCache=new NativeAnalysisCache<NativeClockAssessment>(12);
+const nativeSubdivisionCache=new NativeAnalysisCache<BoundRecurringSubdivisionEvidence|null>(12);
+const nativeRoleFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRoleHarmony>>(4);
+const nativeMasterGainCache=new NativeAnalysisCache<NativeMasterGainMetadata>(6);
+const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fitExtendedVocalEntry>>(4);
+const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
+const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
+const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
+const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
+const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
+const nativeVariableDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVariableDrum>>(4);
+const nativePhysicalSourceCache=new NativeAnalysisCache<PhysicalSourcePulse>(8);
+const nativePhysicalDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumPhysicalClock>>(4);
+const nativeSharedClockDrumCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitSharedClockDrumRestart>}>(4);
+const nativeMelodicOriginalCache=new NativeAnalysisCache<ReturnType<typeof weightedPulseEnvelope>>(4);
+const nativeMelodicRestartCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMelodicRestart>}>(4);
+const nativeCoherentRhythmCache=new NativeAnalysisCache<ReturnType<typeof fitNativeCoherentRhythmGroup>>(2);
+const nativeRhythmSourceBudgetCache=new NativeAnalysisCache<NativeRhythmSourceBudget>(4);
+const nativeFusedBassCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeFusedBass>}>(2);
+const nativeMeterAliasCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMeterAlias>}>(2);
+const nativeFusedBassBalanceCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalSpace>|ReturnType<typeof fitNativeRoleGroupBalance>>(2);
+const nativeDeepHarmonyCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDeepVocalHarmony>>(4);
+const nativeFusedVocalCache=new NativeAnalysisCache<ReturnType<typeof fitNativeFusedVocal>>(2);
+const nativeDeepVocalBalanceCache=new NativeAnalysisCache<DeepVocalBalance>(4);
+const validNativeClockMetadata=(c:NativeClockMetadata|null):boolean=>Boolean(c&&
+ Number.isFinite(c.bpm)&&c.bpm>=40&&c.bpm<=240&&Number.isFinite(c.confidence)&&c.confidence>=.7&&
+ c.beatGridMs.length>=9&&c.beatGridMs.every((x,i)=>Number.isFinite(x)&&x>=0&&(!i||x>c.beatGridMs[i-1]!)));
+const verifiedRoleMetadata=(s:NativeRolePcm)=>[s.sourceId,s.sourceChecksumSha256,s.role,s.stemChecksumSha256,s.sampleRate,s.pcm.length/2];
+
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const tempDir = join(tmpdir(), `arena-mashup-${randomUUID()}`);
   try {
@@ -1500,6 +1686,60 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const body = (await request.json().catch(() => ({}))) as MashupBody;
     const action = typeof body.action === "string" ? body.action : "plan";
 
+    const explicitBank = body.nativeVocalBankJobId!==undefined || body.nativeBedBankJobId!==undefined;
+    if(explicitBank && ([body.nativeVocalBankJobId,body.nativeBedBankJobId].some(id=>id!==undefined&&(typeof id!=="string"||!isUuid(id))) ||
+      (action!=="native-banks" && (body.nativeLeadSourceId===undefined||typeof body.nativeBankFingerprint!=="string"||!["plan","render","save"].includes(action)))))
+      return Response.json({error:"Explicit native banks require valid job IDs and a verified native bank fingerprint."},{status:422});
+    const vocalJobId=body.nativeVocalBankJobId as string|undefined, bedJobId=body.nativeBedBankJobId as string|undefined;
+    if(action==="native-vocal-bank-audit"){
+      const sourceId=typeof body.sourceAssetId==="string"?body.sourceAssetId:"";
+      const jobs=body.auditBankJobIds,fingerprints=body.auditBankFingerprints;
+      if(!isUuid(sourceId)||!Array.isArray(jobs)||jobs.length!==2||jobs.some(x=>typeof x!=="string"||!isUuid(x))||jobs[0]===jobs[1]||
+        !Array.isArray(fingerprints)||fingerprints.length!==2||fingerprints.some(x=>typeof x!=="string"||!/^[a-f0-9]{64}$/.test(x)))
+        return Response.json({error:"Select two distinct completed four-stem separation banks."},{status:422});
+      const [source]=await db.select({checksumSha256:sourceAssets.checksumSha256}).from(sourceAssets)
+        .where(and(eq(sourceAssets.id,sourceId),eq(sourceAssets.projectId,projectId))).limit(1);
+      if(!source?.checksumSha256)return Response.json({error:"Source unavailable in this project."},{status:404});
+      const eligible=await listNativeAuditionBanks(projectId,sourceId);
+      if(!jobs.every((id,i)=>eligible.some(o=>o.jobId===id&&o.kind==="four"&&o.fingerprint===fingerprints[i])))
+        return Response.json({error:"A separation bank is no longer current or belongs to a different source."},{status:409});
+      const loaded=await Promise.all(jobs.map(id=>findBedSource(projectId,sourceId,id)));
+      if(!loaded.every((bank,i)=>{const d=describeNativeAuditionBank(sourceId,bank);return d.jobId===jobs[i]&&d.kind==="four"&&d.fingerprint===fingerprints[i];}))
+        return Response.json({error:"The selected separation bank changed."},{status:409});
+      await mkdir(tempDir,{recursive:true});
+      const original=await sourcePcm(projectId,sourceId,tempDir,true).catch(()=>null);
+      if(!original||original.checksumSha256!==source.checksumSha256)return Response.json({error:"Could not verify the original source bytes."},{status:409});
+      if(original.pcm.length>44100*2*360)return Response.json({error:"This full-source comparison currently supports tracks up to six minutes to limit memory use."},{status:422});
+      const readBank=async(bank:BedSource,index:number)=>{
+        const read=async(role:"vocals"|"other"):Promise<NativeRolePcm|null>=>{
+          const asset=bank.allStems.find(s=>s.stemType===role);
+          const pcm=asset?await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null):null;
+          if(!asset||!pcm||pcm.length!==original.pcm.length)return null;
+          return {sourceId,sourceChecksumSha256:original.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm};
+        };
+        const vocals=await read("vocals"),other=await read("other");
+        return vocals&&other?{jobId:jobs[index] as string,vocals,other}:null;
+      };
+      const a=await readBank(loaded[0]!,0),b=await readBank(loaded[1]!,1);
+      if(!a||!b)return Response.json({error:"The exact selected role assets could not be verified."},{status:422});
+      const current=await listNativeAuditionBanks(projectId,sourceId);
+      if(!jobs.every((id,i)=>current.some(o=>o.jobId===id&&o.kind==="four"&&o.fingerprint===fingerprints[i])))
+        return Response.json({error:"A separation changed during the comparison."},{status:409});
+      const report=measureNativeVocalBankDisagreement({sourceId,sourceChecksumSha256:original.checksumSha256,sampleRate:44100,pcm:original.pcm},a,b);
+      return Response.json({fingerprints,report});
+    }
+
+    if(action==="native-banks"){
+      const vocalsId=typeof body.vocalsSourceId==="string"?body.vocalsSourceId:"",bedId=typeof body.instrumentalSourceId==="string"?body.instrumentalSourceId:"";
+      if(!isUuid(vocalsId)||!isUuid(bedId)||vocalsId===bedId)return Response.json({error:"Pick two different sources."},{status:400});
+      const [vocalBank,bedBank,vocalOptions,bedOptions]=await Promise.all([
+        findBedSource(projectId,vocalsId,vocalJobId),findBedSource(projectId,bedId,bedJobId),
+        listNativeAuditionBanks(projectId,vocalsId),listNativeAuditionBanks(projectId,bedId)]);
+      const banks=describeNativeAuditionBanks(vocalsId,vocalBank,bedId,bedBank);
+      if((vocalJobId&&banks.vocal.jobId!==vocalJobId)||(bedJobId&&banks.bed.jobId!==bedJobId))
+        return Response.json({error:"The requested separation bank is no longer complete and checksum-current for that source."},{status:409});
+      return Response.json({...banks,vocalOptions,bedOptions});
+    }
     if (action === "plan" || action === "compare" || action === "render" || action === "save") {
       const vocalsId = typeof body.vocalsSourceId === "string" ? body.vocalsSourceId : "";
       const bedId = typeof body.instrumentalSourceId === "string" ? body.instrumentalSourceId : "";
@@ -1507,8 +1747,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         return Response.json({ error: "Pick both a vocal track and an instrumental track." }, { status: 400 });
       }
       if (vocalsId === bedId) {
-        return Response.json({ error: "Pick two different tracks — the mashup needs a vocal source and an instrumental source." }, { status: 400 });
+        return Response.json({ error: "Pick two different tracks â€” the mashup needs a vocal source and an instrumental source." }, { status: 400 });
       }
+      if (body.nativeLeadSourceId !== undefined && ((body.nativeLeadSourceId !== vocalsId && body.nativeLeadSourceId !== bedId)
+        || body.alignmentStrategy !== "full-length" || !["plan", "render","save"].includes(action)
+        || body.stemDecisions === undefined || body.layerStemTypes !== undefined || body.stemLayerMode !== undefined)) {
+        return Response.json({error:"Native-source-clock requires an explicit full-length native source and independent role selections."},{status:422});
+      }
+      if(body.nativeDeepVocalBalance!==undefined&&(body.nativeDeepVocalBalance!==true||body.nativeDeepBacking!==true))
+        return Response.json({error:"Deep vocal balance requires the explicit six-lane backing preset."},{status:422});
+      if(body.nativeDeepBacking!==undefined&&(body.nativeDeepBacking!==true||body.nativeLeadSourceId===undefined))
+        return Response.json({error:"Deep backing requires explicit native source clock."},{status:422});
+      if(body.nativeSourceSubdivisionContext!==undefined&&(typeof body.nativeSourceSubdivisionContext!=="boolean"||body.nativeLeadSourceId===undefined))
+        return Response.json({error:"Source groove context requires a native source-clock plan."},{status:422});
+      if(body.nativeGroupBalance!==undefined&&((typeof body.nativeGroupBalance!=="boolean"&&body.nativeGroupBalance!=="vocal-space")||body.nativeLeadSourceId===undefined))
+        return Response.json({error:"Group balance requires the explicit native source clock."},{status:422});
+      if(body.nativeBassRenderMode!==undefined&&((body.nativeBassRenderMode!=="fused-bass-v1"&&body.nativeBassRenderMode!=="legacy")||body.nativeLeadSourceId===undefined||body.nativeDeepBacking===true&&body.nativeBassRenderMode!=="legacy"))
+        return Response.json({error:"Fused bass preparation requires the explicit four-lane native source clock."},{status:422});
+      if(body.nativeBankFingerprint!==undefined&&(typeof body.nativeBankFingerprint!=="string"||! /^[a-f0-9]{64}$/.test(body.nativeBankFingerprint)||body.nativeLeadSourceId===undefined))
+        return Response.json({error:"A valid native separation bank fingerprint is required."},{status:422});
+      if(body.nativePlanFingerprint!==undefined&&(typeof body.nativePlanFingerprint!=="string"||
+        !/^[a-f0-9]{64}$/.test(body.nativePlanFingerprint)||body.nativeLeadSourceId===undefined||!["render","save"].includes(action)))
+        return Response.json({error:"A valid native preview fingerprint is required."},{status:422});
       const requestedStrategy = body.alignmentStrategy;
       if (requestedStrategy !== undefined
         && !MASHUP_ALIGNMENT_CANDIDATES.some((candidate) => candidate.id === requestedStrategy)) {
@@ -1524,6 +1784,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
         const parsedDecisions = parseStemDecisions(body.stemDecisions, [], "replace");
         if (!parsedDecisions.ok) return Response.json({ error: parsedDecisions.error }, { status: 400 });
+        if (body.nativeLeadSourceId!==undefined&&!explicitNativeRolesMatch(body.stemDecisions,body.nativeDeepBacking===true))
+          return Response.json({error:"The explicit native role selection contains a role outside the selected four- or six-lane bank."},{status:422});
         stemDecisions = parsedDecisions.decisions;
       } else {
         const parsedLayers = parseLayerStemTypes(body.layerStemTypes);
@@ -1535,9 +1797,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         stemDecisions = parsedDecisions.decisions;
       }
       const [resolvedVocalSource, resolvedBedSource] = await Promise.all([
-        findBedSource(projectId, vocalsId),
-        findBedSource(projectId, bedId),
+        findBedSource(projectId, vocalsId, vocalJobId),
+        findBedSource(projectId, bedId, bedJobId),
       ]);
+      const nativeBanks=body.nativeLeadSourceId!==undefined?describeNativeAuditionBanks(vocalsId,resolvedVocalSource,bedId,resolvedBedSource):null;
+      if((vocalJobId&&nativeBanks?.vocal.jobId!==vocalJobId)||(bedJobId&&nativeBanks?.bed.jobId!==bedJobId)||
+        (body.nativeBankFingerprint!==undefined&&body.nativeBankFingerprint!==nativeBanks?.nativeBankFingerprint))
+        return Response.json({error:"The selected separation bank changed. Refresh stem choices and audition again."},{status:409});
       // `bed` is deliberately reassignable: when a bed role is removed, the
       // planner must not use timing/section evidence from that removed role.
       // Donor stems remain on their own source clock until placement.
@@ -1646,7 +1912,457 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         projectId,
         bedId,
         resolvedBedSource.info.separationJobId,
+        alignmentStrategy === "full-length" && stemDecisions.bass === "retain"
+          && ["other","guitar","piano"].some(role=>stemDecisions[role]!=="retain"),
       );
+      if(alignmentStrategy==="full-length"&&action!=="compare")await Promise.all([
+        applyNativeMeterAliasTiming(projectId,vocals,resolvedVocalSource),
+        applyNativeMeterAliasTiming(projectId,bed,resolvedBedSource),
+      ]);
+      if (body.nativeLeadSourceId === vocalsId || body.nativeLeadSourceId === bedId) {
+        const nativeLeadId=body.nativeLeadSourceId;
+        // Do not let bed composition re-analysis assign the minority donor the
+        // master clock. A verified native lead's own roles remain on that clock.
+        const deepBacking=body.nativeDeepBacking===true;
+        const physicalRoles=deepBacking?NATIVE_DEEP_ROLES:NATIVE_ROLES;
+        const exactBank=(bank:typeof resolvedVocalSource,expected:readonly NativePhysicalRole[])=>
+          bank.allStems.length===expected.length&&expected.every(role=>bank.allStems.filter(s=>s.stemType===role).length===1)&&
+          new Set(bank.allStems.map(s=>s.checksumSha256)).size===expected.length;
+        const deepBassDonor=!deepBacking&&nativeLeadId===vocalsId&&exactBank(resolvedVocalSource,NATIVE_ROLES)&&exactBank(resolvedBedSource,NATIVE_DEEP_ROLES)&&stemDecisions.bass==="retain"&&stemDecisions.drums==="replace"&&stemDecisions.other==="replace"&&typeof body.stemDecisions==="object"&&body.stemDecisions!==null&&Object.keys(body.stemDecisions).every(role=>NATIVE_ROLES.includes(role as NativeRole));
+        if (deepBacking?(nativeLeadId!==bedId||body.nativeGroupBalance===true||body.nativeGroupBalance==="vocal-space"||
+            Object.values(stemDecisions).some(decision=>decision!=="retain")||
+            !exactBank(resolvedBedSource,NATIVE_DEEP_ROLES)||!(exactBank(resolvedVocalSource,NATIVE_ROLES)||exactBank(resolvedVocalSource,NATIVE_DEEP_ROLES))):
+          !deepBassDonor&&[resolvedVocalSource,resolvedBedSource].some(bank => bank.allStems.length !== 4 ||
+            NATIVE_ROLES.some(role => bank.allStems.filter(s=>s.stemType===role).length!==1)) ||
+          NATIVE_ROLES.some(role=>role!=="vocals" && stemDecisions[role]!=="retain" && stemDecisions[role]!=="replace") ||
+          Object.entries(stemDecisions).some(([role,decision])=>!NATIVE_ROLES.includes(role as NativeRole)&&decision!=="retain")) {
+          return Response.json({error:"Native-source-clock requires verified four-role banks, explicit six-lane native backing, or a Standard lead with only a Deep donor bass selected."},{status:422});
+        }
+        const roles = Object.fromEntries(NATIVE_ROLES.map(role=>[role,
+          role==="vocals" || stemDecisions[role]==="replace" ? vocalsId : bedId])) as Record<NativeRole,string>;
+        const selectedRoleSource=(r:NativePhysicalRole)=>r==="guitar"||r==="piano"?bedId:roles[r];
+        const replacementRoles=NATIVE_ROLES.filter(role=>roles[role]!==nativeLeadId);
+        const rhythmWithPitch=replacementRoles.length===2&&replacementRoles.includes("drums")&&
+          (replacementRoles.includes("bass")||replacementRoles.includes("other"));
+        const melodicGroupRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===2&&replacementRoles.includes("bass")&&replacementRoles.includes("other");
+        if (nativeLeadId===vocalsId ? replacementRoles.length!==1&&!rhythmWithPitch&&!melodicGroupRequested :
+            roles.bass!==bedId||roles.other!==bedId)
+          return Response.json({error:"Native-source-clock preview supports one fitted backing role, a selected rhythm pair with drums, a verified Bass + Instruments pair, or donor vocalist with both native bass and instruments."},{status:422});
+        await mkdir(tempDir,{recursive:true});
+        const clocks:NativeRoleClock[]=[];
+        const subdivisionEvidence=new Map<string,BoundRecurringSubdivisionEvidence>();
+        const inspectSubdivision=action==="plan"&&(body.nativeSourceSubdivisionContext===true||process.env.WAVEYARD_SOURCE_SUBDIVISION_CONTEXT==="1");
+        const recoveredSourceClocks=new Set<string>();
+        const selected:NativeRolePcm[]=[];
+        const deepVocalBalance=deepBacking&&body.nativeDeepVocalBalance===true;
+        let deepReference:NativeRolePcm|null=null,deepSource:DeepVocalSourceEvidence|null=null;
+        let nativeOriginalDrums:NativeRolePcm|null=null;
+        let nativeFullOriginal:Float32Array|null=null;
+        let nativeRhythmSourceBudget:NativeRhythmSourceBudget|undefined;
+        const coherentGroupRequested=!deepBacking&&roles.vocals===nativeLeadId&&roles.other===nativeLeadId&&roles.drums!==nativeLeadId&&roles.bass===roles.drums;
+        const physicalDrumRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===1&&replacementRoles[0]==="drums";
+        const physicalOriginals:PhysicalSourcePulse[]=[];
+        const variableOriginals:VerifiedClockOriginal[]=[];
+        let nativeMelodicOriginal:ReturnType<typeof weightedPulseEnvelope>|null=null;
+        let deepBassOriginal:Parameters<typeof fitNativeDeepBassBudget>[2]=null;
+        for (const [id,profile,bank] of [[vocalsId,vocals,resolvedVocalSource],[bedId,originalBed,resolvedBedSource]] as const) {
+          const verified=await sourcePcm(projectId,id,tempDir,true);
+          if(!verified || verified.checksumSha256!==profile.sourceChecksumSha256)
+            return Response.json({error:"Verified original source audio is unavailable."},{status:422});
+          // Analyse each complete original and its own checksum-current drums
+          // once. The separated drums can resolve beat phase, but a weak,
+          // incompatible subdivision cannot displace a strong source pulse.
+          if(deepBassDonor&&id===nativeLeadId&&body.nativeGroupBalance!==false)deepBassOriginal={sourceId:id,sourceChecksumSha256:verified.checksumSha256,pcm:verified.pcm};
+          const drumAsset=bank.allStems.find(s=>s.stemType==="drums")!;
+          const drumPcm=await stemPcm(drumAsset.storageKey,drumAsset.checksumSha256).catch(()=>null);
+          if(!drumPcm || drumPcm.length!==verified.pcm.length)
+            return Response.json({error:"Verified full-source drum timing is unavailable."},{status:422});
+          if(id===nativeLeadId&&coherentGroupRequested)nativeFullOriginal=verified.pcm;
+          if(id===nativeLeadId&&melodicGroupRequested){
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["melodic-original-envelope-v1",id,verified.checksumSha256,verified.pcm.length/2]);
+            nativeMelodicOriginal=nativeMelodicOriginalCache.remember(key,()=>weightedPulseEnvelope(verified.pcm),()=>true);
+          }
+          if(id===nativeLeadId&&(coherentGroupRequested||replacementRoles.length===1&&replacementRoles[0]==="drums"))nativeOriginalDrums={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:drumAsset.checksumSha256,role:"drums",sampleRate:44100,pcm:drumPcm};
+          const clockKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",
+            ["shared-source-clock-v3",id,verified.checksumSha256,drumAsset.id,drumAsset.checksumSha256,44100,verified.pcm.length/2]);
+          const assessed=nativeSourceClockCache.remember(clockKey,
+            ()=>analyseNativeSourceClock(verified.pcm,drumPcm),value=>value.ok&&validNativeClockMetadata(value.metadata));
+          if(!assessed.ok)return Response.json({error:assessed.reason},{status:422});
+          if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
+          const metadata=assessed.metadata;
+          if(inspectSubdivision){try{
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["recurring-source-subdivision-v1",clockKey]);
+            const context=nativeSubdivisionCache.remember(key,()=>{
+              const isolated=analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)),raw=analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm));
+              const frames=verified.pcm.length/2,durationMs=frames/44.1;
+              const result=measureRecurringSubdivisionFamilies({beatGridMs:metadata.beatGridMs,beatConfidence:metadata.confidence,durationMs,isolated:isolated.events,raw:raw.events});
+              const evidence=summarizeRecurringSubdivisionEvidence(result.windows,durationMs);
+              return evidence?{sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,sourceFrames:frames,sampleRate:44100 as const,evidence}:null;
+            },()=>true);
+            if(context)subdivisionEvidence.set(id,context);
+          }catch{ /* Advisory evidence cannot block a valid arrangement. */ }}
+          if(physicalDrumRequested){
+            variableOriginals.push({sourceId:id,checksum:verified.checksumSha256,pcm:verified.pcm});
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["physical-drum-source-v1",id,verified.checksumSha256,verified.pcm.length/2,metadata.bpm]);
+            physicalOriginals.push(nativePhysicalSourceCache.remember(key,()=>analysePhysicalDrumSource(id,verified.checksumSha256,verified.pcm,metadata.bpm),()=>true));
+          }
+          const clock:NativeRoleClock={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksums:{},
+            frames:verified.pcm.length/2,sampleRate:44100,...metadata};
+          const hashes:Partial<Record<NativePhysicalRole,string>>={};
+          for(const role of physicalRoles.filter(r=>selectedRoleSource(r)===id)){
+            const asset=bank.allStems.find(s=>s.stemType===role)!;
+            const pcm=role==="drums"?drumPcm:await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null);
+            if(!pcm || pcm.length!==clock.frames*2)
+              return Response.json({error:"A selected stem does not match its complete verified original source."},{status:422});
+            hashes[role]=asset.checksumSha256;
+            selected.push({sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
+          }
+          if((coherentGroupRequested&&id!==nativeLeadId)||(deepBacking&&id===bedId)){
+            // Audit the complete donor or native Deep backing against its exact original.
+            // This is diagnostic evidence, not a boost, cut, or source change.
+            const budgetBank=selected.filter(s=>s.sourceId===id);
+            for(const role of deepBacking?NATIVE_DEEP_ROLES:NATIVE_ROLES){
+              if(budgetBank.some(s=>s.role===role))continue;
+              const asset=bank.allStems.find(s=>s.stemType===role);
+              const pcm=asset?await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null):null;
+              if(asset&&pcm&&pcm.length===clock.frames*2)budgetBank.push({sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
+            }
+            const budgetKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+              [deepBacking?"original-low-budget-deep-instruments-v1":"original-low-budget-v1",id,verified.checksumSha256,clock.frames,budgetBank.map(verifiedRoleMetadata)]);
+            nativeRhythmSourceBudget=nativeRhythmSourceBudgetCache.remember(budgetKey,()=>measureNativeRhythmSourceBudget({sourceId:id,sourceChecksumSha256:verified.checksumSha256,pcm:verified.pcm},budgetBank),value=>value.status!=="unverified");
+          }
+          if(deepVocalBalance){
+            if(id===bedId){
+              const asset=bank.allStems.find(s=>s.stemType==="vocals")!;
+              const pcm=await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null);
+              if(pcm&&pcm.length===clock.frames*2)deepReference={sourceId:id,sourceChecksumSha256:clock.sourceChecksumSha256,stemChecksumSha256:asset.checksumSha256,role:"vocals",sampleRate:44100,pcm};
+            }else{
+              const donorBacking=new Float32Array(clock.frames*2);
+              let complete=true;
+              for(const asset of bank.allStems.filter(s=>s.stemType!=="vocals")){
+                const pcm=asset.stemType==="drums"?drumPcm:await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null);
+                if(!pcm||pcm.length!==donorBacking.length){complete=false;break;}
+                for(let i=0;i<pcm.length;i++)donorBacking[i]+=pcm[i]!;
+              }
+              const voice=selected.find(s=>s.role==="vocals"&&s.sourceId===id);
+              if(complete&&voice)deepSource=measureDeepVocalSourceEvidence(verified.pcm,voice.pcm,donorBacking);
+            }
+          }
+          clocks.push({...clock,stemChecksums:hashes});
+        }
+        const nativeClock=clocks.find(c=>c.sourceId===nativeLeadId)!;
+        const donorClock=clocks.find(c=>c.sourceId!==nativeLeadId)!;
+        const ordinary=warpRatioForTempoCandidates(donorClock.bpmCandidates,nativeClock.bpmCandidates,donorClock.bpm,nativeClock.bpm);
+        // Only selected rhythm evidence may justify a different pulse family.
+        // Do not force a 3:2 clock from a BPM ratio or from unselected drums.
+        const donorDrums=selected.find(r=>r.sourceId===donorClock.sourceId&&r.role==="drums");
+        const nativeBass=selected.find(r=>r.sourceId===nativeLeadId&&r.role==="bass");
+        const nativeOther=selected.find(r=>r.sourceId===nativeLeadId&&r.role==="other");
+        let crossPulse: ReturnType<typeof proposeNativeCrossPulse>=null;
+        if(nativeLeadId===bedId&&donorDrums&&nativeBass&&nativeOther&&
+          [2/3,3/2].some(r=>Math.abs(Math.log((donorClock.bpm/nativeClock.bpm)/r))<=Math.log(1.04))&&Math.abs(Math.log(ordinary.ratio))>.16){
+          const a=onsetEnvelope(downsampleToAnalysisPcm(nativeBass.pcm)),b=onsetEnvelope(downsampleToAnalysisPcm(nativeOther.pcm));
+          const backing={frameMs:a.frameMs,envelope:a.envelope.map((x,i)=>(x+b.envelope[i]!)/2)};
+          crossPulse=proposeNativeCrossPulse({leadBpm:nativeClock.bpm,donorBpm:donorClock.bpm,usualRatio:ordinary.ratio,
+            lead:backing,donor:onsetEnvelope(downsampleToAnalysisPcm(donorDrums.pcm))});
+        }
+        // Bass + drums replaced on one source clock must stay together.
+        // Verify the remaining original melodic rhythm, not an unselected
+        // drum stem, before treating its original clock as the anchor.
+        let nativeMelodyPulse:ReturnType<typeof measurePulseEvidence>|undefined;
+        if(nativeLeadId===vocalsId&&roles.drums!==nativeLeadId&&roles.bass!==nativeLeadId&&nativeOther){
+          const env=onsetEnvelope(downsampleToAnalysisPcm(nativeOther.pcm));
+          const candidates=[60000/nativeClock.bpm,120000/nativeClock.bpm].map(period=>measurePulseEvidence(env,period));
+          const supported=(p:typeof candidates[number])=>p.windows>=4&&Math.min(p.first,p.second)>=.15&&Math.min(p.firstSupport,p.secondSupport)>=.66;
+          nativeMelodyPulse=candidates.sort((a,b)=>Number(supported(b))-Number(supported(a))||Math.min(b.first,b.second)-Math.min(a.first,a.second))[0];
+        }
+        const originalBassAsset=(nativeLeadId===vocalsId?resolvedVocalSource:resolvedBedSource).allStems.find(s=>s.stemType==="bass");
+        const originalBass=roles.bass!==nativeLeadId&&originalBassAsset?await stemPcm(originalBassAsset.storageKey,originalBassAsset.checksumSha256).catch(()=>null):null;
+        const verifiedOriginalBass=originalBass&&originalBass.length===nativeClock.frames*2?originalBass:null;
+        let proposal=planNativeRoleClock({leadSourceId:nativeLeadId,roleSourceIds:roles,clocks,nativeDeepBacking:deepBacking,extendForCompleteDonor:true,...(crossPulse?{crossPulse}:{}),...(nativeMelodyPulse?{nativeMelodyPulse}:{})});
+        let coherentFit:ReturnType<typeof fitNativeCoherentRhythmGroup>=null;
+        let coherentRefusal:string|undefined;
+        // A weak retained melody onset is not enough to accept a drum+bass
+        // exchange. Only the narrow independently rendered group proof may
+        // establish an alternative clock; all ordinary refusals remain.
+        if(!proposal.ok&&coherentGroupRequested&&nativeFullOriginal&&nativeOriginalDrums&&verifiedOriginalBass&&originalBassAsset){
+          const referenceBass:NativeRolePcm={sourceId:nativeLeadId,sourceChecksumSha256:nativeClock.sourceChecksumSha256,stemChecksumSha256:originalBassAsset.checksumSha256,role:"bass",sampleRate:44100,pcm:verifiedOriginalBass};
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+            ["coherent-rhythm-group-v1",clocks,roles,selected.map(verifiedRoleMetadata),verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(referenceBass)]);
+          coherentFit=nativeCoherentRhythmCache.remember(key,()=>fitNativeCoherentRhythmGroup({clocks,roleSourceIds:roles,leadSourceId:nativeLeadId,selected,
+            verifiedLeadOriginal:nativeFullOriginal!,originalLeadDrums:nativeOriginalDrums!,originalLeadBass:referenceBass},reason=>{coherentRefusal=reason;}),value=>value!==null);
+          if(coherentFit)proposal={ok:true,plan:coherentFit.plan};
+        }
+        // If the ordinary ratio is out of domain, an independently measured
+        // retained bass half-pulse can disambiguate an alternate native meter.
+        // This is not a permissive ratio clamp or a choice from reference audio.
+        if(!proposal.ok&&!deepBacking&&nativeLeadId===bedId&&donorDrums&&nativeBass&&nativeOther&&roles.vocals===donorClock.sourceId&&
+          (donorClock.bpm/nativeClock.bpm<.75||donorClock.bpm/nativeClock.bpm>1.33)&&
+          [1.5,2/3].some(f=>Math.abs(Math.log(donorClock.bpm/(nativeClock.bpm*f)))<=Math.log(1.04))){
+          const nativeDrumAsset=resolvedBedSource.allStems.find(s=>s.stemType==="drums")!;
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+            ["native-meter-alias-v1",clocks,roles,selected.map(verifiedRoleMetadata),nativeDrumAsset.id,nativeDrumAsset.checksumSha256]);
+          let cached=nativeMeterAliasCache.get(key);
+          if(!cached){
+            const meters:Parameters<typeof fitNativeMeterAlias>[0]["sources"][number][]=[];
+            for(const c of clocks){
+              const original=await sourcePcm(projectId,c.sourceId,tempDir,true);
+              const drum=c.sourceId===nativeLeadId?await stemPcm(nativeDrumAsset.storageKey,nativeDrumAsset.checksumSha256).catch(()=>null):donorDrums.pcm;
+              if(!original||original.checksumSha256!==c.sourceChecksumSha256||original.pcm.length!==c.frames*2||!drum||drum.length!==c.frames*2)break;
+              meters.push({id:c.sourceId,sourceChecksumSha256:c.sourceChecksumSha256,frames:c.frames,
+                original:weightedPulseEnvelope(original.pcm),drums:weightedPulseEnvelope(drum),
+                drumsChecksum:c.sourceId===nativeLeadId?nativeDrumAsset.checksumSha256:donorDrums.stemChecksumSha256});
+            }
+            if(meters.length===2)cached=nativeMeterAliasCache.remember(key,()=>({plan:fitNativeMeterAlias({clocks,roleSourceIds:roles,leadSourceId:nativeLeadId,sources:meters,selected})}),()=>true);
+          }
+          if(cached?.plan)proposal={ok:true,plan:cached.plan};
+        }
+        if(!proposal.ok)return Response.json({error:nativeRhythmSourceRefusal(coherentRefusal??proposal.reason,nativeRhythmSourceBudget),...(nativeRhythmSourceBudget?{nativeRhythmSourceBudget}:{})},{status:422});
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&nativeBass&&nativeOther&&proposal.plan.durationFrames>nativeClock.frames&&physicalOriginals.length===2){
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["physical-drum-clock-v1",proposal.plan,clocks,selected.map(verifiedRoleMetadata),verifiedRoleMetadata(nativeOriginalDrums),physicalOriginals]);
+          const base=proposal.plan;
+          proposal.plan=nativePhysicalDrumCache.remember(key,()=>fitNativeDrumPhysicalClock({plan:base,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass,nativeOther,originals:physicalOriginals}),()=>true);
+        }
+        if(melodicGroupRequested&&proposal.plan.durationFrames>nativeClock.frames&&nativeMelodicOriginal){
+          const retained=selected.find(s=>s.sourceId===nativeLeadId&&s.role==="drums");
+          if(!retained)return Response.json({error:"The complete native drum performance is unavailable."},{status:422});
+          const restartKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-melodic-restart-v1",proposal.plan,clocks,selected.map(verifiedRoleMetadata)]);
+          const base=proposal.plan;
+          const restart=nativeMelodicRestartCache.remember(restartKey,()=>({plan:fitNativeMelodicRestart({plan:base,clocks,nativeDrums:retained,nativeOriginal:nativeMelodicOriginal!})}),()=>true);
+          if(!restart.plan)return Response.json({error:"The complete native drum restart did not independently verify musical timing and quiet source edges."},{status:422});
+          proposal.plan=restart.plan;
+        }
+        if(recoveredSourceClocks.size){
+          let recovered:ReturnType<typeof fitSharedClockDrumRestart>=null;
+          if(recoveredSourceClocks.size===1&&recoveredSourceClocks.has(nativeLeadId)&&physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&nativeBass&&nativeOther){
+            const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["shared-clock-drum-v1",base,clocks,[nativeOriginalDrums,donorDrums,nativeBass,nativeOther].map(verifiedRoleMetadata)]);
+            recovered=nativeSharedClockDrumCache.remember(key,()=>({plan:fitSharedClockDrumRestart({plan:base,clocks,nativeDrums:nativeOriginalDrums!,donorDrums:donorDrums!,nativeBass:nativeBass!,nativeOther:nativeOther!})}),()=>true).plan;
+          }
+          if(!recovered)return Response.json({error:"The shared source pulse is measured, but this complete role arrangement lacks independent pocket and restart proof."},{status:422});
+          proposal.plan=recovered;
+        }
+        if(nativeOriginalDrums&&donorDrums&&nativeBass&&!proposal.plan.nativeDrumPhysicalClock&&!proposal.plan.nativeSharedClockDrumRestart){
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-entry-v1",proposal.plan,clocks,[nativeOriginalDrums,donorDrums,nativeBass].map(verifiedRoleMetadata)]);
+          proposal.plan=nativeDrumEntryCache.remember(key,()=>fitNativeDrumEntry({plan:proposal.plan,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass}),()=>true);
+        }
+
+        if(!deepBacking&&proposal.plan.roles.length===4&&proposal.plan.roles.filter(r=>r.native).length===3&&!proposal.plan.roles.find(r=>r.role==="vocals")?.native&&proposal.plan.clockRefinement&&proposal.plan.durationFrames>nativeClock.frames){
+          const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-extended-vocal-entry-v1",base,clocks,selected.map(verifiedRoleMetadata)]);
+          try{proposal.plan=nativeExtendedVocalEntryCache.remember(key,()=>fitExtendedVocalEntry(base,clocks,selected),()=>true);}catch{proposal.plan=base;}
+        }
+        const balanceMode=body.nativeGroupBalance==="vocal-space"?"vocal-space":body.nativeGroupBalance===true?"group":"none";
+        const originals:NativeRolePcm[]=[];
+        const anchorRoles=NATIVE_ROLES.filter(r=>roles[r]!==vocalsId);
+        if(balanceMode!=="none"){
+          const anchor=clocks.find(c=>c.sourceId===vocalsId)!;
+          for(const role of anchorRoles){
+            const asset=resolvedVocalSource.allStems.find(s=>s.stemType===role)!;
+            const pcm=await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null);
+            if(pcm&&pcm.length===anchor.frames*2)
+              originals.push({sourceId:vocalsId,sourceChecksumSha256:anchor.sourceChecksumSha256,
+                stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
+          }
+        }
+        // The exact current clock, hypothesis, selected roles and comparison
+        // inputs bind the final fit. Missing comparison evidence never creates
+        // a reusable entry. All of the above reads/checksums still run on hits.
+        const fitKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+          [proposal.plan,clocks,roles,selected.map(verifiedRoleMetadata),balanceMode,
+            verifiedOriginalBass?[originalBassAsset!.id,originalBassAsset!.checksumSha256,verifiedOriginalBass.length/2]:null,
+            originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
+        const fit=deepBacking?{plan:proposal.plan,harmony:{status:"unavailable",reason:"Deep guitar and piano harmonic fit is not yet verified; original pitch and backing levels retained.",pitchSemitones:0}}:nativeRoleFitCache.remember(fitKey,()=>{
+          const result=coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
+            ...(verifiedOriginalBass?{originalNativeBass:verifiedOriginalBass}:{})});
+          if(balanceMode!=="none")result.plan.groupBalance=deepBassDonor?fitNativeDeepBassBudget(result.plan,selected,deepBassOriginal):balanceMode==="vocal-space"?
+            fitNativeVocalSpace(result.plan,selected,originals):fitNativeRoleGroupBalance(result.plan,selected,originals);
+          return result;
+        },value=>(roles.bass===nativeLeadId||Boolean(verifiedOriginalBass))&&
+          (balanceMode==="none"||originals.length===anchorRoles.length&&value.plan.groupBalance?.status!=="unverified")&&
+          (value.harmony.status==="measured"||("recurringCore" in value.harmony&&Boolean(value.harmony.recurringCore))||Boolean(melodicGroupRequested&&value.plan.nativeMelodicGroupClock)));
+        if(melodicGroupRequested&&!fit.plan.nativeMelodicGroupClock)return Response.json({error:fit.harmony.reason},{status:422});
+        let plan=deepBacking?fitNativeDeepBackingRestart(fit.plan,clocks,selected):fit.plan;
+        let harmony:typeof fit.harmony|ReturnType<typeof fitNativeDeepVocalHarmony>["harmony"]=fit.harmony;
+        if(deepBacking){
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["deep-harmony",plan,selected.map(verifiedRoleMetadata)]);
+          const result=nativeDeepHarmonyCache.remember(key,()=>fitNativeDeepVocalHarmony(plan,selected),()=>true);
+          plan=result.plan;harmony=result.harmony;
+        }
+        if(deepBacking&&!deepVocalBalance&&plan.nativeDeepHarmony?.status==="measured"&&plan.nativeDeepHarmony.pitchSemitones!==0){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["fused-vocal-v1",base,selected.map(verifiedRoleMetadata)]);
+          try{plan=nativeFusedVocalCache.remember(key,()=>fitNativeFusedVocal(base,selected),()=>true);}catch{plan=base;}
+          harmony=plan.nativeDeepHarmony??harmony;
+        }
+        if(deepVocalBalance){
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+            ["deep-vocal-balance",plan,selected.map(verifiedRoleMetadata),deepReference?verifiedRoleMetadata(deepReference):null,deepSource]);
+          const balance=nativeDeepVocalBalanceCache.remember(key,
+            ()=>fitNativeDeepVocalBalance(plan,selected,deepReference,deepSource),value=>value.status!=="unverified");
+          plan={...plan,deepVocalBalance:balance};
+        }
+        if(body.nativeBassRenderMode!=="legacy"){
+          const {groupBalance:legacyBalance,...transformPlan}=plan;
+          const eligible=harmony.status==="measured"&&harmony.pitchSemitones!==0&&fusedNativeBassPlan(transformPlan);
+          let candidate:ReturnType<typeof fitNativeFusedBass>=null;
+          if(eligible){
+            // Current verified immutable source bytes and exact plan bind even a
+            // refusal. Cache only derived evidence, never the rendered PCM.
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+              ["fused-bass-proof-v1",transformPlan,selected.map(verifiedRoleMetadata)]);
+            try{
+              candidate=nativeFusedBassCache.remember(key,()=>({plan:fitNativeFusedBass(transformPlan,selected)}),()=>true).plan;
+            }catch{
+              // An unexpected renderer/resource failure cannot approve a new
+              // transform, or mark that source permanently incompatible.
+              candidate=null;
+            }
+          }
+          if(candidate){
+            // Source-role balance is separate from warp preparation. Recompute
+            // actual pitched vocal-space evidence for the selected renderer,
+            // never keep a gain decision inferred from the legacy bass output.
+            if(legacyBalance&&balanceMode!=="none"){
+              const chosen=candidate;
+              const balanceKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+                ["fused-bass-balance-v1",chosen,balanceMode,selected.map(verifiedRoleMetadata),originals.map(verifiedRoleMetadata)]);
+              const groupBalance=nativeFusedBassBalanceCache.remember(balanceKey,()=>balanceMode==="vocal-space"?
+                fitNativeVocalSpace(chosen,selected,originals):fitNativeRoleGroupBalance(chosen,selected,originals),
+                value=>originals.length===anchorRoles.length&&value.status!=="unverified");
+              candidate={...candidate,groupBalance};
+            }
+            plan=candidate;
+          }
+          else if(body.nativeBassRenderMode==="fused-bass-v1")
+            return Response.json({error:"Fused bass could not independently verify complete pitch, paired attacks and quiet source intervals."},{status:422});
+        }
+        if(physicalDrumRequested&&donorDrums&&!plan.groupBalance){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-attack-aligned-v1",base,verifiedRoleMetadata(donorDrums)]);
+          try{plan=nativeDrumAttackCache.remember(key,()=>fitNativeDrumAttackPreparation(base,selected),()=>true);}catch{plan=base;}
+        }
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-variable-clock-v1",base,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
+          try{plan=nativeVariableDrumCache.remember(key,()=>fitNativeVariableDrum(base,clocks,variableOriginals,nativeOriginalDrums!,selected),()=>true);}catch{plan=base;}
+        if(physicalDrumRequested&&nativeOriginalDrums){const original=variableOriginals.find(o=>o.sourceId===nativeLeadId),drum=plan.roles.find(r=>r.role==="drums"&&!r.native),last=drum?.passes.at(-1);
+          if(original&&drum?.passes.length===2&&last&&last.durationFrames>=5292&&last.durationFrames<=22050){const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-drum-quiet-tail-v1",base,original.checksum,nativeOriginalDrums.stemChecksumSha256,selected.map(verifiedRoleMetadata)]);
+            try{plan=nativeDrumQuietTailCache.remember(key,()=>fitNativeDrumQuietTail({plan:base,selected,nativeDrums:nativeOriginalDrums!,leadOriginal:original}),()=>true);}catch{plan=base;}}
+        }
+          variableOriginals.length=0;
+        }
+        if(nativeRhythmSourceBudget)plan={...plan,nativeRhythmSourceBudget};
+        if(!deepBacking&&balanceMode==="none"&&harmony.status==="unavailable"&&plan.clockRefinement&&plan.roles.filter(r=>r.native).length===3&&!plan.roles.find(r=>r.role==="vocals")?.native){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-native-loop-timing-v1",base,clocks,selected.map(verifiedRoleMetadata)]);
+          try{
+            const candidate=nativeVocalLoopCache.remember(key,()=>{
+              const next=fitNativeVocalLoopTiming(base,clocks,selected);
+              if(next===base)return {plan:base,harmony:null};
+              const checked=fitNativeRoleHarmony({plan:next,clocks,roleSourceIds:roles,selected,fixedPlacement:true});
+              // A new pitch move is a different prepared performance. Do not
+              // claim it shares the existing actual attack proof.
+              if(!checked.plan.nativeVocalBackingTiming||checked.plan.roles.find(r=>r.role==="vocals")?.pitchSemitones!==0)return {plan:base,harmony:null};
+              return {plan:checked.plan,harmony:checked.harmony};
+            },()=>true);
+            plan=candidate.plan;if(candidate.harmony)harmony=candidate.harmony;
+          }catch{plan=base;}
+        }
+        if(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v1",base,selected.map(verifiedRoleMetadata)]);
+          try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
+        }
+        const subdivisionWarnings:string[]=[];
+        if(inspectSubdivision&&subdivisionEvidence.size===2){
+          const pick=(id:string)=>["drums","other","vocals","bass","guitar","piano"].map(role=>plan.roles.find(r=>r.sourceId===id&&r.role===role)).find(Boolean);
+          const a=subdivisionEvidence.get(vocalsId),b=subdivisionEvidence.get(bedId),ra=pick(vocalsId),rb=pick(bedId);
+          if(a&&b&&ra&&rb){const compared=compareMappedRecurringSubdivisions({a:{context:a,role:ra},b:{context:b,role:rb},timelineFrames:plan.durationFrames});
+            if(compared?.relation==="contrasting-recurring-families")subdivisionWarnings.push(`Source groove context: recurring straight and three-part subdivisions overlap in ${(compared.comparedFrames/44100).toFixed(1)} seconds of the planned ${ra.role}/${rb.role} placement. Check the pocket; this is source context, not a measurement of the rendered mix.`);
+            else if(compared?.relation==="same-recurring-family")subdivisionWarnings.push(`Source groove context: the same recurring subdivision family overlaps in ${(compared.comparedFrames/44100).toFixed(1)} seconds of the planned placement. Other passages remain unverified; audition for musical feel.`);
+          }
+        }
+        if(inspectSubdivision&&!subdivisionWarnings.length)subdivisionWarnings.push("Source groove context: insufficient independently corroborated overlapping subdivision evidence. No groove compatibility judgment was made.");
+        const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+        if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)
+          return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});
+        if(action==="plan")return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
+          durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
+          warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
+        // Save needs only the same verified fixed master gain, not a second
+        // full audio synthesis. Never cache PCM; the plan and all current
+        // source/stem checksums bind this derived scalar to the preview.
+        const nativeMasterKey=verifiedNativeMasterGainKey({userId:user.id,projectId},nativePlanFingerprint,selected.map(verifiedRoleMetadata));
+        const previousMaster=cachedNativeMasterGain(nativeMasterGainCache,nativeMasterKey,plan.durationFrames);
+        const nativeMasterGainReused=action==="save"&&previousMaster!==null;
+        const rendered=nativeMasterGainReused?null:renderNativeRoleStaticMaster(plan,selected,(r,pcm)=>{
+          // The render already verified these actual source bytes. Seed only
+          // the identical pre-taper whole role; saved clips still require
+          // their own authorization, version and exact frame binding.
+          const asset=(r.sourceId===vocalsId?resolvedVocalSource:resolvedBedSource).allStems.find(stem=>stem.stemType===r.role);
+          if(!asset||asset.checksumSha256!==r.stemChecksumSha256)return;
+          try{
+            preparedRoleRanges.seedLong(preparedRoleKey(asset.id,r.stemChecksumSha256,r.durationRatio,r.pitchSemitones,
+              r.renderMode,r.preparedSourceFrames,r.preparedOutputFrames,r.warpPoints),r.preparedSourceFrames,r.preparedOutputFrames,pcm);
+          }catch(error){console.warn("Prepared role preview cache unavailable",error);}
+        });
+        const nativeMasterGain=nativeMasterGainReused?previousMaster!:rendered!.masterGain;
+        if(rendered){
+          if(rendered.pcm.length!==plan.durationFrames*2||!Number.isFinite(nativeMasterGain)||nativeMasterGain<=0||nativeMasterGain>1)
+            throw Error("Invalid verified native static master.");
+          nativeMasterGainCache.remember(nativeMasterKey,()=>({frames:plan.durationFrames,masterGain:nativeMasterGain}),()=>true);
+        }
+        if(action==="save"){
+          // Persist the original assets and every sample-clock pass. The
+          // editable ms controls are a rounded projection, not a new clock.
+          const assetFor=(r:typeof plan.roles[number])=>(r.sourceId===vocalsId?resolvedVocalSource:resolvedBedSource)
+            .allStems.find(stem=>stem.stemType===r.role)!;
+          const saved=await db.transaction(async tx=>{
+            const [remix]=await tx.insert(remixSessions).values({projectId,ownerId:user.id,
+              name:"Native source-clock mashup (experimental)",masterVolume:nativeMasterGain,
+              loopStartMs:0,loopEndMs:null,tempoBpm:plan.masterBpm,timeSignatureNumerator:4,
+              timeSignatureDenominator:4,gridDivision:"beat",snapEnabled:false,targetKey:null}).returning();
+            const tracks=await tx.insert(remixTracks).values(plan.roles.map((r,sortOrder)=>({
+              remixSessionId:remix.id,stemAssetId:assetFor(r).id,name:r.role+" ("+(r.native?"native":"fitted")+")",sortOrder,volume:plan.groupBalance?.volume[r.role]??1,pan:0,
+            }))).returning();
+            const bound=plan.roles.flatMap(r=>r.passes.map(pass=>{
+              const stem=assetFor(r),track=tracks.find(t=>t.stemAssetId===stem.id)!;
+              const timelineStartMs=Math.round(pass.timelineStartFrame/44.1);
+              const durationMs=Math.round((pass.timelineStartFrame+pass.durationFrames)/44.1)-timelineStartMs;
+              const map=donorClipTempoMap(pass.durationFrames/r.durationRatio/44.1,pass.durationFrames/44.1,r.durationRatio);
+              if(!map||durationMs<=0)throw Error("Exact native role clip cannot be persisted.");
+              return {r,pass,stem,track,map:{...map,uniformStretchRatio:r.durationRatio,
+                preparedRole:{sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,
+                  timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:!r.native||r.passes.length>1,
+                  ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{})}},
+                clip:{id:randomUUID(),remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs,durationMs,sourceOffsetMs:0,
+                  gain:1,fadeInMs:0,fadeOutMs:0,tempoSyncEnabled:true,keySyncEnabled:false,pitchShiftSemitones:r.pitchSemitones,beatSnapEnabled:false}};
+            }));
+            const clips=await tx.insert(remixClips).values(bound.map(b=>b.clip)).returning();
+            const clipTimingMaps=bound.map(b=>{
+              const map=createPersistedClipTempoMap({clipId:b.clip.id,remixTrackId:b.track.id,stemAssetId:b.stem.id,
+                sourceAssetId:b.r.sourceId,sourceChecksumSha256:b.r.sourceChecksumSha256,stemChecksumSha256:b.r.stemChecksumSha256,
+                timelineStartMs:b.clip.timelineStartMs,durationMs:b.clip.durationMs,sourceOffsetMs:0,sessionTempoBpm:remix.tempoBpm,
+                baseStretchRatio:b.r.durationRatio,map:b.map});
+              if(!map)throw Error("Exact native role map rejected by persistence validator.");
+              return map;
+            });
+            // No ducking or master dynamics: one fixed gain reproduces the
+            // linear preview. The contract also selects the unity pan law.
+            const hop=44;
+            const instantMixContract=makeInstantMixContract({hop,depth:new Float32Array(Math.ceil(plan.durationFrames/hop))},44100,plan.durationFrames,0,[]);
+            const automation=plan.deepVocalBalance?.status==="applied"?[{
+              remixTrackId:tracks.find(t=>t.name.startsWith("vocals "))!.id,parameter:"volume" as const,points:plan.deepVocalBalance.points!,
+            }]:[];
+            if(automation.length)await tx.insert(remixAutomationPoints).values(automation.flatMap(lane=>lane.points.map(point=>({
+              remixSessionId:remix.id,remixTrackId:lane.remixTrackId,parameter:lane.parameter,timelineMs:point.timelineMs,value:point.value,
+            }))));
+            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,
+              bedTempoStemIds:tracks.map(t=>t.stemAssetId),donorTempoStemIds:[],instantMixContract},
+              tracks:tracks.map(track=>({...track,clips:clips.filter(c=>c.remixTrackId===track.id)})),automation};
+            const [version]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:user.id,
+              name:"Initial native role arrangement",snapshot:JSON.stringify(snapshot)}).returning();
+            return {remix,version};
+          });
+          return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,warnings:["Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
+        }
+        return new Response(encodeWav16(rendered!.pcm,44100) as unknown as BodyInit,{headers:{"content-type":"audio/wav",
+          "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint}});
+      }
       // Measure retained roles against their OWN source grid before composite
       // re-analysis can replace the mixture's tempo/grid evidence.
       const originalBedGrid = trustedAnalysisBeatGrid(bed.beatGridMs, bed.bpmConfidence, bed.beatConfidence);
@@ -1657,7 +2373,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       ];
       bed.drumEvents = grooveEvidence.drumEvents;
       bed.bassEvents = grooveEvidence.bassEvents;
-      bed.grooveWarnings = grooveEvidence.warnings;
+      bed.grooveWarnings = [...(bed.grooveWarnings??[]),...grooveEvidence.warnings];
       if (bed.evidence) {
         bed.evidence.features.drumEvents = grooveEvidence.drumProvenance
           ? measuredEvidence(grooveEvidence.drumEvents, grooveEvidence.drumProvenance)
@@ -1681,6 +2397,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       // not treated as aligned until a placement has mapped their timebase.
       // ---------------------------------------------------------------------
       let compositionForPlan: RenderedComposition | null = null;
+      let plannedBedAudio: Extract<Awaited<ReturnType<typeof loadInstrumentalBed>>, { ok: true }> | null = null;
+      let plannedVocalAudio: Float32Array | null = null;
+      let deliveryNativeMelodic: ReturnType<typeof deliveryMelodicBank> = null;
       let donorStemsForPlan = new Map<string, Float32Array>();
       let donorStemAssetsForPlan = new Map<string, typeof stemAssets.$inferSelect>();
       /**
@@ -1726,13 +2445,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             resolved.composition.replacedBedStemTypes,
           ).catch(() => null);
           const compositionPcm = composedBed?.ok ? composedBed.pcm : null;
-          if (compositionPcm) {
-            bed = bedProfileFromComposition(
-              bed,
-              compositionPcm,
-              resolved.composition.replacedBedStemTypes,
-              composedBed?.ok ? composedBed.analysisStemPcms : [],
-            );
+          if (composedBed?.ok && compositionPcm) {
+            if (alignmentStrategy === "full-length") plannedBedAudio = composedBed;
+            bed = bedProfileFromComposition({
+              original: bed,
+              retainedBedPcm: compositionPcm,
+              replacedStemTypes: resolved.composition.replacedBedStemTypes,
+              analysisStemPcms: composedBed.analysisStemPcms,
+              sampleRate: RENDER_SAMPLE_RATE,
+            });
+            if (alignmentStrategy === "full-length") {
+              bed = retainFullLengthLeadClock(originalBed, bed);
+            }
             plannedAgainstComposition = {
               replacedStemTypes: [...resolved.composition.replacedBedStemTypes],
               signalScope: "retained-bed-source-clock",
@@ -1757,6 +2481,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         projectId,
         vocalsId,
         resolvedVocalSource.info.separationJobId,
+        alignmentStrategy === "full-length" && donorStemsForPlan.has("donor_bass"),
       );
       vocals.stemGrooves = [...donorStemsForPlan.keys()].flatMap((name) => {
         const role = name.slice("donor_".length);
@@ -1769,7 +2494,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           : role === "other" ? donorGrooveEvidence?.melodicProvenance : donorGrooveEvidence?.drumProvenance;
         return [{ ...measureStemGroove(role, events, donorGrid, vocals.beatConfidence), provenance: provenance ?? null }];
       });
-      const drumRecommendation = recommendDonorDrumsForMashup({
+      let drumRecommendation = recommendDonorDrumsForMashup({
         donor: vocals,
         bed: originalBed,
         donorEvidence: donorGrooveEvidence,
@@ -1786,14 +2511,201 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         ),
       });
 
+      // Compare needs the same Full Length evidence as render/save. Keep
+      // the other candidates on their original profiles.
+      const fullLength = action === "compare" && !donorStemsForPlan.size
+        ? { vocals: { ...vocals }, bed: { ...bed } }
+        : alignmentStrategy === "full-length" ? { vocals, bed } : undefined;
+      if (fullLength) {
+        const { vocals, bed } = fullLength;
+        if(action==="compare")await Promise.all([
+          applyNativeMeterAliasTiming(projectId,vocals,resolvedVocalSource),
+          applyNativeMeterAliasTiming(projectId,bed,resolvedBedSource),
+        ]);
+        // The catalog stores rounded durations. Use checksum-current decoded
+        // samples here so the plan, WAV and Studio don't disagree by half a beat.
+        const exactVocal = resolvedVocalSource.allStems.find((stem) => stem.stemType === "vocals");
+        const [vocalAudio, bedAudio] = await Promise.all([
+          exactVocal ? stemPcm(exactVocal.storageKey, exactVocal.checksumSha256).catch(() => null) : null,
+          plannedBedAudio ?? loadInstrumentalBed(
+            projectId, bedId, resolvedBedSource, compositionForPlan?.replacedBedStemTypes ?? [],
+          ).catch(() => null),
+        ]);
+        if (vocalAudio && vocalAudio.length > 0) {
+          plannedVocalAudio = vocalAudio;
+          vocals.durationMs = Math.round(vocalAudio.length / 2 / RENDER_SAMPLE_RATE * 1000);
+        }
+        if (bedAudio?.ok && bedAudio.pcm.length > 0) {
+          plannedBedAudio = bedAudio;
+          bed.durationMs = Math.round(bedAudio.pcm.length / 2 / RENDER_SAMPLE_RATE * 1000);
+          bed.grooveOpening = measureGrooveOpening(bedAudio.analysisStemPcms, RENDER_SAMPLE_RATE);
+          const retainedDrums = bedAudio.analysisStemPcms.find(stem => stem.stemType === "drums");
+          const donorDrums = resolvedVocalSource.allStems.find(stem => stem.stemType === "drums");
+          // Experimental: measure both observed coarse pulse views of the
+          // faster source before planning. Do not invent an intermediate grid.
+          const octavePocket=process.env.WAVEYARD_OCTAVE_POCKET==="1";
+          const fastVocal=octavePocket&&typeof vocals.bpm==="number"&&typeof bed.bpm==="number"&&vocals.bpm>bed.bpm*1.5&&vocals.bpm<bed.bpm*2.5;
+          const fastBed=octavePocket&&typeof vocals.bpm==="number"&&typeof bed.bpm==="number"&&bed.bpm>vocals.bpm*1.5&&bed.bpm<vocals.bpm*2.5;
+          // Only an intact backing has its original singer as a reliable
+          // phrasing reference. Never put that reference into the render.
+          if (vocalAudio && retainedDrums && !donorStemsForPlan.size) {
+            const original = resolvedBedSource.allStems.find(s => s.stemType === "vocals");
+            const reference = original && await stemPcm(original.storageKey, original.checksumSha256).catch(() => null);
+            if (reference) bed.pocket = measurePhrasePocket(bed, bedAudio.analysisStemPcms, reference, process.env.WAVEYARD_DRUM_CONTEXT === "1",fastBed);
+          }
+          if ((bed.grooveOpening || bed.pocket || (vocalAudio && !donorStemsForPlan.size)) && retainedDrums && donorDrums) {
+            const donorDrumPcm = await stemPcm(donorDrums.storageKey, donorDrums.checksumSha256).catch(() => null);
+            if (donorDrumPcm) {
+              if (bed.grooveOpening || bed.pocket) {
+                bed.backbeatParity = measureBackbeatParity(bed, retainedDrums.pcm, RENDER_SAMPLE_RATE);
+                vocals.backbeatParity = measureBackbeatParity(vocals, donorDrumPcm, RENDER_SAMPLE_RATE);
+              }
+              if (vocalAudio && !donorStemsForPlan.size) {
+                const accompaniment = [{stemType: "drums", pcm: donorDrumPcm}];
+                for (const stem of resolvedVocalSource.allStems) {
+                  if (!["bass", "other", "guitar", "piano"].includes(stem.stemType)) continue;
+                  const pcm = await stemPcm(stem.storageKey, stem.checksumSha256).catch(() => null);
+                  if (!pcm) {
+                    accompaniment.length = 0;
+                    break;
+                  }
+                  accompaniment.push({stemType: stem.stemType, pcm});
+                }
+                if (bed.pocket) vocals.pocket = measurePhrasePocket(vocals, accompaniment, vocalAudio, process.env.WAVEYARD_DRUM_CONTEXT === "1",fastVocal);
+                deliveryNativeMelodic = deliveryMelodicBank(accompaniment);
+              }
+            }
+          }
+        }
+      }
+
+      // Full Length transforms donor lanes independently. The native-rate
+      // recommendation cannot describe that actual arrangement. Bind both
+      // independent drum roles to the selected bank and measure their fitted
+      // clocks before proposing a role change.
+      let fittedDrumDurations:{lead:number;donor:number}|null=null;
+      if(fullLength){
+        const leadStem=resolvedBedSource.allStems.find(s=>s.stemType==="drums");
+        const donorStem=resolvedVocalSource.allStems.find(s=>s.stemType==="drums");
+        const lp=grooveEvidence.drumProvenance,dp=donorGrooveEvidence.drumProvenance;
+        if(leadStem&&donorStem&&lp&&dp&&lp.sourceChecksumSha256===originalBed.sourceChecksumSha256
+          &&dp.sourceChecksumSha256===fullLength.vocals.sourceChecksumSha256
+          &&lp.stemAssetId===leadStem.id&&lp.stemChecksumSha256===leadStem.checksumSha256
+          &&dp.stemAssetId===donorStem.id&&dp.stemChecksumSha256===donorStem.checksumSha256){
+          const [a,b]=await Promise.all([stemPcm(leadStem.storageKey,leadStem.checksumSha256).catch(()=>null),
+            stemPcm(donorStem.storageKey,donorStem.checksumSha256).catch(()=>null)]);
+          if(a?.length&&b?.length)fittedDrumDurations={lead:Math.round(a.length/2/RENDER_SAMPLE_RATE*1000),donor:Math.round(b.length/2/RENDER_SAMPLE_RATE*1000)};
+        }
+      }
+      const fittedDrumRecommendation=(plan:MashupPlan,voice:MashupSourceProfile,lead:MashupSourceProfile):DonorDrumRecommendation=>{
+        if(!fittedDrumDurations)return {outcome:"unavailable",measurements:null,reason:"Current separate drum assets and timing evidence could not be verified for this fitted Full Length arrangement."};
+        const leadGrid=trustedAnalysisBeatGrid(lead.beatGridMs,lead.bpmConfidence,lead.beatConfidence);
+        const voiceGrid=trustedAnalysisBeatGrid(voice.beatGridMs,voice.bpmConfidence,voice.beatConfidence);
+        const measured=assessFullLengthDrumPlacement({plan,
+          lead:{...measureStemGroove("drums",grooveEvidence.drumEvents,leadGrid,lead.beatConfidence),provenance:grooveEvidence.drumProvenance},
+          donor:{...measureStemGroove("drums",donorGrooveEvidence.drumEvents,voiceGrid,voice.beatConfidence),provenance:donorGrooveEvidence.drumProvenance},
+          leadGrid,donorGrid:voiceGrid,leadBeatConfidence:lead.beatConfidence,donorBeatConfidence:voice.beatConfidence,
+          leadDurationMs:fittedDrumDurations.lead,donorDurationMs:fittedDrumDurations.donor});
+        return {outcome:measured.decision,measurements:measured.measurements,
+          reason:(stemDecisions.drums==="retain"?"If auditioned at the current timing plan, before a new composition is refitted: ":"")+measured.reason};
+      };
+
+      const applyDeliveryFit = (plan: MashupPlan, lead: MashupSourceProfile) => {
+        // Complete retained Standard or Deep backing: source bytes were verified while
+        // loading the original bed and independent donor. Never apply this
+        // to a replacement, a bed loop, or an attached donor instrument.
+        if (plan.alignmentStrategy !== "full-length" || donorStemsForPlan.size || !plannedVocalAudio || !deliveryNativeMelodic
+          || !plannedBedAudio?.ok || !Array.isArray(lead.beatGridMs)) return;
+        const melodic = deliveryMelodicBank(plannedBedAudio.analysisStemPcms);
+        if (!melodic) return;
+        const fit = measureFullLengthDeliveryFit({plan,vocalPcm:plannedVocalAudio,nativeOtherPcm:deliveryNativeMelodic.pcm,
+          leadOtherPcm:melodic.pcm,leadBeatGridMs:lead.beatGridMs});
+        if (fit?.envelope) {
+          const points = deliverySpaceVolumePoints(fit.envelope);
+          if (points) {
+            plan.deliverySpace = {envelope:fit.envelope,points,roles:melodic.roles};
+            plan.rationale.push("Dense vocal delivery and excess native-relative instrumental attacks justify a bounded, editable gain curve on the retained melodic roles; rhythm sources remain on their clock.");
+          }
+        }
+        if (fit?.pause) {
+          const {sourceCutMs,mappedNaturalPauseMs,addedPauseMs,segments} = fit.pause;
+          plan.segments = segments;
+          plan.deliveryPause = {sourceCutMs,mappedNaturalPauseMs,addedPauseMs};
+          plan.rationale.push(`A measured compressed vocal rest at source ${(sourceCutMs/1000).toFixed(3)}s receives ${addedPauseMs}ms of independent space; no source is cut and the retained backing is unchanged.`);
+          plan.warnings.push("The deliberate phrase-rest edit supersedes the measured whole-performance phase score; listening quality is not established by a beat-grid metric.");
+        }
+      };
+
+      const applyVocalHarmony = (plan: MashupPlan) => {
+        if (plan.alignmentStrategy !== "full-length" || plan.keyRelationship !== "unknown"
+          || plan.vocalsPitchSemitones !== 0 || donorStemsForPlan.size
+          || !plannedVocalAudio || !plannedBedAudio?.ok) return;
+        const voiceProfile = fullLength?.vocals ?? vocals;
+        const voice = resolvedVocalSource.allStems.find(stem=>stem.stemType==="vocals");
+        const evidence = voiceProfile.evidence?.features.vocalPitchFrames;
+        if (!voice || evidence?.status !== "measured" || evidence.provenance.subject !== "separated-stem"
+          || evidence.provenance.sourceChecksumSha256 !== voiceProfile.sourceChecksumSha256
+          || evidence.provenance.stemAssetId !== voice.id
+          || evidence.provenance.stemChecksumSha256 !== voice.checksumSha256
+          || evidence.value.some(frame=>frame.timestampMs>voiceProfile.durationMs)) return;
+        const parts = plannedBedAudio.analysisStemPcms;
+        const bass = parts.find(stem=>stem.stemType==="bass");
+        const melody = deliveryMelodicBank(parts);
+        if(!bass || !melody) return;
+        const melodyParts=parts.filter(p=>["other","guitar","piano"].includes(p.stemType));
+        if(!bass.stemChecksumSha256 || !melodyParts.length || melodyParts.some(p=>!p.stemChecksumSha256))return;
+        const bassBank=measuredVocalBackingBank(bass.pcm,"bass",[bass.stemChecksumSha256]);
+        const melodyBank=measuredVocalBackingBank(melody.pcm,"melody",melodyParts.map(p=>p.stemChecksumSha256));
+        let fit=fitFullLengthVocalHarmony({frames:evidence.value,segments:plan.segments,
+          ratio:plan.vocalsStretchRatio,sourceDurationMs:voiceProfile.durationMs,durationMs:plan.durationMs,
+          backingLoopMs:plan.backingLoopMs,bass:bassBank,melody:melodyBank});
+        // An ambiguous global pitch collection need not settle a local phrase.
+        // Test nearby four-pulse placements with freshly computed lead maps;
+        // accept nobody unless the same sustained singer frames support both
+        // retained layers across all quarters of the complete performance.
+        const leadProfile=fullLength?.bed??bed;
+        const originalEntry=plan.segments[0]?.mashupStartMs;
+        if(plan.backingLoopMs&&fit.status==="unavailable"&&fit.reason.includes("pitch collection")
+          &&originalEntry!==undefined&&plan.segments[0]?.localTempoMap&&!leadProfile.grooveOpening){
+          const fourPulses=240000/plan.masterBpm;
+          const candidates=[-2,-1,1,2].flatMap(k=>{
+            const entry=Math.round(originalEntry+fourPulses*k);
+            if(entry<0||entry>=leadProfile.durationMs)return [];
+            const proposal=planMashup(voiceProfile,leadProfile,{strategy:"full-length",jointTempo:false,fullLengthEntryCandidateMs:entry});
+            return proposal.ok?[proposal.plan]:[];
+          });
+          const joint=chooseJointLoopVocalPlacement({baseline:plan,candidates,frames:evidence.value,
+            sourceDurationMs:voiceProfile.durationMs,bass:bassBank,melody:melodyBank});
+          if(joint){Object.assign(plan,joint.plan);fit=joint.fit;}
+        }
+        plan.vocalHarmonyFit=fit;
+        if(!fit.semitones&&!fit.jointPlacement)return;
+        plan.vocalsPitchSemitones=fit.semitones;
+        // Keep the global key label unknown. Actual independent backing
+        // evidence authorized the transpose, not an untrusted key estimate.
+        plan.warnings=plan.warnings.filter(w=>!w.startsWith("Key analysis is missing")&&!w.startsWith("Key analysis confidence is below"));
+        plan.warnings.push("Global key labels remain unverified; this vocal-only musical fit is supported by independently measured retained pitch material, not a claim of listening quality.");
+        plan.rationale.push(fit.reason);
+      };
+
+      const allowMeasuredVocalRateCenter = !donorStemsForPlan.size && Boolean(
+        plannedVocalAudio && plannedBedAudio?.ok
+        && plannedBedAudio.analysisStemPcms.some(s=>s.stemType==="drums")
+        && plannedBedAudio.analysisStemPcms.some(s=>s.stemType==="bass")
+        && plannedBedAudio.analysisStemPcms.some(s=>["other","guitar","piano"].includes(s.stemType))
+      );
       if (action === "compare") {
         const bedInfo = await inspectBed(projectId, bedId);
-        const candidates = compareMashupAlignmentCandidates(vocals, bed, { jointTempo: true })
+        const candidates = compareMashupAlignmentCandidates(vocals, bed, { jointTempo: true, fullLength, allowMeasuredVocalRateCenter })
           .map((candidate) => ({
             ...candidate,
             drumRecommendation,
             bassRecommendation,
           }));
+        if (fullLength) for (const candidate of candidates) if (candidate.id === "full-length" && candidate.plan) {
+          applyDeliveryFit(candidate.plan,fullLength.bed); applyVocalHarmony(candidate.plan);
+          candidate.drumRecommendation=fittedDrumRecommendation(candidate.plan,fullLength.vocals,fullLength.bed);
+        }
         return Response.json({
           candidates,
           composition: compositionForPlan,
@@ -1807,11 +2719,118 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       // Each retained and donor stem now persists its own bounded timing map.
       const planned = planMashup(vocals, bed, {
         strategy: alignmentStrategy,
-        jointTempo: true,
+        // Full Length is led by the chosen backing timeline; avoid retiming
+        // that source to a compromise tempo whenever a donor is selected.
+        jointTempo: alignmentStrategy !== "full-length",
+        allowMeasuredVocalRateCenter,
       });
       if (!planned.ok) {
         return Response.json({ error: planned.reason }, { status: 422 });
       }
+      applyDeliveryFit(planned.plan,bed);
+      applyVocalHarmony(planned.plan);
+      if (alignmentStrategy === "full-length") {
+        if (donorStemsForPlan.size) {
+          planned.plan.donorRoleEntries = fitFullLengthRoleEntries({
+            baseEntryMs: planned.plan.segments[0]?.mashupStartMs ?? 0,
+            donorSourceOffsetMs: planned.plan.segments[0]?.vocalsFromMs ?? 0,
+            durationMs: planned.plan.durationMs,
+            donorRatio: planned.plan.vocalsStretchRatio,
+            donorTempoMap:planned.plan.segments[0]?.localTempoMap,
+            backingLoopMs:planned.plan.backingLoopMs,
+            lead: originalBedGrooves, donor: vocals.stemGrooves ?? [],
+            selectedRoles: Object.fromEntries([...donorStemsForPlan].map(([name, pcm]) => [
+              name.slice("donor_".length), Math.round(pcm.length / 2 / RENDER_SAMPLE_RATE * 1000),
+            ])),
+          });
+        }
+        const bassPcm = donorStemsForPlan.get("donor_bass");
+        if (bassPcm) {
+          const bassAsset = donorStemAssetsForPlan.get("donor_bass");
+          const chordEvidence = originalBed.evidence?.features.harmony;
+          const chordStem = chordEvidence?.status === "measured"
+            ? plannedBedAudio?.analysisStemPcms.find(stem =>
+              stem.stemAssetId === chordEvidence.provenance.stemAssetId
+              && stem.stemChecksumSha256 === chordEvidence.provenance.stemChecksumSha256)
+            : undefined;
+          const pitchEvidence = donorGrooveEvidence.bassPitchProvenance;
+          const chords = chordStem && chordEvidence?.status === "measured"
+            && chordEvidence.provenance.subject === "separated-stem"
+            && chordEvidence.provenance.sourceChecksumSha256 === originalBed.sourceChecksumSha256
+            && !compositionForPlan?.layeredStemTypes.some(role => ["other","guitar","piano"].includes(role))
+            ? bedChordsFromHarmonyEvents(chordEvidence.value) : [];
+          const notes = bassAsset && pitchEvidence?.sourceChecksumSha256 === vocals.sourceChecksumSha256
+            && pitchEvidence?.stemAssetId === bassAsset.id
+            && pitchEvidence?.stemChecksumSha256 === bassAsset.checksumSha256
+            ? donorGrooveEvidence.bassPitchNotes : [];
+          planned.plan.donorBassFit = fitFullLengthBass({
+            notes, chords, durationMs: planned.plan.durationMs,
+            salience: chords.length && plannedBedAudio
+              ? retainedPitchClassWindows(plannedBedAudio.analysisStemPcms,
+                trustedAnalysisBeatGrid(bed.beatGridMs,bed.bpmConfidence,bed.beatConfidence))
+              : [],
+            backingLoopMs: planned.plan.backingLoopMs,
+            passes: planDonorLayerPasses(planned.plan, Math.round(bassPcm.length / 2 / RENDER_SAMPLE_RATE * 1000), "bass"),
+          });
+          (planned.plan.donorBassFit.status === "measured" ? planned.plan.rationale : planned.plan.warnings)
+            .push(planned.plan.donorBassFit.reason);
+        }
+        const instrumentRoles = ["other","guitar","piano"].filter(role=>donorStemsForPlan.has("donor_"+role));
+        if (instrumentRoles.length) {
+          planned.plan.donorInstrumentFits = {};
+          for (const role of instrumentRoles) {
+            const pcm = donorStemsForPlan.get("donor_"+role)!;
+            const asset = donorStemAssetsForPlan.get("donor_"+role);
+            const vocalAsset = resolvedVocalSource.allStems.find(stem=>stem.stemType==="vocals");
+            const retainedBass = plannedBedAudio?.analysisStemPcms.find(stem=>stem.stemType==="bass");
+            const bassProvenance = grooveEvidence.bassPitchProvenance;
+            // Multiple pitched donors or layered bass require a joint harmonic
+            // decision; don't independently retune pieces of one performance.
+            const eligible = instrumentRoles.length===1 && stemDecisions.bass==="retain"
+              && asset && vocalAsset && plannedVocalAudio && retainedBass
+              && bassProvenance?.sourceChecksumSha256===originalBed.sourceChecksumSha256
+              && bassProvenance?.stemAssetId===retainedBass.stemAssetId
+              && bassProvenance?.stemChecksumSha256===retainedBass.stemChecksumSha256;
+            if (!eligible || !asset || !vocalAsset || !plannedVocalAudio) {
+              planned.plan.donorInstrumentFits[role] = {status:"unavailable",pitchSemitones:0,scores:[],
+                reason:"Joint donor harmony or independently verified retained bass is unavailable. Preserve the selected instrument's pitch."};
+              continue;
+            }
+            const source = retainedPitchClassWindows([{stemType:role,pcm,stemAssetId:asset.id,stemChecksumSha256:asset.checksumSha256!}],
+              donorGrid,[role]);
+            const vocal = retainedPitchClassWindows([{stemType:"vocals",pcm:plannedVocalAudio,stemAssetId:vocalAsset.id,stemChecksumSha256:vocalAsset.checksumSha256!}],
+              donorGrid,["vocals"]);
+            const durationMs=Math.round(pcm.length/2/RENDER_SAMPLE_RATE*1000);
+            const vocalPasses=planned.plan.segments.flatMap(segment=>{
+              const durationMs=segment.mashupEndMs-segment.mashupStartMs;
+              const map=donorClipTempoMap(segment.vocalsToMs-segment.vocalsFromMs,durationMs,planned.plan.vocalsStretchRatio,segment.localTempoMap);
+              return map?[{timelineStartMs:segment.mashupStartMs,sourceOffsetMs:segment.vocalsFromMs,durationMs,map}]:[];
+            });
+            planned.plan.donorInstrumentFits[role]=fitFullLengthInstrument({
+              source, vocal, retainedBass:grooveEvidence.bassPitchNotes,
+              retainedHarmony:retainedPitchClassWindows(plannedBedAudio?.analysisStemPcms??[],
+                trustedAnalysisBeatGrid(bed.beatGridMs,bed.bpmConfidence,bed.beatConfidence)),
+              instrumentPasses:planDonorLayerPasses(planned.plan,durationMs,role),
+              vocalPasses,vocalPitchSemitones:planned.plan.vocalsPitchSemitones,
+              durationMs:planned.plan.durationMs,backingLoopMs:planned.plan.backingLoopMs,
+            });
+            const jointVocalPitch = planned.plan.donorInstrumentFits[role].jointVocalPitchSemitones;
+            if (jointVocalPitch !== undefined) planned.plan.vocalsPitchSemitones = jointVocalPitch;
+          }
+          for(const fit of Object.values(planned.plan.donorInstrumentFits))
+            (fit.status==="measured"?planned.plan.rationale:planned.plan.warnings).push(fit.reason);
+        }
+        for (const [name, pcm] of donorStemsForPlan) {
+          const durationMs = Math.round(pcm.length / 2 / RENDER_SAMPLE_RATE * 1000);
+          const passes = planDonorLayerPasses(planned.plan, durationMs, name.slice("donor_".length));
+          if (passes.length > 1) {
+            planned.plan.warnings.push(
+              `Selected ${name.slice("donor_".length)} repeats from its own source start at ${passes.slice(1).map((pass) => (pass.timelineStartMs / 1000).toFixed(3)).join(", ")} s; these joins are not verified musical downbeats.`,
+            );
+          }
+        }
+      }
+      if(alignmentStrategy==="full-length")drumRecommendation=fittedDrumRecommendation(planned.plan,vocals,bed);
       const plannedVocalClipStart = planned.plan.segments[0]?.mashupStartMs;
       if (plannedVocalClipStart !== undefined && bed.sections.length > 0
         && !bed.sections.some((section) => Math.abs(section.startMs - plannedVocalClipStart) <= 120)) {
@@ -1846,7 +2865,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             { status: 422 },
           );
         }
-        const verifiedVocalsPcm = await stemPcm(vocalsStem.storageKey, vocalsStem.checksumSha256).catch(() => null);
+        const verifiedVocalsPcm = plannedVocalAudio ?? await stemPcm(vocalsStem.storageKey, vocalsStem.checksumSha256).catch(() => null);
         if (!verifiedVocalsPcm) {
           return Response.json(
             { error: "The authoritative donor vocal stem is corrupt, checksum-stale, or not 44.1 kHz stereo. Re-run separation before saving this remix." },
@@ -1864,7 +2883,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             { status: 422 },
           );
         }
-        const verifiedBed = await loadInstrumentalBed(
+        const verifiedBed = plannedBedAudio ?? await loadInstrumentalBed(
           projectId,
           bedId,
           resolvedBedSource,
@@ -1933,6 +2952,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
         // Verify genuine analysis confidence before enabling transform and snap flags
         const vocalTempoTrusted = trustedAnalysisBpm(vocals.bpm, vocals.bpmConfidence) !== null;
+        // Full-length planning can legitimately use a strong checksum-current
+        // isolated drum phase grid when raw BPM autocorrelation is weak. Save
+        // the exact internal planner transformation, not a second confidence
+        // decision that silently drops it in Studio. Snap still has its own
+        // independent confidence gate.
+        const vocalTempoSync = (segment: typeof planned.plan.segments[number]) =>
+          vocalTempoTrusted || (alignmentStrategy === "full-length" &&
+            (Boolean(segment.localTempoMap) || Math.abs(planned.plan.vocalsStretchRatio - 1) > 1e-9));
         const vocalKeyTrusted = trustedAnalysisKey(vocals.musicalKey, vocals.keyConfidence) !== null;
         const bedKeyTrusted = trustedAnalysisKey(bed.musicalKey, bed.keyConfidence) !== null;
         // Persist the planner's decision, not a second key decision in Studio.
@@ -1947,7 +2974,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const vocalClipMapKey = (timelineStartMs: number, sourceOffsetMs: number, durationMs: number) =>
           `${vocalsStem.id}:${timelineStartMs}:${sourceOffsetMs}:${durationMs}`;
         const vocalTempoMaps = new Map<string, NonNullable<ReturnType<typeof donorClipTempoMap>>>();
-        if (vocalTempoTrusted) {
+        if (planned.plan.segments.some(vocalTempoSync)) {
           if (!vocals.sourceChecksumSha256 || !vocalsStem.checksumSha256) {
             return Response.json({
               error: "The donor vocal's source and stem checksums are required to preserve its rendered timing in Studio.",
@@ -1955,14 +2982,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             }, { status: 422 });
           }
           for (const segment of planned.plan.segments) {
+            if (!vocalTempoSync(segment)) continue;
             const durationMs = segment.mashupEndMs - segment.mashupStartMs;
-            const availableSourceMs = Math.max(0, vocalsStem.durationSeconds * 1_000 - segment.vocalsFromMs);
-            const map = donorClipTempoMap(
-              availableSourceMs,
-              durationMs,
-              planned.plan.vocalsStretchRatio,
-              segment.localTempoMap,
-            );
+            const vocalSourceMs = plannedVocalAudio ? vocals.durationMs : vocalsStem.durationSeconds * 1_000;
+            const availableSourceMs = Math.max(0, vocalSourceMs - segment.vocalsFromMs);
+            const sourceSpan=segment.vocalsToMs-segment.vocalsFromMs;
+            // The final decoded PCM frame can fall between integer UI milliseconds.
+            // Bind a complete uniform render to those exact samples, not the rounded
+            // catalogue duration; the preview's source slice already used this end.
+            const exactAvailableMs=(verifiedVocalsPcm.length/2-Math.round(segment.vocalsFromMs*44.1))/44.1;
+            const completeUniform=!segment.localTempoMap && exactAvailableMs>0
+              && Math.abs(exactAvailableMs-sourceSpan)<=1;
+            const exactFull=alignmentStrategy==="full-length"&&!planned.plan.bedStretchRatio
+              ?completeInstantVocalTempoMap(completeUniform?exactAvailableMs:availableSourceMs,
+                completeUniform?exactAvailableMs:sourceSpan,durationMs,planned.plan.vocalsStretchRatio,segment.localTempoMap)
+              :null;
+            const map = exactFull??donorClipTempoMap(availableSourceMs,durationMs,planned.plan.vocalsStretchRatio,segment.localTempoMap);
             if (!map) {
               return Response.json({
                 error: "A donor vocal segment could not be mapped to the exact source audio used by the render.",
@@ -1973,12 +3008,34 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
         }
 
+        // Only full-length, unwarped retained beds use this contract for now.
+        // The original preview remains authoritative; don't approximate ducking
+        // from source-file silence or change the timing/pitch plan to balance it.
+        const instantMixKey=alignmentStrategy === "full-length" && !planned.plan.bedStretchRatio
+          && planned.plan.durationMs <= MAX_RENDER_SECONDS * 1000
+          ? instantMixRecipeKey({ownerId:user.id,projectId,vocalsSourceId:vocalsId,bedSourceId:bedId,
+            plan:planned.plan,sampleRate:RENDER_SAMPLE_RATE,layeredRoles:composition.layeredStemTypes,
+            vocals:verifiedVocalsPcm,bed:verifiedBed.pcm,retainedParts:verifiedBed.analysisStemPcms,donors:donorStemsForPlan}) : null;
+        let instantMix:InstantMixRecipe|null=instantMixKey?instantMixRecipes.get(instantMixKey)??null:null;
+        const instantMixCacheHit=instantMix!==null;
+        if(instantMixKey&&!instantMix){
+          const previewBed = renderBedWithDelivery(verifiedBed, planned.plan.deliverySpace, bedId,
+            resolvedBedSource.info.separationJobId ?? "verified-bed");
+          const rendered = renderMashupWithBus(planned.plan, {
+            vocals:verifiedVocalsPcm,bed:previewBed.pcm,sampleRate:RENDER_SAMPLE_RATE,
+            stems:donorStemsForPlan,layerStemTypes:composition.layeredStemTypes,
+          });
+          instantMix={recipe:rendered.gainRecipe,bedGain:previewBed.appliedGain,
+            masterGain:10 ** (rendered.mix.staticGainDb / 20),limiterApplied:rendered.mix.limiter.applied};
+          instantMixRecipes.set(instantMixKey,instantMix);
+        }
+
         const result = await db.transaction(async (tx) => {
           const [remix] = await tx.insert(remixSessions).values({
             projectId,
             ownerId: user.id,
-            name: `Mashup: ${vocals.role} × ${bed.role}`,
-            masterVolume: 1,
+            name: `Mashup: ${vocals.role} Ã— ${bed.role}`,
+            masterVolume: instantMix?.masterGain ?? 1,
             loopStartMs: 0,
             loopEndMs: null,
             tempoBpm: planned.plan.masterBpm,
@@ -2016,7 +3073,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               stemAssetId: bStem.id,
               name: `${bStem.stemType[0].toUpperCase()}${bStem.stemType.slice(1)} (Bed)`,
               sortOrder: sortOrder++,
-              volume: 0.8,
+              volume: instantMix ? 1 : 0.8,
               pan: 0,
             });
           }
@@ -2029,7 +3086,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               stemAssetId: stem.id,
               name: `${type[0].toUpperCase()}${type.slice(1)} (Donor ${composition.stemDecisions[type] === "replace" ? "replacement" : "layer"})`,
               sortOrder: sortOrder++,
-              volume: 0.8,
+              volume: instantMix ? 1 : 0.8,
               pan: 0,
             });
           }
@@ -2048,6 +3105,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             fadeOutMs: number;
             tempoSyncEnabled: boolean;
             keySyncEnabled: boolean;
+            pitchShiftSemitones?: number | null;
             beatSnapEnabled: boolean;
           }> = [];
 
@@ -2056,7 +3114,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             const vocalTrackId = trackByStemId.get(vocalsStem.id)!.id;
             for (const seg of planned.plan.segments) {
               const durationMs = seg.mashupEndMs - seg.mashupStartMs;
-              if (vocalTempoTrusted
+              if (vocalTempoSync(seg)
                 && !vocalTempoMaps.has(vocalClipMapKey(seg.mashupStartMs, seg.vocalsFromMs, durationMs))) {
                 throw new Error("A tempo-synced vocal clip has no exact source timing map.");
               }
@@ -2066,33 +3124,50 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 timelineStartMs: seg.mashupStartMs,
                 durationMs,
                 sourceOffsetMs: seg.vocalsFromMs,
-                gain: 0.85,
+                gain: instantMix?.recipe.vocalGain ?? 0.85,
                 fadeInMs: seg.crossfadeMs,
                 fadeOutMs: seg.crossfadeMs,
-                tempoSyncEnabled: vocalTempoTrusted,
+                tempoSyncEnabled: vocalTempoSync(seg),
                 keySyncEnabled: vocalKeySyncEnabled,
+                // Full-length donor pitch is measured on the placed audio;
+                // an explicit shift (including zero) must survive Studio.
+                pitchShiftSemitones: alignmentStrategy === "full-length" ? planned.plan.vocalsPitchSemitones : null,
                 beatSnapEnabled: vocalGridTrusted,
               });
             }
           }
 
-          // Bed clips spanning full duration
+          const bedSourceMs = (stem: typeof stemAssets.$inferSelect): number => {
+            const samples = plannedBedAudio?.analysisStemPcms.find((part) => part.stemAssetId === stem.id)?.pcm;
+            if (samples) return Math.round(samples.length / 2 / RENDER_SAMPLE_RATE * 1000);
+            if (plannedBedAudio && sessionBedStems.length === 1) return bed.durationMs;
+            return stem.durationSeconds * 1000;
+          };
+
+          // Keep the backing passes identical in preview and the saved clip plan.
           for (const bStem of sessionBedStems) {
             if (trackByStemId.has(bStem.id)) {
               const bedRatio = planned.plan.bedStretchRatio ?? 1;
-              clipsToInsert.push({
-                remixTrackId: trackByStemId.get(bStem.id)!.id,
-                stemAssetId: bStem.id,
-                timelineStartMs: 0,
-                durationMs: Math.min(planned.plan.durationMs, Math.floor(bStem.durationSeconds * 1000 * bedRatio)),
-                sourceOffsetMs: 0,
-                gain: 0.8,
-                fadeInMs: 50,
-                fadeOutMs: 150,
-                tempoSyncEnabled: Boolean(planned.plan.bedStretchRatio),
-                keySyncEnabled: false,
-                beatSnapEnabled: bedGridTrusted,
-              });
+              const availableMs = Math.floor(bedSourceMs(bStem) * bedRatio);
+              const loopMs = planned.plan.backingLoopMs;
+              const stride = loopMs ?? planned.plan.durationMs;
+              for (let start = 0; stride > 0 && start < planned.plan.durationMs; start += stride) {
+                const durationMs = Math.min(availableMs, stride, planned.plan.durationMs - start);
+                if (durationMs <= 0) break;
+                clipsToInsert.push({
+                  remixTrackId: trackByStemId.get(bStem.id)!.id,
+                  stemAssetId: bStem.id,
+                  timelineStartMs: start,
+                  durationMs,
+                  sourceOffsetMs: 0,
+                  gain: instantMix?.bedGain ?? 0.8,
+                  fadeInMs: loopMs ? (start > 0 ? Math.min(20, Math.floor(durationMs / 2)) : 0) : instantMix ? 0 : 50,
+                  fadeOutMs: loopMs ? (start + stride < planned.plan.durationMs ? Math.min(20, Math.floor(durationMs / 2)) : 0) : instantMix ? 0 : 150,
+                  tempoSyncEnabled: Boolean(planned.plan.bedStretchRatio),
+                  keySyncEnabled: false,
+                  beatSnapEnabled: bedGridTrusted,
+                });
+              }
             }
           }
 
@@ -2101,44 +3176,39 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           // at the vocal entry, and warped to the session tempo. Keeping all
           // three in the persisted clip is what makes reopen and export
           // reproduce the render rather than play the donor at its native rate.
-          const firstSegment = planned.plan.segments[0];
           const donorMaps = new Map<string, NonNullable<ReturnType<typeof donorClipTempoMap>>>();
+          const donorMapKey = (stemId: string, at: number, offset: number, duration: number) =>
+            `${stemId}:${at}:${offset}:${duration}`;
           for (const [type, stem] of donorContributedStems) {
             const track = trackByStemId.get(stem.id);
             if (!track) continue;
-            // The clip may not outlive the donor stem it plays from. This used to
-            // be the whole arrangement length regardless of how much donor audio
-            // existed, so a plan that placed the vocal earlier stored a clip
-            // longer than its stem and the export refused it with "a tempo-synced
-            // clip requires more source audio than its stem contains". The
-            // arrangement length and the donor's length are independent numbers;
-            // taking the shorter is the audibly true one.
-            const donorSourceOffsetMs = firstSegment?.vocalsFromMs ?? 0;
-            const donorAvailableMs = Math.max(0, stem.durationSeconds * 1000 - donorSourceOffsetMs);
-            const donorWantedMs = Math.max(1, planned.plan.durationMs - (firstSegment?.mashupStartMs ?? 0));
-            const donorMap = donorClipTempoMap(donorAvailableMs, donorWantedMs,
-              planned.plan.vocalsStretchRatio, firstSegment?.localTempoMap);
-            if (!donorMap || !stem.checksumSha256 || !vocals.sourceChecksumSha256) {
+            const full = planned.plan.alignmentStrategy === "full-length";
+            const sourcePcm = donorStemsForPlan.get(`donor_${type}`);
+            const sourceDurationMs = full && sourcePcm
+              ? Math.round(sourcePcm.length / 2 / RENDER_SAMPLE_RATE * 1000)
+              : stem.durationSeconds * 1000;
+            const passes = planDonorLayerPasses(planned.plan, sourceDurationMs, type);
+            if (!passes.length || !stem.checksumSha256 || !vocals.sourceChecksumSha256) {
               throw new Error("Cannot save a donor without checksum-bound source timing.");
             }
-            donorMaps.set(stem.id, donorMap);
-            clipsToInsert.push({
-              remixTrackId: track.id,
-              stemAssetId: stem.id,
-              timelineStartMs: firstSegment?.mashupStartMs ?? 0,
-              durationMs: Math.round(donorMap.points.at(-1)!.outputMs),
-              sourceOffsetMs: donorSourceOffsetMs,
-              gain: 0.8,
-              fadeInMs: 50,
-              fadeOutMs: 150,
-              // Activate the explicit transform, including an identity map
-              // when the planner retained native speed. No independent BPM
-              // lookup may replace the exact timing used by the renderer.
-              tempoSyncEnabled: true,
-              keySyncEnabled: false,
-              beatSnapEnabled: false,
-            });
-            void type;
+            for (const pass of passes) {
+              donorMaps.set(donorMapKey(stem.id, pass.timelineStartMs, pass.sourceOffsetMs, pass.durationMs), pass.map);
+              clipsToInsert.push({
+                remixTrackId: track.id,
+                stemAssetId: stem.id,
+                timelineStartMs: pass.timelineStartMs,
+                durationMs: pass.durationMs,
+                sourceOffsetMs: pass.sourceOffsetMs,
+                gain: instantMix?.recipe.donorLayerGain ?? 0.8,
+                fadeInMs: full ? pass.fadeInMs : 50,
+                fadeOutMs: full ? pass.fadeOutMs : 150,
+                tempoSyncEnabled: true,
+                keySyncEnabled: false,
+                pitchShiftSemitones: full && type === "bass" ? planned.plan.donorBassFit?.pitchSemitones ?? 0
+                  : full && ["other","guitar","piano"].includes(type) ? planned.plan.donorInstrumentFits?.[type]?.pitchSemitones ?? 0 : null,
+                beatSnapEnabled: false,
+              });
+            }
           }
 
           const insertedClips = clipsToInsert.length ? await tx.insert(remixClips).values(clipsToInsert).returning() : [];
@@ -2170,7 +3240,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               if (!persistedVocalMap) throw new Error("Could not persist the donor vocal timing transformation.");
               return [persistedVocalMap];
             }
-            const donorMap = donorMaps.get(clip.stemAssetId);
+            const donorMap = donorMaps.get(donorMapKey(clip.stemAssetId, clip.timelineStartMs, clip.sourceOffsetMs, clip.durationMs));
             if (donorMap) {
               const stem = [...donorContributedStems.values()].find((item) => item.id === clip.stemAssetId)!;
               const map = createPersistedClipTempoMap({
@@ -2188,7 +3258,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             }
             if (planned.plan.bedStretchRatio && sessionBedStems.some((stem) => stem.id === clip.stemAssetId)) {
               const stem = sessionBedStems.find((item) => item.id === clip.stemAssetId)!;
-              const sourceMs = stem.durationSeconds * 1000;
+              const sourceMs = planned.plan.backingLoopMs
+                ? Math.min(bedSourceMs(stem), clip.durationMs / planned.plan.bedStretchRatio)
+                : bedSourceMs(stem);
               const ratio = clip.durationMs / sourceMs;
               const map = createPersistedClipTempoMap({
                 clipId: clip.id,
@@ -2248,6 +3320,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             return map ? [map] : [];
           });
 
+          const relativePoints = planned.plan.deliverySpace?.points;
+          const deliveryRoles = new Set<string>(planned.plan.deliverySpace?.roles ?? ["other"]);
+          const deliveryAutomation = relativePoints?.length ? sessionBedStems.flatMap(stem=>{
+            const track = trackByStemId.get(stem.id);
+            return track && deliveryRoles.has(stem.stemType) ? [{
+              remixTrackId:track.id,parameter:"volume" as const,
+              points:relativePoints.map(point=>({timelineMs:point.timelineMs,value:point.value*track.volume})),
+            }] : [];
+          }) : [];
+          if (deliveryAutomation.length) await tx.insert(remixAutomationPoints).values(deliveryAutomation.flatMap(lane=>lane.points.map(point=>({
+            remixSessionId:remix.id,remixTrackId:lane.remixTrackId,parameter:lane.parameter,timelineMs:point.timelineMs,value:point.value,
+          }))));
           const snapshot = {
             name: remix.name,
             masterVolume: remix.masterVolume,
@@ -2283,11 +3367,23 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               bedStretchRatio: planned.plan.bedStretchRatio ?? 1,
               bedTempoStemIds: planned.plan.bedStretchRatio ? sessionBedStems.map((stem) => stem.id) : [],
               donorTempoStemIds: [
-                ...(vocalTempoTrusted ? [vocalsStem.id] : []),
+                ...(planned.plan.segments.some(vocalTempoSync) ? [vocalsStem.id] : []),
                 ...[...donorContributedStems.values()].map((stem) => stem.id),
               ],
               vocalsStretchRatio: planned.plan.vocalsStretchRatio,
               vocalsPitchSemitones: planned.plan.vocalsPitchSemitones,
+              ...(planned.plan.vocalHarmonyFit?{vocalHarmonyFit:planned.plan.vocalHarmonyFit}:{}),
+              donorBassFit: planned.plan.donorBassFit ?? null,
+              donorInstrumentFits: planned.plan.donorInstrumentFits ?? null,
+              donorRoleEntries: planned.plan.donorRoleEntries ?? null,
+              deliverySpace: planned.plan.deliverySpace ?? null,
+              ...(instantMix?.recipe.duckCurve ? { instantMixContract: makeInstantMixContract(
+                instantMix.recipe.duckCurve, RENDER_SAMPLE_RATE,
+                Math.round(planned.plan.durationMs / 1000 * RENDER_SAMPLE_RATE),
+                instantMix.recipe.duckDepth,
+                insertedTracks.filter(t=>t.stemAssetId!==vocalsStem.id).map(t=>t.id),
+              ), instantMixLimiterApplied: instantMix.limiterApplied } : {}),
+              deliveryPause: planned.plan.deliveryPause ?? null,
               keyRelationship: planned.plan.keyRelationship,
               durationMs: planned.plan.durationMs,
               segments: planned.plan.segments,
@@ -2302,7 +3398,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               ...track,
               clips: insertedClips.filter((clip) => clip.remixTrackId === track.id),
             })),
-            automation: [],
+            automation: deliveryAutomation,
           };
 
           const donorClipsNeedingTempo = insertedClips.filter((clip) =>
@@ -2311,7 +3407,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           && Math.abs(planned.plan.vocalsStretchRatio - 1) > 1e-6);
         if (donorClipsNeedingTempo.length > 0) {
           compositionWarnings.push(
-            `The donor stem is warped to the session tempo in the render (${planned.plan.vocalsStretchRatio.toFixed(3)}×), but its own tempo could not be verified, so the saved Studio clips are not tempo-synced. Export would play the donor at its native rate. Run tempo analysis on the donor before saving to keep render and export identical.`,
+            `The donor stem is warped to the session tempo in the render (${planned.plan.vocalsStretchRatio.toFixed(3)}Ã—), but its own tempo could not be verified, so the saved Studio clips are not tempo-synced. Export would play the donor at its native rate. Run tempo analysis on the donor before saving to keep render and export identical.`,
           );
         }
 
@@ -2339,6 +3435,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             remix: result.remix,
             version: result.version,
             warnings: result.warnings,
+            ...(instantMixKey?{instantMixRecipeCache:instantMixCacheHit?"hit":"miss"}:{}),
             // Which analysis the persisted plan was built from. A reopened
             // session must reproduce this, not a pre-swap arrangement.
             plannedAgainst: plannedAgainstComposition ? "composition" : "original-bed",
@@ -2359,9 +3456,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       await mkdir(tempDir, { recursive: true });
 
       const vocalsStem = resolvedVocalSource.allStems.find((stem) => stem.stemType === "vocals") ?? null;
-      const decodedVocals = vocalsStem !== null
+      const decodedVocals = plannedVocalAudio ?? (vocalsStem !== null
         ? await stemPcm(vocalsStem.storageKey, vocalsStem.checksumSha256)
-        : null;
+        : null);
       const warnings: string[] = [];
       let vocalsPcm: Float32Array;
       if (decodedVocals !== null) {
@@ -2409,11 +3506,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       if (composition.composition.replacedBedStemTypes.length > 0) {
         warnings.push(
-          `Bed-side planning evidence was re-measured on the retained bed source clock after removing ${composition.composition.replacedBedStemTypes.join(", ")}. Donor timing is evaluated on its own source clock and mapped through the selected placement; it was not mixed at sample zero for analysis.`,
+          `Bed-side key, activity and section evidence was re-measured on the retained bed source clock after removing ${composition.composition.replacedBedStemTypes.join(", ")}. The composition's tempo and beat grid stay on the verified source clock, because the retained stems are part of that same recording. Donor timing is evaluated on its own source clock and mapped through the selected placement; it was not mixed at sample zero for analysis.`,
         );
       }
 
-      const bedResult = await loadInstrumentalBed(
+      const bedResult = plannedBedAudio ?? await loadInstrumentalBed(
         projectId,
         bedId,
         resolvedBedSource,
@@ -2433,6 +3530,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         bedInfo = bedResult.info;
       }
 
+      let previewBedGain=bedResult.ok?bedResult.appliedGain:1;
+      if (planned.plan.deliverySpace && bedResult.ok) {
+        const adjusted=renderBedWithDelivery(bedResult, planned.plan.deliverySpace, bedId,
+          resolvedBedSource.info.separationJobId ?? "verified-bed");
+        bedPcm=adjusted.pcm;previewBedGain=adjusted.appliedGain;
+      }
       const rendered = renderMashupWithBus(planned.plan, {
         vocals: vocalsPcm,
         bed: bedPcm,
@@ -2476,7 +3579,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           : {}),
       };
-      return wavResponse(encodeWav16(mixed, RENDER_SAMPLE_RATE), "mashup", bedInfo, warnings, alignmentStrategy, renderHeaders);
+      const wav=encodeWav16(mixed,RENDER_SAMPLE_RATE);
+      if(alignmentStrategy==="full-length"&&!planned.plan.bedStretchRatio&&bedResult.ok&&decodedVocals){
+        const key=instantMixRecipeKey({ownerId:user.id,projectId,vocalsSourceId:vocalsId,bedSourceId:bedId,
+          plan:planned.plan,sampleRate:RENDER_SAMPLE_RATE,layeredRoles:composition.composition.layeredStemTypes,
+          vocals:decodedVocals,bed:bedResult.pcm,retainedParts:bedResult.analysisStemPcms,donors:composition.donorStems});
+        instantMixRecipes.set(key,{recipe:rendered.gainRecipe,bedGain:previewBedGain,
+          masterGain:10**(rendered.mix.staticGainDb/20),limiterApplied:rendered.mix.limiter.applied});
+      }
+      return wavResponse(wav, "mashup", bedInfo, warnings, alignmentStrategy, renderHeaders);
     }
 
     if (action === "extend") {
@@ -2491,7 +3602,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const repeats = typeof body.repeats === "number" && Number.isFinite(body.repeats) ? Math.round(body.repeats) : 2;
       const plan = planSongExtension(profile, { sectionLabel, repeats });
       if (plan === null) {
-        return Response.json({ error: "This track has no analyzed sections to loop — run analysis first." }, { status: 422 });
+        return Response.json({ error: "This track has no analyzed sections to loop â€” run analysis first." }, { status: 422 });
       }
       if (plan.durationMs / 1000 > MAX_RENDER_SECONDS) {
         return Response.json({ error: `Renders are limited to ${MAX_RENDER_SECONDS / 60} minutes.` }, { status: 413 });
@@ -2504,7 +3615,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       return wavResponse(encodeWav16(extended, RENDER_SAMPLE_RATE), "extended");
     }
 
-    return Response.json({ error: "Unknown action — use plan, render, or extend." }, { status: 400 });
+    return Response.json({ error: "Unknown action â€” use plan, render, or extend." }, { status: 400 });
   } catch (error) {
     if (error instanceof Response) return error;
     if (error instanceof InstrumentalBedError) {

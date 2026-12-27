@@ -45,6 +45,7 @@ import {
 } from "@workspace/arena/lib/waveyard/types/vocal-analysis";
 import { usableBeatGrid } from "@workspace/arena/lib/waveyard/types/beat-grid";
 import { regularDrumPulse } from "./drum-pulse";
+import { recoverSpectralDrumPulse } from "./spectral-drum-pulse";
 import { provisionDesktopSectionAnalysis } from "./analysis";
 import {
   ANALYSIS_PCM_RATE,
@@ -151,8 +152,12 @@ export async function handleDrumAnalysisJob(payloadInput: Record<string, unknown
       const recovered = pulse && normaliseIsolatedDrumTempoEvidence({
         ...pulse, beatGrid: pulse.beatGridMs, durationMs,
       });
-      const drumTempoEvidence = recovered && (!measured || recovered.bpmConfidence > measured.bpmConfidence)
+      const legacyTempoEvidence = recovered && (!measured || recovered.bpmConfidence > measured.bpmConfidence)
         ? recovered : measured;
+      const spectral = legacyTempoEvidence ? null : recoverSpectralDrumPulse(pcm,drumOnsets,raw,drumTempo.bpm,durationMs);
+      const drumTempoEvidence = legacyTempoEvidence ?? (spectral && normaliseIsolatedDrumTempoEvidence({
+        ...spectral, beatGrid:spectral.beatGridMs, durationMs,
+      }));
       const [sourceTempo] = await database.select({ beatGrid: sourceAnalyses.beatGrid }).from(sourceAnalyses)
         .where(and(eq(sourceAnalyses.sourceAssetId, source.id), eq(sourceAnalyses.status, "complete"))).limit(1);
       const beatGrid = parseBeatGrid(sourceTempo?.beatGrid ?? null);
@@ -614,11 +619,20 @@ export async function handleVocalAnalysisJob(payloadInput: Record<string, unknow
       await tx.delete(vocalPitchFrames).where(eq(vocalPitchFrames.vocalAnalysisId, job.id));
       await tx.delete(vocalPhrases).where(eq(vocalPhrases.vocalAnalysisId, job.id));
       await tx.delete(vocalActivityIntervals).where(eq(vocalActivityIntervals.vocalAnalysisId, job.id));
-      if (frames.length) await tx.insert(vocalPitchFrames).values(frames.map((frame, frameIndex) => ({ vocalAnalysisId: job.id, frameIndex, ...frame })));
-      if (phrases.length) await tx.insert(vocalPhrases).values(phrases.map((phrase, phraseIndex) => ({ vocalAnalysisId: job.id, phraseIndex, ...phrase })));
-      if (activityIntervals.length) await tx.insert(vocalActivityIntervals).values(activityIntervals.map((interval, intervalIndex) => ({
-        vocalAnalysisId: job.id, intervalIndex, ...interval,
-      })));
+      // Long tracks can contain tens of thousands of pitch frames. A single
+      // Postgres extended-protocol bind can exceed its parameter count limit.
+      // Keep all batches in this same transaction, with global row indices,
+      // so a failed batch cannot publish a partially analyzed performance.
+      const batchSize = 500;
+      for (let start = 0; start < frames.length; start += batchSize) {
+        await tx.insert(vocalPitchFrames).values(frames.slice(start, start + batchSize).map((frame, index) => ({ vocalAnalysisId: job.id, frameIndex: start + index, ...frame })));
+      }
+      for (let start = 0; start < phrases.length; start += batchSize) {
+        await tx.insert(vocalPhrases).values(phrases.slice(start, start + batchSize).map((phrase, index) => ({ vocalAnalysisId: job.id, phraseIndex: start + index, ...phrase })));
+      }
+      for (let start = 0; start < activityIntervals.length; start += batchSize) {
+        await tx.insert(vocalActivityIntervals).values(activityIntervals.slice(start, start + batchSize).map((interval, index) => ({ vocalAnalysisId: job.id, intervalIndex: start + index, ...interval })));
+      }
       const [completed] = await tx.update(vocalAnalyses).set({ status: "complete", stage: "complete", analysisEngine: LOCAL_VOCAL_ANALYSIS_ENGINE,
         analysisEngineVersion: LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION, errorCode: null, errorMessage: null,
         analyzedAt, completedAt: analyzedAt, updatedAt: analyzedAt,

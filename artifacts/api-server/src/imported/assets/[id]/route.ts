@@ -3,16 +3,77 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 
-import { eq } from "drizzle-orm";
+import { eq,desc } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import {preparedRangeBindingMatches} from "@workspace/arena/lib/waveyard/studio/prepared-range-binding";
+import { decodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
+import { clipTempoMapMatches,parsePersistedClipTempoMap,prepareWholeRoleSource,taperPreparedRoleRange,preparedRoleSourceRange } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 import { db } from "@workspace/db";
 import {
   sourceAssets,
   stemAssets,
+  remixClips,remixTracks,remixSessions,remixVersions,
 } from "@workspace/db/waveyardSchema";
 import { getStorage } from "@workspace/arena/lib/waveyard/storage";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context";
 
+import { preparedRoleRanges, preparedRoleKey, PREPARED_MAX_BYTES, PREPARED_RAM_BYTES } from "../prepared-role-range-cache";
+
+/** Only saved authorized clip bindings can use the prepared-role cache. */
+async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLSearchParams){
+  const clipId=search.get("nativeClip");
+  const fromRaw=search.get("fromFrame"),toRaw=search.get("toFrame");
+  const from=Number(fromRaw),to=Number(toRaw);
+  if(!clipId||!isUuid(clipId)||fromRaw===null||toRaw===null||!Number.isSafeInteger(from)||!Number.isSafeInteger(to)
+    ||from<0||to<=from||to-from>44100*15)return Response.json({error:"Invalid prepared audio range."},{status:400});
+  const [row]=await db.select({clip:remixClips,track:remixTracks,remix:remixSessions})
+    .from(remixClips).innerJoin(remixTracks,eq(remixClips.remixTrackId,remixTracks.id))
+    .innerJoin(remixSessions,eq(remixTracks.remixSessionId,remixSessions.id)).where(eq(remixClips.id,clipId)).limit(1);
+  if(!row||row.remix.projectId!==stem.projectId||row.clip.stemAssetId!==stem.id||row.track.stemAssetId!==stem.id)
+    return Response.json({error:"Prepared clip not found for this asset."},{status:404});
+  const [version]=await db.select({snapshot:remixVersions.snapshot}).from(remixVersions)
+    .where(eq(remixVersions.remixSessionId,row.remix.id)).orderBy(desc(remixVersions.createdAt)).limit(1);
+  const [original]=await db.select().from(sourceAssets).where(eq(sourceAssets.id,stem.sourceAssetId)).limit(1);
+  let map:ReturnType<typeof parsePersistedClipTempoMap>|undefined;
+  try {
+    const bindings=JSON.parse(version?.snapshot??"{}").mashupPlan?.clipTimingMaps;
+    if(Array.isArray(bindings))map=bindings.map(parsePersistedClipTempoMap).find(m=>m?.clipId===clipId);
+  }catch{}
+  if(!map?.preparedRole||!original||original.projectId!==stem.projectId||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
+    !row.clip.tempoSyncEnabled||row.clip.sourceRate!==null||row.clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||
+    !clipTempoMapMatches(map,{clipId,remixTrackId:row.track.id,stemAssetId:stem.id,sourceAssetId:stem.sourceAssetId,
+      sourceChecksumSha256:original.checksumSha256,stemChecksumSha256:stem.checksumSha256??"",
+      sourceOffsetMs:row.clip.sourceOffsetMs,timelineStartMs:row.clip.timelineStartMs,durationMs:row.clip.durationMs,
+      sessionTempoBpm:row.remix.tempoBpm,stemDurationMs:stem.durationSeconds*1000,stemDurationIsRounded:true}))
+    return Response.json({error:"Saved prepared role no longer matches its original stem and clip."},{status:422});
+  if(!preparedRangeBindingMatches(map,search.get("preparedBinding"),search.get("expectedVersion"),row.remix.version))return Response.json({error:"This prepared preview is stale. Reopen or recheck the arrangement."},{status:409});
+  const p=map.preparedRole,ratio=map.uniformStretchRatio!;
+  if(p.renderMode&&stem.stemType!==(p.renderMode==="drum-attack-aligned-v1"||p.renderMode==="drum-variable-clock-v1"?"drums":p.renderMode==="fused-vocal-v1"?"vocals":"bass"))return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
+  if(to>p.clipFrames||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)
+    return Response.json({error:"Prepared role exceeds the server preview budget or clip range."},{status:422});
+  const key=preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints);
+  const sourceRange=preparedRoleSourceRange(p,from,to);
+  if(!sourceRange)return Response.json({error:"Invalid prepared role slice."},{status:422});
+  const range=await preparedRoleRanges.read({key,sourceFrames:p.sourceFrames,preparedFrames:p.preparedFrames,
+    pitchSemitones:p.pitchSemitones,from:sourceRange.from,to:sourceRange.to,prepare:async()=>{
+      // WAV16 is half the decoded stereo Float32 size. Keep a bounded extra
+      // allowance for a legitimate WAV header / metadata.
+      const bytes=await getStorage().getBuffer(stem.storageKey,Math.max(PREPARED_RAM_BYTES,p.sourceFrames*4+1024*1024));
+      if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)throw Error("Prepared stem checksum mismatch.");
+      const decoded=decodeWav16(bytes);
+      if(!decoded||decoded.sampleRate!==44100||decoded.channels!==2||decoded.frames!==p.sourceFrames)throw Error("Prepared stem frame clock mismatch.");
+      return prepareWholeRoleSource(decoded.samples,ratio,p.pitchSemitones,p.renderMode,p.warpPoints);
+    }});
+  if(range.status!==200)return Response.json({error:range.error},{status:range.status});
+  const slice=taperPreparedRoleRange(range.samples,p,from,to);
+  if(!slice)return Response.json({error:"Prepared role crop could not be reconstructed."},{status:422});
+  // Explicit little endian payload for browsers; no PCM16 requantization.
+  const bytes=new ArrayBuffer(slice.length*4),view=new DataView(bytes);
+  for(let i=0;i<slice.length;i++)view.setFloat32(i*4,slice[i]!,true);
+  return new Response(bytes,{headers:{"Content-Type":"application/octet-stream","Content-Length":String(bytes.byteLength),
+    "Cache-Control":"private, no-store","X-Waveyard-Prepared-Frames":String(to-from),"X-Waveyard-Sample-Rate":"44100"}});
+}
 export const runtime = "nodejs";
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -23,7 +84,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const asset = stem ?? source;
     if (!asset) return Response.json({ error: "Audio asset not found." }, { status: 404 });
     await requireProjectRole(user.id, asset.projectId, "viewer");
-    const download = new URL(request.url).searchParams.get("download") === "1";
+    const search=new URL(request.url).searchParams;
+    if(search.has("nativeClip")){
+      if(!stem)return Response.json({error:"Prepared clips require a stem asset."},{status:400});
+      return await preparedRoleRange(stem,search);
+    }
+    const download = search.get("download") === "1";
     const range = request.headers.get("range");
     const downloadName = source ? source.originalFilename : `${stem!.stemType}.wav`;
     const storage = getStorage();

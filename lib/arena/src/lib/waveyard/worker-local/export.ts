@@ -10,7 +10,7 @@
  * audio-to-MIDI route. Desktop-local DSP results are first-class inputs.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq, inArray } from "drizzle-orm";
@@ -24,10 +24,17 @@ import {
   clipTempoMapMatches,
   makeLocalTempoMapWindow,
   parsePersistedClipTempoMap,
+  reconcileRoundedUniformSourceEnd,
   renderLocalTempoMapRange,
+  prepareWholeRoleSource,
+  cropPreparedRole,
   type PersistedClipTempoMap,
 } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 import { requireTool } from "@workspace/arena/lib/waveyard/ffmpeg";
+import { nativeVolumeEvaluator } from "../studio/native-volume-curve";
+import { filterNativeResidualTracks, eligibleNativeResidualTrackId } from "../studio/native-residual-track";
+import { instantMixGainAt, parseInstantMixContract } from "../studio/instant-mix-contract";
+import { panGains as unityPanGains } from "../mixer/gain";
 import { getStorage, privateObjectKey } from "@workspace/arena/lib/waveyard/storage";
 import {
   AUTOMATION_PARAMETERS,
@@ -41,7 +48,7 @@ import { drumAnalysisProvenanceReason, harmonyAnalysisProvenanceReason, vocalAna
   type DrumEvent, type HarmonyEvent, type VocalPitchFrame } from "@workspace/arena/lib/waveyard/types";
 import { currentMidiSourceTempo, resolveMidiTempoBpm } from "@workspace/arena/lib/waveyard/midi-analysis-readiness";
 import { encodeMidiFile, parseStandardMidiFile } from "../midi-file";
-import { automatedTrackBusFilters, atempoFilterChain, ffmpegFadeFilters, mixSumFilters, padToTimeline, pitchFilterChain, requiredSourceDurationMs, resolveKeySync, sourceDurationFits, tempoRatio, timelineSampleCount } from "./render-helpers";
+import { automatedTrackBusFilters, atempoFilterChain, ffmpegClipDelay, ffmpegFadeFilters, mixSumFilters, padToTimeline, pitchFilterChain, requiredSourceDurationMs, resolveKeySync, sourceDurationFits, tempoRatio, timelineSampleCount } from "./render-helpers";
 import { SOURCE_DURATION_ROUNDING_TOLERANCE_MS } from "../types/clip-editing";
 import { isClipFadeShape, type ClipFadeShape } from "../fades";
 
@@ -57,10 +64,17 @@ type SnapshotClip = {
   fadeShape: ClipFadeShape;
   tempoSyncEnabled: boolean;
   keySyncEnabled: boolean;
+  pitchShiftSemitones: number | null;
+  sourceRate: number | null;
   beatSnapEnabled: boolean;
   localTempoMap?: PersistedClipTempoMap;
 };
+
+
 type SnapshotTrack = {
+  name?: string;
+  phaseInverted?: boolean;
+  inserts?: unknown;
   id: string | null;
   stemAssetId: string;
   sortOrder: number;
@@ -77,6 +91,8 @@ type ExportSnapshot = {
   requiredBedTempoStemIds: string[];
   tracks: SnapshotTrack[];
   automation: RemixAutomationLane[];
+  instantMix?: NonNullable<ReturnType<typeof parseInstantMixContract>>;
+  nativeSourceReconstruction?: true;
 };
 
 export class ExportFailure extends Error {
@@ -166,6 +182,9 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
     const trackId = typeof candidate.id === "string" ? candidate.id : null;
     return {
       id: trackId,
+      name: typeof candidate.name === "string" ? candidate.name : undefined,
+      phaseInverted: candidate.phaseInverted === true,
+      inserts: candidate.inserts,
       stemAssetId: candidate.stemAssetId,
       sortOrder: finite(candidate.sortOrder, 0, 99),
       volume: finite(candidate.volume, 0, 2),
@@ -182,6 +201,18 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
         if (fadeInMs + fadeOutMs > durationMs) throw new ExportFailure("invalid_snapshot", "Persisted remix clip fades exceed its duration.");
         const fadeShape = item.fadeShape === undefined ? "linear" : item.fadeShape;
         if (!isClipFadeShape(fadeShape)) throw new ExportFailure("invalid_snapshot", "Persisted remix clip fade shape is invalid.");
+        const pitchShiftSemitones = item.pitchShiftSemitones === undefined || item.pitchShiftSemitones === null
+          ? null
+          : item.pitchShiftSemitones;
+        if (pitchShiftSemitones !== null
+          && (!Number.isSafeInteger(pitchShiftSemitones) || Math.abs(pitchShiftSemitones as number) > 11)) {
+          throw new ExportFailure("invalid_snapshot", "Persisted remix clip pitch shift is invalid.");
+        }
+        const sourceRate = item.sourceRate === undefined || item.sourceRate === null ? null : item.sourceRate;
+        if (sourceRate !== null
+          && (typeof sourceRate !== "number" || !Number.isFinite(sourceRate) || sourceRate < 0.5 || sourceRate > 2)) {
+          throw new ExportFailure("invalid_snapshot", "Persisted remix clip source rate is invalid.");
+        }
         const snapshotClip: SnapshotClip = {
           id: typeof item.id === "string" ? item.id : null,
           stemAssetId: item.stemAssetId,
@@ -194,6 +225,8 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
           fadeShape,
           tempoSyncEnabled: item.tempoSyncEnabled === true,
           keySyncEnabled: item.keySyncEnabled === true,
+          pitchShiftSemitones: pitchShiftSemitones as number | null,
+          sourceRate: sourceRate as number | null,
           beatSnapEnabled: item.beatSnapEnabled === true,
         };
         const map = snapshotClip.id ? mapByClipId.get(snapshotClip.id) : undefined;
@@ -208,7 +241,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
           timelineStartMs: snapshotClip.timelineStartMs,
           durationMs: snapshotClip.durationMs,
           sessionTempoBpm: tempoBpm,
-          stemDurationMs: snapshotClip.sourceOffsetMs + map.points.at(-1)!.sourceMs,
+          stemDurationMs: snapshotClip.sourceOffsetMs + (map.preparedRole?map.preparedRole.sourceFrames/44.1:map.points.at(-1)!.sourceMs),
         })) snapshotClip.localTempoMap = map;
         return snapshotClip;
       }),
@@ -235,7 +268,21 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
       laneKeys.add(key);
     }
   }
+  const rawInstantMix = rawMashupPlan && typeof rawMashupPlan === "object"
+    ? (rawMashupPlan as Record<string, unknown>).instantMixContract : undefined;
+  const instantMix = rawInstantMix === undefined ? null : parseInstantMixContract(rawInstantMix);
+  if (rawInstantMix !== undefined && !instantMix)
+    throw new ExportFailure("invalid_snapshot", "The stored Instant Mashup gain envelope is invalid.");
+  const reconstruction = rawMashupPlan && typeof rawMashupPlan === "object" ? (rawMashupPlan as Record<string, unknown>).nativeSourceReconstruction : undefined;
+  if(reconstruction !== undefined) {
+    const r = reconstruction as {version?:unknown;correctionStemAssetId?:unknown;nativeStemAssetIds?:unknown};
+    const validId=(id:unknown)=>typeof id==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    if(!r || r.version!==1 || !validId(r.correctionStemAssetId) || !Array.isArray(r.nativeStemAssetIds) || r.nativeStemAssetIds.length!==4 || !r.nativeStemAssetIds.every(validId) || new Set([r.correctionStemAssetId,...r.nativeStemAssetIds]).size!==5)
+      throw new ExportFailure("invalid_snapshot", "The native reconstruction mix contract is invalid.");
+  }
   return {
+    ...(instantMix ? {instantMix} : {}),
+    ...(reconstruction !== undefined ? {nativeSourceReconstruction: true as const} : {}),
     masterVolume: finite(value.masterVolume, 0, 2),
     tempoBpm,
     requiredBedTempoStemIds: requiredBedTempoStemIds as string[],
@@ -458,12 +505,15 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     const snapshot = parseExportSnapshot(version.snapshot);
     assertValidCrossfades(snapshot.tracks);
     const hasSolo = snapshot.tracks.some((track) => track.solo && !track.muted);
-    const activeTracks = snapshot.tracks.filter((track) => !track.muted && (!hasSolo || track.solo)).sort((left, right) => left.sortOrder - right.sortOrder);
+    const referencedIds = [...new Set(snapshot.tracks.flatMap(track => [track.stemAssetId, ...track.clips.map(clip => clip.stemAssetId)]))];
+    const referencedStems = referencedIds.length ? await db.select().from(stemAssets).where(inArray(stemAssets.id, referencedIds)) : [];
+    const residualId = eligibleNativeResidualTrackId(snapshot.tracks, referencedStems, snapshot.automation);
+    const activeTracks = filterNativeResidualTracks(snapshot.tracks, referencedStems, snapshot.automation).filter((track) => !track.muted && (!hasSolo || track.solo)).sort((left, right) => left.sortOrder - right.sortOrder);
     const clips = activeTracks.flatMap((track) => track.clips.map((clip) => ({ ...clip, track })));
     if (!clips.length) throw new ExportFailure("empty_remix", "The persisted remix version has no audible clips to export.");
 
     const stemIds = [...new Set(clips.map((clip) => clip.stemAssetId))];
-    const stems = await db.select().from(stemAssets).where(inArray(stemAssets.id, stemIds));
+    const stems = referencedStems.filter(stem => stemIds.includes(stem.id));
     if (stems.length !== stemIds.length)
       throw new ExportFailure("asset_missing", "The persisted remix references unavailable audio.");
     const stemById = new Map(stems.map((stem) => [stem.id, stem]));
@@ -476,6 +526,8 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   for (const [index, stem] of stems.entries()) {
     const inputPath = join(temporaryDirectory, `stem-${index}.wav`);
     await storage.getToFile(stem.storageKey, inputPath);
+    if (residualId !== null && await checksumFile(inputPath) !== stem.checksumSha256)
+      throw new ExportFailure("asset_changed", "The source reconstruction bank changed after separation. Reopen without reconstruction or re-separate the source.");
     inputPaths.set(stem.id, inputPath);
   }
 
@@ -485,7 +537,10 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   const mappedInputByClipIndex = new Map<number, { path: string; inputIndex: number }>();
   const actualStemChecksumById = new Map<string, string>();
   let nextInputIndex = stems.length;
+  // One prepared source per donor transform; repeated passes crop the same buffer.
+  let preparedCache:{key:string;pcm:Float32Array}|null=null;
   for (const [index, clip] of clips.entries()) {
+    if (clip.sourceRate !== null) continue;
     const map = clip.localTempoMap;
     if (!map || !clip.tempoSyncEnabled) continue;
     const stem = stemById.get(clip.stemAssetId);
@@ -508,6 +563,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       durationMs: clip.durationMs,
       sessionTempoBpm: snapshot.tempoBpm,
       stemDurationMs: stem.durationSeconds * 1_000,
+      stemDurationIsRounded: true,
     });
     if (!matches) continue;
     let actualChecksum = actualStemChecksumById.get(stem.id);
@@ -524,13 +580,49 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     }
     if (!decoded || decoded.channels !== 2 || decoded.frames <= 0
       || Math.abs(decoded.frames * 1_000 / decoded.sampleRate - stem.durationSeconds * 1_000) > 1_100) continue;
-    const window = makeLocalTempoMapWindow(map, decoded.sampleRate, 0, clip.durationMs, 0);
+    if(map.preparedRole){
+      const p=map.preparedRole;
+      if(decoded.sampleRate!==44100||job.sampleRate!==44100||decoded.frames!==p.sourceFrames||
+        clip.sourceOffsetMs!==0||clip.pitchShiftSemitones!==p.pitchSemitones||!map.uniformStretchRatio)continue;
+      if(p.renderMode&&stem.stemType!==(p.renderMode==="drum-attack-aligned-v1"||p.renderMode==="drum-variable-clock-v1"?"drums":p.renderMode==="fused-vocal-v1"?"vocals":"bass"))continue;
+      const key=stem.id+":"+stem.checksumSha256+":"+map.uniformStretchRatio+":"+p.pitchSemitones+":"+(p.renderMode??"legacy")+(p.warpPoints?":"+JSON.stringify(p.warpPoints):"");
+      if(!preparedCache||preparedCache.key!==key)preparedCache={key,pcm:prepareWholeRoleSource(decoded.samples,map.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints)};
+      const rendered=cropPreparedRole(preparedCache.pcm,p,0,p.clipFrames);
+      if(!rendered)continue;
+      const mappedPath=join(temporaryDirectory,"mapped-clip-"+index+".wav");
+      await writeFile(mappedPath,encodeFloatWav32(rendered,44100));
+      mappedInputByClipIndex.set(index,{path:mappedPath,inputIndex:nextInputIndex++});
+      continue;
+    }
+    // The Instant renderer uses the fractional map endpoint. Rounding it
+    // before WSOLA changes every overlap choice, even when the clip's final
+    // editable duration differs by less than a millisecond. Render first,
+    // then trim to the persisted timeline in the existing FFmpeg graph.
+    const renderDuration=snapshot.instantMix?map.points.at(-1)!.outputMs:clip.durationMs;
+    let window = makeLocalTempoMapWindow(map, decoded.sampleRate, 0, renderDuration, 0);
     if (!window || window.inputStartFrame !== 0) continue;
     const sourceStartFrame = Math.round(clip.sourceOffsetMs * decoded.sampleRate / 1_000);
-    const sourceEndFrame = sourceStartFrame + window.inputEndFrame;
-    if (sourceStartFrame < 0 || sourceEndFrame > decoded.frames) continue;
+    let sourceEndFrame = sourceStartFrame + window.inputEndFrame;
+    if (sourceStartFrame < 0 || sourceEndFrame > decoded.frames + Math.round(decoded.sampleRate / 1000)) continue;
+    // The planner stores integer milliseconds, while decoded audio can finish
+    // between them. Correct at most one ms of end rounding to the actual
+    // checksum-verified sample boundary; never fabricate missing audio.
+    if (sourceEndFrame > decoded.frames) {
+      sourceEndFrame = decoded.frames;
+      const exactInputFrames = sourceEndFrame - sourceStartFrame;
+      if(window.uniformStretchRatio!==undefined){
+        const reconciled=reconcileRoundedUniformSourceEnd(window,exactInputFrames,decoded.sampleRate);
+        if(!reconciled)continue;
+        window=reconciled;
+      }else{
+        const previous = window.renderMap.at(-2);
+        if (!previous || exactInputFrames <= previous.inputFrame) continue;
+        window.inputEndFrame = exactInputFrames;
+        window.renderMap[window.renderMap.length - 1] = { ...window.renderMap.at(-1)!, inputFrame: exactInputFrames };
+      }
+    }
     const sourcePcm = decoded.samples.subarray(sourceStartFrame * 2, sourceEndFrame * 2);
-    const rendered = renderLocalTempoMapRange(sourcePcm, decoded.sampleRate, window);
+    const rendered = renderLocalTempoMapRange(sourcePcm, decoded.sampleRate, window, clip.pitchShiftSemitones ?? 0);
     if (!rendered) continue;
     const mappedPath = join(temporaryDirectory, `mapped-clip-${index}.wav`);
     await writeFile(mappedPath, encodeFloatWav32(rendered, decoded.sampleRate));
@@ -545,49 +637,63 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   }
 
   const transformedSourceIds = [...new Set(clips.flatMap((clip, index) =>
-    (clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index) || clip.keySyncEnabled)
+    (clip.sourceRate === null && clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)
+      || clip.pitchShiftSemitones === null && clip.keySyncEnabled)
       ? [stemById.get(clip.stemAssetId)!.sourceAssetId]
       : [],
   ))];
-    const analyses = transformedSourceIds.length ? await db.select().from(sourceAnalyses).where(inArray(sourceAnalyses.sourceAssetId, transformedSourceIds)) : [];
-    const analysisBySourceId = new Map(analyses.map((analysis) => [analysis.sourceAssetId, analysis]));
-    const tempoByClip = new Map<number, { ratio: number; sourceDurationMs: number }>();
-    const keyShiftByClip = new Map<number, number>();
-    for (const [index, clip] of clips.entries()) {
-      const stem = stemById.get(clip.stemAssetId)!;
-      let sourceDurationMs = clip.durationMs;
-    if (clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)) {
+  const analyses = transformedSourceIds.length
+    ? await db.select().from(sourceAnalyses).where(inArray(sourceAnalyses.sourceAssetId, transformedSourceIds))
+    : [];
+  const analysisBySourceId = new Map(analyses.map((analysis) => [analysis.sourceAssetId, analysis]));
+  const tempoByClip = new Map<number, { ratio: number; sourceDurationMs: number }>();
+  const keyShiftByClip = new Map<number, number>();
+  for (const [index, clip] of clips.entries()) {
+    const stem = stemById.get(clip.stemAssetId)!;
+    let sourceDurationMs = clip.durationMs;
+    const usesResolvedSourceRate = clip.sourceRate !== null
+      && Math.abs(clip.sourceRate - 1) >= 0.001;
+    if ((usesResolvedSourceRate || clip.sourceRate === null && clip.tempoSyncEnabled)
+      && !mappedInputByClipIndex.has(index)) {
+      let ratio = clip.sourceRate;
+      if (ratio === null) {
         const analysis = analysisBySourceId.get(stem.sourceAssetId);
         if (!analysis || analysis.projectId !== stem.projectId || analysis.status !== "complete") throw new ExportFailure("tempo_sync_analysis_missing", "Tempo sync requires complete source BPM analysis.");
         if (!Number.isFinite(analysis.bpm) || analysis.bpm! < 40 || analysis.bpm! > 300) throw new ExportFailure("tempo_sync_bpm_unavailable", "Tempo sync requires a usable source BPM.");
-        const ratio = tempoRatio(snapshot.tempoBpm, analysis.bpm!);
-        sourceDurationMs = requiredSourceDurationMs(clip.durationMs, ratio);
-        tempoByClip.set(index, { ratio, sourceDurationMs });
+        ratio = tempoRatio(snapshot.tempoBpm, analysis.bpm!);
       }
-      if (clip.keySyncEnabled) {
-        const analysis = analysisBySourceId.get(stem.sourceAssetId);
-        const resolution = resolveKeySync(analysis?.projectId === stem.projectId ? analysis.status : undefined, normaliseMusicalKey(analysis?.musicalKey), snapshot.targetKey);
-        if ("errorCode" in resolution)
-          throw new ExportFailure(
-            resolution.errorCode,
-            resolution.errorCode === "key_sync_analysis_missing" ? "Key sync requires complete source key analysis." : "Key sync requires usable source and target keys.",
-          );
-        keyShiftByClip.set(index, resolution.semitones);
-      }
+      sourceDurationMs = requiredSourceDurationMs(clip.durationMs, ratio);
+      tempoByClip.set(index, { ratio, sourceDurationMs });
+    }
+    if (clip.pitchShiftSemitones !== null) {
+      // Explicit pitch on a mapped clip was already rendered by the shared
+      // WSOLA/sinc path above. Do not pitch it a second time with FFmpeg.
+      if (clip.pitchShiftSemitones !== 0 && !mappedInputByClipIndex.has(index)) keyShiftByClip.set(index, clip.pitchShiftSemitones);
+    } else if (clip.keySyncEnabled) {
+      const analysis = analysisBySourceId.get(stem.sourceAssetId);
+      const resolution = resolveKeySync(analysis?.projectId === stem.projectId ? analysis.status : undefined, normaliseMusicalKey(analysis?.musicalKey), snapshot.targetKey);
+      if ("errorCode" in resolution)
+        throw new ExportFailure(
+          resolution.errorCode,
+          resolution.errorCode === "key_sync_analysis_missing" ? "Key sync requires complete source key analysis." : "Key sync requires usable source and target keys.",
+        );
+      keyShiftByClip.set(index, resolution.semitones);
+    }
     if (!mappedInputByClipIndex.has(index) && !sourceDurationFits(
       clip.sourceOffsetMs,
       clip.durationMs,
-      clip.tempoSyncEnabled ? tempoByClip.get(index)!.ratio : 1,
+      tempoByClip.get(index)?.ratio ?? 1,
       stem.durationSeconds * 1000,
       SOURCE_DURATION_ROUNDING_TOLERANCE_MS,
-    ))
-        throw new ExportFailure(
-          "invalid_snapshot",
-          clip.tempoSyncEnabled ? "A tempo-synced clip requires more source audio than its stem contains." : "A persisted remix clip extends beyond its source stem.",
-        );
+    )) {
+      throw new ExportFailure(
+        "invalid_snapshot",
+        clip.sourceRate !== null || clip.tempoSyncEnabled ? "A tempo-synced clip requires more source audio than its stem contains." : "A persisted remix clip extends beyond its source stem.",
+      );
     }
+  }
 
-    await updateJob(job.id, { status: "processing", stage: "rendering" });
+  await updateJob(job.id, { status: "processing", stage: "rendering" });
 
     const inputIndex = new Map(stems.map((stem, index) => [stem.id, index]));
     const automationByTrackId = new Map(snapshot.automation.map((lane) => [`${lane.remixTrackId}:${lane.parameter}`, lane.points]));
@@ -597,9 +703,25 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     // ffmpeg 4.1 predates `amix normalize`, so clips are apad'd to the
     // timeline and summed explicitly (amerge+pan) — mathematically identical
     // to the worker's `amix ... normalize=0 duration=longest`.
-    const timelineSamples = timelineSampleCount(clips, job.sampleRate);
+    const exactRoles=clips.some(clip=>clip.localTempoMap?.preparedRole);
+    if(exactRoles&&(!clips.every(clip=>clip.localTempoMap?.preparedRole)||job.sampleRate!==44100))
+      throw new ExportFailure("native_role_clock_unavailable","Native role export requires matching 44.1kHz exact clip maps on all active tracks.");
+    const timelineSamples=exactRoles?Math.max(...clips.map(clip=>{
+      const p=clip.localTempoMap!.preparedRole!;return p.timelineStartFrame+p.clipFrames;
+    })):timelineSampleCount(clips,job.sampleRate);
     const filters = clips.map((clip, index) => {
-      const delay = Math.round(clip.timelineStartMs);
+      const exact=clip.localTempoMap?.preparedRole;
+      if(exactRoles&&exact){
+        const mapped=mappedInputByClipIndex.get(index);
+        if(!mapped)throw new ExportFailure("native_role_clock_unavailable","Exact native role clip audio is missing.");
+        const gains=unityPanGains(clip.track.pan);
+        const automated=Boolean(clip.track.id&&automatedTrackIds.has(clip.track.id));
+        if(clip.fadeInMs||clip.fadeOutMs||clip.track.id&&automationByTrackId.has(`${clip.track.id}:pan`))
+          throw new ExportFailure("native_role_clock_unavailable","Native role export cannot yet preserve extra clip fades or pan automation.");
+        const volume=((automated?1:clip.track.volume)*clip.gain).toFixed(6);
+        return "["+mapped.inputIndex+":a]atrim=end_sample="+exact.clipFrames+",asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,pan=stereo|c0="+gains.left+"*c0|c1="+gains.right+"*c1,volume="+volume+",adelay="+exact.timelineStartFrame+"S|"+exact.timelineStartFrame+"S,apad=whole_len="+timelineSamples+",atrim=end_sample="+timelineSamples+",aformat=sample_fmts=fltp[clip"+index+"]";
+      }
+      const delay = ffmpegClipDelay(clip.timelineStartMs,job.sampleRate,Boolean(snapshot.instantMix));
       const tempo = tempoByClip.get(index);
       const mappedInput = mappedInputByClipIndex.get(index);
       const sourceInputIndex = mappedInput?.inputIndex ?? inputIndex.get(clip.stemAssetId);
@@ -617,7 +739,8 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
         const keyTempoSegment = tempo ? `,${atempoFilterChain(tempo.ratio)}` : "";
         return `[${sourceInputIndex}:a]atrim=start=${seconds(sourceStartMs)}:duration=${seconds(sourceDurationMs)},asetpts=PTS-STARTPTS${keyTempoSegment},aformat=sample_rates=${job.sampleRate}:channel_layouts=stereo,${pitchFilterChain(keyShift, job.sampleRate)},atrim=duration=${seconds(clip.durationMs)},volume=${clip.gain.toFixed(6)}${fadeSegment},adelay=${delay}|${delay}${padSegment},aformat=sample_rates=${job.sampleRate}:channel_layouts=stereo:sample_fmts=fltp[clip${index}]`;
       }
-      const gains = panGains(clip.track.pan);
+      const gains = snapshot.instantMix || snapshot.nativeSourceReconstruction
+        ? unityPanGains(clip.track.pan) : panGains(clip.track.pan);
       const volume = (clip.track.volume * clip.gain).toFixed(6);
       if (keyShift === undefined) {
         const tempoSegment = tempo ? `,${atempoFilterChain(tempo.ratio)},atrim=duration=${seconds(clip.durationMs)}` : "";
@@ -626,6 +749,8 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       const tempoSegment = tempo ? `,${atempoFilterChain(tempo.ratio)}` : "";
       return `[${sourceInputIndex}:a]atrim=start=${seconds(sourceStartMs)}:duration=${seconds(sourceDurationMs)},asetpts=PTS-STARTPTS${tempoSegment},aformat=sample_rates=${job.sampleRate}:channel_layouts=stereo,${pitchFilterChain(keyShift, job.sampleRate)},atrim=duration=${seconds(clip.durationMs)},pan=stereo|c0=${gains.left}*c0|c1=${gains.right}*c1,volume=${volume}${fadeSegment},adelay=${delay}|${delay}${padSegment},aformat=sample_rates=${job.sampleRate}:channel_layouts=stereo:sample_fmts=fltp[clip${index}]`;
     });
+    const nativeAutomationInputArgs:string[]=[];
+    let nativeAutomationInputs=0;
     const trackBusLabels = new Map<string, string>();
     for (const [trackId, trackIndex] of automatedTrackIndex) {
       if (!trackId || !automatedTrackIds.has(trackId)) continue;
@@ -633,7 +758,30 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       const clipLabels = clips.flatMap((clip, clipIndex) => (clip.track.id === trackId ? [`[clip${clipIndex}]`] : []));
       if (!clipLabels.length) continue;
       const trackLabel = `track${trackIndex}`;
-      filters.push(
+      if(exactRoles){
+        // Exact role clips retain their persisted sample clock. Volume is
+        // evaluated per arrangement sample, not per FFmpeg packet/frame.
+        const points=automationByTrackId.get(`${trackId}:volume`)??[];
+        const evaluate=nativeVolumeEvaluator(points,track.volume);
+        const gainPath=join(temporaryDirectory,`native-volume-${trackIndex}.f32`);
+        const fd=await open(gainPath,"w");
+        try{
+          const block=Buffer.alloc(job.sampleRate*8);
+          for(let at=0;at<timelineSamples;at+=job.sampleRate){
+            const count=Math.min(job.sampleRate,timelineSamples-at);
+            for(let n=0;n<count;n++){
+              const value=evaluate((at+n)*1000/job.sampleRate);
+              block.writeFloatLE(value,n*8);block.writeFloatLE(value,n*8+4);
+            }
+            await fd.writeFile(block.subarray(0,count*8));
+          }
+        }finally{await fd.close();}
+        const gainIndex=stems.length+mappedInputByClipIndex.size+nativeAutomationInputs++;
+        nativeAutomationInputArgs.push("-f","f32le","-ar",String(job.sampleRate),"-ac","2","-i",gainPath);
+        const raw=trackLabel+"raw",gain=trackLabel+"gain";
+        filters.push(...mixSumFilters(clipLabels,raw),`[${gainIndex}:a]aformat=sample_rates=44100:channel_layouts=stereo:sample_fmts=fltp[${gain}]`,
+          `[${raw}][${gain}]amultiply[${trackLabel}]`);
+      }else filters.push(
         ...automatedTrackBusFilters(
           clipLabels,
           trackLabel,
@@ -641,32 +789,63 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
           automationByTrackId.get(`${trackId}:pan`) ?? [],
           track.volume,
           track.pan,
+          Boolean(snapshot.instantMix || snapshot.nativeSourceReconstruction),
         ),
       );
       trackBusLabels.set(trackId, `[${trackLabel}]`);
     }
-    const labels = clips
-      .flatMap((clip, index) => {
-        if (clip.track.id && trackBusLabels.has(clip.track.id)) {
-          const label = trackBusLabels.get(clip.track.id)!;
-          trackBusLabels.delete(clip.track.id);
-          return [label];
+    const backingIds = new Set(snapshot.instantMix?.contract.backingTrackIds ?? []);
+    const backingLabels: string[] = [];
+    const topLabels: string[] = [];
+    for (const [index,clip] of clips.entries()) {
+      const labels = clip.track.id && backingIds.has(clip.track.id) ? backingLabels : topLabels;
+      if (clip.track.id && trackBusLabels.has(clip.track.id)) {
+        labels.push(trackBusLabels.get(clip.track.id)!);
+        trackBusLabels.delete(clip.track.id);
+      } else if (!(clip.track.id && automatedTrackIds.has(clip.track.id))) labels.push(`[clip${index}]`);
+    }
+    // Apply automatic ducking to the backing bus, AFTER editable clip/track
+    // gains and delivery-space automation. No stem audio is baked or replaced.
+    // Stream the gain signal in bounded blocks instead of a huge FFmpeg command.
+    let duckInputArgs: string[] = [];
+    if (snapshot.instantMix && backingLabels.length) {
+      const duckPath = join(temporaryDirectory, "instant-gain.f32");
+      const fd = await open(duckPath, "w");
+      try {
+        const block = Buffer.alloc(job.sampleRate * 8);
+        for (let at=0;at<timelineSamples;at+=job.sampleRate) {
+          const count=Math.min(job.sampleRate,timelineSamples-at);
+          for(let n=0;n<count;n++){
+            const value=instantMixGainAt(snapshot.instantMix,at+n,job.sampleRate);
+            block.writeFloatLE(value,n*8); block.writeFloatLE(value,n*8+4);
+          }
+          await fd.writeFile(block.subarray(0,count*8));
         }
-        return clip.track.id && automatedTrackIds.has(clip.track.id) ? [] : [`[clip${index}]`];
-      })
-      .join("");
-    const topLabels = labels.match(/\[[^\]]+\]/g) ?? [];
+      } finally { await fd.close(); }
+      const duckIndex = stems.length + mappedInputByClipIndex.size + nativeAutomationInputs;
+      duckInputArgs = ["-f","f32le","-ar",String(job.sampleRate),"-ac","2","-i",duckPath];
+      filters.push(...mixSumFilters(backingLabels,"instantbacking"));
+      filters.push(`[${duckIndex}:a]aformat=sample_rates=${job.sampleRate}:channel_layouts=stereo:sample_fmts=fltp[instantgain]`);
+      filters.push("[instantbacking][instantgain]amultiply[instantducked]");
+      topLabels.push("[instantducked]");
+    } else topLabels.push(...backingLabels);
     filters.push(...mixSumFilters(topLabels, "premaster"));
     // The mix runs in float; convert to the encoder's 16-bit format inside
     // the graph so the requantization applies high-pass-shaped TPDF dither
     // (aresample) instead of truncating.
-    filters.push(`[premaster]volume=${snapshot.masterVolume.toFixed(6)},aresample=out_sample_fmt=s16:dither_method=triangular_hp[mix]`);
+    // The preview uses nearest-frame rounding. Clip filters and FFmpeg's
+    // millisecond durations may otherwise produce a surplus/missing frame
+    // at the end of an odd-length arrangement. Pin the mixed stream to
+    // the same exact output frame count before quantizing it.
+    filters.push(`[premaster]volume=${snapshot.masterVolume.toFixed(6)},apad=whole_len=${timelineSamples},atrim=end_sample=${timelineSamples},aresample=out_sample_fmt=s16:dither_method=triangular_hp[mix]`);
 
     const outputPath = join(temporaryDirectory, "export.wav");
     const args = [
       "-y",
       ...stems.flatMap((stem) => ["-i", inputPaths.get(stem.id)!]),
       ...[...mappedInputByClipIndex.values()].flatMap((mapped) => ["-i", mapped.path]),
+      ...nativeAutomationInputArgs,
+      ...duckInputArgs,
       "-filter_complex",
       filters.join(";"),
       "-map",

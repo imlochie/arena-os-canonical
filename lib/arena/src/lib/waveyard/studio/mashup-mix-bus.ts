@@ -318,13 +318,24 @@ export function finishMashupMix(input: {
   const outRight = new Float32Array(frames);
   limiter.process([left, right], [outLeft, outRight]);
 
-  // The limiter delays its output; drop the leading dead frames so the mix
-  // keeps its planned alignment, keeping the same frame count.
-  const delay = Math.min(limiter.delayFrames, frames);
+  // Remove the leading lookahead delay, but also drain the same number of
+  // frames from the live limiter. Dropping the delay without draining it
+  // erased the final 5 ms of the preview (and the entire very short render).
+  // Silence here is processing padding, never part of the returned timeline.
+  const delay = limiter.delayFrames;
   const pcm = new Float32Array(frames * 2);
   for (let frame = delay; frame < frames; frame += 1) {
     pcm[(frame - delay) * 2] = outLeft[frame]!;
     pcm[(frame - delay) * 2 + 1] = outRight[frame]!;
+  }
+  const padding = new Float32Array(delay);
+  const tailLeft = new Float32Array(delay);
+  const tailRight = new Float32Array(delay);
+  limiter.process([padding, padding], [tailLeft, tailRight]);
+  for (let frame = Math.max(0, delay - frames); frame < delay; frame += 1) {
+    const at = frames + frame - delay;
+    pcm[at * 2] = tailLeft[frame]!;
+    pcm[at * 2 + 1] = tailRight[frame]!;
   }
 
   const postTruePeakMeasured = durationSeconds <= FULL_TRUE_PEAK_MAX_SECONDS;

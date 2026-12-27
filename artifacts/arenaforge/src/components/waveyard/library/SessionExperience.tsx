@@ -1,8 +1,11 @@
 "use client";
+import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-bank-correction";
+
 
 import Link from "@/routing/Link";
+import { resolveCompleteBedAuthority, canUseRawDonorBedKey } from "@workspace/arena/lib/waveyard/library/complete-bed-authority";
 import { LeadComparison, leadTime, type LeadPreview } from "./LeadComparison";
-import { planLeadGroove, type GrooveRoute } from "@workspace/arena/lib/waveyard/library/lead-groove";
+import { firstRhythmGap, planLeadGroove, type GrooveRoute } from "@workspace/arena/lib/waveyard/library/lead-groove";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LibraryTrackSummary } from "@workspace/api-client-react";
 import {
@@ -20,6 +23,8 @@ import {
 import {
   assessRecipientVocalLayerEnergy,
   fittedBassPreparationRatio,
+  estimateLiveStemPitchLockMemory,
+  LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES,
   recipientVocalLayerEnergyMessage,
   type LiveStemSwapResult,
   type RecipientVocalLayerEnergyCheck,
@@ -57,7 +62,6 @@ import {
   beatAlignedTransitionStart,
   bindIsolatedDrumTempoToStem,
   compatibilityEvidence,
-  completeInstrumentalBedDonorTrackId,
   crossfadeCancel,
   crossfadeEnvelope,
   hasReliableLiveStemBeatEvidence,
@@ -84,6 +88,7 @@ import {
   suggestLaterInstrumentCueMs,
   sameVocalTakePitch,
   planRecipientDrumRests,
+  recipientDrumRestOptions,
   type FittedBacking,
   resolveLiveStemDonorOffset,
   nearestEntryEvidenceMs,
@@ -104,12 +109,12 @@ import {
 } from "@workspace/arena/lib/waveyard/library/session-logic";
 import {
   resolveSessionKeyMatch,
-  resolveLiveStemKeyCorrection,
   resolveInstrumentalBedVocalCorrection,
   shiftMusicalKey,
   type SessionKeyMode,
   type SessionKeyShifts,
 } from "@workspace/arena/lib/waveyard/library/session-key-matching";
+import { absoluteDonorPitch, queuedNativeDeckKeyAvailable, resolveQueuedNativeDeckKeyMatch, queuedDeckShiftToPersist } from "@workspace/arena/lib/waveyard/library/absolute-donor-pitch";
 import {
   defaultPerformance,
   PERFORMANCE_MINIMUM_LEAD_SECONDS,
@@ -470,6 +475,7 @@ function getPersistedSwapSetup(
       keyReferenceConfidence: null,
       sourceKeyShiftSemitones: null,
       fullBedDonorTrackId: null,
+      hasInstrumentalSwap: false,
     };
   }
 
@@ -488,39 +494,31 @@ function getPersistedSwapSetup(
     }
     return stems.find((stem) => stem.stemType === swap.stemType) ?? null;
   };
-  const candidateBedDonorId = completeInstrumentalBedDonorTrackId(activeSwaps.map((swap) => ({
-    stemType: swap.stemType,
-    donorTrackId: swap.toTrackId,
-  })));
-  const bedSwaps = candidateBedDonorId === null
+  const bedAuthority = resolveCompleteBedAuthority(item.track.id, item.stems, activeSwaps.map((swap) => {
+    const donor = session.tracks.find((track) => track.track.id === swap.toTrackId);
+    const bank = donor?.stems ?? (swap.donorTrack?.id === swap.toTrackId ? swap.donorTrack.stems : []);
+    return { stemType: swap.stemType, donorTrackId: swap.toTrackId,
+      donorAssetId: swap.toStemAssetId, donorBank: bank };
+  }));
+  const fullBedDonorTrackId = bedAuthority.donorTrackId;
+  const bedSwaps = fullBedDonorTrackId === null
     ? []
-    : ["drums", "bass", "other"].map((stemType) =>
-      activeSwaps.find((swap) => swap.stemType === stemType && swap.toTrackId === candidateBedDonorId) ?? null,
-    );
-  const bedDonorStemsAvailable = bedSwaps.length === 3 && bedSwaps.every((swap) => {
-    if (swap === null || !item.stems.some((stem) => stem.stemType === swap.stemType)) return false;
-    const donorStem = findDonorStem(swap);
-    return donorStem !== null
-      && donorStem.stemType === swap.stemType
-      && donorStem.engine !== "passthrough-unseparated";
-  });
-  const fullBedDonorTrackId = candidateBedDonorId !== item.track.id && bedDonorStemsAvailable
-    ? candidateBedDonorId
-    : null;
+    : bedAuthority.roles.map(role => activeSwaps.find(swap =>
+      swap.stemType === role && swap.toTrackId === fullBedDonorTrackId));
   const bedDonorItem = fullBedDonorTrackId === null
     ? null
     : session.tracks.find((track) => track.track.id === fullBedDonorTrackId) ?? null;
   const bedDonorSwap = fullBedDonorTrackId === null
     ? null
     : activeSwaps.find((swap) => swap.toTrackId === fullBedDonorTrackId) ?? null;
-  const hasInstrumentalSwap = activeSwaps.some((swap) => ["drums", "bass", "other"].includes(swap.stemType));
-  const currentTrackHasCompleteBed = !hasInstrumentalSwap
-    && ["drums", "bass", "other"].every((stemType) => item.stems.some((stem) =>
-      stem.stemType === stemType && stem.engine !== "passthrough-unseparated",
-    ));
-  const bedKeyAnalysis = bedDonorItem?.analysis ?? bedDonorSwap?.donorTrack?.analysis
-    ?? library.find((track) => track.id === fullBedDonorTrackId)?.analysis
-    ?? (currentTrackHasCompleteBed ? item.analysis : null);
+  const hasInstrumentalSwap = bedAuthority.hasInstrumentalSwap;
+  const currentTrackHasCompleteBed = bedAuthority.nativeComplete;
+  const rawDonorBedKeyAllowed = canUseRawDonorBedKey(bedAuthority, activeSwaps.map(swap => ({ stemType: swap.stemType, donorTrackId: swap.toTrackId, atSeconds: swap.atSeconds, passageShift: swap.passageShift })));
+  const bedKeyAnalysis = fullBedDonorTrackId !== null && !rawDonorBedKeyAllowed
+    ? null
+    : bedDonorItem?.analysis ?? bedDonorSwap?.donorTrack?.analysis
+      ?? library.find((track) => track.id === fullBedDonorTrackId)?.analysis
+      ?? (currentTrackHasCompleteBed ? item.analysis : null);
   const vocalSwap = activeSwaps.find((swap) => swap.stemType === "vocals") ?? null;
   const drumSwapCandidate = activeSwaps.find((swap) => swap.stemType === "drums") ?? null;
   const drumCandidateStem = drumSwapCandidate === null ? null : findDonorStem(drumSwapCandidate);
@@ -619,14 +617,16 @@ function getPersistedSwapSetup(
         ? "The saved drum donor is unavailable or not a separated drum stem, so it cannot retime the receiving mix."
         : "Current track remains the tempo reference; a donor drum layer is not active.";
   let sourceKeyShiftSemitones: number | null = null;
-  let keyMasterStatus = "Current track remains the key reference; a complete drums, bass and melody bed from one donor is needed to change it.";
+  let keyMasterStatus = "Current track remains the key reference; every instrumental lane from one complete donor bank is needed to change it.";
   let keyReferenceKey: string | null = null;
   let keyReferenceConfidence: number | null = null;
   if (fullBedDonorTrackId !== null) {
     keyReferenceKey = bedKeyAnalysis?.musicalKey ?? null;
     keyReferenceConfidence = bedKeyAnalysis?.keyConfidence ?? null;
     const bedTitle = bedDonorItem?.track.title ?? bedDonorSwap?.donorTrack?.title ?? "Donor";
-    if (vocalSwap === null && bedSwaps.some(swap => swap?.passageShift != null)) {
+    if (!rawDonorBedKeyAllowed) {
+      keyMasterStatus = "Fitted or delayed backing layers do not establish one raw whole-song key; saved fits and vocal pitch stay independent.";
+    } else if (vocalSwap === null && bedSwaps.some(swap => swap?.passageShift != null)) {
       // These parts were fitted against the audible vocal, not the donor's
       // whole-song key. Finishing the bed must not retune the singer.
       keyMasterStatus = "Fitted instrumental layers keep the original vocal pitch.";
@@ -644,7 +644,7 @@ function getPersistedSwapSetup(
       keyMasterStatus = `${bedTitle} complete instrumental bed is the key reference${keyReferenceKey ? ` (${keyReferenceKey})` : ""}. The vocal layer is matched only when both key analyses are confident.`;
     }
   } else if (hasInstrumentalSwap) {
-    keyMasterStatus = "Instrumental layers come from multiple sources; no single key reference is established, so donor vocals stay at source pitch.";
+    keyMasterStatus = "The complete instrumental source bank is not established, so automatic whole-song vocal key correction is unavailable.";
   } else if (currentTrackHasCompleteBed) {
     keyReferenceKey = bedKeyAnalysis?.musicalKey ?? null;
     keyReferenceConfidence = bedKeyAnalysis?.keyConfidence ?? null;
@@ -787,23 +787,23 @@ function getPersistedSwapSetup(
       : { targetKey: null, semitones: null };
     const bedInstrumentRole = fullBedDonorTrackId !== null
       && swap.toTrackId === fullBedDonorTrackId
-      && ["drums", "bass", "other"].includes(swap.stemType);
+      && bedAuthority.roles.includes(swap.stemType);
     const bedVocalRole = fullBedDonorTrackId !== null && swap.stemType === "vocals";
-    const correction = bedInstrumentRole
-      ? 0
-      : keyEvidenceConfident
-        ? resolveLiveStemKeyCorrection(
-          keyMode,
-          leadKey,
-          donorKey,
-          fullBedDonorTrackId !== null ? 0 : deckSemitones,
-          swap.stemType,
-        )
-        : null;
-    if (correction !== null) keyCorrections[swap.stemType] = correction;
+    const decision = absoluteDonorPitch({
+      mode: keyMode,
+      audibleReferenceKey: leadKey,
+      donorKey,
+      confidentKeyEvidence: keyEvidenceConfident,
+      nativeBedRole: bedInstrumentRole,
+      stemType: swap.stemType,
+      savedPassageShift: swap.passageShift ?? null,
+      // Keep the existing fitted-passage policy pending a separate UX decision
+      // about saved fits when global key-matching is turned Off.
+      useSavedPassageShift: keyMode !== "preserve",
+    });
+    keyCorrections[swap.stemType] = decision.semitones;
     if (swap.passageShift != null && swap.stemType !== "drums") {
-      const shift = keyMode === "preserve" ? 0 : swap.passageShift;
-      keyCorrections[swap.stemType] = shift;
+      const shift = decision.semitones;
       keyMatchStatuses[swap.stemType] = `Four-bar entry · ${shift > 0 ? "+" : ""}${shift} st`;
       continue;
     }
@@ -827,7 +827,7 @@ function getPersistedSwapSetup(
             ? "Key already aligned"
             : keyMode === "camelot" ? "Camelot-compatible key matched" : "Key matched to lead";
   }
-  if (fullBedDonorTrackId !== null && vocalSwap !== null) {
+  if (fullBedDonorTrackId !== null && vocalSwap !== null && rawDonorBedKeyAllowed) {
     const donorVocalAnalysis = session.tracks.find((track) => track.track.id === vocalSwap.toTrackId)?.analysis
       ?? vocalSwap.donorTrack?.analysis
       ?? library.find((track) => track.id === vocalSwap.toTrackId)?.analysis
@@ -980,6 +980,8 @@ const ignorePreviewEvent = () => {};
 
 function SessionDeck({
   preview,
+  savedBlend,
+  parked,
   deckIndex,
   outputGroup,
   item,
@@ -1046,6 +1048,8 @@ function SessionDeck({
   mixCorrectionEnabled,
 }: {
   preview?: LeadPreview;
+  savedBlend?: LeadPreview | null;
+  parked?: boolean;
   deckIndex: 0 | 1;
   outputGroup: string;
   item: SessionTrackItem | null;
@@ -1148,14 +1152,26 @@ function SessionDeck({
   // Staged handoff audio must not be treated as a required live channel until
   // the replacement is ready. In particular, a failed donor load must not
   // pause the source that is currently audible.
-  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool);
+  const nativeCorrectionBanks = useMemo(() => [item, stagingTarget].flatMap(nativeCorrectionBankFor), [item, stagingTarget]);
+  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const comparing = !!preview;
-  const leadRate = preview?.groove.rateAt(transport.position * 1000) ?? tempoMasterRate;
+  const lead = preview ?? savedBlend;
+  const comparing = !!lead;
+  const leadRate = lead?.groove.rateAt(Math.max(lead.start, transport.position) * 1000) ?? tempoMasterRate;
   const effectivePlaybackRate = normalizeSessionPlaybackRate(playbackRate * leadRate);
+  const leadLock = useRef<Promise<void> | null>(null);
   useEffect(() => {
-    if (comparing) void transport.setPitchPreserving(true).catch(() => setPreviewError("Pitch lock is unavailable."));
-  }, [comparing, transport.setPitchPreserving]);
+    if (!comparing) {
+      if (leadLock.current) void transport.setPitchPreserving(pitchPreserving).catch(() => undefined);
+      leadLock.current = null;
+      return;
+    }
+    const lock = transport.setPitchPreserving(true);
+    leadLock.current = lock;
+    void lock.catch(() => {
+      if (leadLock.current === lock) setPreviewError("Pitch lock is unavailable.");
+    });
+  }, [comparing, pitchPreserving, transport.setPitchPreserving]);
   const [cuePosition, setCuePosition] = useState(0);
   const [selectedLoopBeats, setSelectedLoopBeats] = useState<number | null>(null);
   const [selectedLoopBars, setSelectedLoopBars] = useState<number | null>(null);
@@ -1166,7 +1182,7 @@ function SessionDeck({
     let stale = false;
     const applyKeyShift = async () => {
       try {
-        if (keyShiftSemitones !== 0 && assetIds.length > 0) transport.prepareChannels(assetIds);
+        if ((comparing || keyShiftSemitones !== 0) && assetIds.length > 0) transport.prepareChannels(assetIds);
         await transport.setKeyShiftSemitones(keyShiftSemitones);
       } catch (error) {
         if (comparing) setPreviewError("The saved key shift could not be applied.");
@@ -1317,7 +1333,7 @@ function SessionDeck({
 
   const swapKey = JSON.stringify(assetIds.filter((id) => id !== item?.mixCorrectionAssetId).map((id) => {
     const stemType = stemTypeByAsset.get(id) ?? "source";
-    const donor = swaps[stemType] ?? null;
+    const donor = parked ? null : swaps[stemType] ?? null;
     const selectedAt = donor === null ? null : swapSelectionTimes[stemType] ?? null;
     return [id, donor, donor === null ? 1 : tempoStretchRatios[stemType] ?? 1, selectedAt, beatOffsets[stemType] ?? 0, keyCorrections[stemType] ?? 0, donor !== null ? passageStarts[stemType] ?? null : null, fittedGains[stemType] ?? 1];
   }));
@@ -1344,13 +1360,14 @@ function SessionDeck({
     setLoadingLayers(layers.some(([, donor]) => donor !== null));
     const replacements = layers.map(([id, donor, tempoStretchRatio, selectedAt, beatOffset, keyCorrection, passageStart, fittedGain]) => {
       const stemType = stemTypeByAsset.get(id) ?? "source";
-      // The saved entry belongs to the blend, not the original click. On
-      // reopen before the cue, hold the original vocal until that handoff.
-      // Resuming after the cue instead enters the donor at the mapped offset.
-      const futureVocal = donor && stemType === "vocals" && passageStart != null
+      // Kept/previewed leads keep each fitted layer's own handoff, not just vocals.
+      // Legacy playback still uses its existing immediate non-vocal swaps.
+      const usesSavedEntry = stemType === "vocals" || comparing;
+      const futurePassage = donor && usesSavedEntry && passageStart != null
         && passageStart > transport.currentPosition() ? passageStart : null;
-      if (donor && futureVocal !== null && !transport.playing) {
-        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined, keyCorrection !== 0);
+      if (donor && futurePassage !== null && !transport.playing) {
+        return transport.preloadStem(id, liveStemAssetUrl(donor), tempoStretchRatio, selectedAt ?? undefined,
+          keyCorrection !== 0, stemType === "bass");
       }
       return transport.replaceStem(
         id,
@@ -1360,19 +1377,19 @@ function SessionDeck({
         beatOffset,
         keyCorrection,
         {
-          snapRequested: futureVocal !== null || snapRequested,
-          savedPassageStartSeconds: donor && stemType === "vocals" ? passageStart ?? undefined : undefined,
-          resolveActivationTime: futureVocal !== null
+          snapRequested: futurePassage !== null || snapRequested,
+          savedPassageStartSeconds: donor && usesSavedEntry ? passageStart ?? undefined : undefined,
+          resolveActivationTime: futurePassage !== null
             ? () => {
-              const target = transport.contextTimeAtPosition(futureVocal);
+              const target = transport.contextTimeAtPosition(futurePassage);
               if (target === null) throw new Error("This entry passed while preparing. Try the next phrase.");
               return target;
             }
             : resolveActivationTime,
           fittedGain,
           fitBassPitch: stemType === "bass" && passageStart != null,
-          preserveRecipientDrumRests: donor !== null && (stemType === "drums" || stemType === "percussion"),
-          recipientDrumRests: donor !== null ? recipientRestPlans.get(id) ?? null : null,
+          compareLead: !!preview,
+          ...(donor !== null && recipientDrumRestOptions(stemType, comparing, recipientRestPlans.get(id) ?? null)),
           donorBeatGridMs: donor !== null ? donorBeatGrids?.[stemType] ?? null : null,
           recipientBeatGridMs: donor !== null ? activeBeatGridMs : null,
           // Streaming skips decode-time donor RMS validation. Keep the current
@@ -1394,7 +1411,7 @@ function SessionDeck({
           // The engine returns false for cancellation. Any rejection here is a
           // real preparation failure; roll back only this pending stem.
           const message = error instanceof Error ? error.message : "Live stem loading failed.";
-          if (comparing) setPreviewError("Could not prepare " + stemType + ". Original blend kept.");
+          if (comparing && !onLiveLayerFailed) throw new Error("Could not prepare " + stemType + ". " + message);
           onLiveLayerFailed?.(item.id, stemType, `${stemType} switch failed: ${message} The previous layer was kept.`, selectedAt);
         }
         throw error;
@@ -1402,7 +1419,7 @@ function SessionDeck({
     });
     // One rejected donor must not mark other preparations complete or cancel
     // their independent audio layers.
-    const prepared = Promise.allSettled(replacements);
+    const prepared = Promise.allSettled(leadLock.current ? [...replacements, leadLock.current] : replacements);
     // On a cold reopen, the media elements can be ready well before a
     // selected stem finishes decoding, stretching or pitching. A future
     // vocal contributes only its preload here, never its musical wait.
@@ -1420,6 +1437,7 @@ function SessionDeck({
     return () => { stale = true; release?.(); };
   }, [
     transport.playReadiness,
+    preview,
     comparing,
     swapKey,
     recipientRestPlans,
@@ -1527,9 +1545,10 @@ function SessionDeck({
     const anchor = assetIds
       .map((id) => mediaElements.current[id])
       .find((element) => element && !element.paused && !element.ended);
-    const at = anchor?.currentTime ?? transport.position;
+    const sharedNativeClock = transport.nativePcmStatus === "shared";
+    const at = sharedNativeClock ? transport.currentPosition() : anchor?.currentTime ?? transport.position;
     try {
-      transport.seek(at);
+      if (!sharedNativeClock) transport.seek(at);
       transport.prepareChannels(targetIds);
       // Start the new layers at the recipient's clock while muted. Only after
       // all play promises resolve are the original and replacement gains
@@ -1608,6 +1627,13 @@ function SessionDeck({
     onProgress(deckIndex, transport.position);
   }, [deckIndex, transport.position, onProgress]);
 
+  const observedNativeEnds = useRef(transport.nativePcmEndCount);
+  useEffect(() => {
+    if (observedNativeEnds.current === transport.nativePcmEndCount) return;
+    observedNativeEnds.current = transport.nativePcmEndCount;
+    if (item !== null) onEnded(deckIndex, item.id);
+  }, [transport.nativePcmEndCount, item, deckIndex, onEnded]);
+
   const startAtRef = useRef(startAt);
   startAtRef.current = startAt;
   const masterRef = useRef(masterLevel);
@@ -1681,12 +1707,13 @@ function SessionDeck({
               transport.register(assetId, element);
             }}
             src={src}
-            preload="auto"
+            preload={!isStaged && nativeCorrectionBanks.some(bank => bank.nativeIds.length > 0 && (bank.correctionId === assetId || bank.nativeIds.includes(assetId))) ? "metadata" : "auto"}
             onLoadedMetadata={(event) => {
               if (isStaged) {
                 void finishHandoff();
                 return;
               }
+              if (transport.nativePcmStatus === "shared" || transport.nativePcmStatus === "preparing") return;
               // Replacing a playing element's src (Swap/Undo) resets its
               // clock and pauses it. Join the running deck, not donor time 0.
               const element = event.currentTarget;
@@ -1713,21 +1740,23 @@ function SessionDeck({
                 pending.resolve(null);
                 return;
               }
-              setMediaError("An audio asset could not load. Check the connection and try playback again.");
+              if (transport.nativePcmStatus !== "shared" && transport.nativePcmStatus !== "preparing") setMediaError("An audio asset could not load. Check the connection and try playback again.");
             }}
             onEnded={(event) => {
               // A shorter donor stem must not finish the entire recipient song.
-              if (item !== null && event.currentTarget.currentTime >= duration - 0.1) onEnded(deckIndex, item.id);
+              if (transport.nativePcmStatus !== "shared" && transport.nativePcmStatus !== "preparing" && item !== null && event.currentTarget.currentTime >= duration - 0.1) onEnded(deckIndex, item.id);
             }}
           />
         );
       });
-  const previewEnd = preview ? preview.groove.phraseEndMs / 1000 : null;
+  const previewEnd = lead ? lead.groove.endMs / 1000 : null;
+  const unavailable = !preview && !!item?.transition.leadClock && !savedBlend;
   useEffect(() => {
-    if (previewEnd !== null && transport.playing && (transport.position >= previewEnd || previewError || mediaError)) {
+    if (transport.playing && (unavailable || (previewEnd !== null &&
+      (transport.position >= previewEnd || previewError || mediaError)))) {
       transport.pause();
     }
-  }, [previewEnd, previewError, mediaError, transport.playing, transport.position, transport.pause]);
+  }, [unavailable, previewEnd, previewError, mediaError, transport.playing, transport.position, transport.pause]);
 
   if (preview && previewEnd !== null) {
     const toLead = (time: number) => preview.groove.leadAt(time * 1000) / 1000;
@@ -1737,7 +1766,14 @@ function SessionDeck({
       {mediaNodes}
       <p><output data-testid="lead-time">{leadTime(toLead(transport.position))}</output> / {leadTime(toLead(previewEnd))}
         {" · "}{effectivePlaybackRate.toFixed(3)}× · Pitch locked</p>
+      <input style={{ width: "100%" }} type="range" data-testid="lead-seek" aria-label="Seek B blend"
+        min={toLead(preview.start)} max={toLead(previewEnd)} step="any"
+        value={toLead(Math.min(previewEnd, Math.max(preview.start, transport.position)))}
+        onChange={e => transport.seek(preview.groove.mixAt(Number(e.target.value) * 1000) / 1000)} />
       {error && <p role="alert">{error}</p>}
+      {transport.nativePcmNotice && <p role="status">{transport.nativePcmNotice}</p>}
+      {mediaError && <button type="button" className="button secondary" disabled={loadingLayers}
+        onClick={() => setSwapRetry(n => n + 1)}>Retry preparation</button>}
       <button type="button" className="button" data-testid="play-preview"
         disabled={!!previewError || !!mediaError || (!transport.playing && !transport.starting && loadingLayers)}
         onClick={() => {
@@ -1759,6 +1795,8 @@ function SessionDeck({
       data-role={active ? "current" : "next"}
     >
       {mediaNodes}
+      {item?.mixCorrectionAssetId && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? "Source reconstruction uses a shared sample clock." : transport.nativePcmStatus === "preparing" ? "Preparing the original stem clock." : transport.nativePcmNotice}</p>}
+      {savedBlend && previewError && <p role="alert">{previewError}</p>}
       {loadingLayers && <p className="wy-deck-note" role="status">Preparing live layers — the current audio keeps playing.</p>}
       {stagingTarget?.playback?.kind === "source" && (
         <p className="wy-deck-note" role="status" data-testid="source-handoff-status">Preparing the full track — the stem mix keeps playing.</p>
@@ -1777,7 +1815,7 @@ function SessionDeck({
         <>
           <div className="sess-deck-head">
             <span className="eyebrow wy-deck-role" data-testid={active ? "waveyard-mix-lead" : "waveyard-queued-next"}>
-              {active ? "Lead track" : "Queued next"}
+              {savedBlend ? "Blend sources" : active ? "Lead track" : "Queued next"}
             </span>
             <span className="eyebrow wy-deck-letter">{`Deck ${deckIndex === 0 ? "A" : "B"} · ${active ? "current" : "next"}`}</span>
             <h3>{item.track.title}</h3>
@@ -1821,7 +1859,7 @@ function SessionDeck({
                 step={0.01}
                 value={playbackRate}
                 onChange={(event) => onPlaybackRateChange(Number(event.target.value))}
-                data-testid="session-playback-speed"
+                data-testid="session-playback-speed" disabled={!!savedBlend}
               />
               <output data-testid="session-speed-value">{effectivePlaybackRate.toFixed(2)}×</output>
               <button
@@ -1850,7 +1888,7 @@ function SessionDeck({
                   ? "Pitch locked; switch to pitch follows speed"
                   : "Pitch follows speed; enable pitch lock"}
                 aria-pressed={pitchPreserving}
-                disabled={pitchLockBusy}
+                disabled={pitchLockBusy || !!savedBlend}
                 onClick={() => onPitchPreservingChange(!pitchPreserving)}
                 data-testid="session-pitch-lock"
               >
@@ -2011,7 +2049,7 @@ function SessionDeck({
                   </button>
                 </div>
               )}
-              {active && <p className="wy-deck-note wy-live-note">Live swaps stay on this song&rsquo;s clock · shorter layers loop; use the Camelot wheel to cue compatible tracks.</p>}
+              {active && !savedBlend && <p className="wy-deck-note wy-live-note">Live swaps stay on this song&rsquo;s clock · shorter layers loop; use the Camelot wheel to cue compatible tracks.</p>}
               {active && (
                 <div className="wy-stem-pad-section">
                   <div className="wy-stem-pad-caption">
@@ -2259,6 +2297,9 @@ export default function SessionExperience({
   const audioAssetPool = useMemo(() => new SessionAudioAssetPool(), [sessionId]);
   useEffect(() => () => audioAssetPool.dispose(), [audioAssetPool]);
   const [session, setSession] = useState<SessionDetail | null>(null);
+  // Presentation only: never change the host variant or remount the playback decks.
+  const [expandedPlayer, setExpandedPlayer] = useState(false);
+  const [expandedControls, setExpandedControls] = useState(false);
   const [tempoCorrectionState, setTempoCorrectionState] = useState<{
     sessionId: string;
     values: ManualTempoCorrections;
@@ -2385,6 +2426,7 @@ export default function SessionExperience({
   const [pendingPerformance, setPendingPerformance] = useState<PendingPerformance | null>(null);
   const [temporaryIsolation, setTemporaryIsolation] = useState<TemporaryIsolation | null>(null);
   const [masterLevel, setMasterLevel] = useState(readStoredSessionMasterLevel);
+  const lastNonzeroMasterRef = useRef(masterLevel > 0 ? masterLevel : 1);
   const [playbackRate, setPlaybackRate] = useState(1);
   const playbackRateRef = useRef(playbackRate);
   const [pitchModesAvailable] = useState(() => supportsSessionPitchModes());
@@ -2488,7 +2530,7 @@ export default function SessionExperience({
   useEffect(() => { sessionRef.current = session; }, [session]);
   useEffect(() => { currentIdRef.current = currentId; }, [currentId]);
   useEffect(() => { activeDeckRef.current = activeDeck; }, [activeDeck]);
-  useEffect(() => { masterRef.current = masterLevel; }, [masterLevel]);
+  useEffect(() => { masterRef.current = masterLevel; if (masterLevel > 0) lastNonzeroMasterRef.current = masterLevel; }, [masterLevel]);
   useEffect(() => { playingRef.current = playingByDeck[activeDeck]; }, [playingByDeck, activeDeck]);
   useEffect(() => {
     try {
@@ -2679,13 +2721,16 @@ export default function SessionExperience({
   const leadEffectiveKey = currentItem
     ? currentSwapSetup.fullBedDonorTrackId !== null
       ? currentSwapSetup.keyReferenceKey
-      : shiftMusicalKey(currentItem.analysis?.musicalKey, currentKeyShift)
+      : currentSwapSetup.hasInstrumentalSwap ? null : shiftMusicalKey(currentItem.analysis?.musicalKey, currentKeyShift)
     : null;
   const leadKeyConfidence = currentSwapSetup.fullBedDonorTrackId !== null
     ? currentSwapSetup.keyReferenceConfidence
-    : currentItem?.analysis?.keyConfidence;
+    : currentSwapSetup.hasInstrumentalSwap ? null : currentItem?.analysis?.keyConfidence;
+  const nextNativeDeckKeyAvailable = queuedNativeDeckKeyAvailable(nextItem?.id ?? null, session?.swaps ?? [], cancelledSwapIds);
+  const nextNativeDeckKey = nextNativeDeckKeyAvailable ? nextItem?.analysis?.musicalKey ?? null : null;
+  const nextNativeDeckKeyConfidence = nextNativeDeckKeyAvailable ? nextItem?.analysis?.keyConfidence ?? null : null;
   const resolvedNextKeyMatch = nextItem
-    ? resolveSessionKeyMatch(keyMode, leadEffectiveKey, nextItem.analysis?.musicalKey)
+    ? resolveQueuedNativeDeckKeyMatch(keyMode, leadEffectiveKey, nextNativeDeckKey, nextNativeDeckKeyAvailable)
     : {
         semitones: null,
         sourceKey: null,
@@ -2696,11 +2741,12 @@ export default function SessionExperience({
     ? keyCompatibilityEvidence(
         leadEffectiveKey,
         leadKeyConfidence,
-        nextItem.analysis?.musicalKey ?? null,
-        nextItem.analysis?.keyConfidence,
+        nextNativeDeckKey,
+        nextNativeDeckKeyConfidence,
       )
     : null;
   const nextKeyMatch = nextItem
+    && nextNativeDeckKeyAvailable
     && (keyMode === "camelot" || keyMode === "match")
     && nextKeyEvidence?.confidenceLevel !== "confident"
     ? {
@@ -2716,14 +2762,14 @@ export default function SessionExperience({
     [session, nextItem, library, cancelledSwapIds, manualTempoCorrections, keyMode, nextKeyShift, playbackRate],
   );
   useEffect(() => {
-    if (!nextItem || nextKeyMatch.semitones === null) return;
-    if (
-      validKeyShifts[nextItem.id]?.trackId === nextItem.track.id
-      && validKeyShifts[nextItem.id]?.semitones === nextKeyMatch.semitones
-    ) return;
+    if (!nextItem) return;
+    const oldShift = validKeyShifts[nextItem.id]?.trackId === nextItem.track.id
+      ? validKeyShifts[nextItem.id]!.semitones : null;
+    const shift = queuedDeckShiftToPersist(nextKeyMatch.semitones, nextNativeDeckKeyAvailable, oldShift);
+    if (shift === null || shift === oldShift) return;
     const shifts = {
       ...validKeyShifts,
-      [nextItem.id]: { trackId: nextItem.track.id, semitones: nextKeyMatch.semitones },
+      [nextItem.id]: { trackId: nextItem.track.id, semitones: shift },
     };
     setKeyShiftByTrack(shifts);
     void persistState({
@@ -2731,7 +2777,7 @@ export default function SessionExperience({
       position: decksRef.current[activeDeckRef.current]?.transport.position ?? session?.positionSeconds ?? 0,
       keyShifts: shifts,
     });
-  }, [validKeyShifts, nextItem, nextKeyMatch.semitones, persistState, session]);
+  }, [validKeyShifts, nextItem, nextKeyMatch.semitones, nextNativeDeckKeyAvailable, persistState, session]);
   const changeKeyMatchingMode = useCallback(async (requestedMode: SessionKeyMode) => {
     if (keyMatchBusy) return;
     if (!currentItem || !nextItem) {
@@ -2742,13 +2788,11 @@ export default function SessionExperience({
     const requestedEvidence = keyCompatibilityEvidence(
       leadEffectiveKey,
       leadKeyConfidence,
-      nextItem.analysis?.musicalKey ?? null,
-      nextItem.analysis?.keyConfidence,
+      nextNativeDeckKey,
+      nextNativeDeckKeyConfidence,
     );
-    const requestedMatch = resolveSessionKeyMatch(
-      requestedMode,
-      leadEffectiveKey,
-      nextItem.analysis?.musicalKey,
+    const requestedMatch = resolveQueuedNativeDeckKeyMatch(
+      requestedMode, leadEffectiveKey, nextNativeDeckKey, nextNativeDeckKeyAvailable,
     );
     if (matchingMode && (
       !liveKeyMatchingAvailable
@@ -2757,9 +2801,11 @@ export default function SessionExperience({
     )) {
       setKeyMatchError(!liveKeyMatchingAvailable
         ? "Live key matching needs AudioWorklet support in a secure browser context."
-        : requestedEvidence.confidenceLevel !== "confident"
-          ? "Key matching needs confident analysis for both tracks; no pitch shift was applied."
-          : requestedMatch.reason);
+        : !nextNativeDeckKeyAvailable
+          ? requestedMatch.reason
+          : requestedEvidence.confidenceLevel !== "confident"
+            ? "Key matching needs confident analysis for both tracks; no pitch shift was applied."
+            : requestedMatch.reason);
       return;
     }
 
@@ -2831,10 +2877,86 @@ export default function SessionExperience({
     leadKeyConfidence,
     liveKeyMatchingAvailable,
     nextItem,
+    nextNativeDeckKeyAvailable,
+    nextNativeDeckKey,
+    nextNativeDeckKeyConfidence,
     persistState,
     session,
   ]);
   const activeSwaps = currentSwapSetup.swaps;
+  const pairTrack = session?.tracks.length === 2 && currentItem?.playback?.kind === "stems"
+    ? session.tracks.find(item => item.track.id !== currentItem.track.id && item.stems.length > 0) : undefined;
+  const [parkOriginal, setParkOriginal] = useState(false);
+  const savedClock = currentItem?.transition.leadClock;
+  const planComparison = useCallback((cue?: number): LeadPreview | string => {
+    if (!session || !currentItem || !pairTrack || (savedClock && pairTrack.track.id !== savedClock.trackId)) {
+      return "Both songs and their original stems are needed for this lead.";
+    }
+    for (const role of ["drums", "bass", "vocals", "other"]) {
+      if (!currentItem.stems.some(stem => stem.stemType === role && currentItem.playback?.assetIds.includes(stem.id))) {
+        return "The " + role + " channel is unavailable on this deck.";
+      }
+      if (!savedClock && (pendingSwaps.some(p => p.sessionTrackId === currentItem.id && p.stemType === role && p.savePending)
+        || failedLiveSwaps.some(p => p.sessionTrackId === currentItem.id && p.stemType === role))) {
+        return "Finish the " + role + " change before comparing.";
+      }
+    }
+    const host = tempoForTrack(currentItem.track.id, currentItem.analysis, manualTempoCorrections);
+    const guest = tempoForTrack(pairTrack.track.id, pairTrack.analysis, manualTempoCorrections);
+    if (!host.bpm || !guest.bpm || !host.beatGridMs || !guest.beatGridMs
+      || [host, guest].some(clock => clock.corrected || (clock.confidence ?? 0) < .5 || (clock.beatConfidence ?? 0) < .5)) {
+      return "Both songs need reliable measured beats.";
+    }
+    if (!pitchModesAvailable || currentSwapSetup.tempoMasterRate !== 1) {
+      return "This blend needs pitch lock and the original lead clock.";
+    }
+    const start = cue ?? decksRef.current[activeDeck]?.transport.currentPosition() ?? 0;
+    const routes: GrooveRoute[] = [];
+    let vocal: LeadPreview["vocal"];
+    for (const saved of session.swaps) {
+      if (saved.sessionTrackId !== currentItem.id || cancelledSwapIds.has(saved.id)) continue;
+      const role = saved.stemType;
+      const stem = pairTrack.stems.find(s => s.id === saved.toStemAssetId && s.stemType === role);
+      const stretch = currentSwapSetup.tempoStretchRatios[role];
+      const offset = currentSwapSetup.beatOffsets[role];
+      if (saved.toTrackId !== pairTrack.track.id || !stem || activeSwaps[role] !== stem.id
+        || saved.passageShift == null || saved.donorEntryOffsetMs == null || stretch == null || offset == null
+        || Math.abs((saved.atSeconds + offset) * 1000 / stretch - saved.donorEntryOffsetMs) > 2) {
+        return "The saved " + role + " placement cannot be verified. Fit that part first.";
+      }
+      if (role === "vocals") vocal = { source: saved.donorEntryOffsetMs / 1000, at: saved.atSeconds };
+      const route: GrooveRoute = { role, stretch, offsetMs: offset * 1000, startMs: saved.atSeconds * 1000,
+        durationMs: stem.durationSeconds * 1000 };
+      if (currentItem.analysis && pairTrack.analysis && saved.fromStemAssetId) {
+        route.gapMs = firstRhythmGap(host.beatGridMs, route, start * 1000, currentItem.analysis,
+          saved.fromStemAssetId, pairTrack.analysis, stem.id);
+      }
+      routes.push(route);
+    }
+    const plan = planLeadGroove(host.beatGridMs, guest.beatGridMs, start * 1000, guest.bpm / host.bpm, routes,
+      SESSION_PLAYBACK_RATE_MIN / playbackRate, SESSION_PLAYBACK_RATE_MAX / playbackRate, [host.bpm, guest.bpm], savedClock);
+    if (!plan.groove) return plan.problem;
+    // Both decks share one output and pitch-lock budget. If two copies
+    // would exceed it, release only the paused deck's donor buffers while
+    // the dialog owns playback. Closing it reinstalls the saved routes
+    // through normal Play readiness without seeking or changing a choice.
+    const bytes = routes.map(r => r.durationMs / 1000 * r.stretch * 48000 * 2 * Float32Array.BYTES_PER_ELEMENT);
+    const parkOriginal = estimateLiveStemPitchLockMemory([...bytes, ...bytes]).peakBytes
+      > LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES;
+    const drums = routes.find(r => r.role === "drums");
+    const rests = drums && pairTrack.analysis
+      ? planRecipientDrumRests(pairTrack.analysis.beatGridMs, pairTrack.analysis.sections, activeSwaps.drums ?? "")
+      : null;
+    const drumBreaks = drums ? (rests ?? []).map(rest => rest.startMs * drums.stretch - drums.offsetMs)
+      .filter(ms => ms >= Math.max(start * 1000, drums.startMs) && ms < plan.groove.endMs)
+      .map(ms => plan.groove.leadAt(ms) / 1000) : [];
+    return { groove: plan.groove, start, vocal, speed: playbackRate, parkOriginal, drumBreaks };
+  }, [activeDeck, activeSwaps, cancelledSwapIds, currentItem, currentSwapSetup, failedLiveSwaps,
+    manualTempoCorrections, pairTrack, pendingSwaps, pitchModesAvailable, playbackRate, savedClock, session]);
+  const savedPlan = useMemo(() => savedClock ? planComparison(savedClock.start) : null, [savedClock, planComparison]);
+  const savedLead = typeof savedPlan === "string" ? null : savedPlan;
+  const leadProblem = typeof savedPlan === "string" ? savedPlan : null;
+
   const activeSwapTempoStretchRatios = currentSwapSetup.tempoStretchRatios;
 
   const publishTransport = useCallback((snapshot: {
@@ -3522,9 +3644,12 @@ export default function SessionExperience({
       void persistState();
     } else {
       clearRemoteTransport();
+      if (leadProblem) { setStatus(leadProblem); return; }
+      if (savedLead && (api.transport.currentPosition() >= savedLead.groove.endMs / 1000 - .01
+        || api.transport.currentPosition() < savedLead.start - .01)) api.transport.seek(savedLead.start);
       await api.transport.play();
     }
-  }, [activeDeck, phase, cancelTransition, persistState, sessionId, publishTransport, clearRemoteTransport, cancelPendingPerformance, endTemporaryIsolation]);
+  }, [leadProblem, savedLead, activeDeck, phase, cancelTransition, persistState, sessionId, publishTransport, clearRemoteTransport, cancelPendingPerformance, endTemporaryIsolation]);
 
   const handleDeckEnded = useCallback(
     (deckIndex: number, itemId: string) => {
@@ -4615,7 +4740,7 @@ export default function SessionExperience({
       ]);
       const fresh = sessionPayload.session as SessionDetail;
       const tracks = (Array.isArray(libraryPayload.tracks) ? libraryPayload.tracks : []) as LibraryTrackOption[];
-      if (requestId !== sessionRequestVersion.current || fresh.id !== sessionId) return null;
+      if (fresh.id !== sessionId) return null;
       const previous = sessionRef.current;
       if (previous === null || previous.id !== sessionId) return null;
       const audible = new Set<string>();
@@ -4632,9 +4757,15 @@ export default function SessionExperience({
           : item;
       });
       const next = { ...previous, ...fresh, tracks: merged };
-      sessionRef.current = next;
-      setSession(next);
-      setLibrary(tracks);
+      // A background poll may advance this shared request counter while the
+      // explicit handoff revalidation is in flight. Keep that fresh snapshot
+      // for the handoff even when a newer poll owns React state updates; do not
+      // abort the user's Send to Studio action because of unrelated polling.
+      if (requestId === sessionRequestVersion.current) {
+        sessionRef.current = next;
+        setSession(next);
+        setLibrary(tracks);
+      }
       return { session: next, library: tracks };
     } catch {
       /* The next queue update or tab resume will retry the refresh. */
@@ -4739,17 +4870,64 @@ export default function SessionExperience({
             || "No selected track could be prepared for Studio.");
           return;
         }
+        const keptEntry = latest.session.tracks.find(item => handoffTrackIds.includes(item.id) && item.transition.leadClock);
+        let keptClock: { startMs: number; endMs: number; rate: number } | undefined;
+        if (keptEntry) {
+          const lead = savedLead;
+          if (keptEntry.id !== currentItem?.id || handoffTrackIds.length !== 1 || !lead || lead.speed !== 1
+            || keptEntry.transition.leadClock?.start !== lead.start) {
+            setStatus("Select only the current kept lead to send its playable span to Studio.");
+            return;
+          }
+          const startMs = lead.start * 1000;
+          const endMs = lead.groove.endMs;
+          const rate = lead.groove.rateAt(startMs);
+          const checks = [startMs, ...(keptEntry.analysis?.beatGridMs ?? []).filter(ms => ms > startMs && ms < endMs)];
+          if (checks.some(ms => Math.abs(lead.groove.rateAt(ms) - rate) > 0.000001)) {
+            setStatus("Studio cannot yet preserve a kept lead with changing tempo. No arrangement was created.");
+            return;
+          }
+          keptClock = { startMs, endMs, rate };
+        }
         const response = await fetch(`/api/library/sessions/${latest.session.id}/studio-handoff`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sessionTrackIds: handoffTrackIds,
+            keptClock,
             trackEdits: latest.session.tracks
               .filter((item) => handoffTrackIds.includes(item.id))
-              .map((item) => ({
-                sessionTrackId: item.id,
-                stemMix: effectiveMix(item, mixes[item.id] ?? item.stemMix),
-              })),
+              .map((item) => {
+                const setup = getPersistedSwapSetup(
+                  latest.session,
+                  item,
+                  latest.library,
+                  cancelledSwapIds,
+                  manualTempoCorrections,
+                  keyMode,
+                  savedKeyShiftFor(item, validKeyShifts),
+                  playbackRate,
+                );
+                const fittedTransforms = latest.session.swaps
+                  .filter((swap) => swap.sessionTrackId === item.id
+                    && !cancelledSwapIds.has(swap.id)
+                    && swap.passageShift !== null
+                    && setup.swaps[swap.stemType] === swap.toStemAssetId)
+                  .map((swap) => ({
+                    stemType: swap.stemType,
+                    stemAssetId: swap.toStemAssetId,
+                    // The player fit ratio is output-duration / source-duration;
+                    // Studio stores source seconds consumed per output second.
+                    sourceRate: 1 / (setup.tempoStretchRatios[swap.stemType] ?? 1),
+                    pitchShiftSemitones: setup.keyCorrections[swap.stemType] ?? 0,
+                    fittedGain: setup.fittedGains[swap.stemType] ?? 1,
+                  }));
+                return {
+                  sessionTrackId: item.id,
+                  stemMix: effectiveMix(item, mixes[item.id] ?? item.stemMix),
+                  fittedTransforms,
+                };
+              }),
           }),
         });
         if (!response.ok) {
@@ -4795,7 +4973,20 @@ export default function SessionExperience({
         setSendingToStudio(false);
       }
     })();
-  }, [session, selectedStudioTrackIds, savingSwap, mixes, refreshSessionFromOtherTab]);
+  }, [
+    session,
+    selectedStudioTrackIds,
+    savingSwap,
+    mixes,
+    refreshSessionFromOtherTab,
+    cancelledSwapIds,
+    manualTempoCorrections,
+    keyMode,
+    validKeyShifts,
+    playbackRate,
+    savedLead,
+    currentItem?.id,
+  ]);
 
   // ------------------------------------- hardware media keys
   useHardwareMediaKeys({
@@ -5129,16 +5320,16 @@ export default function SessionExperience({
     const nextBpm = nextSwapSetup.tempoMasterBpm ?? nextItem.analysis?.bpm ?? null;
     const nextKey = nextSwapSetup.fullBedDonorTrackId !== null
       ? nextSwapSetup.keyReferenceKey
-      : nextItem.analysis?.musicalKey ?? null;
+      : nextSwapSetup.hasInstrumentalSwap ? null : nextItem.analysis?.musicalKey ?? null;
     const nextKeyConfidence = nextSwapSetup.fullBedDonorTrackId !== null
       ? nextSwapSetup.keyReferenceConfidence
-      : nextItem.analysis?.keyConfidence;
+      : nextSwapSetup.hasInstrumentalSwap ? null : nextItem.analysis?.keyConfidence;
     const currentKey = currentSwapSetup.fullBedDonorTrackId !== null
       ? currentSwapSetup.keyReferenceKey
-      : currentItem.analysis?.musicalKey ?? null;
+      : currentSwapSetup.hasInstrumentalSwap ? null : currentItem.analysis?.musicalKey ?? null;
     const currentKeyConfidence = currentSwapSetup.fullBedDonorTrackId !== null
       ? currentSwapSetup.keyReferenceConfidence
-      : currentItem.analysis?.keyConfidence;
+      : currentSwapSetup.hasInstrumentalSwap ? null : currentItem.analysis?.keyConfidence;
     const tempo = tempoCompatibility(currentBpm, nextBpm);
     const key = keyCompatibilityEvidence(
       currentKey,
@@ -6375,53 +6566,26 @@ export default function SessionExperience({
     );
   };
 
-  const pairTrack = session.tracks.length === 2 && currentItem?.playback?.kind === "stems"
-    ? session.tracks.find(item => item.track.id !== currentItem.track.id && item.stems.length > 0) : undefined;
-  const planComparison = (): LeadPreview | string => {
-    const deck = decksRef.current[activeDeck];
-    if (!deck || !currentItem || !pairTrack || deck.transport.playing || deck.transport.starting) {
-      return "Pause both decks to compare.";
-    }
-    for (const role of ["drums", "bass", "vocals", "other"]) {
-      if (!currentItem.stems.some(stem => stem.stemType === role && currentItem.playback?.assetIds.includes(stem.id))) {
-        return "The " + role + " channel is unavailable on this deck.";
-      }
-      if (pendingSwaps.some(p => p.sessionTrackId === currentItem.id && p.stemType === role && p.savePending)
-        || failedLiveSwaps.some(p => p.sessionTrackId === currentItem.id && p.stemType === role)) {
-        return "Finish the " + role + " change before comparing.";
-      }
-    }
-    const host = tempoForTrack(currentItem.track.id, currentItem.analysis, manualTempoCorrections);
-    const guest = tempoForTrack(pairTrack.track.id, pairTrack.analysis, manualTempoCorrections);
-    if (!host.bpm || !guest.bpm || !host.beatGridMs || !guest.beatGridMs
-      || [host, guest].some(clock => clock.corrected || (clock.confidence ?? 0) < .5 || (clock.beatConfidence ?? 0) < .5)) {
-      return "Both songs need reliable measured beats.";
-    }
-    if (!pitchModesAvailable || currentSwapSetup.tempoMasterRate !== 1) {
-      return "This blend needs pitch lock and the original lead clock.";
-    }
-    const start = deck.transport.currentPosition();
-    const routes: GrooveRoute[] = [];
-    let vocal: LeadPreview["vocal"];
-    for (const saved of session.swaps) {
-      if (saved.sessionTrackId !== currentItem.id || cancelledSwapIds.has(saved.id)) continue;
-      const role = saved.stemType;
-      const stem = pairTrack.stems.find(s => s.id === saved.toStemAssetId && s.stemType === role);
-      const stretch = currentSwapSetup.tempoStretchRatios[role];
-      const offset = currentSwapSetup.beatOffsets[role];
-      if (saved.toTrackId !== pairTrack.track.id || !stem || activeSwaps[role] !== stem.id
-        || saved.passageShift == null || saved.donorEntryOffsetMs == null || stretch == null || offset == null
-        || Math.abs((saved.atSeconds + offset) * 1000 / stretch - saved.donorEntryOffsetMs) > 2) {
-        return "The saved " + role + " placement cannot be verified. Fit that part first.";
-      }
-      if (role === "vocals") vocal = { source: saved.donorEntryOffsetMs / 1000, at: saved.atSeconds };
-      routes.push({ role, stretch, offsetMs: offset * 1000, startMs: saved.atSeconds * 1000,
-        durationMs: stem.durationSeconds * 1000 });
-    }
-    const plan = planLeadGroove(host.beatGridMs, guest.beatGridMs, start * 1000, guest.bpm / host.bpm, routes,
-      SESSION_PLAYBACK_RATE_MIN / playbackRate, SESSION_PLAYBACK_RATE_MAX / playbackRate, [host.bpm, guest.bpm]);
-    if (!plan.groove) return plan.problem;
-    return { groove: plan.groove, start, vocal, speed: playbackRate };
+  const saveComparison = async (preview: LeadPreview) => {
+    if (!currentItem || !pairTrack || !session) throw new Error("Reload this session first.");
+    const response = await fetch("/api/library/sessions", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: (pairTrack.track.title + " leads · " + session.name).slice(0, 160),
+        leadCopy: {
+          sessionId: session.id, itemId: currentItem.id,
+          swapIds: session.swaps.filter(s => s.sessionTrackId === currentItem.id && !cancelledSwapIds.has(s.id)).map(s => s.id),
+          stemMix: currentEffective, keyMatchMode: keyMode, keyShifts: validKeyShifts,
+          transition: {
+            ...(transitions[currentItem.id] ?? currentItem.transition),
+            leadClock: { trackId: pairTrack.track.id, start: preview.start, ...preview.groove.pin },
+          },
+        },
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.session?.id) throw new Error(result.error ?? "Could not save B. A is unchanged.");
+    return result.session.id as string;
   };
 
   const deckProps = (deckIndex: 0 | 1) => {
@@ -6439,10 +6603,14 @@ export default function SessionExperience({
       audioAssetPool,
       item,
       active: isActive,
-      startAt: startAtFor(deckIndex),
+      savedBlend: isActive ? savedLead : null,
+      parked: isActive && parkOriginal,
+      startAt: isActive && savedLead
+        ? Math.max(savedLead.start, Math.min(startAtFor(deckIndex), savedLead.groove.endMs / 1000))
+        : startAtFor(deckIndex),
       swaps: swapSetup.swaps,
       passageStarts: Object.fromEntries((session?.swaps ?? [])
-        .filter((s) => s.sessionTrackId === item?.id && s.passageShift != null && (s.stemType === "vocals" || s.stemType === "bass"))
+        .filter((s) => s.sessionTrackId === item?.id && s.passageShift != null)
         .map((s) => [s.stemType, s.atSeconds])),
       swapSelectionTimes: item !== null && session !== null
         ? Object.fromEntries(item.stems.flatMap((stem) => {
@@ -6465,7 +6633,7 @@ export default function SessionExperience({
       keyCorrections: swapSetup.keyCorrections,
       fittedGains: swapSetup.fittedGains,
       tempoMasterRate: swapSetup.tempoMasterRate,
-      tempoMasterBpm: swapSetup.tempoMasterBpm,
+      tempoMasterBpm: isActive && savedLead ? tempoForTrack(pairTrack!.track.id, pairTrack!.analysis, manualTempoCorrections).bpm : swapSetup.tempoMasterBpm,
       tempoMasterConfidence: swapSetup.tempoMasterConfidence,
       rhythmClockBeatGridMs: swapSetup.rhythmClockBeatGridMs,
       rhythmClockBeatConfidence: swapSetup.rhythmClockBeatConfidence,
@@ -6491,7 +6659,7 @@ export default function SessionExperience({
       playbackRate,
       onPlaybackRateChange: changePlaybackRate,
       pitchModesAvailable,
-      pitchPreserving,
+      pitchPreserving: isActive && savedLead ? true : pitchPreserving,
       pitchLockBusy,
       pitchLockMessage: isActive ? pitchLockMessage : null,
       onPitchPreservingChange: changePitchPreserving,
@@ -6565,9 +6733,13 @@ export default function SessionExperience({
         }));
       })();
 
+  const onLead = (seconds: number) => savedLead ? savedLead.groove.leadAt(seconds * 1000) / 1000 : seconds;
+  const leadStart = savedLead ? onLead(savedLead.start) : 0;
+  const leadEnd = savedLead ? onLead(savedLead.groove.endMs / 1000) : duration;
+  const seekLead = (seconds: number) => seekCurrent(savedLead ? savedLead.groove.mixAt(seconds * 1000) / 1000 : seconds);
   const saveLabel =
     saveState === "error" || mixSaveError ? "Not saved" : saveState === "saving" ? "Saving…" : "Saved";
-  const compactStemItem = variant === "compact" && currentItem?.playback?.kind === "stems"
+  const compactStemItem = (variant === "compact" || expandedPlayer) && currentItem?.playback?.kind === "stems"
     ? currentItem
     : null;
   const compactPerformance = compactStemItem === null
@@ -6578,16 +6750,115 @@ export default function SessionExperience({
   const compactStemLevels: Record<string, number> = compactStemItem === null
     ? {}
     : effectiveMix(compactStemItem, mixes[compactStemItem.id] ?? compactStemItem.stemMix);
+  const currentNativeClock = decksRef.current[activeDeck]?.transport;
 
   return (
-    <section className={`wy-workspace wy-${variant}`} aria-label={`Listening · ${session.name}`} data-testid="listening-workspace">
+    <section className={`wy-workspace wy-${variant}${expandedPlayer ? ` wy-reference-expanded${expandedControls ? " wy-reference-controls" : ""}` : ""}`} aria-label={`Listening · ${session.name}`} data-testid="listening-workspace">
+      {(
+        <button type="button" className="wy-player-expand" aria-expanded={expandedPlayer}
+          data-testid="session-expand-player" onClick={() => setExpandedPlayer(value => !value)}>
+          {expandedPlayer ? "Collapse player" : "Expand player"}
+        </button>
+      )}
+      {expandedPlayer && (
+        <div className="wy-live-reference" aria-label="Expanded player">
+          <div className="wy-live-source wy-live-source-a">
+            <span>Current source</span><strong>{currentItem?.track.title ?? "Nothing loaded"}</strong>
+            <small>{currentItem?.track.artist ?? ""}</small>
+          </div>
+          {compactStemItem ? (
+            <div className="wy-live-disc-grid" role="group" aria-label="Expanded stem isolation">
+              {["vocals", "bass", "other", "drums", "guitar", "piano"].filter(role => compactStemItem.stems.some(stem => stem.stemType === role)).map(role => {
+                const selected = compactPerformance.isolatedStem === role;
+                const donorId = activeSwaps[role];
+                const swap = session.swaps.find(item => item.sessionTrackId === compactStemItem.id
+                  && item.stemType === role && item.toStemAssetId === donorId && !cancelledSwapIds.has(item.id));
+                const pending = pendingSwaps.find(item => item.sessionTrackId === compactStemItem.id && item.stemType === role);
+                const failed = failedLiveSwaps.some(item => item.sessionTrackId === compactStemItem.id && item.stemType === role);
+                const source = donorId
+                  ? session.tracks.find(item => item.stems.some(stem => stem.id === donorId))?.track.title
+                    ?? library.find(item => item.id === swap?.toTrackId)?.title
+                    ?? swap?.donorTrack?.title ?? "Selected donor"
+                  : compactStemItem.track.title;
+                const name = role === "other" ? "Instruments" : role;
+                return <div key={role} className={`wy-live-cell wy-live-${role}`}>
+                  <button type="button" className="wy-live-disc"
+                    aria-label={`Isolate ${name} in expanded player`}
+                    aria-pressed={selected} disabled={phase !== "idle"}
+                    data-testid={`expanded-isolate-${role}`}
+                    onClick={() => requestPerformance(compactStemItem.id, activeDeck, selected ? { kind: "restore" } : { kind: "isolate", stem: role })}>
+                    <strong>{name}</strong>
+                    <small title={source}>{source}</small>
+                    <span>{failed ? "Switch failed" : pending ? "Switch pending" : selected ? "Isolated" : "Isolate"}</span>
+                  </button>
+                  <button type="button" className="wy-live-source-choice"
+                    aria-label={`Choose ${name} source`} aria-expanded={openSwapStem === role && expandedControls}
+                    aria-controls={`live-swap-picker-${role}`} data-testid={`expanded-source-${role}`}
+                    disabled={phase !== "idle" || !!leadProblem}
+                    onClick={() => {
+                      setExpandedControls(true);
+                      deckProps(activeDeck).onOpenSwapPicker?.(role);
+                      // Focus the one existing picker, not a second copy.
+                      requestAnimationFrame(() => {
+                        const picker = document.getElementById(`live-swap-picker-${role}`);
+                        picker?.scrollIntoView({ block: "center", behavior: "auto" });
+                        picker?.focus({ preventScroll: true });
+                      });
+                    }}>Change</button>
+                </div>;
+              })}
+              <button className="wy-live-all" type="button" data-testid="expanded-restore-stems" disabled={phase !== "idle"}
+                onClick={() => requestPerformance(compactStemItem.id, activeDeck, { kind: "restore" })}>All stems</button>
+            </div>
+          ) : <div className="wy-live-full-track">Full track</div>}
+          <div className="wy-live-source wy-live-source-b">
+            <span>{savedLead ? "Blend lead" : "Next source"}</span>
+            <strong>{(savedLead ? pairTrack : nextItem)?.track.title ?? "No next track"}</strong>
+            <small>{(savedLead ? pairTrack : nextItem)?.track.artist ?? ""}</small>
+          </div>
+        </div>
+      )}
+      {expandedPlayer && transition !== null && (
+        <div className="wy-live-transition-bar" role="group" aria-label="Queue transition">
+          <span className="wy-live-transition-label">Transition</span>
+          <div className="wy-live-transition-presets" role="group" aria-label="Crossfade length">
+            {([
+              { id: "cut", label: "Cut", detail: "0s", seconds: 0 },
+              { id: "balanced", label: "Balanced", detail: "6s", seconds: 6 },
+              { id: "short", label: "Short", detail: "2s", seconds: 2 },
+            ] as const).map(preset => (
+              <button type="button" key={preset.id} data-testid={`expanded-transition-${preset.id}`}
+                aria-pressed={transition.mode === "manual" && transition.crossfadeSeconds === preset.seconds}
+                title={`Queue transition: ${preset.seconds === 0 ? "cut" : preset.seconds + "s crossfade"}; does not change currently playing audio.`}
+                onClick={() => setTransition({ mode: "manual", crossfadeSeconds: preset.seconds })}>
+                <strong>{preset.label}</strong><small>{preset.detail}</small>
+              </button>
+            ))}
+          </div>
+          <button type="button" className="wy-live-transition-auto" data-testid="expanded-auto-crossfade"
+            aria-label="Auto-crossfade queued songs" aria-pressed={autoCrossfadeEnabled} onClick={() => setAutoCrossfadeEnabled(value => !value)}
+            title="Automatically transition at the end of each queued song">
+            {autoCrossfadeEnabled ? "Auto mix on" : "Full tracks"}
+          </button>
+          <small className="wy-live-transition-state" role="status">{phase === "fading"
+            ? "Current transition keeps its starting settings."
+            : transition.mode !== "manual" ? `${transition.mode === "beat" ? "Beat" : "Bar"}-aligned · ${transition.crossfadeSeconds}s`
+              : ![0, 2, 6].includes(transition.crossfadeSeconds) ? `Custom · ${transition.crossfadeSeconds}s` : "Applies to the next transition"}</small>
+        </div>
+      )}
+      {expandedPlayer && (
+        <button type="button" className="wy-player-expand wy-player-controls-toggle" aria-expanded={expandedControls}
+          data-testid="session-expanded-controls" onClick={() => setExpandedControls(value => !value)}>
+          {expandedControls ? "Hide mixer controls" : "Mixer controls"}
+        </button>
+      )}
       <div className="wy-transport" role="group" aria-label="Transport">
         <div className="wy-now">
           <span className="eyebrow">{phase === "fading" ? "Mixing" : playing ? "Playing" : "Paused"} · {session.name}</span>
-          <b>{currentItem?.track.title ?? "Nothing loaded"}</b>
+          <b>{savedLead ? pairTrack?.track.title : currentItem?.track.title ?? "Nothing loaded"}</b>
           <small>
-            {currentItem?.track.artist || (currentItem ? "Unknown artist" : "")}
-            {nextItem ? ` · next: ${nextItem.track.title}` : ""}
+            {savedLead ? "Blended with " + currentItem?.track.title : currentItem?.track.artist || (currentItem ? "Unknown artist" : "")}
+            {!savedLead && nextItem ? ` · next: ${nextItem.track.title}` : ""}
           </small>
           {variant === "full" && onClose && (
             <button
@@ -6605,13 +6876,19 @@ export default function SessionExperience({
           <button type="button" className="wy-icon" aria-label="Previous track" disabled={previousItem === null} onClick={() => previousItem && jumpTo(previousItem.id, playing)}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z" /></svg>
           </button>
-          <button type="button" className="wy-play" aria-label={startingByDeck[activeDeck] ? "Cancel playback start" : playing ? "Pause" : "Play"} aria-pressed={playing} aria-busy={startingByDeck[activeDeck]} disabled={currentItem === null} onClick={() => void togglePlay()} data-testid="session-play">
+          <button type="button" className="wy-play" aria-label={startingByDeck[activeDeck] ? "Cancel playback start" : playing ? "Pause" : "Play"} aria-pressed={playing} aria-busy={startingByDeck[activeDeck]} disabled={currentItem === null || !!leadProblem} onClick={() => void togglePlay()} data-testid="session-play">
             {playing ? (
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
             ) : (
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z" /></svg>
             )}
           </button>
+          {expandedPlayer && <button type="button" className="wy-icon" data-testid="expanded-skip-next"
+            aria-label="Next track" disabled={nextItem === null || phase !== "idle"}
+            title="Skip directly to the next track"
+            onClick={() => nextItem && jumpTo(nextItem.id, playing)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z" /></svg>
+          </button>}
           {phase === "fading" ? (
             <button type="button" className="wy-mixbtn" onClick={finishTransition}>Finish</button>
           ) : (
@@ -6621,19 +6898,34 @@ export default function SessionExperience({
           )}
         </div>
         <div className="wy-seek">
-          <span>{formatClock(position)}</span>
-          <input type="range" aria-label="Seek current track" min={0} max={Math.max(duration, 1)} step={0.5} value={Math.min(position, duration)} disabled={currentItem === null} onChange={(event) => seekCurrent(Number(event.target.value))} onKeyDown={(event) => {
+          <span>{formatClock(Math.max(leadStart, Math.min(onLead(position), leadEnd)))}</span>
+          <input type="range" aria-label="Seek current track" min={leadStart} max={Math.max(leadEnd, 1)} step={savedLead ? "any" : 0.5} value={Math.max(leadStart, Math.min(onLead(position), leadEnd))} disabled={currentItem === null} onChange={(event) => seekLead(Number(event.target.value))} onKeyDown={(event) => {
             if (event.key === "Home" || event.key === "End") {
               event.preventDefault();
-              seekCurrent(event.key === "Home" ? 0 : duration);
+              seekLead(event.key === "Home" ? leadStart : leadEnd);
             }
           }} />
-          <span>{formatClock(duration)}</span>
+          <span>{formatClock(leadEnd)}</span>
         </div>
-        <label className="wy-master">
+        <div className="wy-master">
           <span>Master</span>
-          <input type="range" aria-label="Master volume" min={0} max={1} step={0.01} value={masterLevel} onChange={(event) => setMasterLevel(Number(event.target.value))} />
-        </label>
+          <div className="wy-master-volume">
+            {expandedPlayer && <button type="button" className="wy-icon wy-master-mute" data-testid="expanded-master-mute"
+              aria-label="Mute master" aria-pressed={masterLevel === 0}
+              title={masterLevel === 0 ? "Restore previous master volume" : "Mute master"}
+              onClick={() => setMasterLevel(masterLevel === 0 ? lastNonzeroMasterRef.current : 0)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" />
+                {masterLevel === 0 ? <path d="m16 9 5 6m0-6-5 6" stroke="currentColor" strokeWidth="1.8" fill="none" />
+                  : <path d="M16 8a6 6 0 0 1 0 8m2-10a9 9 0 0 1 0 12" stroke="currentColor" strokeWidth="1.8" fill="none" />}</svg>
+            </button>}
+            <input type="range" aria-label="Master volume" min={0} max={1} step={0.01} value={masterLevel} onChange={(event) => setMasterLevel(Number(event.target.value))} />
+          </div>
+        </div>
+        {currentItem?.mixCorrectionAssetId && currentNativeClock && currentNativeClock.nativePcmStatus !== "idle" && (
+          <span role="status" data-testid="session-native-pcm-clock" data-clock={currentNativeClock.nativePcmStatus} title={currentNativeClock.nativePcmNotice ?? undefined}>
+            {currentNativeClock.nativePcmStatus === "shared" ? "Shared stem clock" : currentNativeClock.nativePcmStatus === "preparing" ? "Preparing stem clock" : "Source correction off"}
+          </span>
+        )}
         <span data-testid="session-peak-protection" title="Combined stereo output has a 0.98 sample-peak ceiling and 5 ms lookahead. Saved stem levels are unchanged.">
           Peak protection on
         </span>
@@ -6675,7 +6967,19 @@ export default function SessionExperience({
           <Link className="wy-open" href={`/waveyard/session/${session.id}`}>Open mixer</Link>
         )}
       </div>
-      {variant === "full" && pairTrack && currentItem && (
+      {leadProblem && <p role="alert">{leadProblem} This copy is paused. Refit or restore the affected part.</p>}
+      {savedLead && pairTrack && currentItem && (
+        <section className="wy-ab" aria-label="Saved blend" data-testid="saved-lead">
+          <div><small>Lead · Pitch locked</small><strong>{pairTrack.track.title}</strong></div>
+          <ul>{["vocals", "drums", "bass", "other"].map(role => <li key={role}>
+            {role === "other" ? "Instruments" : role} <strong>{activeSwaps[role] ? pairTrack.track.title : currentItem.track.title}</strong>
+          </li>)}</ul>
+          <small>{savedLead.groove.limit} · {leadTime(leadEnd)}</small>
+          <button type="button" className="button secondary" data-testid="restart-lead"
+            onClick={() => seekCurrent(savedLead.start)}>Back to blend start</button>
+        </section>
+      )}
+      {variant === "full" && !savedClock && pairTrack && currentItem && (
         <LeadComparison
           key={JSON.stringify([currentItem.id, pairTrack.id, session.swaps.map(s => s.id)])}
           original={currentItem.track.title} partner={pairTrack.track.title}
@@ -6684,9 +6988,12 @@ export default function SessionExperience({
             name: role === "other" ? "Instruments" : role[0]!.toUpperCase() + role.slice(1),
             fromPartner: pairTrack.stems.some(s => s.id === activeSwaps[role]),
           }))}
-          plan={planComparison}
+          plan={planComparison} save={saveComparison} onPark={setParkOriginal}
+          onChoosePart={role => setOpenSwapStem(role)}
+          earlierCue={session.swaps.filter(s => s.sessionTrackId === currentItem.id)
+            .reduce((earliest, s) => Math.min(earliest, s.atSeconds), currentItem.track.durationSeconds)}
           renderDeck={preview => (
-            <SessionDeck {...deckProps(activeDeck)} preview={preview}
+            <SessionDeck {...deckProps(activeDeck)} preview={preview} parked={false}
               startAt={preview.start} playbackRate={preview.speed} autoPlay={false} pitchPreserving={true}
               onApi={ignorePreviewEvent} onProgress={ignorePreviewEvent} onPlaying={ignorePreviewEvent}
               onStarting={ignorePreviewEvent} onEnded={ignorePreviewEvent}
