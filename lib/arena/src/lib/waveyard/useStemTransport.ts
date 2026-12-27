@@ -12,7 +12,9 @@ import {
   ensureLiveStemWorklet,
   LiveStemLayers,
   normalizeSessionPlaybackRate,
+  type NativeGainEvent,
 } from "./live-stem-layers";
+import { NativeCorrectionGate } from "./native-correction-gate";
 import type { SessionAudioAssetPool } from "./session-audio-asset-pool";
 export { SessionAudioAssetPool } from "./session-audio-asset-pool";
 export type { SessionAudioMediaLease } from "./session-audio-asset-pool";
@@ -52,6 +54,9 @@ type AudioGraph = {
   keyShiftDry: GainNode;
   keyShiftWet: GainNode;
   keyShiftNode: AudioWorkletNode | null;
+  /** Native-only gate between inputGain and the base gain. Fader and solo never write to it. */
+  correctionGate: GainNode;
+  correction: NativeCorrectionGate;
 };
 
 function disconnectGraph(graph: AudioGraph) {
@@ -455,7 +460,11 @@ export function useStemTransport(
       source.connect(sourceAnalyser);
       sourceAnalyser.connect(sourceMonitorSilence);
       sourceMonitorSilence.connect(masterGain.current!);
-      inputGain.connect(gain);
+      // Native path only: source → inputGain → correctionGate → gain. Donor layers enter at `gain`,
+      // so the gate can never silence a swapped-in donor.
+      const correctionGate = ctx.createGain();
+      inputGain.connect(correctionGate);
+      correctionGate.connect(gain);
       const tail: AudioNode = pan ?? gain;
       if (pan) gain.connect(pan);
       let insertSubgraph: InsertSubgraph | null = null;
@@ -475,6 +484,7 @@ export function useStemTransport(
       graphs.current[id] = {
         source, inputGain, gain, pan, mono, analyser, sourceAnalyser, sourceMonitorSilence, inserts: insertSubgraph, tail,
         keyShiftDry, keyShiftWet, keyShiftNode: null,
+        correctionGate, correction: new NativeCorrectionGate(correctionGate.gain),
       };
     }
     return graphs.current[id];
@@ -501,6 +511,11 @@ export function useStemTransport(
       void liveLayers.current.setPitchPreserving(true).catch(() => undefined);
     }
   }
+  // Only the active four-role bank may drive the gate. A removed bank's late callback is dropped here.
+  liveLayers.current.nativeGainObserver = (event: NativeGainEvent) => {
+    if (!currentIds.current.includes(event.id)) return;
+    graphs.current[event.id]?.correction.apply(event);
+  };
   liveLayers.current.setAssetPool(assetPool);
   const replaceStem = useCallback((
     id: string,

@@ -81,6 +81,24 @@ test("fitted trim rides on the donor input, updates without a new source, and re
   }
 });
 
+test("mock-clock: the native fade edges reach the observer as removal start and native return", async () => {
+  const f = fixture();
+  globalThis.fetch = async () => response();
+  const events: unknown[] = [];
+  f.layers.nativeGainObserver = event => events.push(event);
+  try {
+    const now = f.context.currentTime;
+    await f.layers.replace("vocals", "/fitted.wav", 1, undefined, 0, 0, { fittedGain: 0.1 });
+    assert.deepEqual(events.at(-1), { id: "vocals", kind: "remove", at: now });
+    await f.layers.replace("vocals", null);
+    assert.deepEqual(events.at(-1), { id: "vocals", kind: "restore", at: now + 0.04 });
+    // The native gain's own ramp is 0.04 s, so the restore reports the moment it is fully back.
+    assert.equal(f.channel.inputGain.gain.value, 1);
+  } finally {
+    f.layers.dispose();
+  }
+});
+
 test("the previously audible layer remains until a stream candidate reaches canplay", async () => {
   const f = fixture();
   globalThis.fetch = async () => response();
