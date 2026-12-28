@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {assessWholeVocalPocket,shiftWholeVocalEntry} from "./native-whole-vocal-pocket";
+import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock";
+const src=96000,ratio=1,entryFrame=4410;
+const grid=Array.from({length:193},(_,i)=>i*500);
+const voice=Array.from({length:190},(_,i)=>({sourceMs:375+i*500,preparedMs:375+i*500}));
+const windows=Array.from({length:4},(_,i)=>({from:i*24000,to:(i+1)*24000,donorGrid:grid,leadGrid:grid.map(t=>t+150),passIndex:0}));
+const input={sourceMs:src,ratio,entryFrame,windows,attemptedWindows:4,attacks:voice,seamsMs:[]};
+test("one learned entry offset preserves the source syncopation and improves all four held-out quarters",()=>{
+ const report=assessWholeVocalPocket(input);
+ assert.equal(report.status,"improved",JSON.stringify(report));
+ assert.equal(report.proposedEntryFrame,6615);
+ for(const r of report.candidate!)assert.ok(r.meanMs!<.01);
+ for(const r of report.candidateHeldOutBeats!)assert.ok(r.meanMs!<.01);
+});
+test("candidate cannot be justified by the first half, conflicting local clocks, missing output, or crossing a backing restart",()=>{
+ assert.equal(assessWholeVocalPocket({...input,windows:windows.slice(0,2)}).status,"unverified");
+ assert.equal(assessWholeVocalPocket({...input,windows:windows.map((w,i)=>i===3?{...w,leadGrid:grid.map(t=>t+60)}:w)}).proposedEntryFrame,null);
+ assert.equal(assessWholeVocalPocket({...input,attacks:voice.map(a=>({...a,preparedMs:null}))}).status,"unverified");
+ assert.equal(assessWholeVocalPocket({...input,seamsMs:[voice[50]!.preparedMs+100]}).proposedEntryFrame,null);
+});
+test("actual acoustic articulation does not approve a shift merely because training anchors improve",()=>{
+ const attacks=voice.map(a=>({...a,preparedMs:a.preparedMs+50}));
+ assert.equal(assessWholeVocalPocket({...input,attacks}).proposedEntryFrame,null);
+});
+const hash=(s:string)=>s.repeat(64);
+function clock(id:string,seconds:number):NativeRoleClock{
+ return {sourceId:id,sourceChecksumSha256:hash(id),stemChecksums:{vocals:hash("1"),drums:hash("2"),bass:hash("3"),other:hash("4")},frames:seconds*44100,sampleRate:44100,bpm:120,confidence:.9,beatGridMs:Array.from({length:seconds*2},(_,i)=>i*500),bpmCandidates:[120]};
+}
+test("offset preserves complete source preparation, first native pass and repeat start",()=>{
+ const a=clock("a",60),b=clock("b",96);
+ const r=planNativeRoleClock({leadSourceId:"a",roleSourceIds:{vocals:"b",drums:"a",bass:"a",other:"a"},clocks:[a,b],extendForCompleteDonor:true});
+ assert(r.ok);
+ const p=r.plan,next=shiftWholeVocalEntry(p,2205);assert(next);
+ assert.equal(next.durationFrames,p.durationFrames+2205);
+ const before=p.roles[0]!,after=next.roles[0]!;
+ assert.equal(after.preparedSourceFrames,b.frames);assert.equal(after.preparedOutputFrames,b.frames);
+ assert.deepEqual(after.passes[0],{...before.passes[0],timelineStartFrame:2205});
+ for(const role of next.roles.filter(r=>r.native)){
+  const original=p.roles.find(r=>r.role===role.role)!;
+  assert.deepEqual(role.passes[0],original.passes[0]);
+  assert.equal(role.passes[1]!.timelineStartFrame,a.frames);
+  assert.equal(role.passes[1]!.durationFrames,original.passes[1]!.durationFrames+2205);
+ }
+ assert.equal(shiftWholeVocalEntry(p,-1),null);
+});
+
+import {fitWholeVocalPocket} from "./native-whole-vocal-pocket";
+import {makeLocalVocalDiagnostic} from "./native-local-vocal-fixture";
+import {detectSpectralAttacks} from "../worker-local/analysis-engine";
+import {downsampleToAnalysisPcm} from "./mashup";
+import {createHash} from "node:crypto";
+import {renderNativeRoleTrack,type NativeRolePcm} from "./native-lead-role-render";
+test("actual independent acoustic windows can move a complete vocal without changing any backing samples",()=>{
+ const n=44100*96,leadN=44100*72,shift=2205;
+ const diag=makeLocalVocalDiagnostic(0,n),leadDiag=makeLocalVocalDiagnostic(0,leadN);
+ // A quiet diagnostic seam prevents an ambiguous restart articulation.
+ diag.vocal.fill(0,Math.round(71.5*44100)*2,Math.round(72.5*44100)*2);
+ const drum=new Float32Array(leadN*2);drum.set(leadDiag.donorDrum.subarray(0,drum.length-shift*2),shift*2);
+ const a={...clock("a",72),beatGridMs:leadDiag.donorGrid.map(t=>t+50)},b={...clock("b",96),beatGridMs:diag.donorGrid};
+ const result=planNativeRoleClock({leadSourceId:"a",roleSourceIds:{vocals:"b",drums:"a",bass:"a",other:"a"},clocks:[a,b],extendForCompleteDonor:true});
+ assert(result.ok);const base=shiftWholeVocalEntry(result.plan,0);assert(base);
+ // Deliberately start at zero to model a coarse grid-admitted placement.
+ const selected:NativeRolePcm[]=base.roles.map(r=>({sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemChecksumSha256:r.stemChecksumSha256,role:r.role,sampleRate:44100,
+  pcm:r.role==="vocals"?diag.vocal:r.role==="drums"?drum:new Float32Array(leadN*2)}));
+ const attacks=(p:Float32Array)=>detectSpectralAttacks(downsampleToAnalysisPcm(p));
+ const witnesses=[
+  {sourceId:"a",sourceChecksumSha256:a.sourceChecksumSha256,drumChecksumSha256:a.stemChecksums.drums!,rawAttacks:attacks(drum),drumAttacks:attacks(drum)},
+  {sourceId:"b",sourceChecksumSha256:b.sourceChecksumSha256,drumChecksumSha256:b.stemChecksums.drums!,rawAttacks:attacks(diag.donorDrum.map((x,i)=>x+.25*diag.vocal[i]!)),drumAttacks:attacks(diag.donorDrum)}
+ ];
+ const fitted=fitWholeVocalPocket(base,[a,b],selected,witnesses);
+ console.log("WHOLE_VOCAL_POCKET_DIAGNOSTIC",JSON.stringify(fitted.report));
+ assert.equal(fitted.report?.status,"improved",JSON.stringify(fitted.report));
+ const entry=fitted.plan.roles[0]!.entryFrame;
+ assert.ok(Math.abs(entry/44.1-50)<12,JSON.stringify(fitted.report));
+ const digest=(pcm:Float32Array)=>createHash("sha256").update(Buffer.from(pcm.buffer,pcm.byteOffset,pcm.byteLength)).digest("hex");
+ for(const source of selected){
+  const before=renderNativeRoleTrack(base.roles.find(r=>r.role===source.role)!,source,base.durationFrames);
+  const after=renderNativeRoleTrack(fitted.plan.roles.find(r=>r.role===source.role)!,source,fitted.plan.durationFrames);
+  if(source.role==="vocals")assert.equal(digest(after.subarray(entry*2,(entry+n)*2)),digest(before.subarray(0,n*2)));
+  else assert.equal(digest(after.subarray(0,before.length)),digest(before));
+ }
+});

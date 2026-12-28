@@ -1421,6 +1421,16 @@ test(
         assert.equal(vocal.passes[0].sourceOffsetFrame,0);
         assert.equal(vocal.passes[0].durationFrames,vocal.preparedOutputFrames,
           "The first vocal pass must retain the entire prepared performance");
+        if(!p.clockRefinement&&vocal.preparedSourceFrames>=45*44100&&vocal.preparedSourceFrames<=300*44100){
+          assert.ok(nativePlan.wholeVocalPocket,"A whole-performance entry decision must expose the actual evidence or abstention");
+          const g=nativePlan.wholeVocalPocket;
+          assert.ok(["unverified","unchanged","improved"].includes(g.status));
+          assert.ok(g.coverage>=0&&g.coverage<=1&&g.verifiedWindows<=g.attemptedWindows);
+          if(g.status==="improved"){
+            assert.ok(g.coverage>=.75&&Number.isSafeInteger(g.proposedEntryFrame));
+            assert.equal(g.candidate.length,4);assert.equal(g.candidateHeldOutBeats.length,4);
+          }
+        }
         assert.ok(p.roles.filter((r:any)=>r.role!=="vocals").every((r:any)=>r.native&&r.durationRatio===1&&r.pitchSemitones===0&&
           r.passes[0].sourceOffsetFrame===0&&r.passes[0].durationFrames===r.preparedSourceFrames));
         expectedFrames=p.durationFrames;

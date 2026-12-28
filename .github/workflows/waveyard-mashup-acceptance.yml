@@ -114,6 +114,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/mashup-regression.test.ts \
             ../lib/arena/src/lib/waveyard/studio/donor-stem-integrity.test.ts \
             ../lib/arena/src/lib/waveyard/worker-local/render-helpers.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
             2>&1 | tee "$evidence/studio-suites.txt"
           # tee masks the exit status, so read the summary back explicitly.
           grep -qE '^# fail 0$' "$evidence/studio-suites.txt" || {

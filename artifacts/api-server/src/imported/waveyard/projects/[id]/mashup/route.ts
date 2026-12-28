@@ -60,6 +60,7 @@ import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/stud
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 import {fitNativeLocalVocal,type LocalVocalClockWitness} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-fit";
+import {fitWholeVocalPocket,type WholeVocalPocketReport} from "@workspace/arena/lib/waveyard/studio/native-whole-vocal-pocket";
 import {fitNativeVocalIntensity} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-fit";
 import {fitNativeFusedVocal} from "@workspace/arena/lib/waveyard/studio/native-fused-vocal-fit";
 import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-harmony";
@@ -1672,6 +1673,7 @@ const nativeMeterAliasCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitN
 const nativeFusedBassBalanceCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalSpace>|ReturnType<typeof fitNativeRoleGroupBalance>>(2);
 const nativeDeepHarmonyCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDeepVocalHarmony>>(4);
 const nativeLocalVocalCache=new NativeAnalysisCache<ReturnType<typeof fitNativeLocalVocal>>(2);
+const wholeVocalPocketCache=new NativeAnalysisCache<ReturnType<typeof fitWholeVocalPocket>>(4);
 const nativeLocalWitnessCache=new NativeAnalysisCache<LocalVocalClockWitness>(6);
 const nativeVocalIntensityCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalIntensity>>(2);
 const nativeFusedVocalCache=new NativeAnalysisCache<ReturnType<typeof fitNativeFusedVocal>>(2);
@@ -2164,6 +2166,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-extended-vocal-entry-v1",base,clocks,selected.map(verifiedRoleMetadata)]);
           try{proposal.plan=nativeExtendedVocalEntryCache.remember(key,()=>fitExtendedVocalEntry(base,clocks,selected),()=>true);}catch{proposal.plan=base;}
         }
+        let wholeVocalPocket:WholeVocalPocketReport|null=null;
+        if(localVocalRequested&&localVocalWitnesses.length===2&&!proposal.plan.clockRefinement){
+          const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+            ["whole-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+          try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
+            proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
+        }
         const balanceMode=body.nativeGroupBalance==="vocal-space"?"vocal-space":body.nativeGroupBalance===true?"group":"none";
         const originals:NativeRolePcm[]=[];
         const anchorRoles=NATIVE_ROLES.filter(r=>roles[r]!==vocalsId);
@@ -2303,6 +2312,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
         const subdivisionWarnings:string[]=[];
+        if(wholeVocalPocket){
+          const finalVoice=plan.roles.find(r=>r.role==="vocals");
+          const entryKept=wholeVocalPocket.proposedEntryFrame!==null&&finalVoice?.entryFrame===wholeVocalPocket.proposedEntryFrame;
+          const samePreparation=entryKept&&finalVoice?.pitchSemitones===0&&!finalVoice.renderMode&&!finalVoice.warpPoints&&!finalVoice.quietPhraseRotation;
+          if(wholeVocalPocket.status==="improved"&&samePreparation)
+            subdivisionWarnings.push("Whole-vocal entry follows independently verified local source and backing rhythms across all four quarters. Audition for musical feel.");
+          else if(wholeVocalPocket.status==="improved"&&entryKept)
+            subdivisionWarnings.push("The leading vocal position was supported by the untransposed preparation; a subsequent preparation changed. Final musical timing needs audition.");
+          else if(wholeVocalPocket.status==="unverified")
+            subdivisionWarnings.push("Whole-song vocal pocket: independent local rhythmic evidence covers only "+Math.round(wholeVocalPocket.coverage*100)+"% of the performance or lacks sufficient articulation matches. Treat the automatic entry as unverified.");
+        }
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");
         if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");
         if(plan.nativeMelodicGroupClock?.spectralClockRender)subdivisionWarnings.push("Bass and Instruments use a protected phase-continuous clock: measured full-source pitch, dynamics, spectral and paired-attack evidence passed. Audition for musical feel.");
@@ -2320,6 +2340,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});
         if(action==="plan")return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
+          ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
           warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
         // Save needs only the same verified fixed master gain, not a second
         // full audio synthesis. Never cache PCM; the plan and all current
