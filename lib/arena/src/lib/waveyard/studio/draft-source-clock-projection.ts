@@ -15,7 +15,7 @@ export function projectDraftSourceClock(input:{
 }):{timelineBeatMs:number[];evidenceChecksumSha256:string;kind:"projected-source-clock"}|null {
   const {identity,clock}=input;
   const map=parsePersistedClipTempoMap(input.map);
-  if(!map||!clipTempoMapMatches(map,identity)||identity.stemDurationIsRounded||
+  if(!map||map.preparedRole?.quietPhraseRotation||!clipTempoMapMatches(map,identity)||identity.stemDurationIsRounded||
     clock.sourceAssetId!==identity.sourceAssetId||clock.stemAssetId!==identity.stemAssetId||
     clock.sourceChecksumSha256!==identity.sourceChecksumSha256||
     clock.stemChecksumSha256!==identity.stemChecksumSha256||

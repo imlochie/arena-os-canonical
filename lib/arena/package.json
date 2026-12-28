@@ -468,6 +468,8 @@
     "./lib/waveyard/studio/native-rhythm-source-budget": "./src/lib/waveyard/studio/native-rhythm-source-budget.ts",
     "./lib/waveyard/studio/native-vocal-bank-disagreement": "./src/lib/waveyard/studio/native-vocal-bank-disagreement.ts",
     "./lib/waveyard/studio/native-fused-bass-fit": "./src/lib/waveyard/studio/native-fused-bass-fit.ts",
+    "./lib/waveyard/studio/native-local-vocal-fit": "./src/lib/waveyard/studio/native-local-vocal-fit.ts",
+    "./lib/waveyard/studio/native-local-vocal-geometry": "./src/lib/waveyard/studio/native-local-vocal-geometry.ts",
     "./lib/waveyard/studio/native-vocal-intensity-fit": "./src/lib/waveyard/studio/native-vocal-intensity-fit.ts",
     "./lib/waveyard/studio/native-vocal-intensity-geometry": "./src/lib/waveyard/studio/native-vocal-intensity-geometry.ts",
     "./lib/waveyard/studio/native-fused-vocal-fit": "./src/lib/waveyard/studio/native-fused-vocal-fit.ts",

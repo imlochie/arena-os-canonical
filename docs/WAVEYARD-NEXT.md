@@ -477,3 +477,9 @@ See [the sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md) for th
   WAV export passed; the other native roles stay on their source clock.
   See [WAVEYARD-NATIVE-VOCAL-INTENSITY-CLOCK.md](WAVEYARD-NATIVE-VOCAL-INTENSITY-CLOCK.md).
   This qualifies preparation fidelity, not subjective real-song parity.
+
+- Native complete-vocal local pocket fitting now verifies independent
+  source and backing drum clocks, preserves original-relative syncopation,
+  and relocates only one quiet-bounded passage by exact frame rotation.
+  The actual native API/Studio/WAV acceptance passed. See
+  [WAVEYARD-NATIVE-LOCAL-VOCAL-POCKET.md](WAVEYARD-NATIVE-LOCAL-VOCAL-POCKET.md).

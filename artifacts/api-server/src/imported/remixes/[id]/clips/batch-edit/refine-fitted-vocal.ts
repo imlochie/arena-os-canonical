@@ -50,14 +50,14 @@ async function readFittedVocalRange(map:PersistedClipTempoMap,stem:typeof stemAs
  const p=map.preparedRole,ratio=map.uniformStretchRatio;
  if(!p||!p.taper||!ratio||!stem.checksumSha256||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"&&p.renderMode!=="vocal-intensity-clock-v1"||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES||
   !Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<=from||to>p.preparedFrames)return null;
- const key=preparedRoleKey(stem.id,stem.checksumSha256,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames);
+ const key=preparedRoleKey(stem.id,stem.checksumSha256,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints,p.quietPhraseRotation);
  try{
  const range=await preparedRoleRanges.read({key,sourceFrames:p.sourceFrames,preparedFrames:p.preparedFrames,pitchSemitones:p.pitchSemitones,from,to,prepare:async()=>{
    const bytes=await getStorage().getBuffer(stem.storageKey,Math.max(PREPARED_RAM_BYTES,p.sourceFrames*4+1024*1024));
    if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)throw Error("Prepared stem checksum mismatch.");
    const decoded=decodeWav16(bytes);
    if(!decoded||decoded.sampleRate!==44100||decoded.channels!==2||decoded.frames!==p.sourceFrames)throw Error("Prepared stem frame clock mismatch.");
-   return prepareWholeRoleSource(decoded.samples,ratio,p.pitchSemitones,p.renderMode);
+   return prepareWholeRoleSource(decoded.samples,ratio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation);
  }});
  return range.status===200&&range.samples.length===(to-from)*2?range.samples:null;
  }catch{return null;}
@@ -192,7 +192,7 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  const receiptScope=draftBankReceiptScope(baseReceiptScope,witnessJobs,witnessStems);
  if(body.operation==="refine-suggest"){
   const p=map.preparedRole,r=translated.preparedRole,vocal=stemById.get(selected.stemAssetId)!;
-  if(!p?.draftSlice||!p.taper||!r||p.pitchSemitones!==0||p.renderMode!==undefined||!map.uniformStretchRatio||!(await quietPreparedSliceEdges(map,vocal)))return refusal("A verified quiet, untransposed fitted slice is required for suggestions. You can still check a manual draft offset.");
+  if(!p?.draftSlice||p.quietPhraseRotation!==undefined||!p.taper||!r||p.pitchSemitones!==0||p.renderMode!==undefined||!map.uniformStretchRatio||!(await quietPreparedSliceEdges(map,vocal)))return refusal("A verified quiet, untransposed fitted slice is required for suggestions. You can still check a manual draft offset.");
   const touching=clips.filter(c=>c.id!==selected.id&&stemById.get(c.stemAssetId)?.stemType!=="vocals"&&overlap(afterExtent,extent(c,mapById.get(c.id)))>0);
   if(!touching.length||touching.filter(c=>stemById.get(c.stemAssetId)?.stemType==="drums").length!==1)return refusal("The draft must be on one complete, independently verified backing pass.");
   const drumClip=touching.find(c=>stemById.get(c.stemAssetId)?.stemType==="drums")!,drumStem=stemById.get(drumClip.stemAssetId)!,drumMap=mapById.get(drumClip.id),bp=drumMap?.preparedRole,leadSource=sourceById.get(drumStem.sourceAssetId),donorSource=sourceById.get(vocal.sourceAssetId);

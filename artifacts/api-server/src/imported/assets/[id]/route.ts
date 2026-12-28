@@ -49,10 +49,10 @@ async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLS
     return Response.json({error:"Saved prepared role no longer matches its original stem and clip."},{status:422});
   if(!preparedRangeBindingMatches(map,search.get("preparedBinding"),search.get("expectedVersion"),row.remix.version))return Response.json({error:"This prepared preview is stale. Reopen or recheck the arrangement."},{status:409});
   const p=map.preparedRole,ratio=map.uniformStretchRatio!;
-  if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType))return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
+  if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals")return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
   if(to>p.clipFrames||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)
     return Response.json({error:"Prepared role exceeds the server preview budget or clip range."},{status:422});
-  const key=preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints);
+  const key=preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints,p.quietPhraseRotation);
   const sourceRange=preparedRoleSourceRange(p,from,to);
   if(!sourceRange)return Response.json({error:"Invalid prepared role slice."},{status:422});
   const range=await preparedRoleRanges.read({key,sourceFrames:p.sourceFrames,preparedFrames:p.preparedFrames,
@@ -63,7 +63,7 @@ async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLS
       if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)throw Error("Prepared stem checksum mismatch.");
       const decoded=decodeWav16(bytes);
       if(!decoded||decoded.sampleRate!==44100||decoded.channels!==2||decoded.frames!==p.sourceFrames)throw Error("Prepared stem frame clock mismatch.");
-      return prepareWholeRoleSource(decoded.samples,ratio,p.pitchSemitones,p.renderMode,p.warpPoints);
+      return prepareWholeRoleSource(decoded.samples,ratio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation);
     }});
   if(range.status!==200)return Response.json({error:range.error},{status:range.status});
   const slice=taperPreparedRoleRange(range.samples,p,from,to);

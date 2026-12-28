@@ -1,3 +1,4 @@
+import {parseQuietPhraseRotation,reconstructQuietPhraseRotation,type QuietPhraseRotation} from "./native-quiet-phrase-rotation";
 import { pitchShift, timeStretch, timeStretchDrumAttacks,timeStretchMappedDrumAttacks, resampleBuffer, type TimeStretchMapPoint } from "../elastic";
 import { SOURCE_DURATION_ROUNDING_TOLERANCE_MS } from "../types/clip-editing";
 import {restoreBassSourceEnvelope} from "./native-bass-source-envelope";
@@ -29,6 +30,7 @@ export type PreparedRoleExtent = {
   taper:boolean;
   renderMode?:PreparedRoleRenderMode;
   warpPoints?:TimeStretchMapPoint[];
+  quietPhraseRotation?:QuietPhraseRotation;
   /** An exact crop of the already prepared parent clip, not a new stretch. */
   draftSlice?:{startFrame:number;parentClipFrames:number};
 };
@@ -263,11 +265,16 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
       if(startFrame<0||parentClipFrames<=clipFrames||parentClipFrames>preparedFrames||startFrame+clipFrames>parentClipFrames)return null;
       draftSlice={startFrame,parentClipFrames};
     }
+    const quietPhraseRotation=p.quietPhraseRotation===undefined?undefined:parseQuietPhraseRotation(p.quietPhraseRotation,preparedFrames);
+    // A local phrase placement is one whole uniform vocal preparation. It
+    // cannot be combined with an unrelated DSP mode or variable warp. Exact
+    // prepared parent slices may continue to crop the same rotated audio.
+    if(p.quietPhraseRotation!==undefined&&(!quietPhraseRotation||p.renderMode!==undefined||p.warpPoints!==undefined||!p.taper||pitchSemitones!==0||(draftSlice?draftSlice.parentClipFrames!==preparedFrames:clipFrames!==preparedFrames)||sourceFrames<44100*45||sourceFrames>44100*300))return null;
     const warpPoints=p.warpPoints as TimeStretchMapPoint[]|undefined;
     if(p.renderMode===VARIABLE_DRUM_RENDER_MODE?(!p.taper||pitchSemitones!==0||!warpPoints||!validVariableClockPoints(warpPoints,sourceFrames,preparedFrames)):warpPoints!==undefined)return null;
     if(p.renderMode!==undefined&&p.renderMode!==VARIABLE_DRUM_RENDER_MODE&&(!p.taper||!(p.renderMode==="fused-bass-v1"?fusedBassTransformEligible(uniformStretchRatio,pitchSemitones):(p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2")?bassSourceEnvelopeEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_VOCAL_RENDER_MODE?fusedVocalTransformEligible(uniformStretchRatio,pitchSemitones):p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?vocalIntensityClockEligible(uniformStretchRatio,pitchSemitones)&&sourceFrames>=44100*45&&sourceFrames<=44100*300:p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?protectedSpectralClockEligible(uniformStretchRatio,pitchSemitones):p.renderMode===DRUM_ATTACK_RENDER_MODE&&drumAttackTransformEligible(uniformStretchRatio,pitchSemitones))))return null;
     preparedRole={sourceFrames,preparedFrames,timelineStartFrame,clipFrames,pitchSemitones,taper:p.taper,
-      ...(draftSlice?{draftSlice}:{}),
+      ...(draftSlice?{draftSlice}:{}),...(quietPhraseRotation?{quietPhraseRotation}:{}),
       ...(p.renderMode==="fused-bass-v1"||p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2"||p.renderMode===FUSED_VOCAL_RENDER_MODE||p.renderMode===DRUM_ATTACK_RENDER_MODE||p.renderMode===VARIABLE_DRUM_RENDER_MODE||p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE||p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?{renderMode:p.renderMode}:{}),...(warpPoints?{warpPoints:warpPoints.map(x=>({inputFrame:x.inputFrame,outputFrame:x.outputFrame}))}:{})};
   }
   const baselineFit = fit(value.baselineFit);
@@ -507,7 +514,7 @@ export function renderLocalTempoMapRange(
     const p=window.preparedRole;
     if(sampleRate!==44100||window.uniformStretchRatio===undefined||explicitPitchSemitones!==p.pitchSemitones
       ||sourceWindow.length!==p.sourceFrames*2)return null;
-    const prepared=prepareWholeRoleSource(sourceWindow,window.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints);
+    const prepared=prepareWholeRoleSource(sourceWindow,window.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation);
     return cropPreparedRole(prepared,p,window.cropStartFrame,window.cropEndFrame);
   }
   const inputFrames = window.inputEndFrame - window.inputStartFrame;
@@ -579,7 +586,8 @@ export function createPersistedClipTempoMap(input: {
 
 
 /** Prepare once, then use the same sample positions for every repeat/crop. */
-export function prepareWholeRoleSource(source:Float32Array,ratio:number,pitch:number,mode?:PreparedRoleRenderMode,warpPoints?:readonly TimeStretchMapPoint[]):Float32Array{
+export function prepareWholeRoleSource(source:Float32Array,ratio:number,pitch:number,mode?:PreparedRoleRenderMode,warpPoints?:readonly TimeStretchMapPoint[],quietPhraseRotation?:QuietPhraseRotation):Float32Array{
+  if(quietPhraseRotation!==undefined){if(mode!==undefined||warpPoints!==undefined||pitch!==0||source.length/2<44100*45||source.length/2>44100*300)throw Error("Invalid local vocal phrase transform.");const base=ratio===1?source:timeStretch(source,ratio,44100);const shifted=reconstructQuietPhraseRotation(source,base,ratio,quietPhraseRotation);if(!shifted)throw Error("The saved local vocal phrase boundaries are no longer verified quiet.");return shifted;}
   if(mode===VOCAL_INTENSITY_CLOCK_MODE){if(warpPoints!==undefined||!vocalIntensityClockEligible(ratio,pitch)||source.length/2<44100*45||source.length/2>44100*300)throw Error("Invalid vocal intensity clock transform.");const result=restoreVocalIntensityEnvelope(source,protectedSpectralClockStretch(source,ratio,44100).pcm,ratio);if(!result)throw Error("Vocal intensity envelope could not be reconstructed.");return result;}
   if(mode===PROTECTED_SPECTRAL_CLOCK_MODE){if(warpPoints!==undefined||!protectedSpectralClockEligible(ratio,pitch))throw Error("Invalid protected spectral role transform.");return protectedSpectralClockStretch(source,ratio,44100).pcm;}
   if(mode===VARIABLE_DRUM_RENDER_MODE){if(pitch!==0||!warpPoints||!validVariableClockPoints(warpPoints,source.length/2,Math.round(source.length/2*ratio)))throw Error("Invalid verified variable drum map.");return timeStretchMappedDrumAttacks(source,ratio,44100,warpPoints);}

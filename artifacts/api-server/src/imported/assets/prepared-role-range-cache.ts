@@ -188,6 +188,6 @@ export class PreparedRoleRangeCache {
 
 // One server-process cache for the verified render and saved asset range route.
 export const preparedRoleRanges = new PreparedRoleRangeCache();
-export function preparedRoleKey(assetId:string,checksum:string,ratio:number,pitch:number,mode:string|undefined,sourceFrames:number,preparedFrames:number,warpPoints?:readonly {inputFrame:number;outputFrame:number}[]):string{
-  return assetId+":"+checksum+":"+ratio+":"+pitch+":"+(mode??"legacy")+":"+sourceFrames+":"+preparedFrames+(warpPoints?":"+JSON.stringify(warpPoints):"");
+export function preparedRoleKey(assetId:string,checksum:string,ratio:number,pitch:number,mode:string|undefined,sourceFrames:number,preparedFrames:number,warpPoints?:readonly {inputFrame:number;outputFrame:number}[],quietPhraseRotation?:unknown):string{
+  return assetId+":"+checksum+":"+ratio+":"+pitch+":"+(mode??"legacy")+":"+sourceFrames+":"+preparedFrames+(warpPoints?":"+JSON.stringify(warpPoints):"")+(quietPhraseRotation?":quiet-phrase:"+JSON.stringify(quietPhraseRotation):"");
 }

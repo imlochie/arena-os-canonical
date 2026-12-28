@@ -1,3 +1,4 @@
+import {validateNativeLocalVocalPlan} from "./native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,vocalIntensityClockEligible,validateNativeVocalIntensityPlan} from "./native-vocal-intensity-geometry";
 import {PROTECTED_SPECTRAL_CLOCK_MODE,protectedSpectralClockEligible,validateNativeProtectedSpectralPlan} from "./protected-spectral-clock-geometry";
 import {cropPreparedRole,prepareWholeRoleSource,bassSourceEnvelopeEligible,preparedRoleModeMatchesStem} from "./local-tempo-map";
@@ -55,6 +56,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
   placement.renderMode===FUSED_VOCAL_RENDER_MODE&&!fusedVocalTransformEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE&&!vocalIntensityClockEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE&&!protectedSpectralClockEligible(placement.durationRatio,placement.pitchSemitones)))throw Error(placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?"Protected spectral role requires fitted bass or Instruments.":placement.renderMode===DRUM_ATTACK_RENDER_MODE||placement.renderMode===VARIABLE_DRUM_RENDER_MODE?"Prepared role version is only valid for fitted drums.":placement.renderMode===FUSED_VOCAL_RENDER_MODE||placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE?"Prepared role version is only valid for fitted vocals.":"Prepared role version is only valid for fitted bass.");
+ if(placement.quietPhraseRotation&&(placement.role!=="vocals"||placement.native||placement.pitchSemitones!==0||placement.renderMode!==undefined))throw Error("Invalid local vocal placement.");
  if(placement.renderMode!==VARIABLE_DRUM_RENDER_MODE&&placement.warpPoints!==undefined)throw Error("Unexpected prepared drum map.");
  if(placement.native&&placement.drumQuietTailGapFrames!==undefined)throw Error("Native role cannot omit its ending.");
  if(placement.native&&placement.vocalEndingGapFrames!==undefined)throw Error("Native role cannot have a vocal ending gap.");
@@ -85,7 +87,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  }
  if(!Number.isFinite(placement.pitchSemitones)||Math.abs(placement.pitchSemitones)>4||
   !Number.isFinite(placement.durationRatio)||placement.durationRatio<=0)throw Error("Unbounded role transform.");
- const fitted=prepareWholeRoleSource(source.pcm,placement.durationRatio,placement.pitchSemitones,placement.renderMode,placement.warpPoints);
+ const fitted=prepareWholeRoleSource(source.pcm,placement.durationRatio,placement.pitchSemitones,placement.renderMode,placement.warpPoints,placement.quietPhraseRotation);
  if(fitted.length!==placement.preparedOutputFrames*2)throw Error("Prepared stem did not preserve exact planned sample length.");
  onPrepared?.(placement,fitted);
  const out=new Float32Array(frames*2);
@@ -126,6 +128,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if(plan.nativeExtendedVocalEntry&&!validateNativeExtendedVocalEntry(plan))throw Error("Invalid verified extended vocal entry.");
  if((plan.nativeDrumAttackProof||plan.roles.some(r=>r.renderMode===DRUM_ATTACK_RENDER_MODE))&&!validateNativeDrumAttackPlan(plan))throw Error("Invalid verified drum attack preparation.");
  if((plan.nativeVariableDrumProof||plan.roles.some(r=>r.renderMode===VARIABLE_DRUM_RENDER_MODE))&&!validateNativeVariableDrumPlan(plan))throw Error("Invalid verified variable drum clock.");
+ if((plan.nativeLocalVocal||plan.roles.some(r=>r.quietPhraseRotation!==undefined))&&!validateNativeLocalVocalPlan(plan))throw Error("Invalid verified native local vocal placement.");
  if((plan.nativeVocalIntensity||plan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(plan))throw Error("Invalid verified vocal intensity clock.");
  if((plan.nativeFusedVocal||plan.roles.some(r=>r.renderMode===FUSED_VOCAL_RENDER_MODE))&&!validateFusedVocalPlan(plan))throw Error("Invalid verified fused vocal preparation.");
  if((plan.nativeMelodicGroupClock?.spectralClockRender||plan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(!validateNativeProtectedSpectralPlan(plan)||!fusedBassLevelsAccepted(plan.nativeMelodicGroupClock!.bassLevels)||!pairedAttackQuartersAccepted(plan.nativeMelodicGroupClock!.actualPairedAttacks)))throw Error("Invalid verified protected spectral group preparation.");

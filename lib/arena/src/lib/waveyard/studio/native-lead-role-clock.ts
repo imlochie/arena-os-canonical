@@ -62,6 +62,7 @@ export type NativeRolePlacement={
  pitchSemitones:number;
  renderMode?:PreparedRoleRenderMode;
  warpPoints?:import("../elastic").TimeStretchMapPoint[];
+ quietPhraseRotation?:import("./native-quiet-phrase-rotation").QuietPhraseRotation;
  entryFrame:number;
  restartGapFrames?:number;
  vocalEndingGapFrames?:number;
@@ -88,6 +89,7 @@ export type NativeRoleClockPlan={
  nativeVocalPitchProof?:NativeVocalPitchProof;
  nativeFusedVocal?:FusedVocalEvidence;
  nativeVocalIntensity?:import("./native-vocal-intensity-geometry").NativeVocalIntensityProof;
+ nativeLocalVocal?:import("./native-local-vocal-geometry").NativeLocalVocalProof;
  deepVocalBalance?:DeepVocalBalance;
  crossPulse?:NativeCrossPulse;
  clockRefinement?:ReturnType<typeof refineNearUnityNativeRatio>;

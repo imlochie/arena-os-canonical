@@ -604,9 +604,9 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       const p=map.preparedRole;
       if(decoded.sampleRate!==44100||job.sampleRate!==44100||decoded.frames!==p.sourceFrames||
         clip.sourceOffsetMs!==0||clip.pitchShiftSemitones!==p.pitchSemitones||!map.uniformStretchRatio)continue;
-      if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType))continue;
-      const key=stem.id+":"+stem.checksumSha256+":"+map.uniformStretchRatio+":"+p.pitchSemitones+":"+(p.renderMode??"legacy")+(p.warpPoints?":"+JSON.stringify(p.warpPoints):"");
-      if(!preparedCache||preparedCache.key!==key)preparedCache={key,pcm:prepareWholeRoleSource(decoded.samples,map.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints)};
+      if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals")continue;
+      const key=stem.id+":"+stem.checksumSha256+":"+map.uniformStretchRatio+":"+p.pitchSemitones+":"+(p.renderMode??"legacy")+(p.warpPoints?":"+JSON.stringify(p.warpPoints):"")+(p.quietPhraseRotation?":quiet-phrase:"+JSON.stringify(p.quietPhraseRotation):"");
+      if(!preparedCache||preparedCache.key!==key)preparedCache={key,pcm:prepareWholeRoleSource(decoded.samples,map.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation)};
       const rendered=cropPreparedRole(preparedCache.pcm,p,0,p.clipFrames);
       if(!rendered)continue;
       const mappedPath=join(temporaryDirectory,"mapped-clip-"+index+".wav");

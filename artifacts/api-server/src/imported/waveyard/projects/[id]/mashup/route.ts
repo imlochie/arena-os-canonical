@@ -58,6 +58,7 @@ import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/nativ
 import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
+import {fitNativeLocalVocal,type LocalVocalClockWitness} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-fit";
 import {fitNativeVocalIntensity} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-fit";
 import {fitNativeFusedVocal} from "@workspace/arena/lib/waveyard/studio/native-fused-vocal-fit";
 import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-harmony";
@@ -1669,6 +1670,8 @@ const nativeFusedBassCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNa
 const nativeMeterAliasCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMeterAlias>}>(2);
 const nativeFusedBassBalanceCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalSpace>|ReturnType<typeof fitNativeRoleGroupBalance>>(2);
 const nativeDeepHarmonyCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDeepVocalHarmony>>(4);
+const nativeLocalVocalCache=new NativeAnalysisCache<ReturnType<typeof fitNativeLocalVocal>>(2);
+const nativeLocalWitnessCache=new NativeAnalysisCache<LocalVocalClockWitness>(6);
 const nativeVocalIntensityCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalIntensity>>(2);
 const nativeFusedVocalCache=new NativeAnalysisCache<ReturnType<typeof fitNativeFusedVocal>>(2);
 const nativeDeepVocalBalanceCache=new NativeAnalysisCache<DeepVocalBalance>(4);
@@ -1952,6 +1955,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           return Response.json({error:"Native-source-clock preview supports one fitted backing role, a selected rhythm pair with drums, a verified Bass + Instruments pair, or donor vocalist with both native bass and instruments."},{status:422});
         await mkdir(tempDir,{recursive:true});
         const clocks:NativeRoleClock[]=[];
+        const localVocalWitnesses:LocalVocalClockWitness[]=[];
+        const localVocalRequested=!deepBacking&&selectedRoleSource("vocals")!==nativeLeadId&&physicalRoles.filter(r=>r!=="vocals").every(r=>selectedRoleSource(r)===nativeLeadId);
         const subdivisionEvidence=new Map<string,BoundRecurringSubdivisionEvidence>();
         const inspectSubdivision=action==="plan"&&(body.nativeSourceSubdivisionContext===true||process.env.WAVEYARD_SOURCE_SUBDIVISION_CONTEXT==="1");
         const recoveredSourceClocks=new Set<string>();
@@ -1992,6 +1997,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!assessed.ok)return Response.json({error:assessed.reason},{status:422});
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
+          if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
+            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v1",clockKey]);
+              localVocalWitnesses.push(nativeLocalWitnessCache.remember(key,()=>({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,
+                rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(verified.pcm)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(drumPcm))}),()=>true));
+            }catch{/* Advisory local clock evidence cannot block the base plan. */}
+          }
           if(inspectSubdivision){try{
             const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["recurring-source-subdivision-v1",clockKey]);
             const context=nativeSubdivisionCache.remember(key,()=>{
@@ -2286,7 +2297,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-intensity-clock-v1",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalIntensityCache.remember(key,()=>fitNativeVocalIntensity(base,selected),()=>true);}catch{plan=base;}
         }
+        if(localVocalRequested&&localVocalWitnesses.length===2&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-local-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+          try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
+        }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");
         if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");
         if(plan.nativeMelodicGroupClock?.spectralClockRender)subdivisionWarnings.push("Bass and Instruments use a protected phase-continuous clock: measured full-source pitch, dynamics, spectral and paired-attack evidence passed. Audition for musical feel.");
         if(inspectSubdivision&&subdivisionEvidence.size===2){
@@ -2318,7 +2334,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!asset||asset.checksumSha256!==r.stemChecksumSha256)return;
           try{
             preparedRoleRanges.seedLong(preparedRoleKey(asset.id,r.stemChecksumSha256,r.durationRatio,r.pitchSemitones,
-              r.renderMode,r.preparedSourceFrames,r.preparedOutputFrames,r.warpPoints),r.preparedSourceFrames,r.preparedOutputFrames,pcm);
+              r.renderMode,r.preparedSourceFrames,r.preparedOutputFrames,r.warpPoints,r.quietPhraseRotation),r.preparedSourceFrames,r.preparedOutputFrames,pcm);
           }catch(error){console.warn("Prepared role preview cache unavailable",error);}
         });
         const nativeMasterGain=nativeMasterGainReused?previousMaster!:rendered!.masterGain;
@@ -2349,7 +2365,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               return {r,pass,stem,track,map:{...map,uniformStretchRatio:r.durationRatio,
                 preparedRole:{sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,
                   timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:!r.native||r.passes.length>1,
-                  ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{})}},
+                  ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{}),...(r.quietPhraseRotation?{quietPhraseRotation:r.quietPhraseRotation}:{})}},
                 clip:{id:randomUUID(),remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs,durationMs,sourceOffsetMs:0,
                   gain:1,fadeInMs:0,fadeOutMs:0,tempoSyncEnabled:true,keySyncEnabled:false,pitchShiftSemitones:r.pitchSemitones,beatSnapEnabled:false}};
             }));
