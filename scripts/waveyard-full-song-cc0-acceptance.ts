@@ -32,6 +32,7 @@ const input = {
 };
 const vocals = resolve(work, "lay-down-the-law.mp3");
 const bed = resolve(REAL_AUDIO_CORPUS_DIRECTORY, "dangerous-voyage.mp3");
+const alternateBed = resolve(REAL_AUDIO_CORPUS_DIRECTORY, "busking-in-the-sunlight.mp3");
 const cpu = { ...process.env, DATABASE_URL: "postgresql://unit:unit@127.0.0.1:1/unit",
   WAVEYARD_ORT_EXECUTION_MODE: "sequential", WAVEYARD_ORT_INTRA_OP_THREADS: "2",
   WAVEYARD_ORT_DEVICE: "cpu", WAVEYARD_REAL_AUDIO_BENCHMARK_CPU_ONLY: "1",
@@ -87,7 +88,9 @@ async function main() {
   const corpus = verifyWaveyardRealAudioCorpusCache();
   const instrumental = corpus.tracks.find(track=>track.id==="holizna-dangerous-voyage");
   assert(corpus.ok && instrumental?.verified && instrumental.rightsVerified);
-  write("source-provenance.json", { vocals: { ...input, proofSha256: sha(proof) }, bed: instrumental });
+  const alternate=corpus.tracks.find(track=>track.id==="holizna-busking-in-the-sunlight");
+  assert(alternate?.verified && alternate.rightsVerified);
+  write("source-provenance.json", { vocals: { ...input, proofSha256: sha(proof) }, bed: instrumental, alternateBed: alternate });
   if (process.argv.includes("--sources-only")) return;
 
   const modelDirectory = resolve(work, "model-cache");
@@ -153,32 +156,47 @@ async function main() {
   }
   const backing=fullBank("dangerous-voyage",bed,instrumental.audioSha256);
   const donor=fullBank("lay-down-the-law",vocals,input.sha256);
-  const analysisReportPath=resolve(evidence,"full-source-analysis.json");
-  assert.equal(run("full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
-    analysisReportPath,"0","full",vocals,bed]).status,0);
-  const manifest=resolve(work,"real-fixture.json");
-  writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:backing,analysisReportPath}));
-  const route=run("real-song-route",["--test","--test-reporter=tap","--test-force-exit",
-    "scripts/waveyard-mashup-route-acceptance.test.ts"],{
-    ...cpu,WAVEYARD_MASHUP_REAL_FIXTURE_MANIFEST:manifest,
-    WAVEYARD_MASHUP_REAL_OUTPUT_PATH:resolve(work,"preview.wav"),
-    WAVEYARD_MASHUP_REAL_REPORT_PATH:resolve(evidence,"route-report.json"),
-    WAVEYARD_MASHUP_REAL_STUDIO_EXPORT_PATH:resolve(work,"export.wav"),
-    WAVEYARD_MASHUP_PRODUCER_REVISION:process.env.GITHUB_SHA,
-  });
-  const routeAccepted=nodeTestRunAccepted(readNodeTestSummary(route.output),route.status,1)
-    && nodeNamedTestPassed(route.output,"Waveyard real-song mashup persists, reopens, edits, restores, and exports")
-    && existsSync(resolve(evidence,"route-report.json"));
-  const routeEvidence=existsSync(resolve(evidence,"route-report.json"))
-    ? JSON.parse(readFileSync(resolve(evidence,"route-report.json"),"utf8")) : null;
-  const pocket=routeEvidence?.nativeAdmission?.body?.wholeVocalPocket;
-  write("acceptance.json",{revision:process.env.GITHUB_SHA,separationAccepted,routeAccepted,
-    nativeAccepted:routeEvidence?.nativeAdmission?.status===200,
-    nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
-    lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
-    wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,
-      coverage:pocket.coverage,entryFrame:pocket.entryFrame,proposedEntryFrame:pocket.proposedEntryFrame,finalEntryFrame:pocket.finalEntryFrame}:null,
-    listeningParity:"not evaluated",scope:"actual full CC0 recording Standard banks and DB-backed route, no Stem.fm reference"});
-  assert(separationAccepted && routeAccepted,"Full real-song acceptance is not green; see retained evidence.");
+  function evaluatePair(label:string, pairBed:ReturnType<typeof fullBank>, pairBedPath:string){
+    const prefix=label==="baseline"?"":label+"-";
+    const analysisReportPath=resolve(evidence,prefix+"full-source-analysis.json");
+    assert.equal(run(prefix+"full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
+      analysisReportPath,"0","full",vocals,pairBedPath]).status,0);
+    const manifest=resolve(work,prefix+"real-fixture.json");
+    writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath}));
+    const routeReportPath=resolve(evidence,prefix+"route-report.json");
+    const route=run(prefix+"real-song-route",["--test","--test-reporter=tap","--test-force-exit",
+      "scripts/waveyard-mashup-route-acceptance.test.ts"],{
+      ...cpu,WAVEYARD_MASHUP_REAL_FIXTURE_MANIFEST:manifest,
+      WAVEYARD_MASHUP_REAL_OUTPUT_PATH:resolve(work,prefix+"preview.wav"),
+      WAVEYARD_MASHUP_REAL_REPORT_PATH:routeReportPath,
+      WAVEYARD_MASHUP_REAL_STUDIO_EXPORT_PATH:resolve(work,prefix+"export.wav"),
+      WAVEYARD_MASHUP_PRODUCER_REVISION:process.env.GITHUB_SHA,
+    });
+    const routeAccepted=nodeTestRunAccepted(readNodeTestSummary(route.output),route.status,1)
+      && nodeNamedTestPassed(route.output,"Waveyard real-song mashup persists, reopens, edits, restores, and exports")
+      && existsSync(routeReportPath);
+    const routeEvidence=existsSync(routeReportPath)?JSON.parse(readFileSync(routeReportPath,"utf8")):null;
+    const pocket=routeEvidence?.nativeAdmission?.body?.wholeVocalPocket;
+    return {label,routeAccepted,nativeAccepted:routeEvidence?.nativeAdmission?.status===200,
+      nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
+      lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
+      wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,
+        coverage:pocket.coverage,entryFrame:pocket.entryFrame,proposedEntryFrame:pocket.proposedEntryFrame,finalEntryFrame:pocket.finalEntryFrame,
+        independentWindowStatus:pocket.windowEvidence?.map((w:any)=>({
+          donor:w.donor.independent?.status??null,lead:w.lead.independent?.status??null}))??[]}:null};
+  }
+  const baseline=evaluatePair("baseline",backing,bed);
+  // Checkpoint the original case first. Reuse the exact same production
+  // vocal bank in a deliberately different acoustic backing; do not run
+  // another donor separation or choose an easier diagnostic excerpt.
+  const summary=(additional:unknown)=>({revision:process.env.GITHUB_SHA,separationAccepted,
+    ...baseline,additionalPair:additional,listeningParity:"not evaluated",
+    scope:"actual full CC0 recording Standard banks and DB-backed routes, no Stem.fm reference"});
+  write("acceptance.json",summary(null));
+  const secondBacking=fullBank("busking-in-the-sunlight",alternateBed,alternate.audioSha256);
+  const second=evaluatePair("acoustic-contrast",secondBacking,alternateBed);
+  write("acceptance.json",summary(second));
+  assert(separationAccepted && baseline.routeAccepted && second.routeAccepted,
+    "Full real-song acceptance is not green across both complete pairings; see retained evidence.");
 }
 await main();

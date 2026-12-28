@@ -10,6 +10,8 @@ on:
       - 'scripts/waveyard-full-song-cc0-acceptance.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
+      - 'lib/arena/src/lib/waveyard/studio/independent-local-pulse.ts'
+      - 'lib/arena/src/lib/waveyard/studio/independent-local-pulse.test.ts'
   workflow_dispatch:
 
 permissions:

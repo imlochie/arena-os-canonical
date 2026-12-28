@@ -4,6 +4,9 @@ import {dominantLocalClockAttacks,type LocalVocalClockWitness} from "./native-lo
 import {qualifyLocalVocalPhraseClock} from "./native-local-vocal-phrase";
 import {prepareWholeRoleSource} from "./local-tempo-map";
 import {measurePreparedVocalTiming} from "./native-vocal-source-timing";
+import {measureDraftLocalClockSupport,type DraftLocalClockSupport} from "./draft-local-clock-support";
+import {inspectIndependentLocalPulse,type IndependentLocalPulseReport} from "./independent-local-pulse";
+import type {SelectedAttack} from "./native-grid-phase";
 
 const ms=(frames:number)=>frames/44.1;
 const frame=(value:number)=>Math.round(value*44.1);
@@ -11,10 +14,16 @@ type Window={from:number;to:number;donorGrid:readonly number[];leadGrid:readonly
 type Attack={sourceMs:number;preparedMs:number|null};
 type Row={eligible:number;matched:number;meanMs:number|null;p90Ms:number|null};
 type MeasuredRows={scores:Row[];matchedIds:number[][]};
+type WindowClockEvidence={
+ confidence:number; bpm:number; qualified:boolean;
+ existingRaw:DraftLocalClockSupport|null;existingDrums:DraftLocalClockSupport|null;
+ independent:Omit<IndependentLocalPulseReport,"grid">|null;
+};
+type WindowEvidence={from:number;to:number;passIndex:number;donor:WindowClockEvidence;lead:WindowClockEvidence};
 export type WholeVocalPocketReport={
  status:"improved"|"unchanged"|"unverified";
  reason:string;verifiedWindows:number;attemptedWindows:number;coverage:number;
- entryFrame:number;proposedEntryFrame:number|null;
+ entryFrame:number;proposedEntryFrame:number|null;windowEvidence?:WindowEvidence[];
  baseline:Row[];candidate:Row[]|null;heldOutBeats:Row[];candidateHeldOutBeats:Row[]|null;
 };
 const quantile=(v:number[],q:number)=>v.length?[...v].sort((a,b)=>a-b)[Math.floor((v.length-1)*q)]!:null;
@@ -107,6 +116,21 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
  // Fixed, non-overlapping source intervals. Split at actual backing pass
  // boundaries; a silence or short remainder remains unverified.
  let attemptedWindows=0;
+ const windowEvidence:WindowEvidence[]=[];
+ const inspect=(clock:NativeRoleClock,raw:readonly SelectedAttack[],drums:readonly SelectedAttack[],startMs:number,endMs:number,qualified:boolean):WindowClockEvidence=>{
+  // Report the current grid even if its whole-source confidence gate fails.
+  // A separate candidate is fit from independent acoustic streams and
+  // measured through the existing strict held-out test. Never use this
+  // report-only evaluation as a production placement permission.
+  const existingRaw=measureDraftLocalClockSupport({grid:clock.beatGridMs,attacks:raw,startMs,endMs});
+  const existingDrums=measureDraftLocalClockSupport({grid:clock.beatGridMs,attacks:drums,startMs,endMs});
+  let independent:WindowClockEvidence["independent"]=null;
+  if(!qualified){
+   const {grid:_,...measured}=inspectIndependentLocalPulse({grid:clock.beatGridMs,rawAttacks:raw,drumAttacks:drums,startMs,endMs,durationMs:ms(clock.frames)});
+   independent=measured;
+  }
+  return {confidence:clock.confidence,bpm:clock.bpm,qualified,existingRaw,existingDrums,independent};
+ };
  for(const [passIndex,p] of b.passes.entries()){
   const offset=entry-ms(p.timelineStartFrame)+ms(p.sourceOffsetFrame);
   const from=Math.max(0,(200-offset)/ratio),to=Math.min(sourceMs,(ms(p.durationFrames)-200-offset)/ratio);
@@ -117,16 +141,18 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
    if(z-a<17000)continue;attemptedWindows++;
    const da=qualifyLocalVocalPhraseClock({sourceChecksumSha256:d.sourceChecksumSha256,drumChecksumSha256:dw.drumChecksumSha256,frames:d.frames,grid:d.beatGridMs,confidence:d.confidence,rawAttacks:rawD,drumAttacks:drumD,startMs:a,endMs:z});
    const la=qualifyLocalVocalPhraseClock({sourceChecksumSha256:l.sourceChecksumSha256,drumChecksumSha256:lw.drumChecksumSha256,frames:l.frames,grid:l.beatGridMs,confidence:l.confidence,rawAttacks:rawL,drumAttacks:drumL,startMs:offset+a*ratio-150,endMs:offset+z*ratio+150});
+   windowEvidence.push({from:a,to:z,passIndex,donor:inspect(d,rawD,drumD,a,z,!!da),
+    lead:inspect(l,rawL,drumL,offset+a*ratio-150,offset+z*ratio+150,!!la)});
    if(da&&la)windows.push({from:a,to:z,donorGrid:da.grid,leadGrid:la.grid.map(t=>t-offset+entry),passIndex});
   }
  }
  const covered=windows.reduce((sum,w)=>sum+w.to-w.from,0)/sourceMs;
- if(covered<.75)return {plan,report:assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))})};
+ if(covered<.75)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence}};
  const prepared=prepareWholeRoleSource(voice.pcm,ratio,0);
  if(prepared.length!==v.preparedOutputFrames*2)return {plan,report:null};
  const observed=measurePreparedVocalTiming(voice.pcm,prepared,44100,[{sourceFrame:0,outputFrame:0},{sourceFrame:d.frames,outputFrame:v.preparedOutputFrames}]);
  const attacks=(observed?.rows??[]).filter(r=>r.kind==="attack").map(r=>({sourceMs:ms(r.sourceFrame),preparedMs:r.status==="matched"&&r.lagMs!==null?ms(r.expectedOutputFrame)+r.lagMs:null}));
- const report=assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks,seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))});
+ const report={...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks,seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence};
  const fitted=report.proposedEntryFrame===null?null:shiftWholeVocalEntry(plan,report.proposedEntryFrame);
  if(report.status==="improved"&&!fitted)return {plan,report:{...report,status:"unchanged",proposedEntryFrame:null,reason:"The offset would change the backing repeat count or source geometry."}};
  return {plan:fitted??plan,report};

@@ -72,6 +72,15 @@ test("actual independent acoustic windows can move a complete vocal without chan
  const fitted=fitWholeVocalPocket(base,[a,b],selected,witnesses);
  console.log("WHOLE_VOCAL_POCKET_DIAGNOSTIC",JSON.stringify(fitted.report));
  assert.equal(fitted.report?.status,"improved",JSON.stringify(fitted.report));
+ assert.equal(fitted.report.windowEvidence?.length,fitted.report.attemptedWindows);
+ assert.ok(fitted.report.windowEvidence?.every(w=>w.donor.qualified&&w.lead.qualified));
+ // Lowering global confidence produces honest diagnostics, never a forced
+ // placement based on the alternate report-only local clock.
+ const weak=fitWholeVocalPocket(base,[{...a,confidence:.6},{...b,confidence:.6}],selected,witnesses);
+ assert.equal(weak.report?.status,"unverified");
+ assert.deepEqual(weak.plan,base);
+ assert.ok(weak.report.windowEvidence?.some(w=>w.donor.existingRaw?.verified&&w.lead.existingDrums?.verified));
+
  const entry=fitted.plan.roles[0]!.entryFrame;
  assert.ok(Math.abs(entry/44.1-50)<12,JSON.stringify(fitted.report));
  const digest=(pcm:Float32Array)=>createHash("sha256").update(Buffer.from(pcm.buffer,pcm.byteOffset,pcm.byteLength)).digest("hex");
