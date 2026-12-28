@@ -2752,6 +2752,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             donorTempoMap:planned.plan.segments[0]?.localTempoMap,
             backingLoopMs:planned.plan.backingLoopMs,
             lead: originalBedGrooves, donor: vocals.stemGrooves ?? [],
+            // All selected donor backing roles here came from one exact source
+            // and separation job. Never split their native pocket with
+            // independently chosen automatic micro-offsets.
+            coherentDonorBacking: [...donorStemsForPlan.keys()].map(name=>name.slice("donor_".length)),
             selectedRoles: Object.fromEntries([...donorStemsForPlan].map(([name, pcm]) => [
               name.slice("donor_".length), Math.round(pcm.length / 2 / RENDER_SAMPLE_RATE * 1000),
             ])),

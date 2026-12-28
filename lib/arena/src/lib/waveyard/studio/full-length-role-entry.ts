@@ -22,17 +22,19 @@ export function fitFullLengthRoleEntries(input: {
   donorTempoMap?: LocalTempoMap;
   /** Lead's exact scheduled source restart, when the full map verifies its clock. */
   backingLoopMs?: number;
+  /** Roles selected from the exact same separated backing performance.
+   * Automatic phase correction may translate them only as one group. */
+  coherentDonorBacking?: readonly string[];
 }): Record<string, FullLengthRoleEntry> {
   const result: Record<string,FullLengthRoleEntry> = {};
   const {baseEntryMs,durationMs,donorRatio,donorSourceOffsetMs} = input;
-  for (const [role,sourceDuration] of Object.entries(input.selectedRoles)) {
+  function fitRole(role:string,sourceDuration:number,fixedShiftMs?:number): FullLengthRoleEntry {
     const lead = input.lead.find(p => p.role === role);
     const donor = input.donor.find(p => p.role === role);
     const none = (reason:string): FullLengthRoleEntry => ({timelineStartMs:baseEntryMs,shiftMs:0,
       beforeErrorMs:null,afterErrorMs:null,comparedOnsets:0,reason});
     if (!lead?.provenance || !donor?.provenance || donorSourceOffsetMs !== 0 || !Number.isFinite(sourceDuration)) {
-      result[role] = none("No independent current same-role source evidence; preserve the original donor grouping.");
-      continue;
+      return none("No independent current same-role source evidence; preserve the original donor grouping.");
     }
     let anchor=lead,placedDonor=donor,ratio=donorRatio,firstPassMs=Math.round(sourceDuration*donorRatio);
     if(input.donorTempoMap){
@@ -42,8 +44,7 @@ export function fitFullLengthRoleEntries(input: {
       if(!map||!end||end.sourceMs!==sourceDuration||map.correctedFit.comparedBeats<24
         ||map.correctedFit.matchedBeats/map.correctedFit.comparedBeats<.85
         ||map.correctedFit.meanErrorMs>45||lead.status!=="measured"||donor.status!=="measured"){
-        result[role]=none("No independently usable complete measured timing map for this role; retain donor grouping.");
-        continue;
+        return none("No independently usable complete measured timing map for this role; retain donor grouping.");
       }
       const mappedTime=(x:number)=>{
         let lo=0,hi=map.points.length-1;
@@ -58,7 +59,7 @@ export function fitFullLengthRoleEntries(input: {
       firstPassMs=Math.round(end.outputMs);
       if(input.backingLoopMs&&Number.isFinite(input.backingLoopMs)&&input.backingLoopMs>0){
         const count=Math.ceil(durationMs/input.backingLoopMs);
-        if(count>128){result[role]=none("Too many backing passes to verify a common role correction.");continue;}
+        if(count>128)return none("Too many backing passes to verify a common role correction.");
         const loop=input.backingLoopMs;
         anchor={...lead,onsets:Array.from({length:count},(_,i)=>lead.onsets
           .filter(x=>x.timestampMs<loop).map(x=>({...x,timestampMs:x.timestampMs+i*loop}))).flat()
@@ -67,26 +68,49 @@ export function fitFullLengthRoleEntries(input: {
     }
     let correction=proposeGrooveEntryShift(anchor,placedDonor,{
       bedRatio:1,donorRatio:ratio,sourceOffsetMs:0,entryMs:baseEntryMs,endMs:input.donorTempoMap?Math.min(durationMs,baseEntryMs+firstPassMs):durationMs,
+      fixedShiftMs,
     });
-    if(input.donorTempoMap&&correction.shiftMs&&placedDonor.status==="measured"){
+    // For complete long performances, do not let an early majority of
+    // attacks conceal a late pocket change. Check the fixed group candidate
+    // (and any mapped candidate) in each quarter of its first pass.
+    const checkQuarters=input.donorTempoMap || (fixedShiftMs!==undefined && placedDonor.status==="measured" && firstPassMs/ (placedDonor.beatPeriodMs*ratio)>=40);
+    if(checkQuarters&&correction.shiftMs&&placedDonor.status==="measured"){
       const perQuarter=Array.from({length:4},(_,q)=>{
-        const onsets=placedDonor.onsets.filter(e=>e.timestampMs>=firstPassMs*q/4&&e.timestampMs<firstPassMs*(q+1)/4);
+        const sourceSpan=input.donorTempoMap?firstPassMs:sourceDuration;
+        const onsets=placedDonor.onsets.filter(e=>e.timestampMs>=sourceSpan*q/4&&e.timestampMs<sourceSpan*(q+1)/4);
         return proposeGrooveEntryShift(anchor,{...placedDonor,onsets},{
-          bedRatio:1,donorRatio:1,sourceOffsetMs:0,entryMs:baseEntryMs,endMs:Math.min(durationMs,baseEntryMs+firstPassMs),
+          bedRatio:1,donorRatio:ratio,sourceOffsetMs:0,entryMs:baseEntryMs,endMs:Math.min(durationMs,baseEntryMs+firstPassMs),fixedShiftMs,
         });
       });
       if(perQuarter.some(q=>!q.shiftMs||Math.abs(q.shiftMs-correction.shiftMs)>5)){
         correction={...correction,shiftMs:0,afterErrorMs:correction.beforeErrorMs,
-          reason:"Mapped role correction is not independently consistent across all four quarters; preserve the original donor grouping."};
+          reason:"Role correction is not independently consistent across all four quarters; preserve the original donor grouping."};
       }
     }
     const candidate=baseEntryMs+correction.shiftMs;
     if (candidate<0 || candidate+firstPassMs>durationMs
       || candidate>=durationMs) {
-      result[role]=none("Moving this entry would crop its first complete source pass.");
-      continue;
+      return none("Moving this entry would crop its first complete source pass.");
     }
-    result[role]={...correction,timelineStartMs:candidate};
+    return {...correction,timelineStartMs:candidate};
+  }
+  for (const [role,sourceDuration] of Object.entries(input.selectedRoles)) result[role]=fitRole(role,sourceDuration);
+  const group=[...new Set(input.coherentDonorBacking ?? [])].filter(role=>Object.hasOwn(result,role));
+  if (group.length>1) {
+    const proposals=group.map(role=>result[role]!.shiftMs).sort((a,b)=>a-b);
+    // Any unmeasured member is still part of the same real performance.
+    // Do not move the measured subset and leave its partners behind.
+    const joint=proposals.every(x=>x!==0)&&proposals.at(-1)!-proposals[0]!<=12
+      ? Math.round(proposals.reduce((sum,x)=>sum+x,0)/proposals.length) : 0;
+    const sameExtent=group.every(role=>input.selectedRoles[role]===input.selectedRoles[group[0]!]);
+    const fitted=joint&&sameExtent?group.map(role=>fitRole(role,input.selectedRoles[role]!,joint)):[];
+    if (fitted.length===group.length&&fitted.every(p=>p.shiftMs===joint)) {
+      group.forEach((role,i)=>{result[role]={...fitted[i]!,reason:"All selected same-source backing roles independently support the same translation; their internal timing remains intact."};});
+    } else for (const role of group) {
+      const previous=result[role]!;
+      result[role]={...previous,timelineStartMs:baseEntryMs,shiftMs:0,afterErrorMs:previous.beforeErrorMs,
+        reason:"No common independently supported translation for the complete same-source backing group; preserve its original internal groove."};
+    }
   }
   // A single donor rhythm section is a performance. If independent kick/bass
   // evidence disagrees materially, keep their existing relative timing rather

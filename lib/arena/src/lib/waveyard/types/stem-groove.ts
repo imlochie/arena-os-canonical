@@ -133,7 +133,7 @@ export function stemPulsesAgree(
 export function proposeGrooveEntryShift(
   anchor: StemGrooveEvidence,
   donor: StemGrooveEvidence,
-  timing: { bedRatio: number; donorRatio: number; sourceOffsetMs: number; entryMs: number; endMs: number },
+  timing: { bedRatio: number; donorRatio: number; sourceOffsetMs: number; entryMs: number; endMs: number; fixedShiftMs?: number },
 ) {
   const none = (reason: string) => ({ shiftMs: 0, comparedOnsets: 0, beforeErrorMs: null as number | null, afterErrorMs: null as number | null, reason });
   if (anchor.status !== "measured" || donor.status !== "measured"
@@ -167,7 +167,10 @@ export function proposeGrooveEntryShift(
   }
   if (errors.length < 8 || beats.size < 8 || errors.length / eligibleOnsets < 0.8)
     return none("Too few independent beats or too little attack coverage support a small correction.");
-  const shiftMs = Math.round(median(errors));
+  // A caller may test one common translation for a coherent source group.
+  // It still has to pass exactly the same independent role-evidence gate.
+  const shiftMs = timing.fixedShiftMs ?? Math.round(median(errors));
+  if (!Number.isSafeInteger(shiftMs)) return none("Invalid fixed group translation.");
   const before = errors.reduce((sum, error) => sum + Math.abs(error), 0) / errors.length;
   const after = errors.reduce((sum, error) => sum + Math.abs(error - shiftMs), 0) / errors.length;
   if (Math.abs(shiftMs) < 8 || Math.abs(shiftMs) > 35 || after > 8 || before - after < 8

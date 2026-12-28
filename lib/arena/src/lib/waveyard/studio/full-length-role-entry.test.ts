@@ -57,3 +57,56 @@ test("render and saved pass helper share independent role offsets without moving
  assert.ok(rendered.pcm[Math.round(.53*rate)*2+1]>.05);
  assert.equal(plan.segments[0]!.mashupStartMs,500);
 });
+
+test("same-bank bass and instruments retain exact relative timing even when their independent proposals differ by only six milliseconds",()=>{
+ const input={...common,lead:[p("bass",0),p("other",0)],donor:[p("bass",20),p("other",26)],selectedRoles:{bass:12000,other:12000}};
+ const independent=fitFullLengthRoleEntries(input);
+ assert.equal(independent.bass!.shiftMs,-20);
+ assert.equal(independent.other!.shiftMs,-26);
+ const grouped=fitFullLengthRoleEntries({...input,coherentDonorBacking:["bass","other"]});
+ assert.equal(grouped.bass!.shiftMs,-23);
+ assert.equal(grouped.other!.shiftMs,-23);
+ assert.equal(grouped.bass!.afterErrorMs,3);
+ assert.equal(grouped.other!.afterErrorMs,3);
+ const profile={bpm:120,bpmConfidence:1,musicalKey:"C major",keyConfidence:1,durationMs:12000,sections:[]};
+ const planned=planMashup({...profile,role:"vocals"},{...profile,role:"instrumental"},{strategy:"full-length",jointTempo:false});
+ assert.ok(planned.ok);
+ const base={...planned.plan,segments:[{...planned.plan.segments[0]!,mashupStartMs:500,mashupEndMs:12500}],durationMs:16000};
+ const rate=8000, marker=(channel:number)=>{const pcm=new Float32Array(rate*12*2);for(let i=0;i<rate*12;i++)if(i%4000<300)pcm[i*2+channel]=.12;return pcm;};
+ const render=(entries:typeof grouped)=>renderMashupWithBus({...base,donorRoleEntries:entries},{sampleRate:rate,vocals:new Float32Array(rate*12*2),bed:new Float32Array(rate*16*2),stems:new Map([["donor_bass",marker(0)],["donor_other",marker(1)]]),layerStemTypes:["bass","other"],mix:{limit:false,matchVocalLoudness:false}}).pcm;
+ const onset=(pcm:Float32Array,c:number,from:number,to:number)=>{for(let f=from;f<to;f++)if(Math.abs(pcm[f*2+c]!)>.001)return f;return -1;};
+ const old=render(independent),actual=render(grouped);
+ for(const start of [0,12000]){
+  const a=Math.round((start+450)*rate/1000),b=Math.round((start+550)*rate/1000);
+  assert.equal(Math.abs(onset(old,0,a,b)-onset(old,1,a,b)),48);
+  const left=onset(actual,0,a,b),right=onset(actual,1,a,b);
+  assert.ok(left>=a&&right>=a);assert.equal(left,right);
+ }
+ assert.equal(actual.length,rate*16*2);
+ assert.equal(base.segments[0]!.mashupStartMs,500);
+ const passes=planDonorLayerPasses({...base,donorRoleEntries:grouped},12000,"bass");
+ assert.deepEqual(passes,planDonorLayerPasses({...base,donorRoleEntries:grouped},12000,"other"));
+ assert.deepEqual(passes.map(x=>[x.timelineStartMs,x.sourceOffsetMs]),[[477,0],[12477,0]]);
+});
+
+test("a coherent multi-role donor abstains together on conflicting, unknown, or incomplete evidence",()=>{
+ const input={...common,lead:[p("drums",0),p("bass",0),p("other",0)],donor:[p("drums",20),p("bass",23),p("other",10)],selectedRoles:{drums:12000,bass:12000,other:12000},coherentDonorBacking:["drums","bass","other"]};
+ const eligible={...input,donor:[p("drums",20),p("bass",23),p("other",22)]};
+ assert.deepEqual(Object.values(fitFullLengthRoleEntries(eligible)).map(x=>x.shiftMs),[-22,-22,-22]);
+ for(const changed of [input,{...eligible,donor:eligible.donor.slice(0,2)},{...eligible,selectedRoles:{...eligible.selectedRoles,other:12001}}]){
+  const fit=fitFullLengthRoleEntries(changed);assert.deepEqual(Object.values(fit).map(x=>x.shiftMs),[0,0,0]);
+ }
+ // Unmeasured Deep lanes also prevent partial shifts of the same backing.
+ const deep=fitFullLengthRoleEntries({...input,donor:[p("drums",20),p("bass",23),p("other",22)],selectedRoles:{...input.selectedRoles,guitar:12000,piano:12000},coherentDonorBacking:[...input.coherentDonorBacking,"guitar","piano"]});
+ assert.deepEqual(Object.values(deep).map(x=>x.shiftMs),[0,0,0,0,0]);
+});
+
+test("a long coherent donor rejects a global correction that hurts its final quarter",()=>{
+ const g=Array.from({length:129},(_,i)=>i*500);
+ const make=(role:string,delay:(n:number)=>number)=>({...measureStemGroove(role,g.slice(0,-1).map((t,i)=>({timestampMs:t+delay(i),strength:1,confidence:1})),g,1),provenance:{analysisEngine:"test",analysisEngineVersion:"1",sourceChecksumSha256:"test",persistence:"request" as const}});
+ // Only the last 12 of 128 beats change pocket: a global 90% gate could
+ // hide that local failure, but a quarter-specific gate must not.
+ const input={baseEntryMs:500,durationMs:65500,donorRatio:1,donorSourceOffsetMs:0,lead:[make("bass",()=>0),make("other",()=>0)],donor:[make("bass",()=>20),make("other",i=>i>=116?0:20)],selectedRoles:{bass:64000,other:64000}};
+ const individual=fitFullLengthRoleEntries(input);assert.equal(individual.bass!.shiftMs,-20);assert.equal(individual.other!.shiftMs,-20);
+ const fit=fitFullLengthRoleEntries({...input,coherentDonorBacking:["bass","other"]});assert.deepEqual(Object.values(fit).map(x=>x.shiftMs),[0,0]);
+});
