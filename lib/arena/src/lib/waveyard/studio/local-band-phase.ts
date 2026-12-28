@@ -7,13 +7,29 @@ const mod=(x:number,p:number)=>((x%p)+p)%p;
 const distance=(a:number,b:number,p:number)=>Math.abs(mod(a-b+p/2,p)-p/2);
 const meanPhase=(x:number[],p:number)=>mod(Math.atan2(x.reduce((s,v)=>s+Math.sin(2*Math.PI*v/p),0),x.reduce((s,v)=>s+Math.cos(2*Math.PI*v/p),0))*p/(2*Math.PI),p);
 function estimate(events:readonly DrumTextureEvent[],band:Band,a:number,b:number,p:number):Estimate{
- const rows=events.filter(e=>e.timestampMs>=a&&e.timestampMs<b&&e.strength>=.2&&
-  e.bands.some(t=>band==="middle"?t==="low-mid"||t==="mid":t===band));
+ // A broad impact may contain distinct kick-like and upper-frequency
+ // novelty peaks several analysis hops apart. The grouped timestamp is
+ // selected by the strongest band; copying it to every other band can
+ // invent timing disagreements when separation changes relative levels.
+ // Use the exact independently measured band attack where available.
+ const includes=(name:string)=>band==="middle"?name==="low-mid"||name==="mid":name===band;
+ const rows=events.flatMap(e=>{
+  if(e.bandAttacks!==undefined){
+   const candidates=e.bandAttacks.filter(t=>includes(t.band)&&e.bands.includes(t.band)&&
+    Number.isFinite(t.timestampMs)&&Math.abs(t.timestampMs-e.timestampMs)<=21&&Number.isFinite(t.strength)&&t.strength>=.2&&t.strength<=1&&
+    Number.isFinite(t.energyShare)&&t.energyShare>=.025&&t.energyShare<=1);
+   // The collapsed middle band may include both low-mid and mid. Preserve
+   // one strongest observation per grouped event, not two votes for it.
+   const strongest=candidates.sort((x,y)=>y.strength*Math.sqrt(y.energyShare)-x.strength*Math.sqrt(x.energyShare))[0];
+   return strongest?[{timestampMs:strongest.timestampMs,strength:strongest.strength,share:strongest.energyShare}]:[];
+  }
+  if(!e.bands.some(includes)||e.strength<.2)return [];
+  return [{timestampMs:e.timestampMs,strength:e.strength,share:band==="low"?e.energyShares[0]:band==="middle"?e.energyShares[1]+e.energyShares[2]:e.energyShares[3]}];
+ }).filter(e=>e.timestampMs>=a&&e.timestampMs<b);
  let re=0,im=0,mass=0;const slots=new Set<number>();
  for(const e of rows){
-  const share=band==="low"?e.energyShares[0]:band==="middle"?e.energyShares[1]+e.energyShares[2]:e.energyShares[3];
-  if(!Number.isFinite(share)||share<.025||share>1)continue;
-  const w=e.strength*Math.sqrt(share),angle=2*Math.PI*mod(e.timestampMs,p)/p;
+  if(!Number.isFinite(e.share)||e.share<.025||e.share>1||!Number.isFinite(e.strength)||e.strength>1)continue;
+  const w=e.strength*Math.sqrt(e.share),angle=2*Math.PI*mod(e.timestampMs,p)/p;
   re+=w*Math.cos(angle);im+=w*Math.sin(angle);mass+=w;slots.add(Math.floor(e.timestampMs/p));
  }
  return {phaseMs:mod(Math.atan2(im,re)*p/(2*Math.PI),p),concentration:mass?Math.hypot(re,im)/mass:0,slots:slots.size};

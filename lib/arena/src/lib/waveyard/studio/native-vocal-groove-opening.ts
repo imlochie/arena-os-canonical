@@ -1,4 +1,4 @@
-import {validateVocalGrooveOpening,type VocalGrooveOpeningProof} from "./native-vocal-groove-opening-geometry";
+import {grooveOpeningCommonCycle,validateVocalGrooveOpening,type VocalGrooveOpeningProof} from "./native-vocal-groove-opening-geometry";
 export {validateVocalGrooveOpening,type VocalGrooveOpeningProof} from "./native-vocal-groove-opening-geometry";
 import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
@@ -68,34 +68,48 @@ function measureBackingOpening(plan:NativeRoleClockPlan,selected:readonly Native
  return {opening,cue};
 
 }
-export function proposeVocalGrooveOpening(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):{plan:NativeRoleClockPlan;proof:VocalGrooveOpeningProof}|null{
- if(!validateNativeVocalPlayOnce(plan)||!plan.clockRefinement||plan.nativeVocalPitchProof||plan.groupBalance)return null;
+type OpeningCandidate={plan:NativeRoleClockPlan;proof:VocalGrooveOpeningProof};
+type OpeningRefusalCode="unsupported-geometry"|"incompatible-pulse"|"not-verified-opening"|"no-vocal-entry"|"already-at-or-after-opening"|"shift-outside-budget"|"insufficient-backing-room"|"prepared-onset-changed"|"off-common-pulse";
+export type GrooveOpeningInspection={status:"verified";candidate:OpeningCandidate}|{status:"unavailable";code:OpeningRefusalCode;reason:string;measurements?:{openingMs?:number;vocalOnsetMs?:number;candidateShiftMs?:number;errorMs?:number;commonCycleMs?:number}};
+export function inspectVocalGrooveOpening(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):GrooveOpeningInspection{
+ const fail=(code:OpeningRefusalCode,reason:string,measurements?:Extract<GrooveOpeningInspection,{status:"unavailable"}>["measurements"]):GrooveOpeningInspection=>({status:"unavailable",code,reason,...(measurements?{measurements}:{})});
+ if(!validateNativeVocalPlayOnce(plan)||!plan.clockRefinement||plan.nativeVocalPitchProof||plan.groupBalance)
+  return fail("unsupported-geometry","The complete vocal and original backing clock are not yet eligible for this alternative.");
  const voice=plan.roles.find(r=>r.role==="vocals")!,v=find(plan,selected,"vocals"),d=find(plan,selected,"drums"),b=find(plan,selected,"bass"),o=find(plan,selected,"other");
- if(!v||!d||!b||!o||voice.pitchSemitones!==0)return null;
- const period=plan.clockRefinement.lead.periodMs;
- if(!Number.isFinite(period)||period<250||period>1250||Math.abs(plan.clockRefinement.donor.periodMs*voice.durationRatio/period-1)>.015)return null;
+ if(!v||!d||!b||!o||voice.pitchSemitones!==0)return fail("unsupported-geometry","The exact complete source banks or unshifted initial vocal were unavailable.");
+ const cycle=grooveOpeningCommonCycle(plan.clockRefinement,voice.durationRatio);
+ if(!cycle)return fail("incompatible-pulse","The accepted clocks do not support a common direct or half/double pulse cycle.");
+ const period=cycle.leadPeriodMs,periodFrames=period*44.1,cycleFrames=periodFrames*cycle.leadPeriods;
  const measured=measureBackingOpening(plan,selected),onset=firstSustainedVocalActivity(v.pcm);
- if(!measured||onset===null)return null;
+ if(!measured)return fail("not-verified-opening","No unique sustained bass-and-instruments rise after active drums could be verified in the opening 24 seconds.");
+ if(onset===null)return fail("no-vocal-entry","No sustained incoming vocal activity could be verified in its opening 40 seconds.");
  const {opening,cue}=measured;
- const periodFrames=period*44.1;
- const estimatedOld=voice.entryFrame+Math.round(onset*voice.durationRatio),estimatedShift=Math.round((opening-estimatedOld)/periodFrames);
- if(estimatedShift<1||estimatedShift>32||voice.entryFrame+Math.round(estimatedShift*periodFrames)+voice.preparedOutputFrames>plan.durationFrames)return null;
+ const toShift=(at:number)=>Math.round((opening-at)/cycleFrames)*cycle.leadPeriods;
+ const estimatedOld=voice.entryFrame+Math.round(onset*voice.durationRatio),estimatedShift=toShift(estimatedOld);
+ const details={openingMs:opening/44.1,vocalOnsetMs:estimatedOld/44.1,candidateShiftMs:estimatedShift*period,commonCycleMs:cycle.leadPeriods*period};
+ if(estimatedShift<1)return fail("already-at-or-after-opening","The incoming vocal already enters at or after that opening.",details);
+ if(estimatedShift>32||estimatedShift*period>16000)return fail("shift-outside-budget","Reaching that opening would exceed the bounded complete-vocal entry move.",details);
+ if(voice.entryFrame+Math.round(estimatedShift*periodFrames)+voice.preparedOutputFrames>plan.durationFrames)
+  return fail("insufficient-backing-room","Waiting for that opening would leave too little original backing for the complete vocal.",details);
  const prepared=prepareWholeRoleSource(v.pcm,voice.durationRatio,0);
- if(prepared.length!==voice.preparedOutputFrames*2)return null;
+ if(prepared.length!==voice.preparedOutputFrames*2)return fail("prepared-onset-changed","The prepared vocal does not preserve the expected source duration.",details);
  const preparedOnset=firstSustainedVocalActivity(prepared);
- if(preparedOnset===null||Math.abs(preparedOnset-onset*voice.durationRatio)>absolute(100))return null;
- const oldOnset=voice.entryFrame+preparedOnset,beatShift=Math.round((opening-oldOnset)/periodFrames),entryFrame=voice.entryFrame+Math.round(beatShift*periodFrames);
- const error=Math.abs(entryFrame+preparedOnset-opening)/44.1;
- // Only wait for a later, clearly identified opening. A too-late vocal
- // would require advancing into source silence or cropping, which is not
- // authorized here. No material circular or whole-song restructuring.
- if(beatShift<1||beatShift>32||entryFrame-voice.entryFrame>SR*16||error>Math.min(95,period*.18)||
-  entryFrame+voice.preparedOutputFrames>plan.durationFrames)return null;
+ if(preparedOnset===null||Math.abs(preparedOnset-onset*voice.durationRatio)>absolute(100))
+  return fail("prepared-onset-changed","The actual prepared vocal onset could not be corroborated.",details);
+ const oldOnset=voice.entryFrame+preparedOnset,beatShift=toShift(oldOnset),entryFrame=voice.entryFrame+Math.round(beatShift*periodFrames);
+ const error=Math.abs(entryFrame+preparedOnset-opening)/44.1,actual={...details,vocalOnsetMs:oldOnset/44.1,candidateShiftMs:beatShift*period,errorMs:error};
+ if(beatShift<1)return fail("already-at-or-after-opening","The prepared vocal already enters at or after that opening.",actual);
+ if(beatShift>32||entryFrame-voice.entryFrame>SR*16)return fail("shift-outside-budget","Reaching that opening would exceed the bounded entry move.",actual);
+ if(entryFrame+voice.preparedOutputFrames>plan.durationFrames)return fail("insufficient-backing-room","The full vocal would no longer fit the original backing.",actual);
+ if(error>Math.min(95,period*.18))return fail("off-common-pulse","The nearest whole common pulse would miss the measured opening.",actual);
  const candidate={...plan,roles:plan.roles.map(r=>r===voice?{...r,entryFrame,passes:[{...r.passes[0]!,timelineStartFrame:entryFrame}]}:r)};
- if(!validateNativeVocalPlayOnce(candidate))return null;
+ if(!validateNativeVocalPlayOnce(candidate))return fail("unsupported-geometry","The resulting complete source geometry did not pass validation.",actual);
  const proof:VocalGrooveOpeningProof={version:"vocal-groove-opening-v1",vocalSourceId:v.sourceId,vocalStemChecksumSha256:v.stemChecksumSha256,leadSourceId:d.sourceId,backingStemChecksums:[d.stemChecksumSha256,b.stemChecksumSha256,o.stemChecksumSha256],sourceVocalOnsetFrame:onset,preparedVocalOnsetFrame:preparedOnset,backingOpeningFrame:opening,previousEntryFrame:voice.entryFrame,entryFrame,beatShift,periodMs:period,bassRiseDb:cue.bassRiseDb,otherRiseDb:cue.otherRiseDb,openingErrorMs:error};
  const bound={...candidate,nativeVocalGrooveOpening:proof};
- return validateVocalGrooveOpening(bound)?{plan:bound,proof}:null;
+ return validateVocalGrooveOpening(bound)?{status:"verified",candidate:{plan:bound,proof}}:fail("unsupported-geometry","The exact prepared opening proof did not validate.",actual);
+}
+export function proposeVocalGrooveOpening(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):OpeningCandidate|null{
+ const result=inspectVocalGrooveOpening(plan,selected);return result.status==="verified"?result.candidate:null;
 }
 
 /** A measured pitch correction is permitted only if the actual new

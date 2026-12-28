@@ -22,3 +22,27 @@ test("late drift is not hidden by an average or by repeating wide-band events",(
  const crowded=texture(73).filter(e=>e.timestampMs%8000<1200).flatMap(e=>[e,{...e,timestampMs:e.timestampMs+1},{...e,timestampMs:e.timestampMs+2}]);
  assert.equal(inspectLocalBandPhase({...base,drums:crowded}).status,"unverified");
 });
+test("band phase follows actual independent peaks rather than the louder grouped band",()=>{
+ // The mix is dominated by a low peak 10ms before the midpoint;
+ // the separated drums by a mid peak 10ms after it, but individual
+ // band peaks agree across both sources. Neither level mix may
+ // masquerade as a different timing clock.
+ const source=(groupShift:number):DrumTextureEvent[]=>texture(70).map(e=>e.bands.includes("low")?{
+  ...e,timestampMs:e.timestampMs+groupShift,bandAttacks:[
+   {band:"low",timestampMs:e.timestampMs-10,strength:.9,energyShare:.5},
+   {band:"mid",timestampMs:e.timestampMs+10,strength:.9,energyShare:.4},
+  ],
+ }:e);
+ const mix=source(-10),drums=source(10);
+ // The phase origin should lie between the two exact band attacks.
+ const measured=inspectLocalBandPhase({...base,mix,drums});
+ assert.equal(measured.status,"verified",JSON.stringify(measured));
+ assert.ok(Math.abs(measured.phaseMs!-70)<.1);
+ const old=inspectLocalBandPhase({...base,mix:mix.map(({bandAttacks,...e})=>e),drums:drums.map(({bandAttacks,...e})=>e)});
+ assert.ok(Math.abs(measured.training.find(x=>x.view==="mix"&&x.band==="middle")!.phaseMs-
+  old.training.find(x=>x.view==="mix"&&x.band==="middle")!.phaseMs)>19.9);
+});
+test("per-band evidence with invalid geometry does not borrow the grouped attack timestamp",()=>{
+ const corrupt=texture(73).map(e=>({...e,bandAttacks:e.bands.map(band=>({band,timestampMs:e.timestampMs+120,strength:.9,energyShare:.5}))}));
+ assert.equal(inspectLocalBandPhase({...base,drums:corrupt}).status,"unverified");
+});

@@ -79,3 +79,17 @@ test("explicit once-only selection cannot silently acquire a conflicting nonline
  const once=chooseNativeVocalPlayOnce(base);assert.ok(once);assert.ok(validateNativeVocalPlayOnce(once));
  assert.equal(localVocalPlacement(once),null);assert.equal(vocalIntensityPlacement(once),null);
 });
+
+import {recommendNativeVocalOutro} from "./native-vocal-ending-risk";
+test("recommend the proven complete-vocal alternate only for an audible partial repeat, without changing the current plan",()=>{
+ const nativeRoles= (["drums","bass","other"] as const).map(role=>({role,native:true,sourceId:"lead",sourceChecksumSha256:"l",stemChecksumSha256:role,preparedSourceFrames:lead,preparedOutputFrames:lead,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[{timelineStartFrame:0,durationFrames:lead,sourceOffsetFrame:0,sourceDurationFrames:lead,tempoMap:null}]}));
+ const base={...plan,roles:[plan.roles[0]!,...nativeRoles]},original=JSON.stringify(base);
+ const voice=bank(false);
+ assert.deepEqual(recommendNativeVocalOutro(base,voice),{kind:"audible-cut-in-partial-repeat",sourceCutFrame:cut,outroFrames:cut});
+ assert.equal(JSON.stringify(base),original);
+ assert.equal(recommendNativeVocalOutro(base,{...voice,stemChecksumSha256:"wrong"}),null);
+ assert.equal(recommendNativeVocalOutro({...base,roles:[base.roles[0]!,{...nativeRoles[0]!,native:false},...nativeRoles.slice(1)]},voice),null);
+ const quiet=bank(false);quiet.pcm.fill(0,(cut-4410)*2,(cut+4410)*2);
+ assert.equal(recommendNativeVocalOutro(base,quiet),null);
+ assert.equal(recommendNativeVocalOutro(chooseNativeVocalPlayOnce(base)!,voice),null);
+});

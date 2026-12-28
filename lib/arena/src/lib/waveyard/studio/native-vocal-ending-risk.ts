@@ -1,3 +1,4 @@
+import {nativeVocalOutroGeometry} from "./native-vocal-ending-geometry";
 import type { NativeRoleClockPlan } from "./native-lead-role-clock";
 import type { NativeRolePcm } from "./native-lead-role-render";
 
@@ -23,4 +24,13 @@ export function measureNativeVocalEndingRisk(plan:NativeRoleClockPlan, source:Na
  // residue alone may not support an audible-cut warning.
  if(!before||!after||[before,after].some(x=>x.rmsDb< -28||x.peakDb< -18))return null;
  return {sourceCutMs:cut/44.1,timelineEndMs:plan.durationFrames/44.1,before,after};
+}
+
+/** The original plan stays untouched. Only a strong measured cut with
+ * a valid complete-vocal/complete-backing alternative can recommend an outro. */
+export function recommendNativeVocalOutro(plan:NativeRoleClockPlan,source:NativeRolePcm|undefined){
+ const geometry=nativeVocalOutroGeometry(plan);
+ if(!geometry)return null;
+ const risk=measureNativeVocalEndingRisk(plan,source);
+ return risk&&Math.abs(risk.sourceCutMs*44.1-geometry.sourceCutFrame)<.01?geometry:null;
 }

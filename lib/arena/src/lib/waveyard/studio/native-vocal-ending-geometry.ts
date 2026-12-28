@@ -65,3 +65,19 @@ export function chooseNativeVocalPlayOnce(plan:NativeRoleClockPlan):NativeRoleCl
  const next:NativeRoleClockPlan={...plan,nativeVocalPlayOnce:true,roles:plan.roles.map(r=>r===v?{...r,vocalPlayOnce:true,passes:[r.passes[0]!]}:r)};
  return validateNativeVocalPlayOnce(next)?next:null;
 }
+
+/** A recommendation is tied to the exact audible-cut plan. It grants no
+ * permission to delete or save a repeat. The alternate must still be planned
+ * and rendered independently, including harmony and balance at its new scope. */
+export type NativeVocalOutroRecommendation={kind:"audible-cut-in-partial-repeat";sourceCutFrame:number;outroFrames:number};
+export function nativeVocalOutroGeometry(plan:NativeRoleClockPlan):NativeVocalOutroRecommendation|null{
+ const v=plan.roles.find(r=>r.role==="vocals"),first=v?.passes[0],last=v?.passes.at(-1);
+ if(!v||!first||!last||v.passes.length!==2||v.native||last.sourceOffsetFrame!==0||
+  last.sourceDurationFrames<=0||last.sourceDurationFrames>=v.preparedSourceFrames||
+  last.timelineStartFrame!==first.timelineStartFrame+first.durationFrames||
+  last.timelineStartFrame+last.durationFrames!==plan.durationFrames||
+  !chooseNativeVocalPlayOnce(plan))return null;
+ const outroFrames=plan.durationFrames-first.timelineStartFrame-first.durationFrames;
+ return Number.isSafeInteger(outroFrames)&&outroFrames>0&&Number.isSafeInteger(last.sourceDurationFrames)
+  ?{kind:"audible-cut-in-partial-repeat",sourceCutFrame:last.sourceDurationFrames,outroFrames}:null;
+}

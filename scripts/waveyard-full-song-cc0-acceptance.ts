@@ -199,7 +199,7 @@ async function main() {
     assert.equal(run(prefix+"full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
       analysisReportPath,"0","full",donor.path,pairBed.path]).status,0);
     const manifest=resolve(work,prefix+"real-fixture.json");
-    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass"} as Record<string,string>)[label];
+    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass","postpunk-hiphop":"other"} as Record<string,string>)[label];
     writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath,...(roleComparison?{roleComparison}:{})}));
     const routeReportPath=resolve(evidence,prefix+"route-report.json");
     const route=run(prefix+"real-song-route",["--test","--test-reporter=tap","--test-force-exit",
@@ -218,6 +218,11 @@ async function main() {
     return {label,routeAccepted,nativeAccepted:routeEvidence?.nativeAdmission?.status===200,
       nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
       lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
+      recommendedVocalOutro:routeEvidence?.nativeAdmission?.body?.recommendedVocalOutro??null,
+      instrumentalOutro:routeEvidence?.instrumentalOutro?{status:routeEvidence.instrumentalOutro.status,lifecycleAccepted:routeEvidence.instrumentalOutro.lifecycleAccepted===true,
+        outroFrames:routeEvidence.instrumentalOutro.outroFrames??null}:null,
+      grooveOpening:routeEvidence?.grooveOpening?{status:routeEvidence.grooveOpening.status,lifecycleAccepted:routeEvidence.grooveOpening.lifecycleAccepted===true,
+        evidence:routeEvidence.grooveOpening.body?.grooveOpeningEvidence??null}:null,
       roleComparison:routeEvidence?.roleComparison?{choice:routeEvidence.roleComparison.choice,status:routeEvidence.roleComparison.status,
         reason:routeEvidence.roleComparison.reason??null,lifecycleAccepted:routeEvidence.roleComparison.lifecycleAccepted===true}:null,
       wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,

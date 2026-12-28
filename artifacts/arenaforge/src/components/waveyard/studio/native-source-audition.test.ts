@@ -340,3 +340,17 @@ test("A/B comparison uses the identical timestamp or refuses a different passage
  assert.equal(nativeVocalComparisonPosition(0,NaN),null);
  assert.equal(nativeVocalComparisonPosition(0,0),null);
 });
+
+import {verifiedVocalOutroRecommendation} from "./native-source-audition";
+test("the outro recommendation must bind to an exact full source geometry, not a stale cue",()=>{
+ const F=4*44100,V=3*44100,P=F-V;
+ const pass=(start:number,frames:number,tempoMap:unknown)=>({timelineStartFrame:start,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
+ const tempo=(n:number)=>({points:[{sourceMs:0,outputMs:0},{sourceMs:n/44.1,outputMs:n/44.1}]});
+ const voice={role:"vocals",native:false,sourceId:"A",preparedSourceFrames:V,preparedOutputFrames:V,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,V,tempo(V)),pass(V,P,tempo(P))]};
+ const roles=[voice,...["bass","drums","other"].map(role=>({role,native:true,sourceId:"B",preparedSourceFrames:F,preparedOutputFrames:F,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,F,null)]}))];
+ const result:any={nativeRolePlan:{leadSourceId:"B",durationFrames:F,roles},recommendedVocalOutro:{kind:"audible-cut-in-partial-repeat",sourceCutFrame:P,outroFrames:P}};
+ assert.deepEqual(verifiedVocalOutroRecommendation(result),result.recommendedVocalOutro);
+ assert.equal(verifiedVocalOutroRecommendation({...result,recommendedVocalOutro:{...result.recommendedVocalOutro,outroFrames:P+1}}),null);
+ assert.equal(verifiedVocalOutroRecommendation({...result,nativeRolePlan:{...result.nativeRolePlan,roles:roles.map(r=>r.role==="bass"?{...r,native:false}:r)}}),null);
+ assert.equal(verifiedVocalOutroRecommendation({...result,recommendedVocalOutro:undefined}),null);
+});

@@ -74,7 +74,7 @@ type RealMashupSourceFixture = {
 };
 type RealMashupFixtureManifest = {
   acceptanceProfile?: "full-length-cc0";
-  roleComparison?: "drums"|"bass-other"|"drums-bass";
+  roleComparison?: "drums"|"bass-other"|"drums-bass"|"other";
   vocals: RealMashupSourceFixture;
   bed: RealMashupSourceFixture;
   analysisReportPath: string;
@@ -1569,6 +1569,10 @@ test(
       // actual full production banks (not a shorter preview or silent trim).
       if(native&&nativePlan.nativeRolePlan.roles.find((r:any)=>r.role==="vocals").passes.length>1&&
         nativePlan.nativeRolePlan.roles.filter((r:any)=>r.role!=="vocals").every((r:any)=>r.passes.length===1)){
+        const {nativeVocalOutroGeometry}=await import("@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry");
+        const suggested=nativePlan.recommendedVocalOutro??null;
+        const expectsSuggestion=nativePlan.warnings.some((w:string)=>w.startsWith("Vocal ending:"))?nativeVocalOutroGeometry(nativePlan.nativeRolePlan):null;
+        assert.deepEqual(suggested,expectsSuggestion,"A real audible partial cut with exact outro geometry should offer the complete-vocal alternative");
         const oncePayload={...nativePayload,nativeVocalPlayOnce:true};
         const onceReply=await call({action:"plan",...oncePayload});
         const once=await onceReply.json();
@@ -1619,7 +1623,7 @@ test(
         let onceMean=0;for(let i=0;i<oncePreview.samples.length;i++)onceMean+=Math.abs(onceExport.samples[i]!-oncePreview.samples[i]!);
         const onceDelta=onceMean/oncePreview.samples.length*32768;
         assert.ok(onceDelta<=2);
-        report.instrumentalOutro={status:200,completeVocalFrames:v.preparedOutputFrames,outroFrames:expectedFrames-v.entryFrame-v.preparedOutputFrames,
+        report.instrumentalOutro={status:200,recommendation:suggested,completeVocalFrames:v.preparedOutputFrames,outroFrames:expectedFrames-v.entryFrame-v.preparedOutputFrames,
           nativeBackingUnchanged:true,previousFingerprintRejected:true,studioClips:4,previewFrames:oncePreview.frames,exportFrames:onceExport.frames,meanSampleLevelDelta:onceDelta,actualTailComparison,lifecycleAccepted:true};await checkpoint();
         // An optional structural alternative is eligible only on actual
         // separated bass + Instruments expansion, not a guessed intro.
@@ -1628,6 +1632,10 @@ test(
         report.grooveOpening={status:openedReply.status,body:opened};await checkpoint();
         if(openedReply.status===422){
           assert.match(opened.error,/groove opening|backing lead|complete vocal/i);
+          if(opened.error.startsWith("Groove opening unavailable:")){
+            assert.equal(opened.grooveOpeningEvidence?.status,"unavailable");
+            assert.ok(typeof opened.grooveOpeningEvidence.code==="string"&&opened.grooveOpeningEvidence.reason.length>0);
+          }
         }else{
           assert.equal(openedReply.status,200,JSON.stringify(opened));
           const p=opened.nativeRolePlan,proof=p.nativeVocalGrooveOpening,ov=p.roles.find((r:any)=>r.role==="vocals");
@@ -1662,7 +1670,7 @@ test(
       // NOT a successful role audition. Do not force it through a fallback.
       if(realFixture.roleComparison){
         const choice=realFixture.roleComparison;
-        const fittedRoles=({drums:["drums"],"bass-other":["bass","other"],"drums-bass":["drums","bass"]} as const)[choice];
+        const fittedRoles=({drums:["drums"],"bass-other":["bass","other"],"drums-bass":["drums","bass"],other:["other"]} as const)[choice];
         assert.ok(fittedRoles,"Unknown real role-comparison intent");
         const expectedRoles=new Set<string>(fittedRoles);
         const rolePayload={...nativePayload,nativeLeadSourceId:vocalsSource.id,

@@ -1,4 +1,4 @@
-import {proposeVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening";
+import {inspectVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening";
 import {chooseNativeVocalPlayOnce,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
 /**
  * Mashup plan + render â€” song Ã— song (vision: "Waveyard's main goal will
@@ -75,7 +75,7 @@ import { fitNativeRoleGroupBalance,fitNativeVocalSpace } from "@workspace/arena/
 import { renderNativeRoleStaticMaster, type NativeRolePcm } from "@workspace/arena/lib/waveyard/studio/native-lead-role-render";
 import {analyseDrumTexture} from "@workspace/arena/lib/waveyard/studio/drum-texture-context";
 import {measureRecurringSubdivisionFamilies,summarizeRecurringSubdivisionEvidence,compareMappedRecurringSubdivisions,type BoundRecurringSubdivisionEvidence} from "@workspace/arena/lib/waveyard/studio/groove-subdivision-context";
-import { measureNativeVocalEndingRisk } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-risk";
+import { measureNativeVocalEndingRisk,recommendNativeVocalOutro } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-risk";
 import {fitNativeDrumQuietTail} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail";
 import { fitNativeVocalEnding } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-fit";
 import { fitNativeVocalLoopTiming } from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing";
@@ -1664,7 +1664,7 @@ const nativeRoleFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRole
 const nativeMasterGainCache=new NativeAnalysisCache<NativeMasterGainMetadata>(6);
 const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fitExtendedVocalEntry>>(4);
 const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
-const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof proposeVocalGrooveOpening>>(4);
+const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof inspectVocalGrooveOpening>>(4);
 const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
@@ -2020,7 +2020,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
           if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
-            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v2",clockKey]);
+            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v3",clockKey]);
               localVocalWitnesses.push(nativeLocalWitnessCache.remember(key,()=>({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,
                 rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(verified.pcm)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(drumPcm)),
                 rawTexture:analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm)).events,drumTexture:analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)).events}),()=>true));
@@ -2189,7 +2189,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let wholeVocalPocket:WholeVocalPocketReport|null=null;
         if(localVocalRequested&&localVocalWitnesses.length===2){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
-            ["whole-vocal-pocket-v3",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+            ["whole-vocal-pocket-v5",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
@@ -2199,10 +2199,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!once)return Response.json({error:"This complete singer does not fit the original backing without changing its clock. Keep the original full-length option."},{status:422});
           proposal.plan=once;
           if(body.nativeVocalGrooveOpening===true){
-            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-groove-opening-v1",once,selected.map(verifiedRoleMetadata)]);
-            const opening=nativeVocalGrooveOpeningCache.remember(key,()=>proposeVocalGrooveOpening(once,selected),()=>true);
-            if(!opening)return Response.json({error:"No verified later bass-and-instruments opening fits the complete vocal on this backing. Try the ordinary vocal-once arrangement; no source was changed."},{status:422});
-            proposal.plan=opening.plan;
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-groove-opening-v2",once,selected.map(verifiedRoleMetadata)]);
+            const opening=nativeVocalGrooveOpeningCache.remember(key,()=>inspectVocalGrooveOpening(once,selected),()=>true);
+            if(opening.status==="unavailable")return Response.json({error:"Groove opening unavailable: "+opening.reason+" Try the ordinary vocal-once arrangement; no source was changed.",grooveOpeningEvidence:opening},{status:422});
+            proposal.plan=opening.candidate.plan;
             // The prior pocket verdict was evaluated at another entry. Do
             // not transfer that evidence to the structural alternative.
             wholeVocalPocket=null;
@@ -2380,10 +2380,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
         if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)
           return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});
-        if(action==="plan")return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
+        if(action==="plan"){
+          const vocalSource=selected.find(s=>s.role==="vocals");
+          const recommendedOutro=recommendNativeVocalOutro(plan,vocalSource);
+          return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
           ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
-          warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
+          ...(recommendedOutro?{recommendedVocalOutro:recommendedOutro}:{}),
+          warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,vocalSource)?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
+        }
         // Save needs only the same verified fixed master gain, not a second
         // full audio synthesis. Never cache PCM; the plan and all current
         // source/stem checksums bind this derived scalar to the preview.

@@ -21,7 +21,8 @@ type WindowClockEvidence={
  independent:Omit<IndependentLocalPulseReport,"grid">|null;
  spectral?:Omit<LocalBandPhaseReport,"grid">;
 };
-type WindowEvidence={from:number;to:number;passIndex:number;donor:WindowClockEvidence;lead:WindowClockEvidence};
+export type WholePocketPulseRelation={relation:"direct"|"lead-half-period"|"donor-half-period";donorPeriodMs:number;leadPeriodMs:number};
+type WindowEvidence={from:number;to:number;passIndex:number;donor:WindowClockEvidence;lead:WindowClockEvidence;pulseComparison?:WholePocketPulseRelation};
 export type WholeVocalPocketReport={
  status:"improved"|"unchanged"|"unverified";
  reason:string;verifiedWindows:number;attemptedWindows:number;coverage:number;
@@ -29,6 +30,25 @@ export type WholeVocalPocketReport={
  scope?:"first-complete-vocal-pass";
  baseline:Row[];candidate:Row[]|null;heldOutBeats:Row[];candidateHeldOutBeats:Row[]|null;
 };
+/** The accepted affine render may use a half/double source pulse family.
+ * Comparing unrelated semantic BPM grids makes an otherwise coherent
+ * render fail the phase comparator mechanically (e.g. 375ms * 0.8
+ * against 600ms). Derive only a compatible candidate period from the
+ * existing accepted ratio. This never establishes a beat: the shorter
+ * physical period must itself survive both independent acoustic views
+ * and held-out quarters, with no interpolated grid or bar claim. */
+export function resolveWholePocketPulseRelation(refinement:NonNullable<NativeRoleClockPlan["clockRefinement"]>,ratio:number):WholePocketPulseRelation|null{
+ const d=refinement.donor.periodMs,l=refinement.lead.periodMs;
+ if(![d,l,ratio,refinement.durationRatio].every(Number.isFinite)||d<=0||l<=0||ratio<=0||
+  Math.abs(ratio/refinement.durationRatio-1)>.00001)return null;
+ const candidates:WholePocketPulseRelation[]=[
+  {relation:"direct",donorPeriodMs:d,leadPeriodMs:l},
+  {relation:"lead-half-period",donorPeriodMs:d,leadPeriodMs:l/2},
+  {relation:"donor-half-period",donorPeriodMs:d/2,leadPeriodMs:l},
+ ];
+ return candidates.find(c=>c.donorPeriodMs>=250&&c.donorPeriodMs<=1500&&c.leadPeriodMs>=250&&c.leadPeriodMs<=1500&&
+  Math.abs(c.donorPeriodMs*ratio/c.leadPeriodMs-1)<=.015)??null;
+}
 const quantile=(v:number[],q:number)=>v.length?[...v].sort((a,b)=>a-b)[Math.floor((v.length-1)*q)]!:null;
 const row=(v:number[],eligible:number):Row=>({eligible,matched:v.length,meanMs:v.length?v.reduce((s,x)=>s+Math.abs(x),0)/v.length:null,p90Ms:quantile(v.map(Math.abs),.9)});
 function phase(grid:readonly number[],time:number){
@@ -133,6 +153,7 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
  const voice=selected.find(s=>s.role==="vocals"&&s.sourceId===v.sourceId&&s.sourceChecksumSha256===v.sourceChecksumSha256&&s.stemChecksumSha256===v.stemChecksumSha256&&s.sampleRate===44100&&s.pcm.length===v.preparedSourceFrames*2);
  if(!d||!l||!dw||!lw||!voice||d.frames!==v.preparedSourceFrames||l.frames!==b.preparedSourceFrames)return {plan,report:null};
  const sourceMs=ms(d.frames),ratio=v.durationRatio,entry=ms(v.entryFrame),windows:Window[]=[];
+ const pulseComparison=plan.clockRefinement?resolveWholePocketPulseRelation(plan.clockRefinement,ratio):null;
  const rawD=dominantLocalClockAttacks(dw.rawAttacks),drumD=dominantLocalClockAttacks(dw.drumAttacks),rawL=dominantLocalClockAttacks(lw.rawAttacks),drumL=dominantLocalClockAttacks(lw.drumAttacks);
  // Fixed, non-overlapping source intervals. Split at actual backing pass
  // boundaries; a silence or short remainder remains unverified.
@@ -163,17 +184,17 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
    const da=qualifyLocalVocalPhraseClock({sourceChecksumSha256:d.sourceChecksumSha256,drumChecksumSha256:dw.drumChecksumSha256,frames:d.frames,grid:d.beatGridMs,confidence:d.confidence,rawAttacks:rawD,drumAttacks:drumD,startMs:a,endMs:z});
    const la=qualifyLocalVocalPhraseClock({sourceChecksumSha256:l.sourceChecksumSha256,drumChecksumSha256:lw.drumChecksumSha256,frames:l.frames,grid:l.beatGridMs,confidence:l.confidence,rawAttacks:rawL,drumAttacks:drumL,startMs:offset+a*ratio-150,endMs:offset+z*ratio+150});
    const donor=inspect(d,rawD,drumD,a,z,!!da),lead=inspect(l,rawL,drumL,offset+a*ratio-150,offset+z*ratio+150,!!la);
-   if(da&&la)windows.push({from:a,to:z,donorGrid:da.grid,leadGrid:la.grid.map(t=>t-offset+entry),passIndex});
-   else if(plan.clockRefinement&&dw.rawTexture&&dw.drumTexture&&lw.rawTexture&&lw.drumTexture){
+   if(da&&la&&(!plan.clockRefinement||pulseComparison?.relation==="direct"))windows.push({from:a,to:z,donorGrid:da.grid,leadGrid:la.grid.map(t=>t-offset+entry),passIndex});
+   else if(pulseComparison&&dw.rawTexture&&dw.drumTexture&&lw.rawTexture&&lw.drumTexture){
     // The accepted clock supplies a candidate period, not phase. Both
     // sources must independently witness a common band phase at that same
     // period. This route remains report-only for refined arrangements.
-    const {grid:dg,...ds}=inspectLocalBandPhase({mix:dw.rawTexture,drums:dw.drumTexture,periodMs:plan.clockRefinement.donor.periodMs,startMs:a,endMs:z,durationMs:ms(d.frames)});
-    const {grid:lg,...ls}=inspectLocalBandPhase({mix:lw.rawTexture,drums:lw.drumTexture,periodMs:plan.clockRefinement.lead.periodMs,startMs:offset+a*ratio-150,endMs:offset+z*ratio+150,durationMs:ms(l.frames)});
+    const {grid:dg,...ds}=inspectLocalBandPhase({mix:dw.rawTexture,drums:dw.drumTexture,periodMs:pulseComparison.donorPeriodMs,startMs:a,endMs:z,durationMs:ms(d.frames)});
+    const {grid:lg,...ls}=inspectLocalBandPhase({mix:lw.rawTexture,drums:lw.drumTexture,periodMs:pulseComparison.leadPeriodMs,startMs:offset+a*ratio-150,endMs:offset+z*ratio+150,durationMs:ms(l.frames)});
     donor.spectral=ds;lead.spectral=ls;
     if(dg&&lg)windows.push({from:a,to:z,donorGrid:dg,leadGrid:lg.map(t=>t-offset+entry),passIndex});
    }
-   windowEvidence.push({from:a,to:z,passIndex,donor,lead});
+   windowEvidence.push({from:a,to:z,passIndex,donor,lead,...(pulseComparison?{pulseComparison}:{})});
   }
  }
  const covered=windows.reduce((sum,w)=>sum+w.to-w.from,0)/sourceMs;

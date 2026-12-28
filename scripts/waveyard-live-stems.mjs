@@ -4702,7 +4702,7 @@ try {
       await page.unroute(matchRoute);
       const nativeBankFingerprint="d".repeat(64),repeatFingerprint="b".repeat(64),onceFingerprint="c".repeat(64);
       const nativeSaves=[],nativeRequests=[];
-      const fixtureFrames=4*44100,voiceFrames=2*44100;
+      const fixtureFrames=4*44100,voiceFrames=3*44100;
       const testNativeWav=(once)=>{
         // Existing test-tone helper emits 22.05kHz: 8s of samples at 44.1kHz
         // represents 4s of canonical stereo PCM16, independent of content.
@@ -4712,14 +4712,15 @@ try {
       const testNativePlan=(body)=>{
         const once=!!body.nativeVocalPlayOnce,lead=body.instrumentalSourceId,vocal=body.vocalsSourceId;
         const pass=(start,frames,tempoMap)=>({timelineStartFrame:start,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
-        const tempoMap={points:[{sourceMs:0,outputMs:0},{sourceMs:2000,outputMs:2000}],correctedFit:{matchedBeats:0,comparedBeats:0}};
+        const tempoMap=frames=>({points:[{sourceMs:0,outputMs:0},{sourceMs:frames/44.1,outputMs:frames/44.1}],correctedFit:{matchedBeats:0,comparedBeats:0}});
         const voice={role:"vocals",native:false,sourceId:vocal,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),
           preparedSourceFrames:voiceFrames,preparedOutputFrames:voiceFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,
-          passes:once?[pass(0,voiceFrames,tempoMap)]:[pass(0,voiceFrames,tempoMap),pass(voiceFrames,voiceFrames,tempoMap)],...(once?{vocalPlayOnce:true}:{})};
+          passes:once?[pass(0,voiceFrames,tempoMap(voiceFrames))]:[pass(0,voiceFrames,tempoMap(voiceFrames)),pass(voiceFrames,fixtureFrames-voiceFrames,tempoMap(fixtureFrames-voiceFrames))],...(once?{vocalPlayOnce:true}:{})};
         const roles=[voice,...["bass","drums","other"].map((role,i)=>({role,native:true,sourceId:lead,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),
           preparedSourceFrames:fixtureFrames,preparedOutputFrames:fixtureFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,fixtureFrames,null)]}))];
         return {nativeBankFingerprint,nativePlanFingerprint:once?onceFingerprint:repeatFingerprint,
-          nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(once?{nativeVocalPlayOnce:true}:{})}};
+          nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(once?{nativeVocalPlayOnce:true}:{})},
+          ...(!once?{recommendedVocalOutro:{kind:"audible-cut-in-partial-repeat",sourceCutFrame:fixtureFrames-voiceFrames,outroFrames:fixtureFrames-voiceFrames}}:{})};
       };
       await page.route(matchRoute,async route=>{
         const body=route.request().postDataJSON();
@@ -4749,10 +4750,12 @@ try {
       assert.equal(await ending.inputValue(),"repeat");
       await planButton.click();await renderButton.click();await active.waitFor();
       const firstUrl=await active.getAttribute("src");assert.ok(firstUrl?.startsWith("blob:"));
-      await ending.selectOption("once");await reference.waitFor();
+      const beforeSuggested=nativeRequests.length;
+      await native.getByRole("button",{name:"Audition suggested outro"}).click();await reference.waitFor();
       assert.equal(await reference.getAttribute("src"),firstUrl,"previous exact verified audio survives the new selection");
-      assert.equal(await active.count(),0);assert.equal(await native.getByRole("button",{name:"Keep in Studio"}).count(),0);
-      await planButton.click();await renderButton.click();await active.waitFor();
+      await active.waitFor();
+      assert.equal(await ending.inputValue(),"once");
+      assert.deepEqual(nativeRequests.slice(beforeSuggested).map(p=>[p.action,p.nativeVocalPlayOnce]),[["plan",true],["render",true]],"one-click suggestion plans and renders the exact chosen outro");
       const secondUrl=await active.getAttribute("src");assert.notEqual(secondUrl,firstUrl);
       await page.waitForFunction(()=>["audio-native-source","audio-native-vocal-reference"].every(id=>{
         const a=document.querySelector(`[data-testid="${id}"]`);return a?.readyState>=1&&Math.abs(a.duration-4)<.02;

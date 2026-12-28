@@ -2,7 +2,7 @@ import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/st
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
@@ -71,13 +71,13 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  // Component is keyed by source identity in MashupStudio. Dispose async work
  // and object URLs if either selected track changes or the view closes.
  useEffect(()=>()=>{generation.current++;requestRef.current?.abort();if(urlRef.current)URL.revokeObjectURL(urlRef.current);if(comparisonRef.current)URL.revokeObjectURL(comparisonRef.current.url);onBusyChange?.(false);},[onBusyChange]);
- async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false){
+ async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false,endingOverride?:NativeVocalArrangementChoice){
   // Freeze the exact selected roles and mix balance for this whole request
   // chain. React state may not update until after the first fetch begins.
   if(!enabled||busy||action!=="plan"&&!result||action==="save"&&(!preview||saved))return;
-  const requestedChoice=choiceOverride??choice;
+  const requestedChoice=choiceOverride??choice,requestedEnding=endingOverride??vocalEnding;
   if(!allowedChoices.includes(requestedChoice)){setError("Choose a supported stem arrangement for the selected separation banks.");return;}
-  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,vocalEnding!=="repeat",vocalEnding==="opening"),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
+  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,requestedEnding!=="repeat",requestedEnding==="opening"),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
   if(action==="plan"){invalidate(Boolean(comparisonRef.current&&comparisonRef.current.scope===nativeVocalComparisonScope(payload)));choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);}
   const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy(action);onBusyChange?.(true);setError(null);
   try{
@@ -121,8 +121,8 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  }
  const currentComparisonScope=()=>vocalsId&&bedId&&vocalsId!==bedId&&banks?.nativeBankFingerprint&&choice==="bed-vocal"?nativeVocalComparisonScope(nativeSourceAuditionPayload(
   vocalsId,bedId,choice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection)):null;
- function changeVocalArrangement(next:NativeVocalArrangementChoice){
-  if(next===vocalEnding)return;
+ function changeVocalArrangement(next:NativeVocalArrangementChoice,renderImmediately=false){
+  if(next===vocalEnding||busy||!enabled)return;
   const scope=currentComparisonScope();
   if(scope&&comparisonRef.current?.scope===scope&&comparisonRef.current.choice===next){chooseReference();return;}
   // Retain only an exact, successfully rendered reference. Moving ownership
@@ -133,6 +133,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    comparisonRef.current=ref;setComparison(ref);urlRef.current=null;
   }
   invalidate(Boolean(scope&&comparisonRef.current?.scope===scope));setVocalEnding(next);
+  if(renderImmediately)void run("plan",undefined,true,next);
  }
  function chooseReference(){
   const ref=comparisonRef.current,scope=currentComparisonScope();
@@ -169,6 +170,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const plan=result?.nativeRolePlan;
  const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
  const vocalTimingNotice=plan?nativeVocalTimingNotice(plan.roles):null;
+ const recommendedOutro=choice==="bed-vocal"&&vocalEnding==="repeat"?verifiedVocalOutroRecommendation(result):null;
  return <section className="mashup-plan-summary" style={{marginTop:12,padding:12}} aria-label="Source-clock audition">
   {stemDecisions&&!banks&&!bankError&&<p><small>Checking the current separation banks…</small></p>}
   {(bankOptions.vocal.length>1||bankOptions.bed.length>1||bankSelection.nativeVocalBankJobId||bankSelection.nativeBedBankJobId)&&<div className="mashup-pickers" data-testid="native-bank-selectors">
@@ -250,6 +252,10 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    {plan.nativeVocalBackingTiming&&<p role="status" data-testid="native-vocal-loop-timing-proof">Vocal entry and backing loop fitted together: {Math.abs((plan.nativeVocalBackingTiming.entryFrame-plan.nativeVocalBackingTiming.oldEntryFrame)/44.1).toFixed(0)} ms entry correction, {(plan.nativeVocalBackingTiming.gapFrames/44.1).toFixed(0)} ms quiet restart. Measured prepared vocal attack phase after the loop improved from {plan.nativeVocalBackingTiming.preparedAttacks.passes[1]!.beforeMeanMs.toFixed(0)} to {plan.nativeVocalBackingTiming.preparedAttacks.passes[1]!.afterMeanMs.toFixed(0)} ms. Audition for musical feel.</p>}
    {result?.warnings?.filter(w=>typeof w==="string"&&w.startsWith("Source groove context:")).map(w=><p role="status" data-testid="native-source-groove-context" key={w}>{w}</p>)}
    {result?.warnings?.filter(w=>typeof w==="string"&&w.startsWith("Vocal ending:")).map(w=><p role="status" data-testid="native-vocal-ending-risk" key={w}>{w}</p>)}
+   {recommendedOutro&&<div data-testid="native-vocal-outro-recommendation" role="status">
+    <p><b>Suggested ending:</b> The extra vocal repeat cuts through active stem audio. Try the complete singer followed by {format(recommendedOutro.outroFrames/44100)} of the original backing. Compare before keeping.</p>
+    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>changeVocalArrangement("once",true)}>Audition suggested outro</button>
+   </div>}
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void run("render")}>{busy==="render"?"Rendering full blend…":"Audition full blend"}</button>
    {preview&&<div><audio ref={activeAudio} controls preload="metadata" src={preview} data-testid="audio-native-source" onPlay={e=>e.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(a=>{if(a!==e.currentTarget&&!a.paused)a.pause();})}/><a download="waveyard-source-clock.wav" href={preview}>Download preview WAV</a></div>}
    <button type="button" className="button" disabled={!enabled||Boolean(busy)||!preview||saved} onClick={()=>void run("save")}>{busy==="save"?"Saving…":saved?"Saved editable remix":"Keep in Studio"}</button>

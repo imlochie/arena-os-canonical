@@ -23,6 +23,8 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
       - 'lib/arena/src/lib/waveyard/studio/local-band-phase.ts'
+      - 'lib/arena/src/lib/waveyard/studio/drum-texture-context.ts'
+      - 'lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-vocal-groove-opening.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-vocal-groove-opening-geometry.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-vocal-groove-opening.test.ts'

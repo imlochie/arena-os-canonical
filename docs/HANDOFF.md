@@ -6081,3 +6081,113 @@ successful musical result or permission to force a different option.
 The corpus summary reports these separate role admissions alongside
 the established five complete-song lifecycle gates. The additional
 real runs remain unverified until the hosted evidence is available.
+
+### Real spectral comparison follow-up
+
+All seven workflows on the previous public candidate completed; all five
+full-song lifecycle comparisons and two explicit instrumental outros
+passed. The new actual outro previews differ in the formerly repeated
+region by -21.38 dBFS (hip-hop/post-punk) and -25.33 dBFS (post-punk/beat),
+not only in metadata. However, the new strict spectral pocket reports
+still admitted zero complete paired windows. In the electronic backing,
+several low-band phases agreed closely between original and isolated
+drums; middle-band phases could disagree by roughly 100 ms. This is
+evidence to investigate, not permission to lower the admission gate.
+
+Source inspection identified a distinct measurement defect: the
+spectral novelty detector groups nearby attacks over 20 ms and gives
+all grouped bands the timestamp and strength of whichever band was
+loudest. Separation legitimately changes those relative levels, so it
+can change the apparent phase without moving an actual band attack.
+Keep each detector's own band-specific peak time, strength and local
+energy share inside its existing grouped event. The phase estimator
+uses that band-specific observation (only one strongest observation
+for the collapsed middle band). Invalid new band geometry cannot fall
+back to the grouped timestamp; legacy diagnostic fixtures remain
+readable. Existing phase thresholds, density, independent views, and
+held-out quarters remain unchanged. Cache version bumped. Controlled
+PCM verifies the individual attack peaks; a separate split-band test
+demonstrates the previous timestamp error. The full-song CI repeat
+must determine whether the corrected evidence materially improves
+real musical coverage before any production placement change.
+
+A second defect follows directly from the actual saved plan metadata:
+the hip-hop/post-punk fit chose an accepted 0.800177 duration ratio
+against source periods of 375.0149 ms and 600.1566 ms. Comparing those
+semantic grids is mathematically impossible: the fitted donor pulse is
+300.0783 ms, exactly half the lead period. This was silently defeating
+the whole-vocal phase comparator even if a local detector had qualified
+both clocks. The actual post-punk source-pulse report had independently
+corroborated a roughly 300 ms physical pulse, not its bar origin.
+
+For an already-refined accepted plan, derive a comparison period only
+when its exact duration ratio supports the direct or half/double pulse
+relation. The shorter pulse must be independently witnessed in the
+actual mix AND isolated drums via the same existing strict band
+estimator and withheld quarters; no interpolation or semantic beat
+claim. A stale ratio, unsupported 3:2 hypothesis, or period outside
+the verified range abstains. The report records compared pulse
+geometry per window. The refined plan remains report-only: no entry
+changes are authorized by this phase-family normalization. A regression
+using the actual numeric rate/period metadata proves the previous
+comparison is incompatible, and a separate controlled held-out pulse
+fixture verifies that valid normalized evidence can assess vocal
+articulations without altering the accepted render. Full-song hosted
+confirmation remains necessary.
+
+The same observed 375/600 ms accepted half-time ratio also caused the
+explicit backing-opening planner to reject the pair before it even
+measured the opening. Moving a complete vocalist by one 600 ms lead
+pulse is exactly two mapped donor pulses; it preserves the accepted
+phase relationship. The planner and pure render verifier now allow
+only whole common direct/half/double cycles (two lead periods in the
+reverse double case), with the existing 16-second limit, independently
+measured opening, source identity, full vocal and exact prepared
+onset requirements unchanged. A mutated one-lead-period displacement
+fails verification in the double case. The same explicit alternative
+now returns a specific refusal and available measured timing
+coordinates: no unique bass-and-instruments expansion, no sustained
+voice, already at/after opening, insufficient room, incompatible
+pulse or off-common-pulse placement; it never substitutes another
+mix. Four focused opening tests and all 29 frontend helpers pass.
+
+The next full-song corpus retains the same three verified genre banks
+and adds the reciprocal post-punk-vocal / hip-hop-backing orientation;
+no additional song acquisition or separation is required. It also
+attempts new Instruments-only replacement on the opposite native lead.
+That gives six default full-song lifecycle directions and four varied
+role auditions, explicitly exercising asymmetric direction/tempo
+choices rather than assuming the reverse is equally feasible.
+Hosted real evidence is still required for every new accepted route.
+
+### Evidence-driven suggested endings (29 December)
+
+The preceding complete-production comparison at 438cd had two real
+cross-genre arrangements where the final partial repeat cut through
+audible vocal stem material. Their separately auditioned full-vocal
+outros were 51.575 and 46.890 seconds, both exact-length and successfully
+kept/reopened/exported. A third genre case did not have this risk. The
+new recommendation uses the existing measured two-sided cut detector
+and validates the exact geometry for a complete first vocal pass and
+intact original backing, with no timing or source substitution. On the
+actual retained plan metadata it identifies those exact two tail lengths
+and declines the third. The cut evidence comes from the original
+production PCM checks, not a claim of audible listening.
+
+Studio now offers "Audition suggested outro" directly on the affected
+plan instead of making the listener manually find the alternative.
+This does not remove or change the repeat: one click explicitly selects
+the alternative and re-plans and renders it using the same bank and
+mix configuration. When an existing repeat preview is available, it is
+retained as the exact same-position A/B reference. Keep still needs a
+successful render and the current plan fingerprint (or explicitly
+promoted reference). Incompatible geometry, a quiet cut, a missing bank
+or an already once-only arrangement do not trigger the suggestion.
+
+The actual full-song acceptance now records the recommendation and
+requires any measured audible-cut case with eligible geometry to produce
+one; the existing full alternate path must still pass. The controlled
+browser acceptance exercises the one-click plan/render, retained
+reference, same-position playback and exact saved fingerprint. The 39
+focused helper/ending tests passed locally; route and UI parse passed.
+Hosted browser and actual source comparison remain pending.

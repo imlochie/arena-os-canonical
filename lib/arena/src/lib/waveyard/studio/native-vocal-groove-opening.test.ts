@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {proposeVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice,firstSustainedVocalActivity} from "./native-vocal-groove-opening";
+import {inspectVocalGrooveOpening,proposeVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice,firstSustainedVocalActivity} from "./native-vocal-groove-opening";
+import {grooveOpeningCommonCycle} from "./native-vocal-groove-opening-geometry";
 import {donorClipTempoMap} from "./local-tempo-map";
 import {renderNativeRoleTrack,renderNativeRoleMix} from "./native-lead-role-render";
 import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
@@ -47,4 +48,32 @@ test("isolated noise, a bass-only entry, already-active backing, incompatible cl
  assert.equal(proposeVocalGrooveOpening({...plan,clockRefinement:null},selected),null);
  const longer={...plan,roles:plan.roles.map(r=>r.role==="vocals"?{...r,entryFrame:9*sr,passes:[{...r.passes[0]!,timelineStartFrame:9*sr}]}:r)};
  assert.equal(proposeVocalGrooveOpening(longer,selected),null);
+});
+
+test("already accepted half-time and double-time clocks use whole common pulse cycles, not mismatched individual beats",()=>{
+ const half={...plan,clockRefinement:{...plan.clockRefinement!,donor:{...ref,bpm:240,periodMs:250}}};
+ const h=proposeVocalGrooveOpening(half,signals());assert.ok(h);
+ assert.equal(h.proof.entryFrame,4*sr);assert.equal(h.proof.beatShift,8);assert.ok(validateVocalGrooveOpening(h.plan));
+ const double={...plan,clockRefinement:{...plan.clockRefinement!,donor:{...ref,bpm:60,periodMs:1000}}};
+ const d=proposeVocalGrooveOpening(double,signals());assert.ok(d);
+ assert.equal(d.proof.entryFrame,4*sr);assert.equal(d.proof.beatShift,8);
+ // A one-lead-period displacement is not a whole common cycle here.
+ const move=d.proof.entryFrame-sr/2;
+ const bad={...d.plan,nativeVocalGrooveOpening:{...d.proof,entryFrame:move,beatShift:7,
+  backingOpeningFrame:d.proof.backingOpeningFrame-sr/2},roles:d.plan.roles.map(r=>r.role==="vocals"?{...r,entryFrame:move,passes:[{...r.passes[0]!,timelineStartFrame:move}]}:r)};
+ assert.equal(validateVocalGrooveOpening(bad),false);
+ const actual={...plan.clockRefinement!,durationRatio:.8001770168985078,donor:{...ref,periodMs:375.0149126551959},lead:{...ref,periodMs:600.1566282017782}};
+ assert.deepEqual(grooveOpeningCommonCycle(actual,actual.durationRatio),{leadPeriods:1,leadPeriodMs:actual.lead.periodMs});
+ assert.equal(grooveOpeningCommonCycle(actual,1),null);
+});
+test("a rejected opening reports a concrete musical or source limitation without producing a different arrangement",()=>{
+ const wrong={...plan,clockRefinement:{...plan.clockRefinement!,donor:{...ref,periodMs:750}}};
+ const pulse=inspectVocalGrooveOpening(wrong,signals());assert.equal(pulse.status,"unavailable");
+ if(pulse.status==="unavailable")assert.equal(pulse.code,"incompatible-pulse");
+ const selected=signals(),absent=selected.map(r=>r.role==="bass"?{...r,pcm:new Float32Array(r.pcm.length)}:r);
+ const no=inspectVocalGrooveOpening(plan,absent);assert.equal(no.status,"unavailable");
+ if(no.status==="unavailable")assert.equal(no.code,"not-verified-opening");
+ const late={...plan,roles:plan.roles.map(r=>r.role==="vocals"?{...r,entryFrame:5*sr,passes:[{...r.passes[0]!,timelineStartFrame:5*sr}]}:r)};
+ const l=inspectVocalGrooveOpening(late,selected);assert.equal(l.status,"unavailable");
+ if(l.status==="unavailable"){assert.equal(l.code,"already-at-or-after-opening");assert.ok(l.measurements!.vocalOnsetMs!>l.measurements!.openingMs!);}
 });

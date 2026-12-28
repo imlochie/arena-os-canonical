@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {assessWholeVocalPocket,shiftWholeVocalEntry} from "./native-whole-vocal-pocket";
-import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock";
+import {assessWholeVocalPocket,shiftWholeVocalEntry,resolveWholePocketPulseRelation} from "./native-whole-vocal-pocket";
+import {planNativeRoleClock,type NativeRoleClock,type NativeRoleClockPlan} from "./native-lead-role-clock";
 const src=96000,ratio=1,entryFrame=4410;
 const grid=Array.from({length:193},(_,i)=>i*500);
 const voice=Array.from({length:190},(_,i)=>({sourceMs:375+i*500,preparedMs:375+i*500}));
@@ -125,4 +125,47 @@ test("actual independent acoustic windows can move a complete vocal without chan
   if(source.role==="vocals")assert.equal(digest(after.subarray(entry*2,(entry+n)*2)),digest(before.subarray(0,n*2)));
   else assert.equal(digest(after.subarray(0,before.length)),digest(before));
  }
+});
+
+test("the actually observed 160-to-100 half-time render needs a 300ms physical comparison, not a 600ms semantic grid",()=>{
+ const source=(periodMs:number)=>({bpm:60000/periodMs,rawBpm:60000/periodMs,coverage:.998,periodMs,interceptMs:0,residualRmsMs:25,quarterBpms:Array(4).fill(60000/periodMs)});
+ // Numeric metadata from the accepted real genre contrast, not musical notes.
+ const refinement:NonNullable<NativeRoleClockPlan["clockRefinement"]>={durationRatio:.8001770168985078,
+  lead:source(600.1566282017782),donor:source(375.0149126551959),estimatedDriftMs:2256.84};
+ const relation=resolveWholePocketPulseRelation(refinement,refinement.durationRatio);
+ assert.ok(relation);assert.equal(relation.relation,"lead-half-period");
+ assert.equal(relation.leadPeriodMs,refinement.lead.periodMs/2);
+ assert.ok(Math.abs(relation.donorPeriodMs*refinement.durationRatio-relation.leadPeriodMs)<.001);
+ assert.equal(resolveWholePocketPulseRelation({...refinement,durationRatio:1.2},1.2),null,"A three-to-two or other unsupported rate must not be inferred");
+ assert.equal(resolveWholePocketPulseRelation(refinement,1),null,"Stale ratio cannot select a different rhythmic family");
+ const reverse={...refinement,lead:refinement.donor,donor:refinement.lead,durationRatio:1/refinement.durationRatio};
+ assert.equal(resolveWholePocketPulseRelation(reverse,reverse.durationRatio)?.relation,"donor-half-period");
+ const direct={...refinement,lead:source(450),donor:source(375),durationRatio:1.2};
+ assert.equal(resolveWholePocketPulseRelation(direct,1.2)?.relation,"direct");
+});
+test("an independently witnessed shorter physical pulse can assess the same accepted half-time vocal geometry",async()=>{
+ const {inspectLocalBandPhase}=await import("./local-band-phase");
+ const sourceMs=96000,ratio=.8,entryFrame=0,sourcePeriod=375,leadPeriod=300;
+ const make=(p:number,phase:number,duration:number)=>Array.from({length:Math.ceil(duration/p)},(_,i)=>({
+  timestampMs:phase+i*p,strength:.9,bands:["low","mid"] as ("low"|"mid")[],energyShares:[.45,.1,.4,.05] as [number,number,number,number],
+  highDecayDb100ms:null,texture:"mixed" as const
+ })).filter(x=>x.timestampMs<duration);
+ const dMix=make(sourcePeriod,20,sourceMs),dDrum=make(sourcePeriod,22,sourceMs);
+ const leadMs=sourceMs*ratio,lMix=make(leadPeriod,56,leadMs),lDrum=make(leadPeriod,58,leadMs);
+ const windows=Array.from({length:4},(_,i)=>{
+  const from=i*24000+200,to=(i+1)*24000-200;
+  const d=inspectLocalBandPhase({mix:dMix,drums:dDrum,periodMs:sourcePeriod,startMs:from,endMs:to,durationMs:sourceMs});
+  const l=inspectLocalBandPhase({mix:lMix,drums:lDrum,periodMs:leadPeriod,startMs:from*ratio,endMs:to*ratio,durationMs:leadMs});
+  assert.equal(d.status,"verified");assert.equal(l.status,"verified");
+  return {from,to,donorGrid:d.grid!,leadGrid:l.grid!,passIndex:0};
+ });
+ const attacks=Array.from({length:255},(_,i)=>({sourceMs:100+i*sourcePeriod,preparedMs:(100+i*sourcePeriod)*ratio}));
+ const base={sourceMs,ratio,entryFrame,attemptedWindows:4,attacks,seamsMs:[]};
+ const wrong=assessWholeVocalPocket({...base,windows:windows.map(w=>({...w,leadGrid:w.leadGrid.filter((_,i)=>i%2===0)}))});
+ assert.equal(wrong.status,"unverified","The unrelated 600ms semantic grid cannot compare this physical ratio");
+ const measured=assessWholeVocalPocket({...base,windows});
+ assert.equal(measured.status,"improved",JSON.stringify(measured));
+ assert.ok(Math.abs(measured.proposedEntryFrame!/44.1-40.2)<1);
+ // The actual refined production arrangement is still report-only:
+ // a positive physical phase measurement does not establish bar/lyric intent.
 });

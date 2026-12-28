@@ -1,12 +1,16 @@
 import {fftInPlace,ANALYSIS_PCM_RATE} from "../worker-local/analysis-engine";
 export type DrumTextureBand="low"|"low-mid"|"mid"|"high";
 type Bands=[number,number,number,number];
+export type DrumBandAttack={band:DrumTextureBand;timestampMs:number;strength:number;energyShare:number};
 export type DrumTextureEvent={
  timestampMs:number;strength:number;
  bands:DrumTextureBand[];
  energyShares:Bands;
  /** Absolute per-band energy in the measured event window, before normalization. */
  bandEnergyDb?:Bands;
+ /** Exact band novelty peak, not the timestamp of whichever simultaneous
+  * band was loudest. The grouped event remains useful for texture labels. */
+ bandAttacks?:DrumBandAttack[];
  highDecayDb100ms:number|null;
  texture:"low-impact"|"broad-impact"|"high-attack"|"mixed";
 };
@@ -67,7 +71,12 @@ export function analyseDrumTexture(pcm:Float32Array){
   if(sum<=1e-10)continue;
   const energyShares=power.map(p=>p/sum) as Bands;
   const after=Math.round(100/frameMs),highDecayDb100ms=bands.includes("high")&&f+after<length?db(powers[3]![f+after]!)-db(power[3]!):null;
-  events.push({timestampMs:Math.round(f*frameMs+center/sr*1000),strength:strongest.strength,bands,energyShares,bandEnergyDb:power.map(db) as Bands,highDecayDb100ms,texture:drumTextureLabel(bands,energyShares)});
+  const bandAttacks=group.map(({frame,band,strength})=>{
+   const at=powers.map(a=>Math.max(a[frame-1]??0,a[frame]??0,a[frame+1]??0));
+   const total=at.reduce((a,b)=>a+b,0);
+   return {band:NAMES[band]!,timestampMs:Math.round(frame*frameMs+center/sr*1000),strength,energyShare:total>0?at[band]!/total:0};
+  });
+  events.push({timestampMs:Math.round(f*frameMs+center/sr*1000),strength:strongest.strength,bands,energyShares,bandEnergyDb:power.map(db) as Bands,bandAttacks,highDecayDb100ms,texture:drumTextureLabel(bands,energyShares)});
  }
  const windows:DrumTextureWindow[]=[];
  for(let start=0;start<pcm.length;start+=sr){

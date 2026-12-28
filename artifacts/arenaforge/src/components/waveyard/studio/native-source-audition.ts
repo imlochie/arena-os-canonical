@@ -9,7 +9,7 @@ import {validateNativeDrumAttackPlan} from "@workspace/arena/lib/waveyard/studio
 import {validateNativeVariableDrumPlan} from "@workspace/arena/lib/waveyard/studio/variable-drum-geometry";
 import type {NativeRoleClockPlan} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {validateNativeDrumQuietTailGeometry} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail-geometry";
-import {validateNativeVocalEndingGeometry,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
+import {validateNativeVocalEndingGeometry,validateNativeVocalPlayOnce,nativeVocalOutroGeometry,type NativeVocalOutroRecommendation} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
 import {validateNativeVocalLoopTiming} from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing-geometry";
 /** Explicit presets corresponding to the experimental scoped native API.
  * Keep the existing MashupStudio plan/compare payload and state independent. */
@@ -139,7 +139,15 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];harmony?:NativeHarmonyEvidence};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];harmony?:NativeHarmonyEvidence;recommendedVocalOutro?:NativeVocalOutroRecommendation};
+/** Do not propose a shorter, unavailable or stale alternative on the client.
+ * The recommendation is only an invitation to compare an exact new render. */
+export function verifiedVocalOutroRecommendation(body:NativeAuditionPlanReply|null){
+ const r=body?.recommendedVocalOutro;
+ if(!r||r.kind!=="audible-cut-in-partial-repeat")return null;
+ const g=nativeVocalOutroGeometry(body!.nativeRolePlan);
+ return g&&g.sourceCutFrame===r.sourceCutFrame&&g.outroFrames===r.outroFrames?g:null;
+}
 export class NativeAuditionRequestError extends Error{
  constructor(message:string,readonly status:number){super(message);}
 }
