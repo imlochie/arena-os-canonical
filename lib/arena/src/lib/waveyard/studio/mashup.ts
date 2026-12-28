@@ -28,6 +28,8 @@ import { compareMappedVocalDrumContext, measureVocalEnergyAttacks, compareMapped
 import { chooseDeliveryContextCandidate, type DeliveryContextCandidate, type DeliveryContextDecision } from "./delivery-context-selection";
 import { observedOctaveGrids, consensusOctavePocketPlacement } from "./octave-pocket-clock";
 import { measureFourBeatPatternHypotheses, consensusDrumTextureRegions } from "./drum-pattern-evidence";
+import type {DeliveryPauseRenderProof} from "./delivery-pause-render";
+import type { DeliveryPausePhaseProof } from "./delivery-pause-phase";
 import type { DeliverySpaceEnvelope, DeliveryMelodicRole } from "./delivery-space";
 import type { AutomationPoint } from "../types/arrangement-automation";
 import { donorClipTempoMap, FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT, type LocalTempoMap } from "./local-tempo-map";
@@ -165,6 +167,9 @@ export type MashupSegment = {
   vocalsToMs: number;
   /** Trapezoid fade in/out on the segment (ms). */
   crossfadeMs: number;
+  /** Preserve the original outer fades when a verified quiet rest is split. */
+  fadeInMs?:number;
+  fadeOutMs?:number;
   rationale: string;
   /** Optional gentle source-relative WSOLA correction derived from both trusted beat grids. */
   localTempoMap?: LocalTempoMap;
@@ -243,7 +248,7 @@ export type MashupPlan = {
   /** Independent Instruments-only melodic-density space, expressed as relative volume points. */
   deliverySpace?: { envelope: DeliverySpaceEnvelope; points: AutomationPoint[]; roles?: DeliveryMelodicRole[] };
   /** Deliberate rest extension; not a claim of improved beat grid score. */
-  deliveryPause?: { sourceCutMs: number; mappedNaturalPauseMs: number; addedPauseMs: number };
+  deliveryPause?: { sourceCutMs: number; mappedNaturalPauseMs: number; addedPauseMs: number; phaseProof?:DeliveryPausePhaseProof; renderProof?:DeliveryPauseRenderProof };
   phrasePocket?: ReturnType<typeof rankPockets>[number] & {
     donorBeat: number; cycle: number; phaseBeats: number; recurrence: number;
     candidateDrumContext?: NonNullable<ReturnType<typeof compareMappedVocalDrumContext>>;
@@ -4052,12 +4057,12 @@ export type MashupPcmInput = {
 /** Donor stem gains when a caller explicitly layers one over the bed. */
 const DONOR_LAYER_GAIN = 0.6;
 
-function trapezoidGain(atMs: number, startMs: number, endMs: number, crossfadeMs: number): number {
+function trapezoidGain(atMs: number, startMs: number, endMs: number, fadeInMs: number, fadeOutMs=fadeInMs): number {
   if (atMs < startMs || atMs > endMs) return 0;
   const into = atMs - startMs;
   const remaining = endMs - atMs;
-  if (into < crossfadeMs) return into / crossfadeMs;
-  if (remaining < crossfadeMs) return remaining / crossfadeMs;
+  if (into < fadeInMs) return into / fadeInMs;
+  if (remaining < fadeOutMs) return remaining / fadeOutMs;
   return 1;
 }
 
@@ -4110,6 +4115,35 @@ export function planDonorLayerPasses(plan: MashupPlan, sourceDurationMs: number,
   return passes;
 }
 
+/** One exact vocal preparation function for both the automatic delivery
+ * gate and the production mixer. A proposed split cannot pass by evaluating
+ * an idealized map while the renderer produces a different performance. */
+export function prepareMashupVocalSegment(source:Float32Array,segment:MashupSegment,sampleRate:number,ratio:number,pitch:number):StereoBuffer {
+    const fromFrame = Math.max(0, Math.round((segment.vocalsFromMs / 1000) * sampleRate) * 2);
+    const toFrame = Math.min(source.length, Math.max(fromFrame, Math.round((segment.vocalsToMs / 1000) * sampleRate) * 2));
+    const span = source.slice(fromFrame, toFrame);
+    if (span.length === 0) {
+      return new Float32Array(0);
+    }
+    let stretched: StereoBuffer;
+    if (segment.localTempoMap) {
+      const inputFrames = span.length / 2;
+      const outputFrames = Math.max(1, Math.round(
+        segment.localTempoMap.points.at(-1)!.outputMs * sampleRate / 1000,
+      ));
+      const timeMap: TimeStretchMapPoint[] = segment.localTempoMap.points.map((point) => ({
+        outputFrame: Math.round(point.outputMs * sampleRate / 1000),
+        inputFrame: Math.round(point.sourceMs * sampleRate / 1000),
+      }));
+      timeMap[0] = { outputFrame: 0, inputFrame: 0 };
+      timeMap[timeMap.length - 1] = { outputFrame: outputFrames, inputFrame: inputFrames };
+      stretched = timeStretch(span, outputFrames / inputFrames, sampleRate, timeMap);
+    } else {
+      stretched = timeStretch(span, ratio, sampleRate);
+    }
+    return pitchShift(stretched, pitch, sampleRate);
+}
+
 export function renderMashupWithBus(
   plan: MashupPlan,
   input: MashupPcmInput,
@@ -4147,31 +4181,7 @@ export function renderMashupWithBus(
   const vocalGain = balance === null ? 1 : 10 ** (balance.vocalGainDb / 20);
 
   // Prepared vocal segments (stretched once, then pitched once each).
-  const prepared = plan.segments.map((segment) => {
-    const fromFrame = Math.max(0, Math.round((segment.vocalsFromMs / 1000) * sampleRate) * 2);
-    const toFrame = Math.min(input.vocals.length, Math.max(fromFrame, Math.round((segment.vocalsToMs / 1000) * sampleRate) * 2));
-    const span = input.vocals.slice(fromFrame, toFrame);
-    if (span.length === 0) {
-      return { segment, pcm: new Float32Array(0) };
-    }
-    let stretched: StereoBuffer;
-    if (segment.localTempoMap) {
-      const inputFrames = span.length / 2;
-      const outputFrames = Math.max(1, Math.round(
-        segment.localTempoMap.points.at(-1)!.outputMs * sampleRate / 1000,
-      ));
-      const timeMap: TimeStretchMapPoint[] = segment.localTempoMap.points.map((point) => ({
-        outputFrame: Math.round(point.outputMs * sampleRate / 1000),
-        inputFrame: Math.round(point.sourceMs * sampleRate / 1000),
-      }));
-      timeMap[0] = { outputFrame: 0, inputFrame: 0 };
-      timeMap[timeMap.length - 1] = { outputFrame: outputFrames, inputFrame: inputFrames };
-      stretched = timeStretch(span, outputFrames / inputFrames, sampleRate, timeMap);
-    } else {
-      stretched = timeStretch(span, plan.vocalsStretchRatio, sampleRate);
-    }
-    return { segment, pcm: pitchShift(stretched, plan.vocalsPitchSemitones, sampleRate) };
-  });
+  const prepared = plan.segments.map(segment=>({segment,pcm:prepareMashupVocalSegment(input.vocals,segment,sampleRate,plan.vocalsStretchRatio,plan.vocalsPitchSemitones)}));
 
   // Deliberately layered donor stems only. Everything else in the donor's
   // separation run stays out of the mix; the bed already carries those roles.
@@ -4252,7 +4262,8 @@ export function renderMashupWithBus(
           (frame / sampleRate) * 1000,
           segment.mashupStartMs,
           segment.mashupEndMs,
-          segment.crossfadeMs,
+          segment.fadeInMs??segment.crossfadeMs,
+          segment.fadeOutMs??segment.crossfadeMs,
         ),
       })),
       totalFrames,
@@ -4280,7 +4291,7 @@ export function renderMashupWithBus(
     } else {
       duck = 0;
       for (const { segment } of prepared) {
-        duck = Math.max(duck, trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs));
+        duck = Math.max(duck, trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.fadeInMs??segment.crossfadeMs, segment.fadeOutMs??segment.crossfadeMs));
       }
     }
     const bedGain = 1 - DUCK_DEPTH * duck;
@@ -4300,7 +4311,7 @@ export function renderMashupWithBus(
 
     for (let i=0;i<prepared.length;i++) {
       const {segment,pcm}=prepared[i]!;
-      const gain = trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.crossfadeMs);
+      const gain = trapezoidGain(atMs, segment.mashupStartMs, segment.mashupEndMs, segment.fadeInMs??segment.crossfadeMs, segment.fadeOutMs??segment.crossfadeMs);
       if (gain <= 0) continue;
       // A half-sample entry must round once, not independently for each
       // output frame (floating-point subtraction otherwise skips/reuses samples).

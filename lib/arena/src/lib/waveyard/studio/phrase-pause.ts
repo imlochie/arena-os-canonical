@@ -35,7 +35,7 @@ export function extendMeasuredPhrasePause(input: {
 }): PhrasePauseEdit | null {
   const { segment: s, pause, extraMs, leadDurationMs } = input;
   const map = s.localTempoMap;
-  if (!input.independentVocal || (s.stemType && s.stemType !== "vocals") || s.sourceRole === "instrumental" || !map
+  if (!input.independentVocal || (s.stemType && s.stemType !== "vocals") || s.sourceRole === "instrumental" || !map || map.preparedRole!==undefined || map.uniformStretchRatio!==undefined
     || !Number.isInteger(extraMs) || extraMs < 10 || extraMs > 100
     || ![pause.startMs,pause.endMs,pause.relativeLevelDb,leadDurationMs,s.vocalsFromMs,s.vocalsToMs,s.mashupStartMs,s.mashupEndMs].every(Number.isFinite)
     || pause.endMs - pause.startMs < 120 || pause.relativeLevelDb > -24
@@ -61,6 +61,9 @@ export function extendMeasuredPhrasePause(input: {
   const left=[...pts.filter(p=>p.sourceMs<relativeCut).map(p=>({...p})),boundary];
   const right=[boundary,...pts.filter(p=>p.sourceMs>relativeCut)].map(p=>({sourceMs:p.sourceMs-relativeCut,outputMs:p.outputMs-atCut}));
   if(left.length<2||right.length<2)return null;
+  // Studio requires at least three map points, even when one split side is
+  // entirely affine. Preserve its exact rate with an interpolated midpoint.
+  for(const p of [left,right])if(p.length===2)p.splice(1,0,{sourceMs:(p[0]!.sourceMs+p[1]!.sourceMs)/2,outputMs:(p[0]!.outputMs+p[1]!.outputMs)/2});
   const split=s.mashupStartMs+Math.round(atCut);
   // Rebased maps describe exact edits. Original full-track fit numbers are not
   // a measurement of either adjusted phrase; use the existing unmapped fit
@@ -68,7 +71,9 @@ export function extendMeasuredPhrasePause(input: {
   const fit={matchedBeats:0,comparedBeats:1,meanErrorMs:0};
   const rebase=(points:LocalTempoMap["points"]):LocalTempoMap=>({...map,points,baselineFit:fit,correctedFit:{...fit},entryShiftMs:0});
   const fade=Math.min(12,s.crossfadeMs);
+  const firstFade=s.fadeInMs??s.crossfadeMs,lastFade=s.fadeOutMs??s.crossfadeMs;
+  if(![fade,firstFade,lastFade].every(x=>Number.isFinite(x)&&x>=0)||firstFade+fade>split-s.mashupStartMs||lastFade+fade>s.mashupEndMs-split)return null;
   return {sourceCutMs,mappedNaturalPauseMs:pauseTo-pauseFrom,addedPauseMs:extraMs,originalEndMs:s.mashupEndMs,editedEndMs:s.mashupEndMs+extraMs,
-    segments:[{...s,vocalsToMs:sourceCutMs,mashupEndMs:split,crossfadeMs:fade,localTempoMap:rebase(left),rationale:"Measured pause edit: original source before cut"},
-      {...s,vocalsFromMs:sourceCutMs,mashupStartMs:split+extraMs,mashupEndMs:s.mashupEndMs+extraMs,crossfadeMs:fade,localTempoMap:rebase(right),rationale:"Measured pause edit: complete source after added space"}]};
+    segments:[{...s,vocalsToMs:sourceCutMs,mashupEndMs:split,crossfadeMs:fade,fadeInMs:firstFade,fadeOutMs:fade,localTempoMap:rebase(left),rationale:"Measured pause edit: original source before cut"},
+      {...s,vocalsFromMs:sourceCutMs,mashupStartMs:split+extraMs,mashupEndMs:s.mashupEndMs+extraMs,crossfadeMs:fade,fadeInMs:fade,fadeOutMs:lastFade,localTempoMap:rebase(right),rationale:"Measured pause edit: complete source after added space"}]};
 }

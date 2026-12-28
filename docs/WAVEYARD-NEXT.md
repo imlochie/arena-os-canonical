@@ -463,3 +463,10 @@ Use [HANDOFF.md](HANDOFF.md) for the wider repo history and keep existing repo r
 For the matched reference run, see [Waveyard: repeatable Stem.fm benchmark](WAVEYARD-STEM-BENCHMARK.md).
 
 See [the sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md) for the measured behavior, source links, existing Waveyard code and ordered acceptance tests.
+
+- Verified full-length vocal delivery pause fitting now checks immediate and
+  held-out later groove phase, actual rendered vocal events and stereo tone,
+  preserves the outer fades, and reconstructs the exact split clip maps.
+  See [WAVEYARD-VERIFIED-DELIVERY-PAUSE.md](WAVEYARD-VERIFIED-DELIVERY-PAUSE.md).
+  Native/looped/independently transposed vocal paths remain unchanged; real
+  full-song listening parity is not established by generated fixtures.

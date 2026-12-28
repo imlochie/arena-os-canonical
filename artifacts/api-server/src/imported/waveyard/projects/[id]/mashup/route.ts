@@ -2624,7 +2624,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           reason:(stemDecisions.drums==="retain"?"If auditioned at the current timing plan, before a new composition is refitted: ":"")+measured.reason};
       };
 
-      const applyDeliveryFit = (plan: MashupPlan, lead: MashupSourceProfile) => {
+      const applyDeliveryFit = (plan: MashupPlan, lead: MashupSourceProfile,voice:MashupSourceProfile) => {
         // Complete retained Standard or Deep backing: source bytes were verified while
         // loading the original bed and independent donor. Never apply this
         // to a replacement, a bed loop, or an attached donor instrument.
@@ -2632,8 +2632,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           || !plannedBedAudio?.ok || !Array.isArray(lead.beatGridMs)) return;
         const melodic = deliveryMelodicBank(plannedBedAudio.analysisStemPcms);
         if (!melodic) return;
+        const leadGrid=trustedAnalysisBeatGrid(lead.beatGridMs,lead.bpmConfidence,lead.beatConfidence);
+        const voiceGrid=trustedAnalysisBeatGrid(voice.beatGridMs,voice.bpmConfidence,voice.beatConfidence);
+        const leadDrum=resolvedBedSource.allStems.find(s=>s.stemType==="drums"),voiceDrum=resolvedVocalSource.allStems.find(s=>s.stemType==="drums");
+        const lp=grooveEvidence.drumProvenance,dp=donorGrooveEvidence.drumProvenance;
+        const pauseClocks=leadGrid&&voiceGrid&&leadDrum&&voiceDrum&&lp&&dp&&
+          typeof lead.sourceChecksumSha256==="string"&&typeof voice.sourceChecksumSha256==="string"&&
+          lp.sourceChecksumSha256===lead.sourceChecksumSha256&&dp.sourceChecksumSha256===voice.sourceChecksumSha256&&
+          lp.stemAssetId===leadDrum.id&&lp.stemChecksumSha256===leadDrum.checksumSha256&&
+          dp.stemAssetId===voiceDrum.id&&dp.stemChecksumSha256===voiceDrum.checksumSha256
+          ?{leadGrid,donorGrid:voiceGrid,leadDrums:grooveEvidence.drumEvents,donorDrums:donorGrooveEvidence.drumEvents}:undefined;
         const fit = measureFullLengthDeliveryFit({plan,vocalPcm:plannedVocalAudio,nativeOtherPcm:deliveryNativeMelodic.pcm,
-          leadOtherPcm:melodic.pcm,leadBeatGridMs:lead.beatGridMs});
+          leadOtherPcm:melodic.pcm,leadBeatGridMs:lead.beatGridMs,pauseClocks});
         if (fit?.envelope) {
           const points = deliverySpaceVolumePoints(fit.envelope);
           if (points) {
@@ -2641,12 +2651,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             plan.rationale.push("Dense vocal delivery and excess native-relative instrumental attacks justify a bounded, editable gain curve on the retained melodic roles; rhythm sources remain on their clock.");
           }
         }
-        if (fit?.pause) {
+        if (fit?.pause&&fit.phaseProof&&fit.renderProof) {
           const {sourceCutMs,mappedNaturalPauseMs,addedPauseMs,segments} = fit.pause;
           plan.segments = segments;
-          plan.deliveryPause = {sourceCutMs,mappedNaturalPauseMs,addedPauseMs};
-          plan.rationale.push(`A measured compressed vocal rest at source ${(sourceCutMs/1000).toFixed(3)}s receives ${addedPauseMs}ms of independent space; no source is cut and the retained backing is unchanged.`);
-          plan.warnings.push("The deliberate phrase-rest edit supersedes the measured whole-performance phase score; listening quality is not established by a beat-grid metric.");
+          plan.deliveryPause = {sourceCutMs,mappedNaturalPauseMs,addedPauseMs,phaseProof:fit.phaseProof,renderProof:fit.renderProof};
+          plan.rationale.push(`A measured compressed vocal rest at source ${(sourceCutMs/1000).toFixed(3)}s receives ${addedPauseMs}ms of independently measured phase recovery; all source audio remains and the retained backing is unchanged.`);
+          plan.warnings.push("The independently checked original vocal attacks, held-out drum phases and actual prepared vocal support this bounded pickup correction; listening quality remains unconfirmed.");
         }
       };
 
@@ -2717,7 +2727,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             bassRecommendation,
           }));
         if (fullLength) for (const candidate of candidates) if (candidate.id === "full-length" && candidate.plan) {
-          applyDeliveryFit(candidate.plan,fullLength.bed); applyVocalHarmony(candidate.plan);
+          applyVocalHarmony(candidate.plan); applyDeliveryFit(candidate.plan,fullLength.bed,fullLength.vocals);
           candidate.drumRecommendation=fittedDrumRecommendation(candidate.plan,fullLength.vocals,fullLength.bed);
         }
         return Response.json({
@@ -2741,8 +2751,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       if (!planned.ok) {
         return Response.json({ error: planned.reason }, { status: 422 });
       }
-      applyDeliveryFit(planned.plan,bed);
       applyVocalHarmony(planned.plan);
+      applyDeliveryFit(planned.plan,bed,vocals);
       if (alignmentStrategy === "full-length") {
         if (donorStemsForPlan.size) {
           planned.plan.donorRoleEntries = fitFullLengthRoleEntries({
@@ -3143,8 +3153,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 durationMs,
                 sourceOffsetMs: seg.vocalsFromMs,
                 gain: instantMix?.recipe.vocalGain ?? 0.85,
-                fadeInMs: seg.crossfadeMs,
-                fadeOutMs: seg.crossfadeMs,
+                fadeInMs: seg.fadeInMs??seg.crossfadeMs,
+                fadeOutMs: seg.fadeOutMs??seg.crossfadeMs,
                 tempoSyncEnabled: vocalTempoSync(seg),
                 keySyncEnabled: vocalKeySyncEnabled,
                 // Full-length donor pitch is measured on the placed audio;

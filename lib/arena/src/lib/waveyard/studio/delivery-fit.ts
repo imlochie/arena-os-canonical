@@ -2,6 +2,8 @@ import { detectSpectralAttacks } from "../worker-local/analysis-engine";
 import { downsampleToAnalysisPcm, type MashupPlan } from "./mashup";
 import { planDeliverySpace, retainDeliverySpaceAfterPause, type DeliverySpaceWindow } from "./delivery-space";
 import { extendMeasuredPhrasePause, type PhrasePauseEdit } from "./phrase-pause";
+import {measureDeliveryPauseRender,type DeliveryPauseRenderProof} from "./delivery-pause-render";
+import {chooseDeliveryPausePhase,verifiedStereoVocalCut,type DeliveryPauseClocks,type DeliveryPausePhaseProof} from "./delivery-pause-phase";
 
 const blockMs = 25;
 const RATE = 22_050;
@@ -57,7 +59,7 @@ export function rankDeliveryPauses(input:{ levelsDb: readonly number[]; windows:
 /** Full-length independent vocal over an intact, same-clock backing only.
  * Caller verifies source/role identity and sample rate, and chooses whether to
  * apply the measured proposals. Never claim attacks are transcribed syllables. */
-export function measureFullLengthDeliveryFit(input:{ plan:MashupPlan; vocalPcm:Float32Array; nativeOtherPcm:Float32Array; leadOtherPcm:Float32Array; leadBeatGridMs:readonly number[] }) {
+export function measureFullLengthDeliveryFit(input:{ plan:MashupPlan; vocalPcm:Float32Array; nativeOtherPcm:Float32Array; leadOtherPcm:Float32Array; leadBeatGridMs:readonly number[]; pauseClocks?:DeliveryPauseClocks }) {
   const {plan}=input,segment=plan.segments[0],pocket=plan.phrasePocket;
   if(plan.alignmentStrategy!=="full-length"||plan.segments.length!==1||!segment?.localTempoMap||plan.backingLoopMs||plan.bedStretchRatio||segment.vocalsFromMs!==0)return null;
   const measured = segment.localTempoMap.correctedFit;
@@ -71,7 +73,8 @@ export function measureFullLengthDeliveryFit(input:{ plan:MashupPlan; vocalPcm:F
   if(voice.length!==native.length||lead.length===0)return null;
   const rms=levels(voice);const sorted=[...rms].sort((a,b)=>a-b),ref=sorted[Math.floor(.75*sorted.length)]??-100;
   const attacks=(pcm:Float32Array)=>detectSpectralAttacks(pcm).filter(a=>a.confidence>=.6);
-  const v=attacks(voice).filter(a=>(rms[Math.min(rms.length-1,Math.max(0,Math.round(a.timestampMs/blockMs)))]??-120)>ref-20).map(a=>mapSourceMs(a.timestampMs)).filter(Number.isFinite);
+  const voiced=attacks(voice).filter(a=>(rms[Math.min(rms.length-1,Math.max(0,Math.round(a.timestampMs/blockMs)))]??-120)>ref-20);
+  const v=voiced.map(a=>mapSourceMs(a.timestampMs)).filter(Number.isFinite);
   const n=attacks(native).map(a=>mapSourceMs(a.timestampMs)).filter(Number.isFinite), b=attacks(lead).map(a=>a.timestampMs);
   const grid=input.leadBeatGridMs;const windows:DeliverySpaceWindow[]=[];
   const startIndex=pocket?.index??grid.findIndex(t=>t>=Math.max(segment.mashupStartMs,v[0]??Infinity));
@@ -79,7 +82,26 @@ export function measureFullLengthDeliveryFit(input:{ plan:MashupPlan; vocalPcm:F
   for(let i=startIndex;i+16<grid.length&&grid[i]!<segment.mashupEndMs;i+=16){const startMs=Math.round(grid[i]!),endMs=Math.round(grid[i+16]!);if(endMs>plan.durationMs||endMs-startMs<1000)break;const count=(xs:number[])=>xs.filter(t=>t>=startMs&&t<endMs).length;windows.push({startMs,endMs,voiceAttacks:count(v),bedAttacks:count(b),originalBedAttacks:count(n)});}
   const envelope=planDeliverySpace(windows);
   const candidates=envelope&&pocket?rankDeliveryPauses({levelsDb:rms,windows,segment,leadDurationMs:plan.durationMs,mapSourceMs}):[];
-  let pause:PhrasePauseEdit|null=null;const chosen=candidates[0];if(chosen)pause=extendMeasuredPhrasePause({segment,pause:{startMs:chosen.fromMs,endMs:chosen.toMs,relativeLevelDb:chosen.relativeLevelDb},preferredSourceCutMs:chosen.cutMs,extraMs:chosen.extraMs,leadDurationMs:plan.durationMs,independentVocal:true});
+  let pause:PhrasePauseEdit|null=null,phaseProof:DeliveryPausePhaseProof|null=null,renderProof:DeliveryPauseRenderProof|null=null;
+  // Density can suggest a rest but cannot decide where the next phrase lands.
+  // Keep the gain-only proposal when independent source clocks, the actual
+  // stereo cut, or any later quarter do not justify changing the vocal.
+  if(input.pauseClocks&&plan.vocalsPitchSemitones===0){
+    for(const chosen of candidates.slice(0,8)){
+      if(!verifiedStereoVocalCut(input.vocalPcm,chosen.cutMs))continue;
+      const proof=chooseDeliveryPausePhase({clocks:input.pauseClocks,cutMs:chosen.cutMs,sourceEndMs:segment.vocalsToMs,
+        mapSourceMs,voiceAttacksMs:voiced.map(a=>a.timestampMs),maximumExtraMs:chosen.extraMs});
+      if(!proof)continue;
+      const edit=extendMeasuredPhrasePause({segment,pause:{startMs:chosen.fromMs,endMs:chosen.toMs,relativeLevelDb:chosen.relativeLevelDb},preferredSourceCutMs:chosen.cutMs,extraMs:proof.extraMs,leadDurationMs:plan.durationMs,independentVocal:true});
+      if(edit){
+        // A whole-render comparison costs real CPU. Do not retry a sequence
+        // of candidates until one happens to satisfy the held-out evidence.
+        try{renderProof=measureDeliveryPauseRender({source:input.vocalPcm,baseline:segment,edit,ratio:plan.vocalsStretchRatio,clocks:input.pauseClocks,phaseProof:proof});}catch{renderProof=null;}
+        if(renderProof){pause=edit;phaseProof=proof;}
+        break;
+      }
+    }
+  }
   const fittedEnvelope = envelope && pause ? retainDeliverySpaceAfterPause(envelope,windows,pause.segments[1].mashupStartMs) : envelope;
-  return {windows,envelope:fittedEnvelope,pause,candidates};
+  return {windows,envelope:fittedEnvelope,pause,phaseProof,renderProof,candidates};
 }

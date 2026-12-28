@@ -8,3 +8,11 @@ test("fills a measured quiet gap without truncating, stretching, or moving earli
 test("does not edit an active or uncertain gap, attached donor, or exhausted lead",()=>{assert.equal(extendMeasuredPhrasePause({...args,pause:{...args.pause,relativeLevelDb:-12}}),null);assert.equal(extendMeasuredPhrasePause({...args,pause:{...args.pause,endMs:5250}}),null);assert.equal(extendMeasuredPhrasePause({...args,independentVocal:false}),null);assert.equal(extendMeasuredPhrasePause({...args,leadDurationMs:10400}),null);assert.equal(extendMeasuredPhrasePause({...args,extraMs:300}),null);});
 
 test("a verified explicit quiet cut can reproduce the reference audition",()=>{const e=extendMeasuredPhrasePause({...args,preferredSourceCutMs:5320});assert.ok(e);assert.equal(e.sourceCutMs,5320);assert.equal(extendMeasuredPhrasePause({...args,preferredSourceCutMs:5201}),null);});
+
+test("split preserves both original outer fades and produces a valid affine map for the later clip",()=>{
+ const e=extendMeasuredPhrasePause({...args,preferredSourceCutMs:5300});assert.ok(e);
+ assert.equal(e.segments[0].fadeInMs,250);assert.equal(e.segments[0].fadeOutMs,12);
+ assert.equal(e.segments[1].fadeInMs,12);assert.equal(e.segments[1].fadeOutMs,250);
+ assert.equal(e.segments[1].localTempoMap!.points.length,3);
+ assert.equal(extendMeasuredPhrasePause({...args,segment:{...s,localTempoMap:{...s.localTempoMap!,uniformStretchRatio:.94}}}),null);
+});
