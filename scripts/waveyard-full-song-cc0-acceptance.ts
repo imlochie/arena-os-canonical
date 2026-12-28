@@ -171,10 +171,13 @@ async function main() {
     && existsSync(resolve(evidence,"route-report.json"));
   const routeEvidence=existsSync(resolve(evidence,"route-report.json"))
     ? JSON.parse(readFileSync(resolve(evidence,"route-report.json"),"utf8")) : null;
+  const pocket=routeEvidence?.nativeAdmission?.body?.wholeVocalPocket;
   write("acceptance.json",{revision:process.env.GITHUB_SHA,separationAccepted,routeAccepted,
     nativeAccepted:routeEvidence?.nativeAdmission?.status===200,
     nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
     lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
+    wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,
+      coverage:pocket.coverage,entryFrame:pocket.entryFrame,proposedEntryFrame:pocket.proposedEntryFrame,finalEntryFrame:pocket.finalEntryFrame}:null,
     listeningParity:"not evaluated",scope:"actual full CC0 recording Standard banks and DB-backed route, no Stem.fm reference"});
   assert(separationAccepted && routeAccepted,"Full real-song acceptance is not green; see retained evidence.");
 }

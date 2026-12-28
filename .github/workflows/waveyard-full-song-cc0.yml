@@ -8,6 +8,8 @@ on:
     paths:
       - '.github/workflows/waveyard-full-song-cc0.yml'
       - 'scripts/waveyard-full-song-cc0-acceptance.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
   workflow_dispatch:
 
 permissions:
