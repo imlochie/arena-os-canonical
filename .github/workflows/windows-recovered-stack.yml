@@ -49,7 +49,7 @@ jobs:
       # The runner is scripts/ (that is where tsx lives); the suite is imported
       # by relative path, matching the repo's established invocation.
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..."
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/desktop..."
 
       # provision-runtime.test.ts's inference probe needs a real ffmpeg/ffprobe
       # (audioToolEnvironment requires both) and skips itself otherwise. Stage

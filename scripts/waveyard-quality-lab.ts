@@ -1,3 +1,4 @@
+import {readNodeTestSummary,nodeTestRunAccepted} from "./waveyard-node-test-summary";
 /**
  * Run the generated song-pair production-render controls and retain replayable
  * WAVs, exact construction truth, checksums, and independent gate results.
@@ -120,6 +121,8 @@ async function main(): Promise<void> {
     pinnedCorpus: corpus.result?.status ?? "unavailable",
     productionRouteAcceptance: routeAcceptance.result?.status ?? "unavailable",
     browserSwapAcceptance: browserAcceptance.result?.status ?? "unavailable",
+    localAnalysisAcceptance: localAnalysisAcceptance.result,
+    localSeparationAcceptance: localSeparationAcceptance.result.status,
     gateStatus: gate.status,
     blockers: gate.blockers,
   }, null, 2));
@@ -800,10 +803,9 @@ function runLocalAnalysisAcceptance(runDirectory: string, tsxCli: string): { res
   });
   if (execution.error) throw execution.error;
   const output = `${execution.stdout ?? ""}${execution.stderr ?? ""}`;
-  const tests = Number(output.match(/ℹ tests (\d+)/)?.[1] ?? 0);
-  const passed = Number(output.match(/ℹ pass (\d+)/)?.[1] ?? 0);
-  const failed = Number(output.match(/ℹ fail (\d+)/)?.[1] ?? 1);
-  const status = execution.status === 0 && tests >= 3 && passed === tests && failed === 0 ? "pass" : "fail";
+  const summary = readNodeTestSummary(output);
+  const { tests, passed, failed } = summary ?? { tests: 0, passed: 0, failed: 1 };
+  const status = nodeTestRunAccepted(summary, execution.status, 3) ? "pass" : "fail";
   const evidencePath = resolve(directory, "workflow-evidence.json");
   const evidenceBytes = Buffer.from(`${JSON.stringify({
     schemaVersion: 1,
@@ -817,6 +819,7 @@ function runLocalAnalysisAcceptance(runDirectory: string, tsxCli: string): { res
     tests,
     passed,
     failed,
+    summary,
     output,
   }, null, 2)}\n`);
   writeFileSync(evidencePath, evidenceBytes);

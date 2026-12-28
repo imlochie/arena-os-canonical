@@ -41,3 +41,38 @@ The user finish line: open Waveyard to discover music, build consistently convin
 - The original dated FFmpeg archive had expired (HTTP 404). The replacement [upstream dated release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-27-12-42) is Windows x64 LGPL shared. Downloaded exact archive bytes matched upstream SHA-256 `261d78eceeebc076cac86ef2fb519b5780b1c7b2a8fbece34b502bed10e1529c`. Staged two PE x64 executables and seven DLLs on Linux, without executing them; four bundle tests passed. Both Windows jobs cache the archive but recheck its digest before use. No Windows execution or installer success claimed.
 - Fresh native drum-attack decisions now require simultaneous independent stereo band and rapid-pattern preservation in addition to the existing aggregate proof. Generated PCM controls catch actual high-band loss and a prior aggregate-positive candidate that loses a band event; a separate aggregate-positive candidate still passes. Legacy saved renderer unchanged. Thirteen focused regression checks passed. This is preparation-safety evidence, not musical-quality certification.
 - Updated the authoritative starting ref in agent instructions and active resume plans. The audit and local repairs are not a release.
+
+### Second release-integrity pass
+
+Published the first remediation on the same development ref at `071026c`.
+Its hosted Linux mashup and worker DB workflows passed. The generated quality
+lab now reached production route **pass** and browser swap **pass**, then
+failed in its local-analysis evidence gate. The previous parser recognized
+only the spec reporter's Unicode summary; hosted Node emits TAP. The revised
+parser accepts either exact complete summary and still refuses skipped,
+failed, incomplete or duplicate summaries. Local execution of the production
+stem-analysis suite with TAP returned 3/3 tests, no skip/failure, and passed
+the new parser; two parser regressions passed. Evidence is uploaded even when
+the gate fails. The full generated route replay separately completed on Linux,
+including render/save/reopen/export (one test, no skips); 51 quality controls passed.
+
+Windows recovered-stack CI progressed past the old archive HTTP 404, then
+failed in PowerShell Expand-Archive (.NET ExtractToDirectory overload).
+Replaced it with the existing bounded path-validated ZIP reader; actual
+production staging of the checksum-pinned archive succeeded on Linux with two
+PE x64 tools, seven DLLs and the publisher license. Four bundle tests and
+the existing ZIP traversal/symlink/duplicate/budget regression passed.
+The workflow now installs the desktop workspace needed by that reader.
+Windows execution is pending. The installer still fails after native helper
+compilation in CI; explicit build phase logs and full error stack will
+identify the exact remaining fault on the next run. No build stage is skipped.
+
+Live timing tests are still red. The synthetic constant-tone fixtures lack
+verified phrase evidence and the newer vocal candidate click can correctly
+stage an entry instead of POSTing a swap. An isolated local candidate tests
+manual apply without weakening the musical gate, but the cloud's diagnostic
+Chromium could not reliably pass even the initial media/readiness controls.
+The unverified browser change is **not** part of this checkpoint. Next:
+reproduce with hosted Chromium, verify the exact automatic abstention vs
+explicit apply contract against a full generated control and run the actual
+cross-browser suite. Do not mark timing acceptance complete on speculation.

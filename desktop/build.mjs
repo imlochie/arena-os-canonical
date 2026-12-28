@@ -16,6 +16,7 @@ const apiRequire = createRequire(path.join(root, "artifacts/api-server/package.j
 
 async function recordBuildSpacePhase(phase) {
   const logPath = process.env.ARENA_BUILD_SPACE_PHASE_LOG;
+  console.log(`ARENA_BUILD_PHASE ${phase}`);
   if (!logPath) return;
   await appendFile(logPath, `${JSON.stringify({ phase, atUtc: new Date().toISOString() })}\n`);
 }
@@ -171,19 +172,30 @@ async function main() {
   const stage = path.join(here, "stage");
   await rm(stage, { recursive: true, force: true });
   await recordBuildSpacePhase("retry-stage-cleanup-complete");
+  await recordBuildSpacePhase("capture-host-start");
   await buildWaveyardCaptureHost(path.join(stage, "native"));
+  await recordBuildSpacePhase("arcade-host-start");
   await buildArcadeNativeHost(path.join(stage, "native"));
+  await recordBuildSpacePhase("arcade-sdl-fixture-start");
   await buildArcadeFixture();
-  if (process.env.ARENA_CLASSIC_PACKAGES === "1") await buildClassicPackages();
+  await recordBuildSpacePhase("arcade-sdl-fixture-ready");
+  if (process.env.ARENA_CLASSIC_PACKAGES === "1") {
+    await recordBuildSpacePhase("classic-packages-start");
+    await buildClassicPackages();
+    await recordBuildSpacePhase("classic-packages-ready");
+  }
   const catalog = path.join(root, "generated-artifacts", "arcade-native-packages", "arcade-catalog.json");
   await access(catalog); // Independently delivered native packages are not bundled.
   await cp(catalog, path.join(stage, "arcade-catalog.json"));
+  await recordBuildSpacePhase("frontend-build-start");
   runPnpm(["--filter", "@workspace/arenaforge", "run", "build"], {
     NODE_ENV: "production", BASE_PATH: "/", PORT: "5173",
   });
+  await recordBuildSpacePhase("api-build-start");
   runPnpm(["--filter", "@workspace/api-server", "run", "build"]);
 
   await mkdir(path.join(stage, "server", "node_modules"), { recursive: true });
+  await recordBuildSpacePhase("ffmpeg-stage-start");
   await stageFfmpegBundle({
     cacheDir: path.join(root, "generated-artifacts", "windows-tool-cache"),
     destinationBin: path.join(stage, "bin"),
@@ -237,5 +249,8 @@ async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+  main().catch(error => {
+    console.error("ARENA_BUILD_FAILED", error instanceof Error ? error.stack ?? error.message : String(error));
+    process.exitCode = 1;
+  });
 }

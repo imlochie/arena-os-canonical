@@ -10,11 +10,11 @@ import {
   rename,
   rm,
 } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { extractSelectedZip } from "./arcade/pinned-zip.mjs";
 
 // Verified dated release; never trust the moving "latest" tag under a fixed hash.
 // Auto-build releases may later expire. CI caches the exact digest-checked archive;
@@ -74,10 +74,6 @@ async function cacheVerifiedArchive(cacheDir, fetchImpl = globalThis.fetch) {
   return archivePath;
 }
 
-function powershellLiteral(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
-}
-
 async function assertWindowsX64PeFile(filePath) {
   const file = await open(filePath, "r");
   try {
@@ -100,20 +96,17 @@ async function assertWindowsX64PeFile(filePath) {
   }
 }
 
-async function extractArchive(archivePath, destination, spawnSyncImpl = spawnSync) {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    `Expand-Archive -LiteralPath ${powershellLiteral(archivePath)} -DestinationPath ${powershellLiteral(destination)} -Force`,
-  ].join("; ");
-  const result = spawnSyncImpl(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-    { encoding: "utf8", windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`Could not extract the FFmpeg build: ${(result.stderr || result.stdout || "PowerShell failed").slice(-2000)}`);
-  }
+async function extractArchive(archivePath, destination) {
+  // The archive's SHA-256 is verified before this call. Use the same bounded,
+  // path-validated ZIP reader as the existing native package pipeline instead
+  // of Windows PowerShell Expand-Archive, which can fail on runner/.NET versions.
+  const root = FFMPEG_RELEASE.directoryName + "/";
+  await extractSelectedZip(archivePath, destination, (name) => {
+    if (!name.startsWith(root)) return null;
+    const relative = name.slice(root.length);
+    if (relative === "LICENSE.txt" || /^bin\/(?:ffmpeg\.exe|ffprobe\.exe|[^/]+\.dll)$/i.test(relative)) return name;
+    return null;
+  }, AbortSignal.timeout(120_000), { maxFiles: 40, maxBytes: 400 * 1024 * 1024 });
 }
 
 export async function stageWindowsMediaTools(sourceBin, destinationBin) {
@@ -137,11 +130,11 @@ export async function stageWindowsMediaTools(sourceBin, destinationBin) {
   return { ffmpeg: path.join(destinationBin, executableNames[0]), ffprobe: path.join(destinationBin, executableNames[1]), dllNames };
 }
 
-export async function stageFfmpegBundle({ cacheDir, destinationBin, spawnSyncImpl = spawnSync, fetchImpl = globalThis.fetch }) {
+export async function stageFfmpegBundle({ cacheDir, destinationBin, fetchImpl = globalThis.fetch }) {
   const archivePath = await cacheVerifiedArchive(cacheDir, fetchImpl);
   const extractedRoot = await mkdtemp(path.join(tmpdir(), "arena-ffmpeg-stage-"));
   try {
-    await extractArchive(archivePath, extractedRoot, spawnSyncImpl);
+    await extractArchive(archivePath, extractedRoot);
     const releaseRoot = path.join(extractedRoot, FFMPEG_RELEASE.directoryName);
     const sourceBin = path.join(releaseRoot, "bin");
     const staged = await stageWindowsMediaTools(sourceBin, destinationBin);
