@@ -3174,6 +3174,42 @@ try {
       const audio = document.querySelector('[data-role="current"] audio');
       return audio instanceof HTMLAudioElement && audio.currentTime > before + 0.15;
     }, clockBeforePause, { timeout: 5_000 });
+    // Explicit browser-media fault control: one full-length retained lane
+    // reaches EOF while the other real media elements remain in the song.
+    // The normal pause/resume below resets the bounded recovery allowance
+    // before the existing independent live-swap continuity test.
+    await page.waitForFunction(()=>{
+      const peers=[...document.querySelectorAll('[data-role="current"] audio')].filter(a=>!window.audioProbe.assetUrl(a).endsWith("/a-drums"));
+      return peers.length===3&&peers.every(a=>!a.paused&&!a.seeking&&!a.ended)&&Math.max(...peers.map(a=>a.currentTime))-Math.min(...peers.map(a=>a.currentTime))<=.075;
+    },null,{timeout:5000});
+    await page.evaluate(()=>{
+      const audio=[...document.querySelectorAll('[data-role="current"] audio')],target=audio.find(a=>window.audioProbe.assetUrl(a).endsWith("/a-drums"));
+      if(!target||!Number.isFinite(target.duration)||target.duration<5)throw Error("Expected a complete retained drums lane");
+      const peers=audio.filter(a=>a!==target).map(a=>({a,initial:a.currentTime,interrupted:false,rewound:false}));
+      const observed={faultAt:null,recoveredAt:null,at:null,peerAt:null,peers};
+      const sample=()=>{
+        const now=performance.now();
+        if(target.ended&&target.paused&&observed.faultAt===null)observed.faultAt=now;
+        for(const p of peers){p.interrupted ||= p.a.paused||p.a.ended;p.rewound ||= p.a.currentTime<p.initial-.075;}
+        if(observed.faultAt!==null&&observed.recoveredAt===null&&!target.paused&&!target.ended&&!target.seeking&&target.currentTime<target.duration-.5){
+          observed.recoveredAt=now;observed.at=target.currentTime;observed.peerAt=peers.map(p=>p.a.currentTime);
+        }
+      };
+      const timer=setInterval(sample,10);
+      target.addEventListener("ended",sample);
+      window.__prematureEndControl={observed,finish(){clearInterval(timer);target.removeEventListener("ended",sample);sample();return {faultAt:observed.faultAt,recoveredAt:observed.recoveredAt,at:observed.at,peerAt:observed.peerAt,peers:peers.map(p=>({initial:p.initial,interrupted:p.interrupted,rewound:p.rewound,current:p.a.currentTime}))};}};
+      target.currentTime=target.duration;
+      sample();
+    });
+    try{
+      await page.waitForFunction(()=>window.__prematureEndControl.observed.recoveredAt!==null,null,{timeout:3000,polling:20});
+    }catch(error){console.error("SESSION_PREMATURE_EOF_FAILURE "+engineName+" "+JSON.stringify(await page.evaluate(()=>window.__prematureEndControl.finish())));throw error;}
+    const eof=await page.evaluate(()=>window.__prematureEndControl.finish());
+    console.log("SESSION_PREMATURE_EOF_RECOVERY "+engineName+" "+JSON.stringify(eof));
+    assert.ok(eof.faultAt!==null&&eof.recoveredAt-eof.faultAt<=400,`${engineName}: isolated EOF recovery must remain bounded`);
+    assert.ok(eof.peerAt.filter(at=>Math.abs(at-eof.at)<=.15).length>=2,`${engineName}: EOF recovery must join the corroborated peer clock`);
+    assert.ok(eof.peers.every(p=>!p.interrupted&&!p.rewound&&p.current>=p.initial),`${engineName}: recovery cannot restart retained peer lanes`);
+    assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the session`);
     await play.click();
     await page.waitForFunction(() =>
       document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed") === "false"
@@ -3439,7 +3475,14 @@ try {
     assert.equal(sessionControlsPreservedSwapCount, 1,
       `${engineName}: the session's live vocal donor is included in the Studio arrangement`);
     await studioLink.click();
-    await page.getByRole("heading", { name: "Mixer console" }).waitFor({ timeout: 15_000 });
+    try{
+      await page.getByRole("heading", { name: "Mixer console" }).waitFor({ timeout: 15_000 });
+    }catch(error){
+      console.error("SESSION_STUDIO_HANDOFF_FAILURE "+engineName+" "+JSON.stringify(await page.evaluate(()=>({
+        path:location.pathname,body:document.body.innerText.slice(0,1200),pageErrors:window.audioProbe?.pageErrors??[]
+      }))));
+      throw error;
+    }
     await page.waitForFunction(() =>
       document.querySelectorAll(".timeline-track").length === 4
         && [...document.querySelectorAll("#studio-editor audio")].some(audio =>

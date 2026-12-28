@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
-import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, needsRunningChannelResync, selectRunningChannelAnchor } from "./paused-channel-recovery";
+import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, needsRunningChannelResync, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
@@ -1325,7 +1325,11 @@ export function useStemTransport(
         if(element&&wantsPlayback.current&&!recoveryInFlight.current
           &&document.visibilityState==="visible"&&context.current?.state==="running"){
           const guard=channelRecovery;
-          const decision=guard.observe(id,now,element);
+          // An isolated browser EOF is not an ended bank. Only recover a
+          // full-length ended lane when a corroborated peer clock is still
+          // within its real playable duration; ordinary endings stay ended.
+          const eofAnchor=element.ended?selectPrematureEndRecoveryAnchor(element,playbackIds.map(peer=>media.current[peer])):undefined;
+          const decision=guard.observe(id,now,element,!!eofAnchor);
           if(decision==="fail"){
             setError("A stem repeatedly stopped during playback. Activate Play stems to retry.");
             pause();return;
@@ -1335,7 +1339,8 @@ export function useStemTransport(
             // Never repeatedly reset an outstanding seek; the paused
             // channel gets a single bounded resume, while healthy lanes
             // and their actual playback clocks remain untouched.
-            if(!element.seeking&&Math.abs(element.currentTime-current)>.075)element.currentTime=current;
+            const at=eofAnchor?.currentTime??current;
+            if(!element.seeking&&Math.abs(element.currentTime-at)>.075)element.currentTime=at;
             void startMediaWithin(element,CHANNEL_RECOVERY_TIMEOUT_MS).then(outcome=>{
               guard.settled(id);
               if(request!==playRequest.current||media.current[id]!==element){
@@ -1344,7 +1349,7 @@ export function useStemTransport(
                 return;
               }
               if(!wantsPlayback.current){element.pause();return;}
-              if(outcome.status!=="started"||element.paused||element.error){
+              if(outcome.status!=="started"||element.paused||element.ended||element.error){
                 setError("A required stem stopped during playback. Activate Play stems to retry.");
                 pause();return;
               }

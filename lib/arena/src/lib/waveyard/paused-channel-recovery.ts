@@ -33,12 +33,34 @@ export function selectRunningChannelAnchor<T extends {paused:boolean;seeking:boo
  }
  return settled[0]??running[0];
 }
+/** WebKit can report one full-length retained lane at EOF while the
+ * rest of the same bank is still running. Do not guess its restart
+ * from the first lane: require a strict majority of the *other* active
+ * bank members, at least two independently settled clocks, and enough
+ * real playable media remaining to perform a bounded recovery.
+ * A legitimate short lane or natural bank ending is never restarted. */
+export function selectPrematureEndRecoveryAnchor<T extends {paused:boolean;seeking:boolean;ended:boolean;currentTime:number;duration:number}>(
+ element:T,elements:readonly(T|null|undefined)[],
+):T|undefined{
+ if(!element.paused||!element.ended||element.seeking||!Number.isFinite(element.duration)||element.duration<=0||
+  !Number.isFinite(element.currentTime)||element.currentTime<element.duration-.1||!elements.includes(element))return undefined;
+ const others=elements.filter(e=>e!==element);
+ const eligible=others.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&!e.seeking&&Number.isFinite(e.currentTime)&&e.currentTime>=0&&
+  Number.isFinite(e.duration)&&e.currentTime<Math.min(element.duration,e.duration)-.5);
+ const sorted=[...eligible].sort((a,b)=>a.currentTime-b.currentTime);
+ let best:T[]=[];
+ for(let i=0;i<sorted.length;i++){
+  const cluster=sorted.slice(i).filter(e=>e.currentTime-sorted[i]!.currentTime<=.075);
+  if(cluster.length>best.length)best=cluster;
+ }
+ return best.length>=2&&best.length>others.length/2?eligible.find(e=>best.includes(e)):undefined;
+}
 export class PausedChannelRecovery {
   private observed=new Map<string,number>();
   private attempted=new Set<string>();
   private pending=new Set<string>();
-  observe(id:string,now:number,state:{paused:boolean;ended:boolean;seeking:boolean}):"none"|"resume"|"fail"{
-    if(!state.paused||state.ended){
+  observe(id:string,now:number,state:{paused:boolean;ended:boolean;seeking:boolean},prematureEnd=false):"none"|"resume"|"fail"{
+    if(!state.paused||state.ended&&!prematureEnd){
       this.observed.delete(id);
       return "none";
     }

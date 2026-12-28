@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor} from "./paused-channel-recovery.ts";
+import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor} from "./paused-channel-recovery.ts";
 const paused={paused:true,ended:false,seeking:false};
 const running={...paused,paused:false};
 test("one unexpected paused channel recovers without restarting healthy or ended channels",()=>{
@@ -52,4 +52,28 @@ test("synchronized order is unchanged; no strict majority means no fabricated cl
  assert.equal(selectRunningChannelAnchor([voice,drums,{...bass,currentTime:12},{...other,currentTime:12}]),voice);
  assert.equal(selectRunningChannelAnchor([{...voice,seeking:true},drums,{...bass,paused:true},undefined]),drums);
  assert.equal(selectRunningChannelAnchor([undefined,{...voice,ended:true}]),undefined);
+});
+
+test("false WebKit EOF at 60s with two corroborating peers at 12s receives one bounded recovery",()=>{
+ const dead={paused:true,ended:true,seeking:false,currentTime:60,duration:60};
+ const voice={...running,currentTime:11.981496599,duration:60};
+ const bass={...voice},other={...voice,currentTime:13.096054422};
+ const anchor=selectPrematureEndRecoveryAnchor(dead,[voice,dead,bass,other]);assert.equal(anchor,voice);
+ const g=new PausedChannelRecovery();
+ assert.equal(g.observe("drums",0,dead,!!anchor),"none");
+ assert.equal(g.observe("drums",75,dead,!!anchor),"resume");
+ assert.equal(g.observe("drums",80,dead,!!anchor),"none");
+ g.settled("drums");
+ assert.equal(g.observe("drums",100,{...running,ended:false}),"none");
+ assert.equal(g.observe("drums",200,dead,!!anchor),"none");
+ assert.equal(g.observe("drums",275,dead,!!anchor),"fail");
+});
+test("no restart of true ending, short lane, one peer, or conflicting clocks",()=>{
+ const dead={paused:true,ended:true,seeking:false,currentTime:60,duration:60};
+ const lane=(currentTime:number)=>({...running,currentTime,duration:60});
+ for(const peers of [[lane(59.7),lane(59.71),lane(59.72)],[lane(12),lane(13),lane(14)],[lane(12),undefined,undefined],[lane(12),lane(12.01),undefined,undefined]]){
+  assert.equal(selectPrematureEndRecoveryAnchor(dead,[dead,...peers]),undefined);
+ }
+ const short={...dead,duration:10,currentTime:10};assert.equal(selectPrematureEndRecoveryAnchor(short,[short,lane(12),lane(12.01),lane(12.02)]),undefined);
+ assert.equal(selectPrematureEndRecoveryAnchor({...dead,seeking:true},[dead,lane(12),lane(12.01),lane(12.02)]),undefined);
 });

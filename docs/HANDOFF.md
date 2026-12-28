@@ -6485,3 +6485,68 @@ passes to remain intact while rejecting out-of-range or wrong-family
 proofs. Rebuilt focused tests: 47 passed, zero failed. Fresh full
 Deep inference and DB-backed replay remain a next acceptance task,
 not a claim of listening parity.
+
+### Recovered actual Deep rerun and isolated media EOF recovery
+
+The reconstructed public 7477865 rate correction was re-run with
+three fresh production htdemucs_6s CPU separations of the previously
+verified CC0 source identities. Model checksum matched the pinned
+checkpoint and every role's decoded stereo frame count matched its
+complete source. All three fresh six-lane production route lifecycles
+passed, including save, cold reopen, independent fader edit, version
+restore and export:
+
+* Slow Pogo + FREE.99: ratio 1.230856184, 9,936,968 frames, 11 clips,
+  0.342841 average PCM16 level difference, both explicit frequency-only
+  and unverified repeat-seam notices present.
+* The Spaniard + FREE.99 once: ratio 0.800024541, 8,734,464 frames,
+  6 clips, 0.341064 level difference.
+* Slow Pogo + The Spaniard once: ratio 0.769231960, 8,796,254 frames,
+  6 clips, 0.347750 level difference.
+
+On this fresh independently separated hip-hop stem, all 199/199
+measured vocal articulations matched the intended affine clock,
+quarter P90 5.01–10.02ms. The exact source-time context quiet-gap
+prototype corroborated 7/8 measured gaps (old fixed-output context
+6/8), including the 180ms pause. The remaining long pause had a
+single 20ms rendered analysis block at -44.946 dB, against the
+unchanged -45 dB threshold. Do not report it as verified or alter
+audio/gain to make a diagnostic pass. The distinct postpunk diagnostic
+1.15x preparation corroborated 14/15 versus old 13/15; same-voice
+alternate 1.0833x 8/8 unchanged. These are report-only acoustic
+observations, not a subjective music assessment or a new preparation
+algorithm. The complete recorded vocal and all backing lanes remain
+editable; repeat phase and harmonic compatibility are still unverified.
+
+The first browser timing workflow on 7477865 failed real WebKit
+session continuity: original Drums reported ended at its 60s EOF
+while Vocal/Bass were around 12s and the other retained media continued.
+The unchanged same-revision browser rerun passed, but the transport
+explicitly excluded ended elements from paused-channel recovery,
+leaving this real unilateral EOF failure silent. Reproduced the same
+geometry with actual Chromium media by driving only the retained
+drum element to its full duration: on the original code it remained
+ended for the entire 3s observation, while all three peers advanced
+without interruption. No synthetic claim of audio parity.
+
+Now a single bounded recovery is available only for an isolated
+premature full-length EOF with at least two settled, mutually
+corroborating peer clocks constituting a strict majority of the
+other active lanes, safely inside the ended lane's own duration.
+Recover only that lane at the corroborated clock; no healthy-lane
+restart, no legitimate source-end restart, no guessed clock, no
+repeated retry. Existing request ownership cancellation and failure
+surface remain. An explicit actual-browser fault regression measures
+the interruption and requires <=400ms, no peer pause or rewind,
+same song and corroborated recovered clock. Same existing live-swap/
+handoff assertions and deadlines remain intact.
+
+Local focused session logic, media start and recovery regressions:
+100 passed. Frontend typecheck passed. Real Chromium fault control
+recovered in 99.2ms on first patched attempt and 223.6ms on retry;
+healthy peers never paused or rewound and subsequent live-swap retained
+three channels uninterrupted. First local execution later timed out
+opening Studio, the complete second execution passed play/pause,
+isolation, queue, live-swap and Studio handoff. Cross-browser validation
+of the new injected fault remains pending; do not waive the WebKit
+check or treat the earlier successful rerun as proof of this fix.
