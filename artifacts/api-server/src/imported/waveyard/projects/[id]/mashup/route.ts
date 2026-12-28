@@ -58,6 +58,7 @@ import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/nativ
 import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
+import {fitNativeVocalIntensity} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-fit";
 import {fitNativeFusedVocal} from "@workspace/arena/lib/waveyard/studio/native-fused-vocal-fit";
 import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-harmony";
 import {fitNativeDeepBassBudget} from "@workspace/arena/lib/waveyard/studio/native-deep-bass-budget";
@@ -1668,6 +1669,7 @@ const nativeFusedBassCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNa
 const nativeMeterAliasCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMeterAlias>}>(2);
 const nativeFusedBassBalanceCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalSpace>|ReturnType<typeof fitNativeRoleGroupBalance>>(2);
 const nativeDeepHarmonyCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDeepVocalHarmony>>(4);
+const nativeVocalIntensityCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalIntensity>>(2);
 const nativeFusedVocalCache=new NativeAnalysisCache<ReturnType<typeof fitNativeFusedVocal>>(2);
 const nativeDeepVocalBalanceCache=new NativeAnalysisCache<DeepVocalBalance>(4);
 const validNativeClockMetadata=(c:NativeClockMetadata|null):boolean=>Boolean(c&&
@@ -2280,7 +2282,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v1",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
         }
+        if(!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-intensity-clock-v1",base,selected.map(verifiedRoleMetadata)]);
+          try{plan=nativeVocalIntensityCache.remember(key,()=>fitNativeVocalIntensity(base,selected),()=>true);}catch{plan=base;}
+        }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");
         if(plan.nativeMelodicGroupClock?.spectralClockRender)subdivisionWarnings.push("Bass and Instruments use a protected phase-continuous clock: measured full-source pitch, dynamics, spectral and paired-attack evidence passed. Audition for musical feel.");
         if(inspectSubdivision&&subdivisionEvidence.size===2){
           const pick=(id:string)=>["drums","other","vocals","bass","guitar","piano"].map(role=>plan.roles.find(r=>r.sourceId===id&&r.role===role)).find(Boolean);

@@ -48,7 +48,7 @@ const overlap=(a:{start:number;end:number},b:{start:number;end:number})=>Math.ma
 /** Read the same immutable prepared source used by saved preview and export. */
 async function readFittedVocalRange(map:PersistedClipTempoMap,stem:typeof stemAssets.$inferSelect,from:number,to:number){
  const p=map.preparedRole,ratio=map.uniformStretchRatio;
- if(!p||!p.taper||!ratio||!stem.checksumSha256||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES||
+ if(!p||!p.taper||!ratio||!stem.checksumSha256||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"&&p.renderMode!=="vocal-intensity-clock-v1"||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES||
   !Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||to<=from||to>p.preparedFrames)return null;
  const key=preparedRoleKey(stem.id,stem.checksumSha256,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames);
  try{

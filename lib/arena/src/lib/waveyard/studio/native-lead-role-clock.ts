@@ -87,6 +87,7 @@ export type NativeRoleClockPlan={
  nativeDeepHarmony?:NativeDeepHarmony;
  nativeVocalPitchProof?:NativeVocalPitchProof;
  nativeFusedVocal?:FusedVocalEvidence;
+ nativeVocalIntensity?:import("./native-vocal-intensity-geometry").NativeVocalIntensityProof;
  deepVocalBalance?:DeepVocalBalance;
  crossPulse?:NativeCrossPulse;
  clockRefinement?:ReturnType<typeof refineNearUnityNativeRatio>;

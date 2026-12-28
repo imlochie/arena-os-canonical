@@ -26,11 +26,11 @@ const share=(p:Float64Array|null,m:Uint8Array)=>p?p.reduce((s,v,i)=>s+(m[i]?v:0)
  * cannot excuse new missing voiced material, modulation sidebands, a channel
  * loss or shifted stable spectral peaks. Unpitched material is not assigned
  * a fabricated note; its dynamics and actual attacks are checked separately. */
-export function measureDeliveryPauseTone(source:Float32Array,baseline:Float32Array,candidate:Float32Array,oldMap:readonly VocalTimingKnot[],newMap:readonly VocalTimingKnot[]){
- const frames=source.length/2;if(!Number.isSafeInteger(frames)||frames<SR*45)return null;
+export function measureDeliveryPauseToneRaw(source:Float32Array,baseline:Float32Array,candidate:Float32Array,oldMap:readonly VocalTimingKnot[],newMap:readonly VocalTimingKnot[],stride=STEP){
+ const frames=source.length/2;if(!Number.isSafeInteger(frames)||frames<SR*45||!Number.isSafeInteger(stride)||stride<Math.round(SR*.075)||stride>SR)return null;
  const make=()=>({oldLevel:[] as number[],newLevel:[] as number[],oldCos:[] as number[],newCos:[] as number[],oldShare:[] as number[],newShare:[] as number[]});
  const groups=Array.from({length:4},()=>[make(),make()]);
- for(let t=SR;t<frames-SR;t+=STEP){
+ for(let t=SR;t<frames-SR;t+=stride){
   const x=at(oldMap,t),y=at(newMap,t);if(x===null||y===null)return null;const row=groups[Math.min(3,Math.floor(t/frames*4))]!;
   for(const ch of [0,1]){
    const s=window(source,t,ch);if(!s?.power||s.db< -36)continue;
@@ -47,6 +47,11 @@ export function measureDeliveryPauseTone(source:Float32Array,baseline:Float32Arr
  }
  const result=groups.map(row=>row.map(g=>({active:g.oldLevel.length,baselineLevelP90Db:q(g.oldLevel,.9),candidateLevelP90Db:q(g.newLevel,.9),stable:g.oldCos.length,
  baselineCosineP10:q(g.oldCos,.1),candidateCosineP10:q(g.newCos,.1),baselinePeakShareP10:q(g.oldShare,.1),candidatePeakShareP10:q(g.newShare,.1)})));
+ return result;
+}
+export function measureDeliveryPauseTone(source:Float32Array,baseline:Float32Array,candidate:Float32Array,oldMap:readonly VocalTimingKnot[],newMap:readonly VocalTimingKnot[],stride=STEP){
+ const result=measureDeliveryPauseToneRaw(source,baseline,candidate,oldMap,newMap,stride);
+ if(!result)return null;
  // An intentionally silent channel is allowed, an active but scarcely
  // measured channel isn't silently averaged into the other channel.
  if(result.some(row=>row.every(v=>v.active<8)||row.some(v=>v.active>0&&(v.active<8||v.candidateLevelP90Db===null||v.baselineLevelP90Db===null||

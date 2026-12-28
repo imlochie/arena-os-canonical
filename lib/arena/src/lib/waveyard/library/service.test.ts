@@ -7082,3 +7082,63 @@ test("protected spectral native Bass and Instruments use the same audible clock 
  let squares=0;for(let i=0;i<exported.samples.length;i++)squares+=(exported.samples[i]!-previewPcm.samples[i]!)**2;
  const rms=Math.sqrt(squares/exported.samples.length)*32768;assert(rms<=1,"prepared spectral preview/export RMS sample error "+rms);console.log(JSON.stringify({frames:exported.frames,rms}));
 });
+
+test("protected native vocal intensity clock survives actual native plan, Studio and WAV export",async()=>{
+ const owner=(await import("../local-context")).LOCAL_OWNER_ID;
+ const {encodeWav16,decodeWav16}=await import("../mixer/synth");
+ const {VOCAL_INTENSITY_CLOCK_MODE,validateNativeVocalIntensityPlan}=await import("../studio/native-vocal-intensity-geometry");
+ const {makeVocalIntensityDiagnostic}=await import("../studio/native-vocal-intensity-fixture");
+ const {preparedRangeSourceBinding}=await import("../studio/prepared-range-binding");
+ const {renderNativeRoleTrack}=await import("../studio/native-lead-role-render");
+ const sr=44100,donorFrames=sr*96,leadFrames=sr*108;
+ const [project]=await db.db.insert(schema.projects).values({ownerId:owner,title:"Native vocal intensity diagnostic",kind:"studio"}).returning();
+ const types=["vocals","drums","bass","other"] as const;
+ const seed=async(label:string,n:number,isDonor:boolean)=>{
+  const raw=new Float32Array(n*2),pcm=new Map<string,Float32Array>(),period=isDonor?.5:.57;
+  for(const role of types){
+   const lane=role==="vocals"&&isDonor?makeVocalIntensityDiagnostic(7,n):new Float32Array(n*2);
+   if(role!=="vocals"||!isDonor)for(let i=0;i<n;i++){
+    const t=i/sr,p=t%period,frequency=role==="bass"?73:role==="other"?321:role==="vocals"?211:110;
+    const value=role==="drums"?(p<.07?.26*Math.exp(-p*65)*Math.sin(2*Math.PI*frequency*p)+.12*Math.exp(-p*100)*Math.sin(2*Math.PI*1100*p):0):.023*Math.sin(2*Math.PI*frequency*t);
+    lane[i*2]=lane[i*2+1]=value;
+   }
+   for(let i=0;i<raw.length;i++)raw[i]!+=lane[i]!;pcm.set(role,lane);
+  }
+  const stored=async(role:string,signal:Float32Array)=>{const bytes=encodeWav16(signal,sr),filePath=path.join(root!,label+"-"+role+".wav"),storageKey=`native-intensity/${project.id}/${label}-${role}.wav`;writeFileSync(filePath,bytes);await getStorage().putFile(storageKey,filePath,"audio/wav");return {storageKey,checksumSha256:createHash("sha256").update(bytes).digest("hex"),fileSizeBytes:bytes.length};};
+  const [source]=await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:label+".wav",mimeType:"audio/wav",...await stored("source",raw),durationSeconds:n/sr,sampleRate:sr,channels:2,codec:"pcm_s16le"}).returning();
+  const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"native-intensity:"+source.id,model:"standard",metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256}),requestedDevice:"cpu",completedAt:new Date()}).returning();
+  const stems=new Map<string,typeof schema.stemAssets.$inferSelect>();
+  for(const role of types){const [stem]=await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:role,engine:"demucs",model:"diagnostic",modelVersion:"fixture",...await stored(role,pcm.get(role)!),durationSeconds:n/sr,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"}).returning();stems.set(role,stem);}
+  return {source,stems};
+ };
+ const lead=await seed("intensity-lead",leadFrames,false),donor=await seed("intensity-donor",donorFrames,true);
+ const route=await import(new URL("../../../../../../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup/route.ts",import.meta.url).href);
+ const remixRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/route.ts",import.meta.url).href);
+ const versionsRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/versions/route.ts",import.meta.url).href);
+ const assetRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/assets/[id]/route.ts",import.meta.url).href);
+ const {handleExportJob}=await import("../worker-local/export");
+ const url="http://localhost/api/waveyard/projects/"+project.id+"/mashup",choices={drums:"retain",bass:"retain",other:"retain"};
+ const request=(action:string,fingerprint?:string)=>route.POST(new Request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,vocalsSourceId:donor.source.id,instrumentalSourceId:lead.source.id,nativeLeadSourceId:lead.source.id,alignmentStrategy:"full-length",stemDecisions:choices,...(fingerprint?{nativePlanFingerprint:fingerprint}:{})})}),{params:Promise.resolve({id:project.id})});
+ const planned=await request("plan");assert.equal(planned.status,200,await planned.clone().text());
+ const {nativeRolePlan:plan,nativePlanFingerprint:fingerprint}=await planned.json() as {nativeRolePlan:import("../studio/native-lead-role-clock").NativeRoleClockPlan;nativePlanFingerprint:string};
+ console.log(JSON.stringify({ratio:plan.roles.find(r=>r.role==="vocals")?.durationRatio,proof:plan.nativeVocalIntensity,roles:plan.roles.map(x=>[x.role,x.renderMode,x.pitchSemitones,x.entryFrame,x.passes.length]),durationFrames:plan.durationFrames}));
+ assert(validateNativeVocalIntensityPlan(plan),"actual independently measured native planner must qualify the new vocal renderer");
+ const preview=await request("render",fingerprint);assert.equal(preview.status,200,await preview.clone().text());const previewPcm=decodeWav16(new Uint8Array(await preview.arrayBuffer()))!;assert.equal(previewPcm.frames,plan.durationFrames);
+ const saved=await request("save",fingerprint);assert.equal(saved.status,201,await saved.clone().text());const {remix}=await saved.json();
+ const remixUrl="http://localhost/api/remixes/"+remix.id,params={params:Promise.resolve({id:remix.id})};
+ const reopened=await remixRoute.GET(new Request(remixUrl),params);assert.equal(reopened.status,200);const state=await reopened.json();
+ const p=plan.roles.find(r=>r.role==="vocals")!,stem=donor.stems.get("vocals")!,lane=state.tracks.find((t:{stemAssetId:string})=>t.stemAssetId===stem.id),clip=lane.clips[0];
+ assert.equal(clip.localTempoMap.preparedRole.renderMode,VOCAL_INTENSITY_CLOCK_MODE);
+ const binding=preparedRangeSourceBinding(clip.localTempoMap);assert(binding);
+ const bytes=await getStorage().getBuffer(stem.storageKey,stem.fileSizeBytes+1024),decoded=decodeWav16(new Uint8Array(bytes))!;
+ const expected=renderNativeRoleTrack(p,{role:"vocals",sourceId:donor.source.id,sourceChecksumSha256:donor.source.checksumSha256,stemChecksumSha256:stem.checksumSha256!,sampleRate:44100,pcm:decoded.samples},plan.durationFrames);
+ for(const from of [sr*6,sr*80]){const to=from+sr,asset=await assetRoute.GET(new Request(`http://localhost/api/assets/${stem.id}?nativeClip=${clip.id}&fromFrame=${from}&toFrame=${to}&preparedBinding=${encodeURIComponent(binding)}&expectedVersion=${state.remix.version}`),{params:Promise.resolve({id:stem.id})});
+ assert.equal(asset.status,200,await asset.clone().text());assert.deepEqual(new Float32Array(await asset.arrayBuffer()),expected.slice((p.entryFrame+from)*2,(p.entryFrame+to)*2));}
+ const put=await remixRoute.PUT(new Request(remixUrl,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({...state.remix,tracks:state.tracks,automation:state.automation,expectedVersion:state.remix.version})}),params);assert.equal(put.status,200,await put.clone().text());
+ const versionResponse=await versionsRoute.POST(new Request(remixUrl+"/versions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Native vocal intensity cold version"})}),params);assert.equal(versionResponse.status,201,await versionResponse.clone().text());const {version}=await versionResponse.json();
+ const [job]=await db.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:remix.id,remixVersionId:version.id,requestedById:owner,idempotencyKey:"native-intensity-export:"+randomUUID(),format:"wav",sampleRate:sr,channels:2}).returning();
+ await handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:remix.id,remixVersionId:version.id,format:"wav"});
+ const [done]=await db.db.select().from(schema.exportJobs).where(eq(schema.exportJobs.id,job.id));assert.equal(done.status,"complete",done.errorMessage??"export");const [asset]=await db.db.select().from(schema.exportAssets).where(eq(schema.exportAssets.exportJobId,job.id));const f=path.join(root!,"native-intensity-export.wav");await getStorage().getToFile(asset.storageKey,f);const exported=decodeWav16(readFileSync(f))!;assert.equal(exported.frames,previewPcm.frames);
+ let squares=0;for(let i=0;i<exported.samples.length;i++)squares+=(exported.samples[i]!-previewPcm.samples[i]!)**2;
+ const rms=Math.sqrt(squares/exported.samples.length)*32768;assert(rms<=1,"prepared vocal intensity preview/export RMS sample error "+rms);console.log(JSON.stringify({frames:exported.frames,rms}));
+});

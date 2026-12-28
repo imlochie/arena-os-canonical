@@ -470,3 +470,10 @@ See [the sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md) for th
   See [WAVEYARD-VERIFIED-DELIVERY-PAUSE.md](WAVEYARD-VERIFIED-DELIVERY-PAUSE.md).
   Native/looped/independently transposed vocal paths remain unchanged; real
   full-song listening parity is not established by generated fixtures.
+
+- Native independent vocal preparation now additionally has a verified
+  source-intensity phase clock for eligible complete zero-pitch donor
+  vocals. Its measured native API render, cold Studio ranges, and actual
+  WAV export passed; the other native roles stay on their source clock.
+  See [WAVEYARD-NATIVE-VOCAL-INTENSITY-CLOCK.md](WAVEYARD-NATIVE-VOCAL-INTENSITY-CLOCK.md).
+  This qualifies preparation fidelity, not subjective real-song parity.
