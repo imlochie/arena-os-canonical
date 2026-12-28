@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {chooseNativeDeepHarmony,describeNativeDeepBackingCoverage,verifyPreparedVocalPitch,agreeNativeDeepPlacedPasses,verifyNativeDeepRepeatPitch,type NativeDeepPassCheck} from "./native-deep-vocal-harmony";
+import {chooseNativeDeepHarmony,chooseNativeDeepNamedHarmonyFallback,describeNativeDeepBackingCoverage,verifyPreparedVocalPitch,agreeNativeDeepPlacedPasses,verifyNativeDeepRepeatPitch,type NativeDeepPassCheck} from "./native-deep-vocal-harmony";
 type Row=Parameters<typeof chooseNativeDeepHarmony>[0][number];
 const pc=(n:number)=>(n%12+12)%12;
 function observed(shift=3):Row[]{
@@ -62,4 +62,28 @@ test("missing Bass cannot be hidden by a strong complete melody",()=>{
  const evidence=describeNativeDeepBackingCoverage(all,200);
  assert.match(evidence.reason,/Bass/);assert.equal(evidence.coverage[0]?.matched,0);
  assert.equal(chooseNativeDeepHarmony(all.filter(r=>r.chroma.bass),200).status,"unavailable");
+});
+
+test("a sparse residual can be replaced as an evidence requirement only by both independently corroborated named lanes",()=>{
+ const all=observed().map(r=>({...r,chroma:{...r.chroma,other:null,guitar:r.chroma.other,piano:r.chroma.other}}));
+ assert.equal(chooseNativeDeepHarmony(all.filter(r=>r.chroma.bass&&r.chroma.other&&r.chroma.melody),200).status,"unavailable");
+ const fallback=chooseNativeDeepNamedHarmonyFallback(all,200);
+ assert.equal(fallback?.pitchSemitones,3);assert.equal(fallback?.witness,"guitar-piano-and-complete-melody");
+ assert(describeNativeDeepBackingCoverage(all,200).coverage.every(q=>q.namedMatched===50&&q.matched===0));
+ // The normal evidence path is never replaced.
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(observed().map(r=>({...r,chroma:{...r.chroma,guitar:r.chroma.other,piano:r.chroma.other}})),200),null);
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all.map(r=>({...r,chroma:{...r.chroma,piano:null}})),200),null);
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all.map(r=>r.quarter===0?{...r,chroma:{...r.chroma,bass:null}}:r),200),null);
+ const keep=observed(0);
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all.map((r,i)=>i>=150?{...r,chroma:{...r.chroma,piano:keep[i]!.chroma.other}}:r),200),null);
+ // A short contradictory half-quarter would be averaged away by global chroma.
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all.map((r,i)=>i>=175?{...r,chroma:{...r.chroma,guitar:keep[i]!.chroma.other}}:r),200),null);
+ // Contradictory residual can be sparse, but still must not be hidden.
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all.map((r,i)=>i>=150&&i<165?{...r,chroma:{...r.chroma,other:keep[i]!.chroma.other}}:r),200),null);
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all.map(r=>({...r,chord:null})),200),null);
+});
+
+test("repeated F0 frames cannot masquerade as distinct note events in named-lane fallback",()=>{
+ const all=observed().map((r,i)=>({...r,note:60+Math.floor(i/50),timeMs:i*10,chroma:{...r.chroma,other:null,guitar:r.chroma.other,piano:r.chroma.other}}));
+ assert.equal(chooseNativeDeepNamedHarmonyFallback(all,200),null);
 });

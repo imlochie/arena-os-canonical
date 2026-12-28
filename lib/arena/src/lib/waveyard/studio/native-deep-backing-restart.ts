@@ -1,4 +1,5 @@
-﻿import {refineVerifiedNativeClock} from "./native-clock-refinement";
+import {prepareWholeRoleSource} from "./local-tempo-map";
+import {refineVerifiedNativeClock} from "./native-clock-refinement";
 import type {NativeRoleClock,NativeRoleClockPlan} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
 
@@ -22,6 +23,37 @@ export function quietDeepBackingJoin(pcm:Float32Array){
  }
  return true;
 }
+/** A better beat-grid score is not permission to drop the entire backing
+ * under an active singer. Inspect both the original donor and the exact
+ * prepared vocal across the proposed gap, including a 50ms guard either
+ * side. Measure channels independently; opposite-polarity attacks matter.
+ * The final pitch/render transform must be checked again if it changes. */
+export function verifyDeepVocalRestartGap(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):boolean{
+ const gap=plan.nativeBackingRestart,voice=plan.roles.find(r=>r.role==="vocals"&&!r.native),pass=voice?.passes[0];
+ if(!gap||!voice||!pass||voice.passes.length!==1||pass.sourceOffsetFrame!==0||pass.sourceDurationFrames!==voice.preparedSourceFrames||
+   pass.timelineStartFrame!==voice.entryFrame||pass.durationFrames!==voice.preparedOutputFrames||
+   !Number.isSafeInteger(gap.gapFrames)||gap.gapFrames<2646||gap.gapFrames>8820||!Number.isSafeInteger(gap.restartFrame)||
+   !Number.isFinite(voice.durationRatio)||voice.durationRatio<=0)return false;
+ const witnesses=selected.filter(s=>s.role==="vocals"&&s.sourceId===voice.sourceId);
+ const witness=witnesses[0];
+ if(witnesses.length!==1||!witness||witness.sourceChecksumSha256!==voice.sourceChecksumSha256||
+   witness.stemChecksumSha256!==voice.stemChecksumSha256||witness.sampleRate!==44100||witness.pcm.length!==voice.preparedSourceFrames*2)return false;
+ const margin=2205,from=gap.restartFrame-gap.gapFrames-voice.entryFrame-margin,to=gap.restartFrame-voice.entryFrame+margin;
+ const sourceFrom=Math.floor(from/voice.durationRatio),sourceTo=Math.ceil(to/voice.durationRatio);
+ const quiet=(pcm:Float32Array,a:number,b:number)=>{
+  if(a<0||b>pcm.length/2||b<=a)return false;
+  for(let at=a;at<b;at+=441){const end=Math.min(b,at+441);let l=0,r=0,peak=0;
+   for(let i=at;i<end;i++){const x=pcm[i*2]!,y=pcm[i*2+1]!;if(!Number.isFinite(x)||!Number.isFinite(y))return false;l+=x*x;r+=y*y;peak=Math.max(peak,Math.abs(x),Math.abs(y));}
+   if(peak>10**(-35/20)||Math.sqrt(Math.max(l,r)/(end-at))>10**(-48/20))return false;
+  }return true;
+ };
+ if(!quiet(witness.pcm,sourceFrom,sourceTo))return false;
+ try{
+  const prepared=prepareWholeRoleSource(witness.pcm,voice.durationRatio,voice.pitchSemitones,voice.renderMode,voice.warpPoints);
+  return prepared.length===voice.preparedOutputFrames*2&&quiet(prepared,from,to);
+ }catch{return false;}
+}
+
 /** One bounded restart only. Preserve the vocal, every complete native
  * backing pass and the arrangement length. Compare actual source-grid
  * observations in both halves of the repeated portion before deciding. */
@@ -53,5 +85,6 @@ export function fitNativeDeepBackingRestart(plan:NativeRoleClockPlan,clocks:read
  });
  if(!halves.every(h=>h.events>=20&&h.beforeMs-h.afterMs>=25&&h.afterMs<=55&&h.within80>=.8))return plan;
  const start=lead.frames+gapFrames,n=plan.durationFrames-start;
- return {...plan,nativeBackingRestart:{gapFrames,restartFrame:start,halves},roles:plan.roles.map(r=>r.native?{...r,nativeBackingRestartGapFrames:gapFrames,passes:[r.passes[0]!,{timelineStartFrame:start,durationFrames:n,sourceDurationFrames:n,sourceOffsetFrame:0,tempoMap:null}]}:r)};
+ const candidate={...plan,nativeBackingRestart:{gapFrames,restartFrame:start,halves},roles:plan.roles.map(r=>r.native?{...r,nativeBackingRestartGapFrames:gapFrames,passes:[r.passes[0]!,{timelineStartFrame:start,durationFrames:n,sourceDurationFrames:n,sourceOffsetFrame:0,tempoMap:null}]}:r)};
+ return verifyDeepVocalRestartGap(candidate,selected)?candidate:plan;
 }

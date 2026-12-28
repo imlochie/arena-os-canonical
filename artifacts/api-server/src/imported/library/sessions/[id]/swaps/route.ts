@@ -37,6 +37,8 @@ const swapSchema = z.object({
   atSeconds: z.number().min(0).optional(),
   donorEntryOffsetMs: z.number().int().min(0).max(86_400_000).nullable().optional(),
   passageShift: z.number().int().min(-4).max(4).nullable().optional(),
+  fittedStretchRatio: z.number().min(.8).max(1.25).nullable().optional(),
+  fittedGain: z.number().min(.5).max(2).nullable().optional(),
   selectionOnly: z.boolean().optional(),
   expectedSwapId: z.string().uuid().optional(),
   toStemAssetId: z.string().uuid().nullable().optional(),

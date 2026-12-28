@@ -9,10 +9,12 @@ import type {NativeRolePcm} from "./native-lead-role-render";
 type Lane="bass"|"other"|"guitar"|"piano"|"melody";
 type Row={note:number;quarter:number;timeMs:number;chroma:Record<Lane,readonly number[]|null>;chord:readonly number[]|null};
 type WindowScore={n:number;support:number};
-export type NativeDeepBackingCoverage={quarter:number;placed:number;matched:number;bass:number;other:number;guitar:number;piano:number;melody:number}[];
+export type NativeDeepBackingCoverage={quarter:number;placed:number;matched:number;namedMatched?:number;bass:number;other:number;guitar:number;piano:number;melody:number}[];
 type HarmonyScore={pitchSemitones:number;localSupport:number;lanes:Record<Lane,WindowScore[]>;chords:WindowScore[];distinctChords:WindowScore[]};
-export type NativeDeepPassCheck={timelineStartFrame:number;durationFrames:number;sourceDurationFrames:number;status:"measured"|"unavailable";reason:string;pitchSemitones:number;stableFrames:number;matchedFrames:number;backingCoverage?:NativeDeepBackingCoverage;renderQuarters?:{n:number;stable:number;median:number;exact:number}[]};
-export type NativeDeepHarmony={passChecks?:NativeDeepPassCheck[];status:"measured"|"unavailable";reason:string;pitchSemitones:number;stableFrames:number;matchedFrames:number;backingCoverage?:NativeDeepBackingCoverage;scores:HarmonyScore[];renderCheck?:{frames:number;quarters:{n:number;stable:number;median:number;exact:number}[]}};
+type HarmonyWitness="guitar-piano-and-complete-melody";
+type NamedLaneCandidate={status:"unverified-for-automatic-render";pitchSemitones:number;witness:HarmonyWitness;matchedFrames:number};
+export type NativeDeepPassCheck={namedLaneCandidate?:NamedLaneCandidate;timelineStartFrame:number;durationFrames:number;sourceDurationFrames:number;status:"measured"|"unavailable";reason:string;pitchSemitones:number;stableFrames:number;matchedFrames:number;backingCoverage?:NativeDeepBackingCoverage;renderQuarters?:{n:number;stable:number;median:number;exact:number}[]};
+export type NativeDeepHarmony={witness?:HarmonyWitness;namedLaneCandidate?:NamedLaneCandidate;passChecks?:NativeDeepPassCheck[];status:"measured"|"unavailable";reason:string;pitchSemitones:number;stableFrames:number;matchedFrames:number;backingCoverage?:NativeDeepBackingCoverage;scores:HarmonyScore[];renderCheck?:{frames:number;quarters:{n:number;stable:number;median:number;exact:number}[]}};
 const pc=(n:number)=>(n%12+12)%12;
 const mean=(xs:readonly number[])=>xs.reduce((a,b)=>a+b,0)/Math.max(1,xs.length);
 const lanes=["bass","other","guitar","piano","melody"] as const;
@@ -21,6 +23,9 @@ const lanes=["bass","other","guitar","piano","melody"] as const;
  * an independent vote from Other. It is a guard against losing Deep extra
  * lanes. Only bass and the complete native melody rank the candidates. */
 export function chooseNativeDeepHarmony(rows:readonly Row[],stableFrames:number):NativeDeepHarmony{
+ return chooseDeepHarmony(rows,stableFrames,false);
+}
+function chooseDeepHarmony(rows:readonly Row[],stableFrames:number,named:boolean):NativeDeepHarmony{
  const distinct=rows.filter((r,i)=>!i||r.note!==rows[i-1]!.note||r.timeMs-rows[i-1]!.timeMs>=150);
  const baseEvidence={stableFrames,matchedFrames:rows.length};
  const unavailable=(reason:string,scores:HarmonyScore[]=[]):NativeDeepHarmony=>({status:"unavailable",reason,pitchSemitones:0,...baseEvidence,scores});
@@ -40,12 +45,58 @@ export function chooseNativeDeepHarmony(rows:readonly Row[],stableFrames:number)
   if(best.chords.every(z=>z.support>=.5))return {status:"measured",reason:"Original pitch ranks strongest against independently retained bass, complete melody and named chords. Audition the musical result.",pitchSemitones:0,...baseEvidence,scores};
   return unavailable("Original pitch ranks strongest, but named chord evidence remains incomplete.",scores);
  }
- if(best.localSupport-base.localSupport<.04||["bass","other","melody"].some(l=>best.lanes[l as Lane].some((z,q)=>z.support-base.lanes[l as Lane][q]!.support<.025))||
-  ["guitar","piano"].some(l=>best.lanes[l as Lane].some((z,q)=>z.n>=20&&z.support-base.lanes[l as Lane][q]!.support<-.02))||
+ if(best.localSupport-base.localSupport<.04||(named?["bass","guitar","piano","melody"]:["bass","other","melody"]).some(l=>best.lanes[l as Lane].some((z,q)=>z.support-base.lanes[l as Lane][q]!.support<.025))||
+  (named?["other","guitar","piano"]:["guitar","piano"]).some(l=>best.lanes[l as Lane].some((z,q)=>z.n>=20&&z.support-base.lanes[l as Lane][q]!.support<-.02))||
   best.chords.some((z,q)=>z.support<.5||z.support-base.chords[q]!.support<.15||best.distinctChords[q]!.support<.5||best.distinctChords[q]!.support-base.distinctChords[q]!.support<.15)||
   mean(best.chords.map(z=>z.support))-Math.max(...scores.filter(s=>s!==best).map(s=>mean(s.chords.map(z=>z.support))))<.05)
   return unavailable("Local bass, melody, sparse lanes and independently named chord observations do not all support the same transpose.",scores);
  return {status:"measured",reason:"Complete-performance bass and melody support, retained extra-lane checks, and independently named chord evidence agree on a vocal-only pitch move.",pitchSemitones:best.pitchSemitones,...baseEvidence,scores};
+}
+
+/** Alternative evidence for a six-stem bank whose residual Other lane is
+ * sparse. Do not override a measured result or any substantive harmonic
+ * disagreement: this path is reached ONLY when legacy coverage itself fails.
+ * Both actual named melodic lanes must corroborate the same move, not the
+ * aggregate melody counted twice. The same original render and repeat gates
+ * still apply. No claim that every separated lane is free of leakage. */
+export function chooseNativeDeepNamedHarmonyFallback(placed:readonly Row[],stableFrames:number):NativeDeepHarmony|null{
+ const legacy=placed.filter(r=>r.chroma.bass&&r.chroma.other&&r.chroma.melody);
+ const quarter=(rows:readonly Row[],q:number)=>rows.filter(r=>r.quarter===q);
+ if(legacy.length>=.65*stableFrames&&[0,1,2,3].every(q=>quarter(legacy,q).length>=40))return null;
+ const named=placed.filter(r=>r.chroma.bass&&r.chroma.guitar&&r.chroma.piano&&r.chroma.melody);
+ if(named.length<.65*stableFrames||named.length>stableFrames||
+  [0,1,2,3].some(q=>quarter(named,q).length<40||quarter(named,q).length<.65*quarter(placed,q).length))return null;
+ // Confirm missing residual really is the limiting lane. All other pitch
+ // evidence remains available over the same placed time observations.
+ if(![0,1,2,3].some(q=>quarter(legacy,q).length<.65*quarter(named,q).length))return null;
+ const decision=chooseDeepHarmony(named,stableFrames,true);
+ if(decision.status!=="measured")return null;
+ const shift=decision.pitchSemitones,alternatives=Array.from({length:9},(_,i)=>i-4).filter(i=>i!==shift);
+ const support=(rows:readonly Row[],lane:Lane,pitch:number)=>mean(rows.map(r=>r.chroma[lane]![pc(r.note+pitch)]!));
+ const distinct=(rows:readonly Row[])=>rows.filter((r,i)=>!i||r.note!==rows[i-1]!.note||r.timeMs-rows[i-1]!.timeMs>=150);
+ for(let q=0;q<4;q++){
+  const events=distinct(quarter(named,q));
+  // Split actual independent note events in time, not duplicate F0 frames.
+  // Each half of every quarter must independently select the same candidate.
+  const split=events[Math.floor(events.length/2)]?.timeMs;
+  if(split===undefined)return null;
+  for(const half of [events.filter(r=>r.timeMs<split),events.filter(r=>r.timeMs>=split)]){
+   if(half.length<12||new Set(half.map(r=>pc(r.note))).size<4)return null;
+   for(const lane of ["bass","guitar","piano","melody"] as const){
+    const chosen=support(half,lane,shift);
+    if(chosen-Math.max(...alternatives.map(p=>support(half,lane,p)))<.025)return null;
+   }
+   const namedChords=half.filter(r=>r.chord);
+   if(namedChords.length<12||mean(namedChords.map(r=>Number(r.chord!.includes(pc(r.note+shift)))))<.5)return null;
+   if(shift!==0&&mean(namedChords.map(r=>Number(r.chord!.includes(pc(r.note+shift)))))-mean(namedChords.map(r=>Number(r.chord!.includes(pc(r.note)))))<.15)return null;
+  }
+  // Evaluate the real residual wherever it exists (even outside jointly
+  // matched named windows); sparse but meaningful contradictory observations
+  // must not be lost merely because the other two lanes are absent.
+  const residual=distinct(quarter(placed,q).filter(r=>r.chroma.other));
+  if(residual.length>=12&&support(residual,"other",shift)<support(residual,"other",0)-.02)return null;
+ }
+ return {...decision,witness:"guitar-piano-and-complete-melody",reason:"Other residual is sparse; independently measured Bass, Guitar, Piano, complete melody and named chords agree across separate note-event partitions."};
 }
 
 /** Preserve the exact old eligibility gate. Explain whether sparse backing
@@ -53,7 +104,7 @@ export function chooseNativeDeepHarmony(rows:readonly Row[],stableFrames:number)
 export function describeNativeDeepBackingCoverage(rows:readonly Row[],stableFrames:number){
  const coverage=[0,1,2,3].map(quarter=>{
   const g=rows.filter(r=>r.quarter===quarter);
-  return {quarter,placed:g.length,matched:g.filter(r=>r.chroma.bass&&r.chroma.other&&r.chroma.melody).length,
+  return {quarter,placed:g.length,matched:g.filter(r=>r.chroma.bass&&r.chroma.other&&r.chroma.melody).length,namedMatched:g.filter(r=>r.chroma.bass&&r.chroma.guitar&&r.chroma.piano&&r.chroma.melody).length,
    bass:g.filter(r=>r.chroma.bass).length,other:g.filter(r=>r.chroma.other).length,guitar:g.filter(r=>r.chroma.guitar).length,piano:g.filter(r=>r.chroma.piano).length,melody:g.filter(r=>r.chroma.melody).length};
  });
  const matched=coverage.reduce((s,r)=>s+r.matched,0);
@@ -126,9 +177,16 @@ export function fitNativeDeepVocalHarmony(plan:NativeRoleClockPlan,selected:read
   });
   const rows=placedRows.filter(r=>r.chroma.bass&&r.chroma.other&&r.chroma.melody);
   const count=voice.passes.length===1?stable.length:frames.length;
-  const chosen=chooseNativeDeepHarmony(rows,count),evidence=describeNativeDeepBackingCoverage(placedRows,count);
-  const fit={...chosen,backingCoverage:evidence.coverage,...(chosen.status==="unavailable"&&chosen.reason.startsWith("Too little sustained vocalist evidence")&&evidence.reason?{reason:evidence.reason}:{})};
-  const check:NativeDeepPassCheck={timelineStartFrame:p.timelineStartFrame,durationFrames:p.durationFrames,sourceDurationFrames:p.sourceDurationFrames,status:fit.status,reason:fit.reason,pitchSemitones:fit.pitchSemitones,stableFrames:fit.stableFrames,matchedFrames:fit.matchedFrames,backingCoverage:fit.backingCoverage};
+  const legacy=chooseNativeDeepHarmony(rows,count);
+  const independentNamedAssets=new Set(["bass","guitar","piano"].map(role=>bed.find(r=>r.role===role)?.stemChecksumSha256)).size===3;
+  const alternative=legacy.status==="unavailable"&&legacy.reason.startsWith("Too little sustained vocalist evidence")&&independentNamedAssets?chooseNativeDeepNamedHarmonyFallback(placedRows,count):null;
+  // Do not promote the alternative from abstract pitch-class controls alone.
+  // Preserve the candidate separately; actual acoustic positive and real
+  // song verification are still required before automatic pitch changes.
+  const namedLaneCandidate:NamedLaneCandidate|undefined=alternative?{status:"unverified-for-automatic-render",pitchSemitones:alternative.pitchSemitones,witness:"guitar-piano-and-complete-melody",matchedFrames:alternative.matchedFrames}:undefined;
+  const chosen=legacy,evidence=describeNativeDeepBackingCoverage(placedRows,count);
+  const fit={...chosen,...(namedLaneCandidate?{namedLaneCandidate}:{}),backingCoverage:evidence.coverage,...(chosen.status==="unavailable"&&chosen.reason.startsWith("Too little sustained vocalist evidence")&&evidence.reason?{reason:evidence.reason}:{})};
+  const check:NativeDeepPassCheck={...(fit.namedLaneCandidate?{namedLaneCandidate:fit.namedLaneCandidate}:{}),timelineStartFrame:p.timelineStartFrame,durationFrames:p.durationFrames,sourceDurationFrames:p.sourceDurationFrames,status:fit.status,reason:fit.reason,pitchSemitones:fit.pitchSemitones,stableFrames:fit.stableFrames,matchedFrames:fit.matchedFrames,backingCoverage:fit.backingCoverage};
   return {fit,frames,check};
  });
  let harmony=placed[0]!.fit;

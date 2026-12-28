@@ -11,6 +11,7 @@ import {analyseStereoPcm,downsampleToAnalysisPcm,measuredIsolatedDrumPhaseGrid} 
 import {detectSpectralAttacks,detectVocalPitchFrames} from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
 import {refineVerifiedNativeClock} from "@workspace/arena/lib/waveyard/studio/native-clock-refinement";
 import {weightedPulseEnvelope,weightedPulseEnvelopeSet,measureCoherentPulse,describeSourcePulseCorroboration} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
+import {qualifyLocalVocalPhraseClock} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-phrase";
 import {qualifyDraftPhaseClock,proposeDraftPreparedPhase,assembleDraftPreparedWindow} from "@workspace/arena/lib/waveyard/studio/draft-prepared-phase";
 import {analyseNativeSourceClock} from "../../../../waveyard/projects/[id]/mashup/native-source-clock";
 type Source=typeof sourceAssets.$inferSelect;type Stem=typeof stemAssets.$inferSelect;
@@ -24,7 +25,9 @@ async function readStem(stem:Stem,frames:number){
  if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)return null;
  const wav=decodeWav16(bytes);return wav&&wav.frames===frames&&wav.sampleRate===44100&&wav.channels===2?wav.samples:null;
 }
-async function sourceClock(source:Source,drum:Stem,frames:number):Promise<Clock|null>{
+async function sourceClock(source:Source,drum:Stem,frames:number):Promise<Clock|null>;
+async function sourceClock(source:Source,drum:Stem,frames:number,range:{startMs:number;endMs:number}):Promise<NonNullable<ReturnType<typeof qualifyLocalVocalPhraseClock>>|null>;
+async function sourceClock(source:Source,drum:Stem,frames:number,range?:{startMs:number;endMs:number}){
  if(source.projectId!==drum.projectId||source.id!==drum.sourceAssetId||drum.stemType!=="drums"||!sha(source.checksumSha256)||!sha(drum.checksumSha256)||source.fileSizeBytes>MAX_SOURCE_BYTES||frames<44100*45||frames>MAX_FRAMES)return null;
  const key=[source.projectId,source.id,source.checksumSha256,drum.id,drum.checksumSha256,frames].join(":");
  // Cache only analysis, not verification of current immutable bytes.
@@ -33,9 +36,21 @@ async function sourceClock(source:Source,drum:Stem,frames:number):Promise<Clock|
   const file=join(temp,randomUUID());await getStorage().getToFile(source.storageKey,file);if(await checksumFile(file)!==source.checksumSha256)return null;
   const decoded=await decodeSourceToStereoPcm(file,{},{},{requireSampleRate:44100}),raw=decoded.pcm,dr=await readStem(drum,frames);
   if(raw.length!==frames*2||!dr)return null;
-  const cached=verifiedClocks.get(key);if(cached)return cached;
+  const cached=verifiedClocks.get(key);if(cached&&!range)return cached;
   const measured=analyseNativeSourceClock(raw,dr);if(!measured.ok)return null;
-  const {metadata}=measured,span=frames/44.1,fit=refineVerifiedNativeClock({...metadata,durationMs:span});if(!fit)return null;
+  const {metadata}=measured,span=frames/44.1,fit=refineVerifiedNativeClock({...metadata,durationMs:span});
+  if(range){
+   // Never manufacture an observed clock from constant BPM. The current
+   // measured beat grid is checked against independently extracted attacks
+   // from the exact original mix and exact isolated drums in the draft range.
+   const coarseBpm=fit?.bpm??metadata.bpm;
+   const bands=weightedPulseEnvelopeSet(raw),drEnvelope=weightedPulseEnvelope(dr),measure=(env:typeof drEnvelope)=>measureCoherentPulse({...env,coarseBpm});
+   const pulse=describeSourcePulseCorroboration({drums:measure(drEnvelope),broadband:measure(bands.all),bands:{low:measure(bands.low),middle:measure(bands.middle),upper:measure(bands.upper)}});
+   if(pulse.status==="unverified"?pulse.reason==="conflicting stable spectral clock":Math.abs(pulse.bpm/coarseBpm-1)>.025)return null;
+   return qualifyLocalVocalPhraseClock({sourceChecksumSha256:source.checksumSha256,drumChecksumSha256:drum.checksumSha256,frames,grid:metadata.beatGridMs,confidence:metadata.confidence,
+    rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(raw)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(dr)),...range});
+  }
+  if(!fit)return null;
   const bands=weightedPulseEnvelopeSet(raw),drEnvelope=weightedPulseEnvelope(dr),measure=(env:typeof drEnvelope)=>measureCoherentPulse({...env,coarseBpm:fit.bpm});
   const rawPulse=describeSourcePulseCorroboration({drums:measure(drEnvelope),broadband:measure(bands.all),bands:{low:measure(bands.low),middle:measure(bands.middle),upper:measure(bands.upper)}});
   const base={sourceChecksumSha256:source.checksumSha256,drumChecksumSha256:drum.checksumSha256,frames,grid:metadata.beatGridMs,fit,confidence:metadata.confidence,rawPulse};
@@ -65,7 +80,9 @@ export async function suggestPreparedDraftPhase(input:{
   const {leadSource,leadDrum,leadFrames,donorSource,donorDrum,vocal,donorFrames,ratio,preparedFrames,clipStartFrame,clipFrames,parentStartFrame,backingStartFrame,backingSourceOffsetFrame,backingFrames,targetFrames,otherVocalIntervals,readPrepared}=input;
   if(vocal.stemType!=="vocals"||vocal.sourceAssetId!==donorSource.id||vocal.separationJobId!==donorDrum.separationJobId||vocal.projectId!==donorSource.projectId||
    leadSource.projectId!==donorSource.projectId||clipFrames<44100*8||clipFrames>44100*120||preparedFrames!==Math.round(donorFrames*ratio)||parentStartFrame<0||parentStartFrame+clipFrames>preparedFrames)return null;
-  const lead=await sourceClock(leadSource,leadDrum,leadFrames),donor=await sourceClock(donorSource,donorDrum,donorFrames);if(!lead||!donor)return null;
+  const lead=await sourceClock(leadSource,leadDrum,leadFrames),donor=await sourceClock(donorSource,donorDrum,donorFrames);
+  const localEligible=clipFrames>=44100*16&&clipFrames<=44100*40;
+  if((!lead||!donor)&&!localEligible)return null;
   const source=await readStem(vocal,donorFrames);if(!source)return null;
   const margin=8820,sourceMin=Math.max(0,Math.floor(parentStartFrame/ratio)-margin),sourceMax=Math.min(donorFrames,Math.ceil((parentStartFrame+clipFrames)/ratio)+margin);
   const mono=downsampleToAnalysisPcm(source.subarray(sourceMin*2,sourceMax*2)),voiced=detectVocalPitchFrames(mono).filter(f=>f.voiced&&f.confidence>=.75&&f.nearestMidiNote!==null);
@@ -73,6 +90,15 @@ export async function suggestPreparedDraftPhase(input:{
   const from=Math.max(0,parentStartFrame-margin),to=Math.min(preparedFrames,parentStartFrame+clipFrames+margin),prepared=await assembleDraftPreparedWindow({from,to,preparedFrames,read:readPrepared});
   if(!prepared||prepared.length!==(to-from)*2)return null;
   const preparedAttacksMs=detectSpectralAttacks(downsampleToAnalysisPcm(prepared)).filter(a=>a.confidence>=.5&&a.strength>=.15).map(a=>a.timestampMs+from/44.1).filter(t=>t<preparedFrames/44.1);
-  return proposeDraftPreparedPhase({lead,donor,vocalChecksumSha256:vocal.checksumSha256,ratio,preparedFrames,clipStartFrame,clipFrames,parentStartFrame,backingStartFrame,backingSourceOffsetFrame,backingFrames,targetFrames,voicedAttacksMs,preparedAttacksMs,otherVocalIntervals});
+  const evidence={vocalChecksumSha256:vocal.checksumSha256,ratio,preparedFrames,clipStartFrame,clipFrames,parentStartFrame,backingStartFrame,backingSourceOffsetFrame,backingFrames,targetFrames,voicedAttacksMs,preparedAttacksMs,otherVocalIntervals};
+  const global=lead&&donor?proposeDraftPreparedPhase({...evidence,lead,donor}):null;
+  if(global||!localEligible)return global;
+  const sourceStart=parentStartFrame/44.1/ratio,sourceEnd=(parentStartFrame+clipFrames)/44.1/ratio;
+  const bedStart=(clipStartFrame-backingStartFrame+backingSourceOffsetFrame)/44.1,bedEnd=bedStart+clipFrames/44.1;
+  const range=(startMs:number,endMs:number,frames:number)=>({startMs:Math.max(0,startMs-900),endMs:Math.min(frames/44.1,endMs+900)});
+  const sr=range(sourceStart,sourceEnd,donorFrames),br=range(bedStart,bedEnd,leadFrames);
+  if([sr,br].some(r=>r.endMs-r.startMs<16000||r.endMs-r.startMs>45000))return null;
+  const localLead=await sourceClock(leadSource,leadDrum,leadFrames,br),localDonor=await sourceClock(donorSource,donorDrum,donorFrames,sr);
+  return localLead&&localDonor?proposeDraftPreparedPhase({...evidence,lead:localLead,donor:localDonor}):null;
  }catch{return null;}
 }

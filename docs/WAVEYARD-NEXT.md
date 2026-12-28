@@ -1,5 +1,7 @@
 # Waveyard: resume here
 
+> **2026-12-28 accepted integration:** Fetch `origin/waveyard/moses-archived-integration-20261228` as the common source for new isolated agent tasks. Read [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md) first. All older shared-handoff instructions and progress below are historical; do not restart from them or overwrite any shared or main ref.
+
 Track pass/fail/unverified release evidence in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
 See the [branch reuse notes](WAVEYARD-BRANCH-LESSONS.md) before changing the Studio bridge or rebuilding a benchmark.
 

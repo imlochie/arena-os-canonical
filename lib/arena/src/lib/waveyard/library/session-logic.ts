@@ -33,6 +33,7 @@ import {
   type StemGrooveEvidence,
 } from "../types/stem-groove";
 import { normalizePerformance, type PerformanceSettings } from "./performance";
+import { readLeadClockWitness, type LeadClockWitness } from "./lead-clock-witness";
 
 // ------------------------------------------------------------- transitions
 
@@ -44,16 +45,20 @@ export type LeadClock = {
   start: number;
   offsetMs: number;
   stretch: number;
+  /** Undefined is an old copy; null is corrupt evidence and must not replan. */
+  witness?: LeadClockWitness | null;
 };
 
 export function readLeadClock(value: unknown): LeadClock | null {
   if (!value || typeof value !== "object") return null;
-  const { trackId, start, offsetMs, stretch } = value as Partial<LeadClock>;
+  const { trackId, start, offsetMs, stretch, witness } = value as Partial<LeadClock>;
   if (typeof trackId !== "string" || !trackId || trackId.length > 64
     || typeof start !== "number" || !Number.isFinite(start) || start < 0 || start > 86400
     || typeof offsetMs !== "number" || !Number.isFinite(offsetMs) || Math.abs(offsetMs) > 86400000
     || typeof stretch !== "number" || !(stretch >= .25 && stretch <= 4)) return null;
-  return { trackId, start, offsetMs, stretch };
+  const parsed = witness === undefined ? undefined : readLeadClockWitness(witness);
+  return { trackId, start, offsetMs, stretch, ...(parsed !== undefined
+    ? { witness: parsed?.guest.trackId === trackId ? parsed : null } : {}) };
 }
 
 export interface TransitionConfig {
@@ -419,6 +424,42 @@ export function hasUsableLiveDrumTempoDonor(
     && stem.engine !== "passthrough-unseparated";
 }
 
+/** A saved Fit's exact output/source duration ratio is a creative decision,
+ * not a new tempo estimate. Legacy rows deliberately keep their old behavior. */
+export function validSavedFitStretchRatio(value:unknown):value is number {
+  return typeof value==="number"&&Number.isFinite(value)
+    && value>=LIVE_STEM_AUTO_STRETCH_MIN_RATIO&&value<=LIVE_STEM_AUTO_STRETCH_MAX_RATIO;
+}
+export function validSavedFitGain(value:unknown):value is number {
+  return typeof value==="number"&&Number.isFinite(value)&&value>=.5&&value<=2;
+}
+
+export function resolveSavedFitStretchRatio(saved: {passageShift?:number|null;fittedStretchRatio?:number|null}, derived:number|null):number|null {
+  return saved.passageShift!=null&&validSavedFitStretchRatio(saved.fittedStretchRatio)
+    ? saved.fittedStretchRatio : derived;
+}
+
+/** A Fit is only offered on the recipient's native clock. An unrelated
+ * drum selection must not promote a new whole-deck tempo afterwards.
+ * Match the exact selected real source/donor assets; stale, manual and
+ * incomplete entries don't establish fitted-clock authority. */
+export function savedLeadFitPinsClock(
+  swap: {stemType:string;fromStemAssetId:string|null;toStemAssetId:string|null;atSeconds:number;passageShift?:number|null;donorEntryOffsetMs:number|null},
+  originalStems: readonly {id:string;stemType:string;engine:string;durationSeconds:number}[],
+  donorStem: {id:string;stemType:string;engine?:string;durationSeconds:number}|null,
+): boolean {
+  if (!["vocals","bass","other"].includes(swap.stemType)
+    || !Number.isSafeInteger(swap.passageShift) || Math.abs(swap.passageShift!)>4
+    || !Number.isSafeInteger(swap.donorEntryOffsetMs) || swap.donorEntryOffsetMs!<0
+    || !Number.isFinite(swap.atSeconds)||swap.atSeconds<0
+    || !swap.fromStemAssetId || !swap.toStemAssetId || !donorStem
+    || donorStem.id!==swap.toStemAssetId || donorStem.stemType!==swap.stemType
+    || donorStem.engine==="passthrough-unseparated"||!donorStem.engine
+    || !Number.isFinite(donorStem.durationSeconds)||swap.donorEntryOffsetMs!>=donorStem.durationSeconds*1000) return false;
+  return originalStems.some(s=>s.id===swap.fromStemAssetId&&s.stemType===swap.stemType
+    && !!s.engine&&s.engine!=="passthrough-unseparated"&&Number.isFinite(s.durationSeconds)&&swap.atSeconds<s.durationSeconds);
+}
+
 /**
  * A live drum replacement may become the tempo master only when both songs
  * have reliable BPM and beat-grid evidence and the required donor stretch is
@@ -429,14 +470,16 @@ export function resolveLiveDrumTempoMaster(
   recipientBpm: number | null,
   donorBpm: number | null,
   evidence: LiveStemTempoEvidence,
-  keepRecipientTempo = false,
+  keepRecipientTempo: boolean | "saved-role-fit" = false,
 ): LiveDrumTempoMasterResolution {
   if (keepRecipientTempo) {
     return {
       master: "current-track",
       playbackRate: 1,
       donorBpm,
-      reason: "The fitted drum passage follows the current track's tempo.",
+      reason: keepRecipientTempo==="saved-role-fit"
+        ? "The saved fitted passage keeps the current track's tempo; replacement drums follow that clock."
+        : "The fitted drum passage follows the current track's tempo.",
     };
   }
   if (

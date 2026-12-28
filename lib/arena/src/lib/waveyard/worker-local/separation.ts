@@ -24,7 +24,7 @@
  *    metadata while separating, so the UI polls one honest number.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -37,7 +37,7 @@ import type { drizzle } from "drizzle-orm/node-postgres";
 
 import { processingJobs, sourceAnalyses, sourceAssets, stemAssets, waveformJobs } from "@workspace/db/waveyardSchema";
 import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
-import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
+import { encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { getStorage, privateObjectKey } from "@workspace/arena/lib/waveyard/storage";
 import { enqueueWaveform } from "@workspace/arena/lib/waveyard/queue";
 import { chooseStemForHarmony, ensureStemHarmonyAnalysis } from "@workspace/arena/lib/waveyard/stem-harmony-analysis";
@@ -56,7 +56,9 @@ import {
   type SeparatedStems,
 } from "@workspace/arena/lib/waveyard/separation/mdx";
 import { runDeepSeparation } from "@workspace/arena/lib/waveyard/separation/deep";
-import { DEEP_MODEL_ID, isDeepSeparationMode } from "@workspace/arena/lib/waveyard/separation/modes";
+import { writeDeepSeparationInput, type DeepInputPreparation } from "../separation/deep-input-dc";
+import { deepModelSpec, isDeepSeparationMode } from "@workspace/arena/lib/waveyard/separation/modes";
+import { assertDeepOutputRoles, canonicalizeDeepOutputPcm } from "../separation/deep-output-pcm";
 import {
   createSessionWithProviderFallback,
   loadOrtModule,
@@ -615,12 +617,6 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       throw new Error(`Decoder returned ${decoded.sampleRate} Hz — the engine requires 44100 Hz.`);
     }
     const frames = decoded.pcm.length >> 1;
-    const left = new Float32Array(frames);
-    const right = new Float32Array(frames);
-    for (let i = 0; i < frames; i += 1) {
-      left[i] = decoded.pcm[i * 2];
-      right[i] = decoded.pcm[i * 2 + 1];
-    }
 
     // One inference pass per DISTINCT model. Each MDX pass produces both
     // primary and secondary stems, so separate output rows that use the same
@@ -628,65 +624,66 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
     // The deep pass opens no MDX engine at all — its engine is the
     // owner-prepared bridge, and its outputs land as six WAV files.
     type OpenedEngines = Awaited<ReturnType<typeof openEngine>>;
-    type StemOutput = { stemType: string; channels: Float32Array[]; model: string; modelVersion: string; sampleCount: number };
+    type StemOutput = { stemType: string; model: string; modelVersion: string; sampleCount: number } & ({ channels: Float32Array[] } | { preparedWav: { path: string; bytes: number } });
     const stemOutputs: StemOutput[] = [];
     let resolvedDevice: string | null = null;
     let engineKind: "mdx" | "demucs" = "mdx";
     let runModels: string[] = [];
+    let deepInputPreparation: DeepInputPreparation | null = null;
 
     if (deepPass) {
       engineKind = "demucs";
-      runModels = [DEEP_MODEL_ID];
+      const deepSpec = deepModelSpec(payload.model);
+      runModels = [deepSpec.id];
       // Demucs reads a FILE, so hand it the exact PCM this handler already
       // decoded (44.1 kHz stereo) — never the raw stored container, whose
       // decode-ability would otherwise be the owner's engine's problem.
       const deepInputPath = join(temporaryDirectory, "deep-input.wav");
-      await writeFile(deepInputPath, encodeWav16(decoded.pcm, 44_100));
+      // Demucs v4 restores its common input mean once per output lane. Center
+      // only the temporary quantized PCM input when meaningful DC is present.
+      deepInputPreparation = await writeDeepSeparationInput(deepInputPath, encodeWav16(decoded.pcm, 44_100));
       // The engine's own percent into the durable row's metadata (same
       // contract as the MDX path): the deep pass reports real progress.
       let lastDeepPercent = -1;
       const deep = await runDeep({
         inputPath: deepInputPath,
+        modelId: deepSpec.id,
         outputDirectory: join(temporaryDirectory, "deep-output"),
         requestedDevice: payload.requestedDevice,
         signal: deps.signal,
         onProgress: (percent) => {
           if (percent === lastDeepPercent) return;
           lastDeepPercent = percent;
-          persistProgress({ done: percent, total: 100, percent, phase: "deep", model: DEEP_MODEL_ID });
+          persistProgress({ done: percent, total: 100, percent, phase: "deep", model: deepSpec.id });
         },
       });
       resolvedDevice = deep.resolvedDevice;
+      if (deep.model !== deepSpec.id || deep.modelName !== deepSpec.name) {
+        throw new Error("Deep engine output does not match the requested model.");
+      }
+      assertDeepOutputRoles(deep.stems, deepSpec.stems);
       for (const stem of deep.stems) {
-        // The bridge guarantees six WAV files; the handler still verifies
-        // each one is exactly what persistence will claim (16-bit stereo
-        // 44.1 kHz) — a corrupt output must never become a stem row.
-        const decodedStem = decodeWav16(new Uint8Array(await readFile(stem.path)));
-        if (decodedStem === null) {
-          throw new Error(`The deep engine's ${stem.stemType} stem is not a readable 16-bit PCM WAV.`);
-        }
-        if (decodedStem.sampleRate !== 44_100) {
-          throw new Error(`The deep engine's ${stem.stemType} stem is ${decodedStem.sampleRate} Hz — the pipeline stores 44100 Hz.`);
-        }
-        if (decodedStem.channels !== 2) {
-          throw new Error(`The deep engine's ${stem.stemType} stem has ${decodedStem.channels} channels — the pipeline stores stereo.`);
-        }
-        const stemFrames = decodedStem.frames;
-        const stemLeft = new Float32Array(stemFrames);
-        const stemRight = new Float32Array(stemFrames);
-        for (let i = 0; i < stemFrames; i += 1) {
-          stemLeft[i] = decodedStem.samples[i * 2];
-          stemRight[i] = decodedStem.samples[i * 2 + 1];
-        }
+        await assertSeparationNotCancelled(database, job.id, deps.signal);
+        const path = join(temporaryDirectory, `canonical-deep-${stem.stemType}.wav`);
+        // Validate the complete clock and preserve every signed PCM sample.
+        // These are temporary canonical WAVs: no bank objects are uploaded
+        // until all expected lanes have passed.
+        const canonical = await canonicalizeDeepOutputPcm(stem.path, path, frames);
         stemOutputs.push({
           stemType: nameStem(stem.stemType),
-          channels: [stemLeft, stemRight],
-          model: DEEP_MODEL_ID,
+          preparedWav: { path, bytes: canonical.bytes },
+          model: deepSpec.id,
           modelVersion: deep.modelVersion,
-          sampleCount: stemFrames,
+          sampleCount: canonical.frames,
         });
       }
     } else {
+      const left = new Float32Array(frames);
+      const right = new Float32Array(frames);
+      for (let i = 0; i < frames; i += 1) {
+        left[i] = decoded.pcm[i * 2];
+        right[i] = decoded.pcm[i * 2 + 1];
+      }
       const groups = new Map<string, { spec: MdxModelSpec; outputs: typeof runs }>();
       for (const run of runs) {
         const existing = groups.get(run.spec.id);
@@ -802,27 +799,36 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       stage: "validating",
       resolvedDevice,
     });
-    const shouldBuildMixCorrection = parentStem === null && recipe?.id === "stems_4";
+    const planarOutputs = stemOutputs.filter((stem): stem is Extract<StemOutput, { channels: Float32Array[] }> => "channels" in stem);
+    const shouldBuildMixCorrection = parentStem === null && recipe?.id === "stems_4" && planarOutputs.length === stemOutputs.length;
     if (shouldBuildMixCorrection && process.env.WAVEYARD_EXPERIMENTAL_BASS_RECOVERY === "1"
-      && recoverWeakMdxBass(decoded.pcm, stemOutputs) > 0) {
+      && recoverWeakMdxBass(decoded.pcm, planarOutputs) > 0) {
       const bass = stemOutputs.find(stem => stem.stemType === "bass")!;
       bass.modelVersion = (bass.modelVersion ?? bass.model) + "+tonal-sub-recovery-v2";
     }
     if (shouldBuildMixCorrection && process.env.WAVEYARD_EXPERIMENTAL_BASS_CLEANUP === "1"
-      && trimBassMidrangeBleed(decoded.pcm, stemOutputs) > 0) {
+      && trimBassMidrangeBleed(decoded.pcm, planarOutputs) > 0) {
       const bass = stemOutputs.find(stem => stem.stemType === "bass")!;
       bass.modelVersion += "+sparse-bass-cleanup-v3";
     }
     const mixCorrectionGain = shouldBuildMixCorrection
-      ? mixCorrectionHeadroomGain(decoded.pcm, stemOutputs)
+      ? mixCorrectionHeadroomGain(decoded.pcm, planarOutputs)
       : null;
     const values: (typeof stemAssets.$inferInsert)[] = [];
     for (const stem of stemOutputs) {
       await assertSeparationNotCancelled(database, job.id, deps.signal);
-      const wav = encodeWav16(interleavePlanar(stem.channels, mixCorrectionGain ?? 1), 44_100);
-      // Layered stem types ("other/vocals") must become safe filenames.
-      const stemPath = join(temporaryDirectory, `${stem.stemType.replace(/[^a-zA-Z0-9_-]+/g, "-")}.wav`);
-      await writeFile(stemPath, wav);
+      let stemPath: string;
+      let fileSizeBytes: number;
+      if ("preparedWav" in stem) {
+        stemPath = stem.preparedWav.path;
+        fileSizeBytes = stem.preparedWav.bytes;
+      } else {
+        const wav = encodeWav16(interleavePlanar(stem.channels, mixCorrectionGain ?? 1), 44_100);
+        // Layered stem types ("other/vocals") must become safe filenames.
+        stemPath = join(temporaryDirectory, `${stem.stemType.replace(/[^a-zA-Z0-9_-]+/g, "-")}.wav`);
+        await writeFile(stemPath, wav);
+        fileSizeBytes = wav.length;
+      }
       const checksum = await checksumFile(stemPath);
       const storageKey = privateObjectKey(job.projectId, "stem", "wav");
       // A storage provider may write the object and then lose its acknowledgement.
@@ -844,7 +850,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
         channels: 2,
         codec: "pcm_s16le",
         format: "wav",
-        fileSizeBytes: wav.length,
+        fileSizeBytes,
       });
     }
     if (mixCorrectionGain !== null) {
@@ -853,7 +859,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       const correctionBytes = await writeMixCorrectionWav(
         correctionPath,
         decoded.pcm,
-        stemOutputs,
+        planarOutputs,
         mixCorrectionGain,
       );
       const checksum = await checksumFile(correctionPath);
@@ -906,6 +912,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
             mixCorrection: mixCorrectionGain === null
               ? { available: false, reason: shouldBuildMixCorrection ? "unaligned-stems" : "not-supported-for-this-separation" }
               : { available: true, gain: mixCorrectionGain, hidden: true },
+            ...(deepInputPreparation?.mode === "float32-dc-centered" ? { deepInputPreparation } : {}),
           }),
         })
         .where(and(

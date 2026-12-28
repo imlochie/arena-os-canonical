@@ -23,7 +23,7 @@ import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/sy
 import {
   clipTempoMapMatches,
   makeLocalTempoMapWindow,
-  parsePersistedClipTempoMap,
+  parseSavedClipTimingMaps,
   reconcileRoundedUniformSourceEnd,
   renderLocalTempoMapRange,
   prepareWholeRoleSource,
@@ -168,13 +168,13 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
   const rawBindings = rawMashupPlan && typeof rawMashupPlan === "object" && !Array.isArray(rawMashupPlan)
     ? (rawMashupPlan as Record<string, unknown>).clipTimingMaps
     : undefined;
-  const mapByClipId = new Map<string, PersistedClipTempoMap>();
-  if (Array.isArray(rawBindings)) {
-    for (const rawBinding of rawBindings) {
-      const map = parsePersistedClipTempoMap(rawBinding);
-      if (map && !mapByClipId.has(map.clipId)) mapByClipId.set(map.clipId, map);
-    }
+  const liveClipIds=new Set<string>();
+  for(const track of value.tracks){
+    if(track&&typeof track==="object"&&Array.isArray(track.clips))
+      for(const clip of track.clips)if(clip&&typeof clip.id==="string")liveClipIds.add(clip.id);
   }
+  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds);
+  if(!mapByClipId)throw new ExportFailure("invalid_snapshot","Saved prepared clip timing bindings are invalid or duplicated.");
   const tracks = value.tracks.map((track): SnapshotTrack => {
     if (!track || typeof track !== "object") throw new ExportFailure("invalid_snapshot", "Persisted remix track is invalid.");
     const candidate = track as Record<string, unknown>;
@@ -243,6 +243,9 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
           sessionTempoBpm: tempoBpm,
           stemDurationMs: snapshotClip.sourceOffsetMs + (map.preparedRole?map.preparedRole.sourceFrames/44.1:map.points.at(-1)!.sourceMs),
         })) snapshotClip.localTempoMap = map;
+        if(map?.preparedRole&&(!snapshotClip.localTempoMap||!snapshotClip.tempoSyncEnabled||snapshotClip.sourceRate!==null||
+            snapshotClip.pitchShiftSemitones!==map.preparedRole.pitchSemitones))
+          throw new ExportFailure("invalid_snapshot","Saved prepared clip no longer matches its exact timeline or transform.");
         return snapshotClip;
       }),
     };
@@ -290,6 +293,22 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
     tracks,
     automation,
   };
+}
+
+/** Final gate after actual PCM preparation, before any generic tempo fallback.
+ * A prepared draft slice is required in its own right, even in older plans
+ * without the redundant bed/donor stem-id lists. */
+export function assertRequiredExportClipMaps(
+  clips:readonly Pick<SnapshotClip,"stemAssetId"|"localTempoMap">[],
+  requiredStemIds:readonly string[],
+  rendered:ReadonlyMap<number,unknown>,
+):void {
+  const required=new Set(requiredStemIds);
+  for(const [index,clip] of clips.entries()){
+    if((required.has(clip.stemAssetId)||clip.localTempoMap?.preparedRole)&&!rendered.has(index))
+      throw new ExportFailure("bed_tempo_map_unavailable",
+        "A required saved stem timing map no longer matches its clip or source audio. Restore the original clip or regenerate the mashup; export will not silently use a different tempo.");
+  }
 }
 
 function assertValidCrossfades(tracks: SnapshotTrack[]) {
@@ -533,7 +552,8 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
 
   // A saved local map is used only when its clip, session tempo, source bytes,
   // stem bytes, and decoded PCM window all still agree. Otherwise that clip
-  // returns to the existing BPM-based continuous tempo path.
+  // returns to the existing BPM-based continuous tempo path only for legacy
+  // optional maps; required and exact prepared clips fail closed below.
   const mappedInputByClipIndex = new Map<number, { path: string; inputIndex: number }>();
   const actualStemChecksumById = new Map<string, string>();
   let nextInputIndex = stems.length;
@@ -628,13 +648,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     await writeFile(mappedPath, encodeFloatWav32(rendered, decoded.sampleRate));
     mappedInputByClipIndex.set(index, { path: mappedPath, inputIndex: nextInputIndex++ });
   }
-  const requiredBedStemIds = new Set(snapshot.requiredBedTempoStemIds);
-  for (const [index, clip] of clips.entries()) {
-    if (requiredBedStemIds.has(clip.stemAssetId) && !mappedInputByClipIndex.has(index)) {
-      throw new ExportFailure("bed_tempo_map_unavailable",
-        "A required saved stem timing map no longer matches its clip or source audio. Restore the original clip or regenerate the mashup; export will not silently use a different tempo.");
-    }
-  }
+  assertRequiredExportClipMaps(clips,snapshot.requiredBedTempoStemIds,mappedInputByClipIndex);
 
   const transformedSourceIds = [...new Set(clips.flatMap((clip, index) =>
     (clip.sourceRate === null && clip.tempoSyncEnabled && !mappedInputByClipIndex.has(index)

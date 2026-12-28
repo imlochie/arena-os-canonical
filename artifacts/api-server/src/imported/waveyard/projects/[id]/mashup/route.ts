@@ -62,7 +62,7 @@ import {fitNativeFusedVocal} from "@workspace/arena/lib/waveyard/studio/native-f
 import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-harmony";
 import {fitNativeDeepBassBudget} from "@workspace/arena/lib/waveyard/studio/native-deep-bass-budget";
 import {fitExtendedVocalEntry} from "@workspace/arena/lib/waveyard/studio/native-extended-vocal-entry";
-import {fitNativeDeepBackingRestart} from "@workspace/arena/lib/waveyard/studio/native-deep-backing-restart";
+import {fitNativeDeepBackingRestart,verifyDeepVocalRestartGap} from "@workspace/arena/lib/waveyard/studio/native-deep-backing-restart";
 import {fitNativeDeepVocalBalance,measureDeepVocalSourceEvidence,type DeepVocalBalance,type DeepVocalSourceEvidence} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-balance";
 import { fitNativeRoleGroupBalance,fitNativeVocalSpace } from "@workspace/arena/lib/waveyard/studio/native-role-group-balance";
 import { renderNativeRoleStaticMaster, type NativeRolePcm } from "@workspace/arena/lib/waveyard/studio/native-lead-role-render";
@@ -2183,14 +2183,27 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let plan=deepBacking?fitNativeDeepBackingRestart(fit.plan,clocks,selected):fit.plan;
         let harmony:typeof fit.harmony|ReturnType<typeof fitNativeDeepVocalHarmony>["harmony"]=fit.harmony;
         if(deepBacking){
-          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["deep-harmony",plan,selected.map(verifiedRoleMetadata)]);
-          const result=nativeDeepHarmonyCache.remember(key,()=>fitNativeDeepVocalHarmony(plan,selected),()=>true);
+          // A restart changes the chord placement. If the final vocal
+          // transform fills its previously quiet seam, discard the restart
+          // AND recompute harmony at the original backing placement.
+          const fitDeepAt=(basePlan:typeof fit.plan)=>{
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["deep-harmony",basePlan,selected.map(verifiedRoleMetadata)]);
+            const result=nativeDeepHarmonyCache.remember(key,()=>fitNativeDeepVocalHarmony(basePlan,selected),()=>true);
+            let next=result.plan;
+            if(!deepVocalBalance&&next.nativeDeepHarmony?.status==="measured"&&next.nativeDeepHarmony.pitchSemitones!==0){
+              const base=next,fusedKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["fused-vocal-v1",base,selected.map(verifiedRoleMetadata)]);
+              try{next=nativeFusedVocalCache.remember(fusedKey,()=>fitNativeFusedVocal(base,selected),()=>true);}catch{next=base;}
+            }
+            return {plan:next,harmony:next.nativeDeepHarmony??result.harmony};
+          };
+          const originalVoice=plan.roles.find(r=>r.role==="vocals")!;
+          let result=fitDeepAt(plan);
+          const finalVoice=result.plan.roles.find(r=>r.role==="vocals")!;
+          if(result.plan.nativeBackingRestart&&(finalVoice.pitchSemitones!==originalVoice.pitchSemitones||finalVoice.renderMode!==originalVoice.renderMode||
+              finalVoice.durationRatio!==originalVoice.durationRatio||finalVoice.entryFrame!==originalVoice.entryFrame)&&!verifyDeepVocalRestartGap(result.plan,selected)){
+            result=fitDeepAt(fit.plan);
+          }
           plan=result.plan;harmony=result.harmony;
-        }
-        if(deepBacking&&!deepVocalBalance&&plan.nativeDeepHarmony?.status==="measured"&&plan.nativeDeepHarmony.pitchSemitones!==0){
-          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["fused-vocal-v1",base,selected.map(verifiedRoleMetadata)]);
-          try{plan=nativeFusedVocalCache.remember(key,()=>fitNativeFusedVocal(base,selected),()=>true);}catch{plan=base;}
-          harmony=plan.nativeDeepHarmony??harmony;
         }
         if(deepVocalBalance){
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",

@@ -5,7 +5,8 @@ import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-ba
 import Link from "@/routing/Link";
 import { resolveCompleteBedAuthority, canUseRawDonorBedKey } from "@workspace/arena/lib/waveyard/library/complete-bed-authority";
 import { LeadComparison, leadTime, type LeadPreview } from "./LeadComparison";
-import { firstRhythmGap, planLeadGroove, type GrooveRoute } from "@workspace/arena/lib/waveyard/library/lead-groove";
+import { constantLeadSpan, firstRhythmGap, planLeadGroove } from "@workspace/arena/lib/waveyard/library/lead-groove";
+import { makeLeadClockRoute, readLeadClockWitness, resolveLeadClockGrids, witnessMatchesBanks, witnessedLeadRoute, type LeadClockFitRoute, type LeadClockBank } from "@workspace/arena/lib/waveyard/library/lead-clock-witness";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LibraryTrackSummary } from "@workspace/api-client-react";
 import {
@@ -94,6 +95,9 @@ import {
   nearestEntryEvidenceMs,
   normalizeManualTempoBpm,
   resolveLiveDrumTempoMaster,
+  savedLeadFitPinsClock,
+  resolveSavedFitStretchRatio,
+  validSavedFitGain,
   selectLiveTempoAnalysis,
   nextSessionTrack,
   scaleCrossfadeStemVolumes,
@@ -252,6 +256,8 @@ interface SessionDetail {
     atSeconds: number;
     donorEntryOffsetMs: number | null;
     passageShift?: number | null;
+    fittedStretchRatio?: number | null;
+    fittedGain?: number | null;
     grooveAnchorTrackId?: string | null;
     grooveAnchorStemAssetId?: string | null;
     grooveCorrection?: {
@@ -381,6 +387,8 @@ interface PendingLiveSwap {
     analysis?: TempoAnalysis;
     donorEntryOffsetMs?: number | null;
     passageShift?: number | null;
+    fittedStretchRatio?: number | null;
+    fittedGain?: number | null;
     atSeconds?: number;
   };
   previousSwap?: SessionDetail["swaps"][number];
@@ -426,7 +434,7 @@ type LibraryTrackOption = Pick<
   "id" | "title" | "artist" | "durationSeconds" | "analysis" | "stemAvailability"
 >;
 
-function getPersistedSwapSetup(
+export function getPersistedSwapSetup(
   session: SessionDetail | null,
   item: SessionTrackItem | null,
   library: LibraryTrackOption[],
@@ -482,6 +490,11 @@ function getPersistedSwapSetup(
   const activeSwaps = session.swaps.filter((swap) =>
     swap.sessionTrackId === item.id && !cancelledSwapIds.has(swap.id),
   );
+  const savedWitness = item.transition?.leadClock?.witness;
+  const witnessedPartner = savedWitness && session.tracks.find(t => t.track.id === savedWitness.guest.trackId);
+  const acceptedWitness = savedWitness && witnessedPartner && witnessMatchesBanks(savedWitness,
+    {trackId:item.track.id,stemAssetIds:item.stems.map(s=>s.id),mixCorrectionAssetId:item.mixCorrectionAssetId},
+    {trackId:witnessedPartner.track.id,stemAssetIds:witnessedPartner.stems.map(s=>s.id),mixCorrectionAssetId:witnessedPartner.mixCorrectionAssetId}) ? savedWitness : null;
   const findDonorStem = (swap: SessionDetail["swaps"][number]) => {
     const donor = session.tracks.find((track) => track.track.id === swap.toTrackId);
     const stems = donor?.stems ?? swap.donorTrack?.stems ?? [];
@@ -551,9 +564,11 @@ function getPersistedSwapSetup(
   };
   // An explicit drum fit was measured against the lead clock. Keep that
   // clock rather than changing the song tempo after selecting the passage.
+  const savedFitClockLocked = activeSwaps.some(swap => swap.fromTrackId===item.track.id
+    && savedLeadFitPinsClock(swap,item.stems,findDonorStem(swap)));
   const keepLeadDrumTempo = drumSwap?.passageShift === 0 && drumSwap.donorEntryOffsetMs != null;
   const tempoMaster = drumSwap && drumDonorTempo
-    ? resolveLiveDrumTempoMaster(recipientTempo.bpm, drumDonorTempo.bpm, tempoEvidence, keepLeadDrumTempo)
+    ? resolveLiveDrumTempoMaster(recipientTempo.bpm, drumDonorTempo.bpm, tempoEvidence, savedFitClockLocked ? "saved-role-fit" : keepLeadDrumTempo)
     : null;
   const proposedMasterRate = tempoMaster?.master === "donor-drums" ? tempoMaster.playbackRate : 1;
   const proposedEffectiveRate = manualPlaybackRate * proposedMasterRate;
@@ -605,7 +620,9 @@ function getPersistedSwapSetup(
   const tempoEvidenceNote = drumSwap && drumDonorTempo
     ? `Timing evidence: receiving side from ${recipientTempo.evidenceSource === "isolated-drums" ? "its current separated drums" : "the full mix"}; donor from ${drumDonorTempo.evidenceSource === "isolated-drums" ? "its current separated drums" : "the full mix"}.`
     : "";
-  const tempoMasterStatus = keepLeadDrumTempo
+  const tempoMasterStatus = savedFitClockLocked && drumSwap
+    ? "Your saved fitted passage keeps the current track's tempo. Replacement drums follow that clock."
+    : keepLeadDrumTempo
     ? "Fitted drums follow the current track's tempo."
     : tempoMaster?.master === "donor-drums" && masterWouldExceedPlaybackBounds
     ? `${donorTitle} drum tempo cannot safely become the mix master at the current speed setting; reduce the manual speed to stay within the playback engine's rate limits. The current track remains the tempo reference.`
@@ -676,7 +693,7 @@ function getPersistedSwapSetup(
       ...pairTempoEvidence,
       recipientBeatConfidence: rhythmClockBeatConfidence,
     }) && rhythmClockBeatGridMs !== null;
-    const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, pairTempoEvidence);
+    const ratio = resolveSavedFitStretchRatio(swap,liveStemTempoStretchRatio(recipientTempo.bpm, donorTempo.bpm, pairTempoEvidence));
     if (ratio !== null) tempoStretchRatios[swap.stemType] = ratio;
     // A fitted passage already verifies a constant stretch at the chosen offset.
     // Warping donor beat N onto recipient beat N would move that phrase and
@@ -750,12 +767,23 @@ function getPersistedSwapSetup(
       manualTempoOverride: recipientTempo.corrected || donorTempo.corrected,
     });
     if (offsetPlan.offsetSeconds !== null) beatOffsets[swap.stemType] = offsetPlan.offsetSeconds;
-    if (swap.passageShift != null && donorStem && donorAnalysis && item.analysis && recipientTempo.beatGridMs
-      && offsetPlan.offsetSeconds !== null && ratio !== null) {
+    if (swap.passageShift != null && donorStem && offsetPlan.offsetSeconds !== null && ratio !== null) {
       const original = item.stems.find(stem => stem.stemType === swap.stemType);
-      if (original) fittedGains[swap.stemType] = fittedLevelGain(item.analysis, donorAnalysis,
-        recipientTempo.beatGridMs, swap.stemType, original.id, donorStem.id, swap.atSeconds * 1000,
-        offsetPlan.offsetSeconds * 1000, ratio);
+      if (original) {
+        const heard = swap.fromStemAssetId === original.id && swap.donorEntryOffsetMs != null
+          ? witnessedLeadRoute(acceptedWitness, makeLeadClockRoute({role:swap.stemType,fromStemAssetId:original.id,
+            toStemAssetId:donorStem.id,startMs:swap.atSeconds*1000,donorEntryOffsetMs:swap.donorEntryOffsetMs,
+            stretch:ratio,durationMs:donorStem.durationSeconds*1000})) : undefined;
+        if (swap.fittedStretchRatio === ratio && validSavedFitGain(swap.fittedGain)
+          && swap.fromStemAssetId === original.id && swap.toStemAssetId === donorStem.id) {
+          fittedGains[swap.stemType] = swap.fittedGain;
+        } else if (heard) fittedGains[swap.stemType] = heard.fittedGain;
+        else if (donorAnalysis && item.analysis && recipientTempo.beatGridMs) {
+          fittedGains[swap.stemType] = fittedLevelGain(item.analysis, donorAnalysis,
+            recipientTempo.beatGridMs, swap.stemType, original.id, donorStem.id, swap.atSeconds * 1000,
+            offsetPlan.offsetSeconds * 1000, ratio);
+        }
+      }
     }
     if (offsetPlan.basis === "same-role-stem-groove") {
       alignmentBases[swap.stemType] = "same-role-stem-groove";
@@ -1201,10 +1229,16 @@ function SessionDeck({
     setSelectedLoopBars(null);
     transport.setLoop({ enabled: false, start: 0, end: 0 });
   }, [item?.id, transport.setLoop]);
-  const activeBeatGridMs = rhythmClockBeatGridMs ?? item?.analysis?.beatGridMs ?? null;
-  const activeBeatConfidence = rhythmClockBeatConfidence ?? item?.analysis?.beatConfidence ?? null;
-  const activeDownbeatGridMs = rhythmClockDownbeatGridMs ?? item?.analysis?.downbeatGridMs ?? null;
-  const activeDownbeatConfidence = rhythmClockDownbeatConfidence ?? item?.analysis?.downbeatConfidence ?? null;
+  // Beats for seek/loop/snap must be on the same internal A clock as a
+  // kept B playback. A newly analysed bar grid is not evidence of B's old
+  // downbeats; leave bar snapping unavailable when those grids disagree.
+  const activeBeatGridMs = lead?.hostBeatGridMs ?? rhythmClockBeatGridMs ?? item?.analysis?.beatGridMs ?? null;
+  const activeBeatConfidence = lead ? .5 : rhythmClockBeatConfidence ?? item?.analysis?.beatConfidence ?? null;
+  const rawBeatGrid = item?.analysis?.beatGridMs;
+  const barClockAgrees = !lead || !!rawBeatGrid && rawBeatGrid.length === lead.hostBeatGridMs.length
+    && rawBeatGrid.every((ms,index) => ms === lead.hostBeatGridMs[index]);
+  const activeDownbeatGridMs = barClockAgrees ? rhythmClockDownbeatGridMs ?? item?.analysis?.downbeatGridMs ?? null : null;
+  const activeDownbeatConfidence = barClockAgrees ? rhythmClockDownbeatConfidence ?? item?.analysis?.downbeatConfidence ?? null : null;
   const selectBeatLoop = (beats: number) => {
     if (transport.loop.enabled && selectedLoopBeats === beats) {
       transport.setLoop({ ...transport.loop, enabled: false });
@@ -2901,17 +2935,27 @@ export default function SessionExperience({
         return "Finish the " + role + " change before comparing.";
       }
     }
-    const host = tempoForTrack(currentItem.track.id, currentItem.analysis, manualTempoCorrections);
-    const guest = tempoForTrack(pairTrack.track.id, pairTrack.analysis, manualTempoCorrections);
-    if (!host.bpm || !guest.bpm || !host.beatGridMs || !guest.beatGridMs
-      || [host, guest].some(clock => clock.corrected || (clock.confidence ?? 0) < .5 || (clock.beatConfidence ?? 0) < .5)) {
-      return "Both songs need reliable measured beats.";
+    const hostBank = { trackId: currentItem.track.id, stemAssetIds: currentItem.stems.map(stem => stem.id), mixCorrectionAssetId:currentItem.mixCorrectionAssetId };
+    const guestBank = { trackId: pairTrack.track.id, stemAssetIds: pairTrack.stems.map(stem => stem.id), mixCorrectionAssetId:pairTrack.mixCorrectionAssetId };
+    const fixed = savedClock?.witness;
+    const measured = (bank: LeadClockBank, analysis: SessionTrackItem["analysis"]) => {
+      const fresh = tempoForTrack(bank.trackId, analysis, manualTempoCorrections);
+      return !fresh.corrected && fresh.bpm && fresh.beatGridMs
+        && (fresh.confidence ?? 0) >= .5 && (fresh.beatConfidence ?? 0) >= .5
+        ? { ...bank, bpm: fresh.bpm, beatGridMs: fresh.beatGridMs } : null;
+    };
+    const clocks = resolveLeadClockGrids(fixed, hostBank, guestBank,
+      measured(hostBank,currentItem.analysis), measured(guestBank,pairTrack.analysis));
+    if (!clocks) {
+      return fixed !== undefined ? "The kept lead's saved clock or exact audio bank is unavailable."
+        : "Both songs need reliable measured beats.";
     }
+    const { host, guest } = clocks;
     if (!pitchModesAvailable || currentSwapSetup.tempoMasterRate !== 1) {
       return "This blend needs pitch lock and the original lead clock.";
     }
     const start = cue ?? decksRef.current[activeDeck]?.transport.currentPosition() ?? 0;
-    const routes: GrooveRoute[] = [];
+    const routes: LeadClockFitRoute[] = [];
     let vocal: LeadPreview["vocal"];
     for (const saved of session.swaps) {
       if (saved.sessionTrackId !== currentItem.id || cancelledSwapIds.has(saved.id)) continue;
@@ -2920,14 +2964,22 @@ export default function SessionExperience({
       const stretch = currentSwapSetup.tempoStretchRatios[role];
       const offset = currentSwapSetup.beatOffsets[role];
       if (saved.toTrackId !== pairTrack.track.id || !stem || activeSwaps[role] !== stem.id
+        || !saved.fromStemAssetId || !currentItem.stems.some(s => s.id === saved.fromStemAssetId && s.stemType === role)
         || saved.passageShift == null || saved.donorEntryOffsetMs == null || stretch == null || offset == null
         || Math.abs((saved.atSeconds + offset) * 1000 / stretch - saved.donorEntryOffsetMs) > 2) {
         return "The saved " + role + " placement cannot be verified. Fit that part first.";
       }
       if (role === "vocals") vocal = { source: saved.donorEntryOffsetMs / 1000, at: saved.atSeconds };
-      const route: GrooveRoute = { role, stretch, offsetMs: offset * 1000, startMs: saved.atSeconds * 1000,
-        durationMs: stem.durationSeconds * 1000 };
-      if (currentItem.analysis && pairTrack.analysis && saved.fromStemAssetId) {
+      const route = makeLeadClockRoute({ role, stretch, startMs: saved.atSeconds * 1000,
+        fromStemAssetId: saved.fromStemAssetId, toStemAssetId: stem.id,
+        donorEntryOffsetMs: saved.donorEntryOffsetMs, durationMs: stem.durationSeconds * 1000,
+        fittedGain: currentSwapSetup.fittedGains[role] ?? 1 });
+      if (Math.abs(route.offsetMs - offset * 1000) > 1e-6) {
+        return "The saved " + role + " offset differs from the fitted take.";
+      }
+      const originalRoute = witnessedLeadRoute(fixed, route);
+      if (originalRoute) route.gapMs = originalRoute.gapMs;
+      else if (currentItem.analysis && pairTrack.analysis) {
         route.gapMs = firstRhythmGap(host.beatGridMs, route, start * 1000, currentItem.analysis,
           saved.fromStemAssetId, pairTrack.analysis, stem.id);
       }
@@ -2950,7 +3002,12 @@ export default function SessionExperience({
     const drumBreaks = drums ? (rests ?? []).map(rest => rest.startMs * drums.stretch - drums.offsetMs)
       .filter(ms => ms >= Math.max(start * 1000, drums.startMs) && ms < plan.groove.endMs)
       .map(ms => plan.groove.leadAt(ms) / 1000) : [];
-    return { groove: plan.groove, start, vocal, speed: playbackRate, parkOriginal, drumBreaks };
+    const witness = fixed ?? readLeadClockWitness({ version: 1,
+      host: { ...hostBank, bpm: host.bpm, beatGridMs: host.beatGridMs },
+      guest: { ...guestBank, bpm: guest.bpm, beatGridMs: guest.beatGridMs }, routes });
+    if (!savedClock && !witness) return "This comparison's measured clock cannot be saved exactly.";
+    return { groove: plan.groove, start, witness, hostBeatGridMs: host.beatGridMs, partnerBpm: guest.bpm,
+      vocal, speed: playbackRate, parkOriginal, drumBreaks };
   }, [activeDeck, activeSwaps, cancelledSwapIds, currentItem, currentSwapSetup, failedLiveSwaps,
     manualTempoCorrections, pairTrack, pendingSwaps, pitchModesAvailable, playbackRate, savedClock, session]);
   const savedPlan = useMemo(() => savedClock ? planComparison(savedClock.start) : null, [savedClock, planComparison]);
@@ -4357,7 +4414,7 @@ export default function SessionExperience({
       bpmConfidence?: number | null;
       beatConfidence?: number | null;
       analysis?: TempoAnalysis;
-    }, donorEntryOffsetMs: number | null = null, passageShift: number | null = null, atSeconds?: number, clickedAt?: number) => {
+    }, donorEntryOffsetMs: number | null = null, passageShift: number | null = null, atSeconds?: number, clickedAt?: number, fittedStretchRatio: number | null = null, fittedGain: number | null = null) => {
       if (session === null || currentItem === null) return;
       const validation = donor.stems ? validateStemSwap(currentItem.stems, donor.stems, stemType) : null;
       if (validation && !validation.ok) {
@@ -4405,6 +4462,8 @@ export default function SessionExperience({
           analysis: donor.analysis,
           donorEntryOffsetMs,
           passageShift,
+          fittedStretchRatio,
+          fittedGain,
           atSeconds,
         },
         previousSwap,
@@ -4426,6 +4485,9 @@ export default function SessionExperience({
             stemType,
             toTrackId: donor.id,
             passageShift,
+            fittedStretchRatio,
+            fittedGain,
+            ...(fittedStretchRatio!=null?{toStemAssetId:donor.stems?.find(stem=>stem.stemType===stemType)?.id}:{}),
             selectionOnly: donorEntryOffsetMs != null && session.tracks.some((item) => item.track.id === donor.id),
             atSeconds: atSeconds ?? decksRef.current[activeDeck]?.transport.currentPosition()
               ?? decksRef.current[activeDeck]?.transport.position
@@ -4615,6 +4677,8 @@ export default function SessionExperience({
               toStemAssetId: previousSwap.toStemAssetId,
               atSeconds: previousSwap.atSeconds,
               passageShift: previousSwap.passageShift,
+              fittedStretchRatio: previousSwap.fittedStretchRatio,
+              fittedGain: previousSwap.fittedGain,
               donorEntryOffsetMs: previousSwap.donorEntryOffsetMs,
               expectedSwapId: persistedSwapId,
               grooveAnchorTrackId: previousSwap.grooveAnchorTrackId,
@@ -4710,7 +4774,7 @@ export default function SessionExperience({
   const retryFailedLiveSwaps = useCallback(async (sessionTrackId: string) => {
     const failures = failedLiveSwaps.filter((failed) => failed.sessionTrackId === sessionTrackId);
     for (const failure of failures) {
-      await requestSwap(failure.stemType, failure.donor, failure.donor.donorEntryOffsetMs ?? null, failure.donor.passageShift ?? null, failure.donor.atSeconds);
+      await requestSwap(failure.stemType, failure.donor, failure.donor.donorEntryOffsetMs ?? null, failure.donor.passageShift ?? null, failure.donor.atSeconds, undefined, failure.donor.fittedStretchRatio ?? null, failure.donor.fittedGain ?? null);
     }
   }, [failedLiveSwaps, requestSwap]);
 
@@ -4879,15 +4943,12 @@ export default function SessionExperience({
             setStatus("Select only the current kept lead to send its playable span to Studio.");
             return;
           }
-          const startMs = lead.start * 1000;
-          const endMs = lead.groove.endMs;
-          const rate = lead.groove.rateAt(startMs);
-          const checks = [startMs, ...(keptEntry.analysis?.beatGridMs ?? []).filter(ms => ms > startMs && ms < endMs)];
-          if (checks.some(ms => Math.abs(lead.groove.rateAt(ms) - rate) > 0.000001)) {
-            setStatus("Studio cannot yet preserve a kept lead with changing tempo. No arrangement was created.");
+          const span = constantLeadSpan(lead.groove, lead.start * 1000, lead.hostBeatGridMs);
+          if (!span) {
+            setStatus("Studio cannot yet preserve a kept lead with changing or unverified tempo. No arrangement was created.");
             return;
           }
-          keptClock = { startMs, endMs, rate };
+          keptClock = span;
         }
         const response = await fetch(`/api/library/sessions/${latest.session.id}/studio-handoff`, {
           method: "POST",
@@ -6087,6 +6148,10 @@ export default function SessionExperience({
         && swap.donorEntryOffsetMs != null && swap.passageShift != null
         ? { entry: swap.donorEntryOffsetMs, anchor: swap.atSeconds * 1000, shift: swap.passageShift } : null;
       if (pitchOnly && (!pinnedVoice || deck.transport.playing)) return false;
+      if(pinnedVoice && swap?.fittedStretchRatio!=null && Math.abs(ratio-swap.fittedStretchRatio)>1e-9){
+        setStatus("The current analysis differs from this saved vocal timing. Keep the saved fit or explicitly fit a new passage.");
+        return false;
+      }
       if (pinnedVoice && deck.transport.currentPosition() * 1000 >= pinnedVoice.anchor) {
         setStatus("Pause before the saved vocal entry to check another pitch. Your blend is unchanged.");
         return false;
@@ -6127,10 +6192,17 @@ export default function SessionExperience({
           void deck.preloadStem(source.id, liveStemAssetId(incoming.id), fittedBassPreparationRatio(ratio, shift), undefined, false, true)
             .catch(() => undefined);
         }
+        // Freeze the level decision at the same explicit Fit acceptance as
+        // its cue, rate and pitch. A pitch-only refit of the same take does
+        // not re-level it just because a newer analysis arrived.
+        const previousTrim = swap?.fittedGain;
+        const trim = pinnedVoice && validSavedFitGain(previousTrim) ? previousTrim
+          : fittedLevelGain(host,guest,recipientTempo.beatGridMs ?? [],stemType,source.id,incoming.id,
+            anchor,entry*ratio-anchor,ratio);
         return requestSwap(stemType, {
           id: donorId, title: donor.track.title, stems: donor.stems, analysis: guest,
           bpm: guest.bpm, bpmConfidence: guest.bpmConfidence, beatConfidence: guest.beatConfidence,
-        }, entry, shift, anchor / 1000, clickedAt);
+        }, entry, shift, anchor / 1000, clickedAt, ratio, trim);
       };
 
       if (goToCue) {
@@ -6567,7 +6639,7 @@ export default function SessionExperience({
   };
 
   const saveComparison = async (preview: LeadPreview) => {
-    if (!currentItem || !pairTrack || !session) throw new Error("Reload this session first.");
+    if (!currentItem || !pairTrack || !session || !preview.witness) throw new Error("Preview the verified lead again first.");
     const response = await fetch("/api/library/sessions", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -6578,7 +6650,7 @@ export default function SessionExperience({
           stemMix: currentEffective, keyMatchMode: keyMode, keyShifts: validKeyShifts,
           transition: {
             ...(transitions[currentItem.id] ?? currentItem.transition),
-            leadClock: { trackId: pairTrack.track.id, start: preview.start, ...preview.groove.pin },
+            leadClock: { trackId: pairTrack.track.id, start: preview.start, ...preview.groove.pin, witness: preview.witness },
           },
         },
       }),
@@ -6633,7 +6705,7 @@ export default function SessionExperience({
       keyCorrections: swapSetup.keyCorrections,
       fittedGains: swapSetup.fittedGains,
       tempoMasterRate: swapSetup.tempoMasterRate,
-      tempoMasterBpm: isActive && savedLead ? tempoForTrack(pairTrack!.track.id, pairTrack!.analysis, manualTempoCorrections).bpm : swapSetup.tempoMasterBpm,
+      tempoMasterBpm: isActive && savedLead ? savedLead.partnerBpm : swapSetup.tempoMasterBpm,
       tempoMasterConfidence: swapSetup.tempoMasterConfidence,
       rhythmClockBeatGridMs: swapSetup.rhythmClockBeatGridMs,
       rhythmClockBeatConfidence: swapSetup.rhythmClockBeatConfidence,

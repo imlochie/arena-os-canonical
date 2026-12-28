@@ -219,3 +219,18 @@ export function planLeadGroove(
     },
   } };
 }
+
+/** Studio currently represents affine source clocks, not arbitrary beat-to-beat
+ * tempo maps. Inspect the SAME selected mix grid used by the player planner,
+ * including the pickup interval, rather than a different analysis grid. */
+export function constantLeadSpan(groove: LeadGroove, startMs: number, mixGrid: readonly number[]) {
+  const endMs = groove.endMs;
+  const rate = groove.rateAt(startMs);
+  if (![startMs, endMs, rate].every(Number.isFinite) || startMs < 0 || endMs <= startMs || rate <= 0
+    || mixGrid.some(ms => {
+      if (ms <= startMs || ms >= endMs) return false;
+      const local = groove.rateAt(ms);
+      return !Number.isFinite(local) || Math.abs(local - rate) > 1e-6;
+    })) return null;
+  return { startMs, endMs, rate };
+}

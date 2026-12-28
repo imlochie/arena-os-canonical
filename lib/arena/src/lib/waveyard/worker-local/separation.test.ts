@@ -3380,6 +3380,138 @@ test("a storage write that rejects after writing is tracked and removed when unp
   }
 });
 
+test("deep seam: common input DC is removed once with a float32 WAV, keeping exact AC and source bytes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wy-deep-dc-source-"));
+  const path = join(dir, "source.wav");
+  const samples = new Float32Array(SAMPLES * 2);
+  for (let i=0; i<SAMPLES; i++) {
+    samples[2*i] = 0.025 + 0.28*Math.sin(2*Math.PI*110*i/44_100);
+    samples[2*i+1] = 0.015 + 0.22*Math.sin(2*Math.PI*165*i/44_100);
+  }
+  // Include a peak to exercise the float (no integer clipping) path.
+  samples[5] = -1;
+  const original = encodeWav16(samples,44_100);
+  await writeFile(path,original);
+  const f = await fixture({model:"deep_6s",sourceWavPath:path});
+  try {
+    let observed = false;
+    const runDeep: NonNullable<SeparationHandlerDeps["runDeep"]> = async (request) => {
+      const input = await readFile(request.inputPath);
+      assert.equal(input.readUInt16LE(20),3,"biased input is IEEE float32");
+      assert.equal(input.readUInt16LE(22),2);
+      assert.equal(input.readUInt32LE(24),44_100);
+      assert.equal(input.readUInt32LE(44),SAMPLES);
+      assert.equal(input.length,56+SAMPLES*8);
+      const pcm = new Float32Array(SAMPLES*2);
+      let mean = 0;
+      for (let i=0; i<pcm.length; i++) {
+        pcm[i] = input.readFloatLE(56+i*4);
+        mean+=pcm[i]!;
+      }
+      assert.ok(Math.abs(mean/pcm.length)<1e-7);
+      assert.ok(Math.min(...pcm.subarray(0,16)) < -1,"no clipping after centering");
+      // Check input matches old integer-PCM AC after its scalar mean is removed.
+      const old = decodeWav16(encodeWav16(decodeWav16(original)!.samples,44_100))!.samples;
+      const mu = old.reduce((a,b)=>a+b,0)/old.length;
+      for(let i=0;i<old.length;i++)assert.ok(Math.abs(pcm[i]!-old[i]!+mu)<2e-7);
+      observed = true;
+      await mkdir(request.outputDirectory,{recursive:true});
+      const stems = [];
+      for (const stemType of DEEP_STEM_TYPES) {
+        const stemPath = join(request.outputDirectory,stemType+".wav");
+        const lane = pcm.map(v=>v/DEEP_STEM_TYPES.length);
+        await writeFile(stemPath,encodeWav16(lane,44_100));
+        stems.push({stemType,path:stemPath,bytes:(await stat(stemPath)).size});
+      }
+      return {engine:"demucs",model:"deep_6s",modelName:"htdemucs_6s",modelVersion:"stub-engine-dc",checkpointPath:join(request.outputDirectory,"stub-checkpoint.th"),resolvedDevice:"cpu",stems};
+    };
+    await handleSeparationJob(payloadOf(f),{db:f.database,runDeep,openEngine:async()=>{throw new Error("Deep cannot open MDX");}});
+    assert(observed);
+    const [job] = await f.database.select().from(processingJobs).where(eq(processingJobs.id,f.job.id));
+    assert.equal(job.status,"complete");
+    const meta=JSON.parse(job.metadata);
+    assert.equal(meta.deepInputPreparation.mode,"float32-dc-centered");
+    assert.ok(Math.abs(meta.deepInputPreparation.centeredCommonMean)<1e-7);
+    const stems=await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId,f.job.id));
+    assert.equal(stems.length,6);
+    assert(stems.every(s=>s.modelVersion==="stub-engine-dc"));
+    assert.deepEqual(new Uint8Array(await readFile(getStorage().getLocalPath(f.source.storageKey)!)),original);
+  }finally{await f.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test("deep seam: exact PCM words survive persistence and wrong-length banks fail before upload", async () => {
+  for (const mismatch of [false, true]) {
+    const f = await fixture({ model: "deep_6s" });
+    try {
+      const expected = new Map<string, Uint8Array>();
+      const runDeep: NonNullable<SeparationHandlerDeps["runDeep"]> = async (request) => {
+        await mkdir(request.outputDirectory, { recursive: true });
+        const stems = [];
+        for (const [index, stemType] of DEEP_STEM_TYPES.entries()) {
+          const path = join(request.outputDirectory, stemType + ".wav");
+          // Use exact PCM words that the old decode/re-encode loses.
+          const frames = SAMPLES - (mismatch && stemType === "other" ? 1 : 0);
+          const wav = Buffer.from(encodeWav16(new Float32Array(frames * 2), 44_100));
+          for (let n=0; n<frames*2; n++) wav.writeInt16LE((n%2 ? 1 : -1)*(32768-index)-(n%2?1:0),44+n*2);
+          expected.set(stemType, wav);
+          await writeFile(path, wav);
+          stems.push({stemType,path,bytes:wav.length});
+        }
+        return {engine:"demucs",model:"deep_6s",modelName:"htdemucs_6s",modelVersion:"stub-pcm-geometry",checkpointPath:join(request.outputDirectory,"stub.th"),resolvedDevice:"cpu",stems};
+      };
+      const execute = () => handleSeparationJob(payloadOf(f), {db:f.database,runDeep});
+      if (mismatch) await assert.rejects(execute, /frame count does not match/);
+      else await execute();
+      const rows=await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId,f.job.id));
+      const [job]=await f.database.select().from(processingJobs).where(eq(processingJobs.id,f.job.id));
+      if(mismatch){
+        assert.equal(rows.length,0);
+        assert.equal(job.status,"failed");
+      }else{
+        assert.equal(rows.length,6);
+        assert.equal(job.status,"complete");
+        for(const row of rows){
+          const original=expected.get(row.stemType)!;
+          assert.equal(row.fileSizeBytes,original.byteLength);
+          assert.deepEqual(await readFile(getStorage().getLocalPath(row.storageKey)!),original);
+        }
+      }
+    }finally{await f.close();}
+  }
+});
+
+test("deep seam: a selected four-source model is actually requested and stored as four-source", async () => {
+  for (const wrongModel of [false, true]) {
+    const f = await fixture({ model: "deep_4s" });
+    try {
+      const runDeep: NonNullable<SeparationHandlerDeps["runDeep"]> = async (request) => {
+        assert.equal(request.modelId,"deep_4s","the exact selected model reaches the engine");
+        await mkdir(request.outputDirectory,{recursive:true});
+        const stems=[];
+        for (const stemType of ["vocals","drums","bass","other"] as const) {
+          const path=join(request.outputDirectory,stemType+".wav");
+          const wav=encodeWav16(new Float32Array(SAMPLES*2),44100);
+          await writeFile(path,wav);stems.push({stemType,path,bytes:wav.length});
+        }
+        return {engine:"demucs",model:wrongModel?"deep_6s":"deep_4s",modelName:wrongModel?"htdemucs_6s":"htdemucs",modelVersion:"stub-four-source",checkpointPath:join(request.outputDirectory,"stub.th"),resolvedDevice:"cpu",stems};
+      };
+      const execute=()=>handleSeparationJob(payloadOf(f),{db:f.database,runDeep});
+      if(wrongModel)await assert.rejects(execute,/does not match the requested model/);
+      else await execute();
+      const rows=await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId,f.job.id));
+      const [job]=await f.database.select().from(processingJobs).where(eq(processingJobs.id,f.job.id));
+      if(wrongModel){assert.equal(job.status,"failed");assert.equal(rows.length,0);}
+      else {
+        assert.equal(job.status,"complete");
+        assert.deepEqual(JSON.parse(job.metadata).models,["deep_4s"]);
+        assert.equal(rows.length,4);
+        assert(rows.every(row=>row.model==="deep_4s"));
+      }
+    }finally{await f.close();}
+  }
+});
+
+
 test("deep seam: the decoded 44.1 kHz PCM is the engine input, no MDX engine opens, lanes persist exactly", async () => {
   const f = await fixture({ model: "deep_6s" });
   try {
@@ -3428,10 +3560,11 @@ test("deep seam: the decoded 44.1 kHz PCM is the engine input, no MDX engine ope
 
     assert.equal(captured.progressPercent, 100, "progress reached the durable row while separating");
     assert.ok(captured.inputBytes, "the engine received a file");
-    assert.equal(captured.inputBytes!.length, 44 + SAMPLES * 4, "input is the decoded 1 s stereo WAV");
-    const inputDecoded = decodeWav16(captured.inputBytes!);
-    assert.equal(inputDecoded?.sampleRate, 44_100);
-    assert.equal(inputDecoded?.channels, 2);
+    const inputHeader = Buffer.from(captured.inputBytes!);
+    assert.equal(inputHeader.readUInt32LE(24),44_100);
+    assert.equal(inputHeader.readUInt16LE(22),2);
+    const floatInput = inputHeader.readUInt16LE(20) === 3;
+    assert.equal(inputHeader.length,floatInput ? 56 + SAMPLES * 8 : 44 + SAMPLES * 4);
 
     const stems = await f.database.select().from(stemAssets).where(eq(stemAssets.separationJobId, f.job.id));
     assert.equal(stems.length, 6);

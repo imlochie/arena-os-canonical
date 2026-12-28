@@ -145,9 +145,29 @@ export function timeStretch(
   return timeStretchCore(buffer, null, null, ratio, sampleRate, timeMap, searchMode, false) as StereoBuffer;
 }
 
+/** Explicit, separate candidate for a nearly cancelled stereo-mid guide.
+ * No legacy or existing saved render opts into this. */
+export function timeStretchSideAware(buffer: StereoBuffer, ratio:number, sampleRate:number):StereoBuffer {
+  return timeStretchCore(buffer,null,null,ratio,sampleRate,undefined,"quality",false,undefined,false,false,false,true) as StereoBuffer;
+}
+
 /** Report the exact overlap choices used by the production stretch. This
  * is diagnostic evidence, not a substitute for measuring audible attacks.
  * The ordinary renderer keeps its original decisions and allocates no trace. */
+/** Opt-in vocal phrase mapping: don't follow an arbitrary correlation peak
+ * through a genuinely silent overlap. Keep the nominal source clock there. */
+export function timeStretchProtectedPhrases(buffer:StereoBuffer,ratio:number,sampleRate:number,points:readonly TimeStretchMapPoint[]):StereoBuffer {
+  const frames=buffer.length/2,outFrames=Math.round(frames*ratio);
+  if(!Number.isSafeInteger(frames)||frames<=0||!Number.isFinite(ratio)||ratio<.79||ratio>1.26||
+    !Number.isFinite(sampleRate)||sampleRate<=0)throw new RangeError("Invalid protected vocal map geometry.");
+  validateTimeMap(points,frames,outFrames);
+  if(points.slice(1).some((point,i)=>{
+    const p=points[i]!,rate=(point.inputFrame-p.inputFrame)/(point.outputFrame-p.outputFrame);
+    return rate<.79||rate>1.26;
+  }))throw new RangeError("Protected vocal map exceeds the guarded rate range.");
+  return timeStretchCore(buffer,null,null,ratio,sampleRate,points,"quality",false,undefined,false,false,true) as StereoBuffer;
+}
+
 export function inspectTimeStretchChoices(
   buffer: StereoBuffer, ratio: number, sampleRate: number,
   searchMode: TimeStretchSearchMode = "quality",
@@ -204,6 +224,8 @@ function timeStretchCore(
   choices?: TimeStretchChoice[],
   alignAttacks = false,
   alignMappedAttacks = false,
+  protectPhraseMap = false,
+  sideGuideFallback = false,
 ): StereoBuffer | readonly [Float32Array, Float32Array] {
   const frames = buffer ? buffer.length / 2 : planarLeft!.length;
   const leftAt = (frame: number) => buffer ? buffer[frame * 2]! : planarLeft![frame]!;
@@ -237,8 +259,22 @@ function timeStretchCore(
   }
 
   const guide = new Float32Array(frames);
+  let midEnergy = 0;
+  let sideEnergy = 0;
   for (let i = 0; i < frames; i += 1) {
-    guide[i] = (leftAt(i) + rightAt(i)) * 0.5;
+    const l = leftAt(i), r = rightAt(i);
+    guide[i] = (l + r) * 0.5;
+    if (sideGuideFallback) {
+      const side = (l - r) * 0.5;
+      midEnergy += guide[i]! * guide[i]!;
+      sideEnergy += side * side;
+    }
+  }
+  // Only opt in for near-cancelled midpoint energy (at least 40 dB
+  // below the side). Do not remix the samples or shift the channels
+  // independently: correlation guide alone changes.
+  if (sideGuideFallback && sideEnergy > 1e-12 && midEnergy < sideEnergy * 1e-4) {
+    for (let i = 0; i < frames; i += 1) guide[i] = (leftAt(i) - rightAt(i)) * 0.5;
   }
 
   const out = planarOutput ? null : new Float32Array(outFrames * 2);
@@ -315,6 +351,15 @@ function timeStretchCore(
     return peak > 1e-5 && peak * peak > 12 * energy / samples;
   };
 
+  function quietContinuation(position:number):boolean {
+    let energy=0;
+    for(let i=0;i<hop;i++){
+      const frame=position+i;
+      if(frame>=0&&frame<frames){const l=leftAt(frame),r=rightAt(frame);energy+=l*l+r*r;}
+    }
+    return energy/(2*hop)<1e-6;
+  }
+
   // Live swaps trade excess search density for latency; the selected candidate
   // is still refined at full sample resolution. Offline/Studio renders retain
   // the original denser search by default.
@@ -345,7 +390,7 @@ function timeStretchCore(
           aligned=Math.round(outPos+attack-target);
         }else aligned=Math.round(outPos+(1-r)*attack);
         inPos=aligned>=0&&aligned<frames?aligned:Math.max(nominal,0);
-      } else if (transient) {
+      } else if (transient || (protectPhraseMap && mapping && quietContinuation(prevIn+hop))) {
         inPos = Math.max(nominal, 0);
       } else {
         const natural = prevIn + hop;

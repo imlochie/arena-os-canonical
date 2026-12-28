@@ -319,6 +319,30 @@ export function parsePersistedClipTempoMap(raw: unknown): PersistedClipTempoMap 
   };
 }
 
+/** Prepared role maps are an audio contract, not optional suggestions. An
+ * invalid or competing prepared binding must not disappear during parsing
+ * and expose a different raw/constant-tempo clip. Old non-prepared maps keep
+ * their historic permissive parsing; explicit deletions are not resurrected. */
+export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<string>):Map<string,PersistedClipTempoMap>|null {
+  const maps=new Map<string,PersistedClipTempoMap>();
+  if(raw===undefined)return maps;
+  if(!Array.isArray(raw))return null;
+  const seen=new Set<string>(),prepared=new Set<string>();
+  for(const candidate of raw){
+    const r=record(candidate),id=r?.clipId;
+    const claimsPrepared=!!r&&Object.prototype.hasOwnProperty.call(r,"preparedRole");
+    if(claimsPrepared&&(typeof id!=="string"||!id))return null;
+    if(typeof id!=="string"||!liveClipIds.has(id))continue;
+    if(seen.has(id)&&(claimsPrepared||prepared.has(id)))return null;
+    seen.add(id);
+    if(claimsPrepared)prepared.add(id);
+    const map=parsePersistedClipTempoMap(candidate);
+    if(claimsPrepared&&!map?.preparedRole)return null;
+    if(map&&!maps.has(id))maps.set(id,map);
+  }
+  return maps;
+}
+
 export function clipTempoMapMatches(
   map: PersistedClipTempoMap,
   identity: ClipTempoMapIdentity,

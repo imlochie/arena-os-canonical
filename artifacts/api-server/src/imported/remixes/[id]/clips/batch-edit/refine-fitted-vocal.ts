@@ -14,6 +14,7 @@ import {parseInstantMixContract} from "@workspace/arena/lib/waveyard/studio/inst
 import {crossfadeError,normaliseRemixState} from "@workspace/arena/lib/waveyard/remix";
 import {suggestPreparedDraftPhase} from "./draft-prepared-phase-suggestion";
 import {issueDraftSuggestionReceipt,checkDraftSuggestionReceipt} from "./draft-suggestion-receipt";
+import {verifyDraftBank,matchesCompleteDraftBacking,draftBankReceiptScope} from "./draft-bank-evidence";
 
 type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Session=typeof remixSessions.$inferSelect;
@@ -183,29 +184,36 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  const beforeExtent=extent(selected,map),afterExtent=extent(moved,translated);
  const duration=Math.max(...clips.map(c=>extent(c,mapById.get(c.id)).end));
  // Bind attribution to this editor, revision and current exact audio/clip identities.
- const receiptScope=createHash("sha256").update(JSON.stringify({userId,remix,latest:{id:latest.id,snapshot:latest.snapshot},tracks:byId(tracks),clips:byId(clips),stems:byId(stems),sources:byId(sources),clipId:selected.id})).digest("hex");
+ const baseReceiptScope=createHash("sha256").update(JSON.stringify({userId,remix,latest:{id:latest.id,snapshot:latest.snapshot},tracks:byId(tracks),clips:byId(clips),stems:byId(stems),sources:byId(sources),clipId:selected.id})).digest("hex");
+ const usesSuggestion=body.operation==="refine-suggest"||body.suggestionReceipt!==undefined;
+ const witnessJobIds=[...new Set(stems.map(s=>s.separationJobId))];
+ const witnessJobs=usesSuggestion?await tx.select().from(processingJobs).where(inArray(processingJobs.id,witnessJobIds)):[];
+ const witnessStems=usesSuggestion?await tx.select().from(stemAssets).where(inArray(stemAssets.separationJobId,witnessJobIds)):[];
+ const receiptScope=draftBankReceiptScope(baseReceiptScope,witnessJobs,witnessStems);
  if(body.operation==="refine-suggest"){
   const p=map.preparedRole,r=translated.preparedRole,vocal=stemById.get(selected.stemAssetId)!;
   if(!p?.draftSlice||!p.taper||!r||p.pitchSemitones!==0||p.renderMode!==undefined||!map.uniformStretchRatio||!(await quietPreparedSliceEdges(map,vocal)))return refusal("A verified quiet, untransposed fitted slice is required for suggestions. You can still check a manual draft offset.");
-  const required=["drums","bass","other"],touching=clips.filter(c=>c.id!==selected.id&&stemById.get(c.stemAssetId)?.stemType!=="vocals"&&overlap(afterExtent,extent(c,mapById.get(c.id)))>0);
-  if(touching.length!==3||required.some(role=>touching.filter(c=>stemById.get(c.stemAssetId)?.stemType===role).length!==1))return refusal("The draft must be on one complete, independently verified four-role backing pass.");
+  const touching=clips.filter(c=>c.id!==selected.id&&stemById.get(c.stemAssetId)?.stemType!=="vocals"&&overlap(afterExtent,extent(c,mapById.get(c.id)))>0);
+  if(!touching.length||touching.filter(c=>stemById.get(c.stemAssetId)?.stemType==="drums").length!==1)return refusal("The draft must be on one complete, independently verified backing pass.");
   const drumClip=touching.find(c=>stemById.get(c.stemAssetId)?.stemType==="drums")!,drumStem=stemById.get(drumClip.stemAssetId)!,drumMap=mapById.get(drumClip.id),bp=drumMap?.preparedRole,leadSource=sourceById.get(drumStem.sourceAssetId),donorSource=sourceById.get(vocal.sourceAssetId);
   if(!bp||!leadSource||!donorSource||leadSource.id===donorSource.id||bp.draftSlice||bp.renderMode!==undefined||bp.warpPoints!==undefined||bp.pitchSemitones!==0||bp.sourceFrames!==bp.preparedFrames||drumMap?.uniformStretchRatio!==1||drumMap.sourceOffsetMs!==0||
    touching.some(c=>{const sm=stemById.get(c.stemAssetId)!,m=mapById.get(c.id),z=m?.preparedRole;return sm.sourceAssetId!==leadSource.id||sm.separationJobId!==drumStem.separationJobId||!z||z.draftSlice||z.renderMode!==undefined||z.warpPoints!==undefined||z.taper!==bp.taper||z.pitchSemitones!==0||z.sourceFrames!==bp.sourceFrames||z.preparedFrames!==bp.preparedFrames||z.timelineStartFrame!==bp.timelineStartFrame||z.clipFrames!==bp.clipFrames||m?.uniformStretchRatio!==1||m.sourceOffsetMs!==0;}))return refusal("The backing stems do not share one exact original clock.");
-  const jobIds=[drumStem.separationJobId,vocal.separationJobId],jobs=await tx.select().from(processingJobs).where(inArray(processingJobs.id,jobIds)),bankStems=await tx.select().from(stemAssets).where(inArray(stemAssets.separationJobId,jobIds));
-  const donorDrum=bankStems.find(s=>s.separationJobId===vocal.separationJobId&&s.stemType==="drums");
-  if(jobs.length!==2||jobs.some(j=>j.projectId!==remix.projectId||j.status!=="complete"||j.sourceAssetId!==(j.id===drumStem.separationJobId?leadSource.id:donorSource.id))||
-   !donorDrum||jobIds.some((j,i)=>{const ss=bankStems.filter(s=>s.separationJobId===j);return ss.some(s=>s.projectId!==remix.projectId||s.sourceAssetId!==(i===0?leadSource.id:donorSource.id))||["vocals",...required].some(role=>ss.filter(s=>s.stemType===role).length!==1)||ss.some(s=>["guitar","piano"].includes(s.stemType));}))return refusal("The exact complete source separation banks could not be verified.");
+  const leadBank=verifyDraftBank(witnessJobs.find(j=>j.id===drumStem.separationJobId),witnessStems,remix.projectId,leadSource.id);
+  const donorBank=verifyDraftBank(witnessJobs.find(j=>j.id===vocal.separationJobId),witnessStems,remix.projectId,donorSource.id);
+  if(!leadBank||!donorBank||leadBank.drum.id!==drumStem.id||donorBank.vocal.id!==vocal.id||
+    !matchesCompleteDraftBacking(leadBank,touching.map(c=>stemById.get(c.stemAssetId)!)))return refusal("The exact complete source separation banks could not be verified.");
+  const donorDrum=donorBank.drum;
   const otherVocalIntervals=clips.filter(c=>c.id!==selected.id&&stemById.get(c.stemAssetId)?.stemType==="vocals").map(c=>{const x=extent(c,mapById.get(c.id));return {startFrame:x.start,endFrame:x.end};});
   const suggestion=await suggestPreparedDraftPhase({leadSource,leadDrum:drumStem,leadFrames:bp.sourceFrames,donorSource,donorDrum,vocal,donorFrames:p.sourceFrames,ratio:map.uniformStretchRatio,preparedFrames:p.preparedFrames,clipStartFrame:r.timelineStartFrame,clipFrames:p.clipFrames,parentStartFrame:p.draftSlice.startFrame,backingStartFrame:bp.timelineStartFrame,backingSourceOffsetFrame:0,backingFrames:bp.clipFrames,targetFrames:duration,otherVocalIntervals,readPrepared:(from,to)=>readFittedVocalRange(map,vocal,from,to)});
   if(!suggestion)return refusal("Independent rhythmic evidence did not justify a small cleanup. Your rough placement remains unchanged.");
   const suggestedDeltaMs=delta+suggestion.deltaMs;
-  if(Math.abs(suggestedDeltaMs)>maxMove)return refusal("The suggested timing would exceed the supported placement range.");
+  if(Math.abs(suggestedDeltaMs)<10||Math.abs(suggestedDeltaMs)>maxMove)return refusal("The suggested timing would exceed the supported placement range.");
   const finalMap=translateVerifiedClipTempoMap({map,before:identity,after:{...identity,timelineStartMs:identity.timelineStartMs+suggestedDeltaMs},approvedTimelineDeltaMs:suggestedDeltaMs,maximumApprovedMoveMs:maxMove}),final=finalMap?.preparedRole;
   if(!final||Math.abs(final.timelineStartFrame-suggestion.proposedStartFrame)>1||final.timelineStartFrame<0||
    Math.max(final.timelineStartFrame+final.clipFrames,...clips.filter(c=>c.id!==selected.id).map(c=>extent(c,mapById.get(c.id)).end))!==duration||
    otherVocalIntervals.some(x=>overlap({start:final.timelineStartFrame,end:final.timelineStartFrame+final.clipFrames},{start:x.startFrame,end:x.endFrame})>overlap(beforeExtent,{start:x.startFrame,end:x.endFrame})))return refusal("The proposed cleanup would conflict with your existing arrangement.");
-  const suggestionReceipt=issueDraftSuggestionReceipt(receiptScope,delta,suggestion.deltaMs);
+  const suggestionReceipt=issueDraftSuggestionReceipt(receiptScope,delta,suggestion.deltaMs,suggestion);
+  if(!suggestionReceipt)return refusal("The suggested offset is outside the supported approval range.");
   return Response.json({expectedVersion:remix.version,clipId:selected.id,roughDeltaMs:delta,suggestedDeltaMs,correctionMs:suggestion.deltaMs,proof:suggestion.proof,leadWitness:suggestion.leadWitness,donorWitness:suggestion.donorWitness,suggestionReceipt});
  }
  const newDuration=Math.max(afterExtent.end,...clips.filter(c=>c.id!==selected.id).map(c=>extent(c,mapById.get(c.id)).end));

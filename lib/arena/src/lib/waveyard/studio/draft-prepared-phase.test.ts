@@ -29,3 +29,59 @@ test("short quiet-slice candidates require two densely evidenced, stricter halve
  assert.equal(proposeDraftPreparedPhase({...short,preparedAttacksMs:voiced.filter(t=>t<25000)}),null);
  const partial=voiced.filter(t=>t<25000||t>=30000);assert.equal(proposeDraftPreparedPhase({...short,voicedAttacksMs:partial}),null);
 });
+
+import {qualifyLocalVocalPhraseClock} from "./native-local-vocal-phrase";
+const variableGrid=[100];for(let i=1;i<200;i++)variableGrid.push(variableGrid.at(-1)!+[490,500,510][i%3]!);
+const localAttacks=variableGrid.map((timestampMs,i)=>({timestampMs:timestampMs+(i%3-1)*3,strength:.9,confidence:.95}));
+const vocalOffbeats=variableGrid.map((t,i)=>t+150+(i%3)*10).filter(t=>t<100000);
+function local(id:string,drum:string,raw=localAttacks,startMs=19000,endMs=45000){
+ return qualifyLocalVocalPhraseClock({sourceChecksumSha256:sha(id),drumChecksumSha256:sha(drum),frames:4410000,grid:variableGrid,confidence:.9,rawAttacks:raw,drumAttacks:localAttacks,startMs,endMs});
+}
+test("a locally verified variable groove supports a draft translation without changing the vocal's internal delivery",()=>{
+ const lead=local("a","b"),donor=local("c","d");assert(lead&&donor);
+ const p=proposeDraftPreparedPhase({...input,lead,donor,voicedAttacksMs:vocalOffbeats,preparedAttacksMs:vocalOffbeats.map(t=>t+3)});
+ assert(p);assert.equal(p.deltaMs,-70);assert.equal(p.proposedStartFrame,44100*20);
+ assert.equal(p.leadWitness,"local-original-and-drums-heldout");
+ assert(p.proof.beats.every(q=>q.n>=3&&q.afterMeanMs<1));
+ assert(p.proof.preparedAttacks.every(q=>q.afterMeanMs<4));
+});
+test("local draft fallback still rejects contradicted clocks, missing prepared attacks, mixed authority, or unsupported boundaries",()=>{
+ const lead=local("a","b"),donor=local("c","d");assert(lead&&donor);
+ const x={...input,lead,donor,voicedAttacksMs:vocalOffbeats,preparedAttacksMs:vocalOffbeats.map(t=>t+3)};
+ // Manipulate one of the otherwise held-out quarters, not the training data.
+ const shifted=localAttacks.map(a=>({...a,timestampMs:a.timestampMs+(a.timestampMs>=25500&&a.timestampMs<32000?100:0)}));
+ assert.equal(local("a","b",shifted),null);
+ assert.equal(proposeDraftPreparedPhase({...x,preparedAttacksMs:vocalOffbeats.filter(t=>t<27000)}),null);
+ const ambiguous=vocalOffbeats.flatMap(t=>[t-4,t+4]);
+ assert.equal(proposeDraftPreparedPhase({...x,preparedAttacksMs:ambiguous}),null);
+ assert.equal(proposeDraftPreparedPhase({...x,donor:input.donor}),null);
+ const truncated=local("a","b",localAttacks,20000,44000);assert(truncated);
+ assert.equal(proposeDraftPreparedPhase({...x,lead:truncated}),null);
+ assert.equal(proposeDraftPreparedPhase({...x,clipStartFrame:44100*20}),null);
+ assert.equal(proposeDraftPreparedPhase({...x,otherVocalIntervals:[{startFrame:44100*19,endFrame:x.clipStartFrame}]}),null);
+});
+
+import {detectSpectralAttacks} from "../worker-local/analysis-engine";
+import {downsampleToAnalysisPcm} from "./mashup";
+test("signal control: actual isolated and original stereo attacks verify a local variable clock",()=>{
+ // Non-musical broadband diagnostic packets on the known variable test
+ // clock; the brighter original mix includes a distinct extra component.
+ const frames=4410000,raw=new Float32Array(frames*2),drum=new Float32Array(frames*2);
+ let seed=123456;
+ for(const ms of variableGrid){
+  const a=Math.round(ms*44.1);
+  for(let i=0;i<1323&&a+i<frames;i++){
+   seed=(Math.imul(seed,1664525)+1013904223)|0;
+   const v=(seed/2147483648)*.35*Math.exp(-i/330);
+   const extra=.08*Math.sin(i*.13)*Math.exp(-i/440);
+   drum[2*(a+i)]=v;drum[2*(a+i)+1]=v*.84;
+   raw[2*(a+i)]=v+extra;raw[2*(a+i)+1]=v*.84+extra*.6;
+  }
+ }
+ const rawFound=detectSpectralAttacks(downsampleToAnalysisPcm(raw)),drumFound=detectSpectralAttacks(downsampleToAnalysisPcm(drum));
+ const c=qualifyLocalVocalPhraseClock({sourceChecksumSha256:sha("a"),drumChecksumSha256:sha("b"),frames,grid:variableGrid,confidence:.9,rawAttacks:rawFound,drumAttacks:drumFound,startMs:19000,endMs:45000});
+ assert(c,`actual detector yielded ${rawFound.length}/${drumFound.length} attacks but no local evidence`);
+ assert(c.raw.quarters.every(q=>q.covered>=8));
+ assert(c.drum.quarters.every(q=>q.covered>=8));
+ assert.equal(qualifyLocalVocalPhraseClock({sourceChecksumSha256:sha("a"),drumChecksumSha256:sha("b"),frames,grid:variableGrid,confidence:.9,rawAttacks:rawFound,drumAttacks:[],startMs:19000,endMs:45000}),null);
+});

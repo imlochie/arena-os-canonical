@@ -1075,6 +1075,10 @@ export const listenSessionSwaps = pgTable("wy_listen_session_swaps", {
   /** Optional donor-clock vocal entry chosen from measured activity/phrase evidence. */
   donorEntryOffsetMs: integer("donor_entry_offset_ms"),
   passageShift: integer("passage_shift"),
+  /** Exact output/source duration ratio accepted during Fit; null on legacy/raw choices. */
+  fittedStretchRatio: doublePrecision("fitted_stretch_ratio"),
+  /** Exact relative Fit trim at acceptance, independent from the user fader. */
+  fittedGain: doublePrecision("fitted_gain"),
   /**
    * Exact currently-audible same-role layer used as the live groove reference.
    * The original fromTrackId/fromStemAssetId remain the restore baseline.

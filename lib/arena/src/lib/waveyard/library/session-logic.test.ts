@@ -30,6 +30,10 @@ import {
   nearestEntryEvidenceMs,
   completeInstrumentalBedDonorTrackId,
   resolveLiveDrumTempoMaster,
+  savedLeadFitPinsClock,
+  resolveSavedFitStretchRatio,
+  validSavedFitStretchRatio,
+  validSavedFitGain,
   selectLiveTempoAnalysis,
   hasUsableLiveDrumTempoDonor,
   shouldEnableSessionMixCorrection,
@@ -1900,4 +1904,38 @@ test("evidence: never claims phase-locked sync in any label", () => {
     const text = [evidence.tempo.label, evidence.key.label, evidence.alignment?.label ?? ""].join(" ");
     assert.equal(/phase-locked/i.test(text), false, mode);
   }
+});
+
+test("a valid saved role Fit reserves the recipient clock across a separate raw drum selection",()=>{
+ const evidence={recipientBpmConfidence:1,donorBpmConfidence:1,recipientBeatConfidence:1,donorBeatConfidence:1};
+ const original={id:"lead-voice",stemType:"vocals",engine:"demucs",durationSeconds:180};
+ const donor={id:"donor-voice",stemType:"vocals",engine:"demucs",durationSeconds:200};
+ const swap={stemType:"vocals",fromStemAssetId:original.id,toStemAssetId:donor.id,atSeconds:8,donorEntryOffsetMs:5400,passageShift:0};
+ assert(savedLeadFitPinsClock(swap,[original],donor));
+ const locked=resolveLiveDrumTempoMaster(120,108,evidence,"saved-role-fit");
+ assert.equal(locked.master,"current-track");assert.equal(locked.playbackRate,1);
+ assert.match(locked.reason,/saved fitted passage/);
+ assert.equal(resolveLiveDrumTempoMaster(120,108,evidence).playbackRate,.9);
+ for(const change of [{passageShift:null},{passageShift:1.5},{donorEntryOffsetMs:null},{donorEntryOffsetMs:200000},{fromStemAssetId:null},{toStemAssetId:"stale"},{atSeconds:180}])assert(!savedLeadFitPinsClock({...swap,...change},[original],donor));
+ assert(!savedLeadFitPinsClock(swap,[original],{...donor,engine:"passthrough-unseparated"}));
+ assert(!savedLeadFitPinsClock(swap,[{...original,id:"new-bank"}],donor));
+ assert(!savedLeadFitPinsClock(swap,[original],null));
+ for(const role of ["bass","other"]){
+  assert(savedLeadFitPinsClock({...swap,stemType:role},[{...original,stemType:role}],{...donor,stemType:role}));
+ }
+});
+
+
+test("accepted Fit stretch stays exact when analysis changes; legacy/raw values are not invented",()=>{
+ assert.equal(resolveSavedFitStretchRatio({passageShift:0,fittedStretchRatio:.95},.9),.95);
+ assert.equal(resolveSavedFitStretchRatio({passageShift:0,fittedStretchRatio:.95},null),.95);
+ assert.equal(resolveSavedFitStretchRatio({passageShift:0,fittedStretchRatio:null},.9),.9);
+ assert.equal(resolveSavedFitStretchRatio({passageShift:null,fittedStretchRatio:.95},.9),.9);
+ for(const bad of [null,Infinity,NaN,0,.79,1.26,".95"])assert(!validSavedFitStretchRatio(bad));
+});
+
+
+test("accepted Fit gain is bounded numeric trim, not an inferred legacy value",()=>{
+  for(const valid of [.5,Math.pow(10,-4/20),.8,1,2])assert(validSavedFitGain(valid));
+  for(const invalid of [undefined,null,0,.49,2.01,NaN,Infinity,".8"])assert(!validSavedFitGain(invalid));
 });

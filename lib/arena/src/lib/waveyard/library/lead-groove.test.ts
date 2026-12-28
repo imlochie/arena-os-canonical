@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultTransitionConfig, normalizeTransitionConfig } from "./session-logic";
 import type { SourceSection } from "../types/source-sections";
-import { firstRhythmGap, planLeadGroove, type GrooveRoute } from "./lead-groove";
+import { constantLeadSpan, firstRhythmGap, planLeadGroove, type GrooveRoute } from "./lead-groove";
 
 const mix = Array.from({ length: 112 }, (_, i) => i * 450);
 const b = mix.map((_, i) => i * 500 + (i % 2 ? 15 : 0));
@@ -123,4 +123,17 @@ test("the lead clock survives a transition round trip and rejects invalid values
     assert.deepEqual(normalizeTransitionConfig({ ...config, leadClock: { ...leadClock, ...field } }),
       defaultTransitionConfig());
   }
+});
+
+test("Studio span is constant only on the actual selected measured clock", () => {
+  const variable = fit().groove!;
+  assert.equal(constantLeadSpan(variable, 7200, mix), null);
+  const uniformGrid = mix.map(ms => ms / .9);
+  const stable = fit(parts, uniformGrid).groove!;
+  assert.deepEqual(constantLeadSpan(stable, 7200, mix), {startMs:7200,endMs:stable.endMs,rate:.9});
+  assert.equal(constantLeadSpan(stable, stable.endMs, mix), null);
+  const laterChange = { ...stable, rateAt: (ms: number) => ms >= 9000 ? .91 : .9 };
+  assert.equal(constantLeadSpan(laterChange, 7200, mix), null);
+  const malformed = { ...stable, rateAt: (ms: number) => ms >= 9000 ? NaN : .9 };
+  assert.equal(constantLeadSpan(malformed, 7200, mix), null);
 });

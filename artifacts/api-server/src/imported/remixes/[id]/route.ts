@@ -21,7 +21,8 @@ import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context"
 import { crossfadeError, normaliseRemixState } from "@workspace/arena/lib/waveyard/remix";
 import {
   clipTempoMapMatches,
-  parsePersistedClipTempoMap,
+  parseSavedClipTimingMaps,
+  type PersistedClipTempoMap,
 } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 
 function persistedBeatGrid(value: string | null) {
@@ -143,7 +144,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
   ]);
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const stemById = new Map(stems.map((stem) => [stem.id, stem]));
-  const mapByClipId = new Map<string, ReturnType<typeof parsePersistedClipTempoMap>>();
+  const mapByClipId = new Map<string, PersistedClipTempoMap>();
   let instantMixContract: import("@workspace/arena/lib/waveyard/studio/instant-mix-contract").InstantMixContract | null = null;
   for (const { snapshot } of mapVersions) {
     let parsed: unknown;
@@ -163,11 +164,9 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
       instantMixContract = verifiedMix.contract;
     }
     const bindings = (mashupPlan as Record<string, unknown>).clipTimingMaps;
-    if (!Array.isArray(bindings)) continue;
-    for (const rawBinding of bindings) {
-      const map = parsePersistedClipTempoMap(rawBinding);
-      if (map && !mapByClipId.has(map.clipId)) mapByClipId.set(map.clipId, map);
-    }
+    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)));
+    if(!maps)throw Response.json({error:"Saved prepared clip timing bindings are invalid or duplicated. Regenerate the fit."},{status:422});
+    for(const [id,map] of maps)mapByClipId.set(id,map);
   }
   const clipWithLocalTempoMap = (
     clip: typeof clips[number],

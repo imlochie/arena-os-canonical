@@ -1,5 +1,7 @@
 # Arena handoff — read this first
 
+> **2026-12-28 accepted integration:** Fetch `origin/waveyard/moses-archived-integration-20261228` as the common source for new isolated agent tasks. Read [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md) first. All older shared-handoff instructions and progress below are historical; do not restart from them or overwrite any shared or main ref.
+
 ## Shared Waveyard checkpoint: arrange the blend before playback
 
 Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at

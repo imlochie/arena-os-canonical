@@ -76,7 +76,8 @@ import {
   type StemMix,
 } from "./model";
 
-import { hasCompleteNativeBank, selectPlaybackStemBank } from "./playback-stem-bank";
+import { hasCompleteNativeBank, selectPlaybackStemBank, selectPinnedPlaybackStemBank } from "./playback-stem-bank";
+import type { LeadClockBank } from "./lead-clock-witness";
 import { getStorage } from "../storage";
 import { coherentFullBankDuration, readExactStemGeometryFromStorage, type StemPcmGeometry } from "./pcm-stem-geometry";
 
@@ -661,7 +662,8 @@ export async function getTrackDeletionProtection(ownerId: string, trackId: strin
   };
 }
 
-export async function getTrack(ownerId: string, trackId: string): Promise<TrackDetail | null> {
+export async function getTrack(ownerId: string, trackId: string, pin?: LeadClockBank): Promise<TrackDetail | null> {
+  if(pin && pin.trackId!==trackId)return null;
   const [row] = await db
     .select(trackSelection)
     .from(tracks)
@@ -690,7 +692,9 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     })
     .from(stemAssets)
     .where(and(eq(stemAssets.sourceAssetId, row.sourceAssetId), eq(stemAssets.projectId, row.projectId)));
-  const stemBank = selectPlaybackStemBank(stemRows);
+  const pinned = pin ? selectPinnedPlaybackStemBank(stemRows,pin) : null;
+  if(pin && !pinned)return null;
+  const stemBank = pinned?.bank ?? selectPlaybackStemBank(stemRows);
   const mixCorrectionAssetId = stemBank.find((stem) => stem.stemType === "mix-correction")?.id ?? null;
   const activeIds = new Set(stemBank.map(stem => stem.id));
   const alternateRows = stemRows.filter(stem => !activeIds.has(stem.id)
@@ -705,6 +709,11 @@ export async function getTrack(ownerId: string, trackId: string): Promise<TrackD
     if (exact) geometries.set(stem.id, exact);
   }
   const exactBankSeconds = coherentFullBankDuration(stemBank, geometries);
+  // A retained, non-current bank must still be the exact complete canonical
+  // bank that was heard. An incomplete or displaced file is not permission
+  // to substitute the newer separation. Preserve current-bank compatibility.
+  if(pinned?.historical && exactBankSeconds===null)return null;
+  if(pin && !(await Promise.all(stemBank.map(stem=>storage.exists(stem.storageKey)))).every(Boolean))return null;
   const toTrackStem = ({ id, stemType, engine, durationSeconds }: typeof stemRows[number]): TrackStem => {
     const pcmGeometry = geometries.get(id);
     return { id, stemType, engine, durationSeconds: pcmGeometry ? pcmGeometry.frames / pcmGeometry.sampleRate : durationSeconds,

@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "@/routing/Link";
 import type { LeadGroove } from "@workspace/arena/lib/waveyard/library/lead-groove";
+import type { LeadClockWitness } from "@workspace/arena/lib/waveyard/library/lead-clock-witness";
 
 export type LeadPreview = {
   groove: LeadGroove;
+  /** Exact clocks heard in the preview; legacy reopened copies can derive one. */
+  witness: LeadClockWitness | null;
+  hostBeatGridMs: number[];
+  partnerBpm: number;
   parkOriginal: boolean;
   drumBreaks: number[];
   start: number;

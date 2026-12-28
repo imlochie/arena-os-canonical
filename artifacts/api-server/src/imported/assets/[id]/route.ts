@@ -7,7 +7,7 @@ import { eq,desc } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import {preparedRangeBindingMatches} from "@workspace/arena/lib/waveyard/studio/prepared-range-binding";
 import { decodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
-import { clipTempoMapMatches,parsePersistedClipTempoMap,prepareWholeRoleSource,taperPreparedRoleRange,preparedRoleSourceRange } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
+import { clipTempoMapMatches,parseSavedClipTimingMaps,type PersistedClipTempoMap,prepareWholeRoleSource,taperPreparedRoleRange,preparedRoleSourceRange } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 import { db } from "@workspace/db";
 import {
   sourceAssets,
@@ -35,10 +35,10 @@ async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLS
   const [version]=await db.select({snapshot:remixVersions.snapshot}).from(remixVersions)
     .where(eq(remixVersions.remixSessionId,row.remix.id)).orderBy(desc(remixVersions.createdAt)).limit(1);
   const [original]=await db.select().from(sourceAssets).where(eq(sourceAssets.id,stem.sourceAssetId)).limit(1);
-  let map:ReturnType<typeof parsePersistedClipTempoMap>|undefined;
+  let map:PersistedClipTempoMap|undefined;
   try {
     const bindings=JSON.parse(version?.snapshot??"{}").mashupPlan?.clipTimingMaps;
-    if(Array.isArray(bindings))map=bindings.map(parsePersistedClipTempoMap).find(m=>m?.clipId===clipId);
+    map=parseSavedClipTimingMaps(bindings,new Set([clipId]))?.get(clipId);
   }catch{}
   if(!map?.preparedRole||!original||original.projectId!==stem.projectId||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
     !row.clip.tempoSyncEnabled||row.clip.sourceRate!==null||row.clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||
