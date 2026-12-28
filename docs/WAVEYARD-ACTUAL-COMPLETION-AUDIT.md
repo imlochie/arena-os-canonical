@@ -76,3 +76,43 @@ The unverified browser change is **not** part of this checkpoint. Next:
 reproduce with hosted Chromium, verify the exact automatic abstention vs
 explicit apply contract against a full generated control and run the actual
 cross-browser suite. Do not mark timing acceptance complete on speculation.
+
+### Third release-integrity pass
+
+At published `2b981ff`, Linux mashup and worker DB acceptance are green
+and **Windows recovered-stack acceptance is green** after the verified ZIP
+reader repair. Hosted quality-lab production route, browser swap and local
+analysis are now green; the overall gate still fails for two concrete reasons:
+the pinned-corpus report omitted source identity and explicit quality
+abstention required by its consumer, and the mandatory model inference tier
+had accidentally remained opt-in in that workflow. Neither gate is removed.
+
+The existing three CC0 recordings were verified against their exact upstream
+catalog, license and saved per-track proof before any recording was retrieved.
+The real-source robustness runner decoded all three, tested all six ordered
+planner directions, verified three source SHA identities, and abstained from
+musical-quality judgment. It now emits those exact identities and rights
+references, not invented labels. This is real full-mix robustness evidence,
+not stem separation or matched listening. Corpus/source and reporter
+regressions pass. The CI job explicitly invokes the actual checksum-pinned
+local-separation tier; it caches only the verified CC0 corpus, never model
+weights or private recordings. Model downloads and inference still require
+successful hosted evidence; no substitute weights or quality-gate relaxation.
+
+The Windows installer phase log localized its remaining failure to the
+independent SDL fixture builder. Its original 608,965-byte official SDL ZIP
+was downloaded and independently checksum-matched to the existing pin.
+Replaced fragile PowerShell extraction with the shared bounded ZIP reader;
+only SDL2.dll and the publisher README are selected. Actual archive extraction
+and x64 PE inspection passed, and actual deterministic runtime TAR packaging
+passed with those two files. Wrong-digest rejection and four FFmpeg tests
+passed. Explicit compilation output and phase markers now isolate the next
+Windows fault if any; installer execution is not yet verified.
+
+The browser timing fixture repair is being tested independently: the full
+local Chromium calibration ran through all individual selection, save,
+audible timing and restore assertions, but exceeded the tempo-match latency
+budget on the constrained browser. Do not relax the budget. A bounded
+existing-cache warm-up when comparing a tempo-matched vocal is under separate
+evaluation, not included in this checkpoint. Continue toward hosted
+cross-browser acceptance.

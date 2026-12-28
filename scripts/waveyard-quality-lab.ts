@@ -1,4 +1,4 @@
-import {readNodeTestSummary,nodeTestRunAccepted} from "./waveyard-node-test-summary";
+import {readNodeTestSummary,nodeTestRunAccepted,nodeNamedTestPassed} from "./waveyard-node-test-summary";
 /**
  * Run the generated song-pair production-render controls and retain replayable
  * WAVs, exact construction truth, checksums, and independent gate results.
@@ -122,7 +122,7 @@ async function main(): Promise<void> {
     productionRouteAcceptance: routeAcceptance.result?.status ?? "unavailable",
     browserSwapAcceptance: browserAcceptance.result?.status ?? "unavailable",
     localAnalysisAcceptance: localAnalysisAcceptance.result,
-    localSeparationAcceptance: localSeparationAcceptance.result.status,
+    localSeparationAcceptance: {status: localSeparationAcceptance.result.status, reason: localSeparationAcceptance.result.reason},
     gateStatus: gate.status,
     blockers: gate.blockers,
   }, null, 2));
@@ -707,11 +707,24 @@ async function runLocalSeparationAcceptance(
       for (const spec of MDX_MODELS) {
         let modelStatus = await getModelFileStatus(spec, cacheDirectory);
         if (modelStatus.provisioning.state !== "ready") {
-          await seedModelFile(spec, {
+          // A transient transport failure must not discard the entire
+          // evidence tier. The production seeder checks the same pinned hash
+          // and resumes safely; retry only network errors, never bad bytes.
+          const seed = () => seedModelFile(spec, {
             dir: cacheDirectory,
             permissionReviewed: true,
             signal: AbortSignal.timeout(120_000),
           });
+          try {
+            await seed();
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!/could not be downloaded|HTTP (?:429|5\d\d)|fetch failed|network/.test(message)
+              || /digest|checksum|oversized|not the registered|encoded|changed representation/i.test(message)) throw error;
+            console.warn(`Transient model download for ${spec.id}; retrying exact pinned identity once.`);
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            await seed();
+          }
           modelStatus = await getModelFileStatus(spec, cacheDirectory);
         }
         modelEvidence.push({ id: spec.id, sha256: modelStatus.acquisition?.sha256 ?? "", sizeBytes: modelStatus.sizeBytes ?? 0, state: modelStatus.provisioning.state });
@@ -739,9 +752,10 @@ async function runLocalSeparationAcceptance(
       });
       if (execution.error) throw execution.error;
       testOutput = `${execution.stdout ?? ""}${execution.stderr ?? ""}`;
-      const passes = Number(testOutput.match(/ℹ pass (\d+)/)?.[1] ?? 0);
-      const failures = Number(testOutput.match(/ℹ fail (\d+)/)?.[1] ?? 1);
-      if (execution.status === 0 && passes >= 1 && failures === 0 && /✔ the pinned four-model recipe completes through the production worker on retry/.test(testOutput)
+      const summary = readNodeTestSummary(testOutput);
+      if (execution.status === 0 && summary && summary.passed >= 1 && summary.failed === 0
+        && summary.cancelled === 0 && summary.todo === 0
+        && nodeNamedTestPassed(testOutput,"the pinned four-model recipe completes through the production worker on retry")
         && existsSync(qualityReportPath)) {
         const qualityReport: unknown = JSON.parse(readFileSync(qualityReportPath, "utf8"));
         const qualityFailure = separationQualityFailure(qualityReport);
@@ -841,16 +855,22 @@ function runLocalAnalysisAcceptance(runDirectory: string, tsxCli: string): { res
 async function runPinnedCorpus(runDirectory: string, tsxCli: string): Promise<{
   result: Record<string, unknown> | null;
 }> {
+  const corpusFailure = (stage:string, reason:string, output?:string) => {
+    const diagnostic={stage,reason,...(output?{output:output.slice(-5000)}:{})};
+    writeFileSync(resolve(runDirectory,"pinned-real-corpus-failure.json"),JSON.stringify(diagnostic,null,2)+"\n");
+    console.error("PINNED_REAL_CORPUS_UNAVAILABLE",JSON.stringify(diagnostic));
+    return {result:null};
+  };
   const corpusFetch = spawnSync(process.execPath, [tsxCli, resolve(scriptsDirectory, "waveyard-real-audio-corpus.ts")], {
     cwd: repoRoot,
     env: process.env,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
   });
-  if (corpusFetch.status !== 0) return { result: null };
+  if (corpusFetch.status !== 0) return corpusFailure("verify-corpus",`exit=${corpusFetch.status}, signal=${corpusFetch.signal ?? "none"}`,`${corpusFetch.stdout ?? ""}${corpusFetch.stderr ?? ""}`);
 
   const resolvedFfmpeg = await resolveToolPath("ffmpeg");
-  if (!resolvedFfmpeg) return { result: null };
+  if (!resolvedFfmpeg) return corpusFailure("decode","No verified FFmpeg executable resolved.");
   const ffmpeg = process.env.ARENA_FFMPEG_PATH?.trim() || resolvedFfmpeg.path;
   const acceptancePath = resolve(runDirectory, "real-audio-acceptance.json");
   const acceptance = spawnSync(process.execPath, [tsxCli, resolve(scriptsDirectory, "waveyard-real-audio-acceptance.ts"), "--out", acceptancePath], {
@@ -859,20 +879,20 @@ async function runPinnedCorpus(runDirectory: string, tsxCli: string): Promise<{
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
   });
-  if (acceptance.status !== 0 || !existsSync(acceptancePath)) return { result: null };
+  if (acceptance.status !== 0 || !existsSync(acceptancePath)) return corpusFailure("analysis",`exit=${acceptance.status}, signal=${acceptance.signal ?? "none"}, report=${existsSync(acceptancePath)}`,`${acceptance.stdout ?? ""}${acceptance.stderr ?? ""}`);
 
   const report = JSON.parse(readFileSync(acceptancePath, "utf8")) as {
     qualityAssessment?: { status?: string; reason?: string };
     analysis?: Array<{ file: string; title: string; creator: string; itemUrl: string; sourceSha256: string; durationSeconds: number }>;
     corpus?: { repository?: string; revision?: string; license?: string; licenseUrl?: string };
   };
-  if (report.qualityAssessment?.status !== "abstain" || !report.analysis || report.analysis.length < 2) return { result: null };
+  if (report.qualityAssessment?.status !== "abstain" || !report.analysis || report.analysis.length < 2) return corpusFailure("report","Report lacked required honest abstention or at least two measured tracks.");
 
   const manifestPath = resolve(scriptsDirectory, "fixtures/waveyard-real-audio/corpus.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { tracks: Array<{ file: string; sha256: string }> };
   const trackByFile = new Map(manifest.tracks.map((track) => [track.file, track]));
   const eligible = report.analysis.filter((track) => track.durationSeconds >= 8 && trackByFile.get(track.file)?.sha256 === track.sourceSha256);
-  if (eligible.length < 2) return { result: null };
+  if (eligible.length < 2) return corpusFailure("identity","Fewer than two measured tracks matched the pinned source identity and minimum duration.");
   const [recipient, donor] = eligible.slice(0, 2);
   const scenarioDirectory = resolve(runDirectory, "realistic-pair");
   verifyNoSymlinkPath(scenarioDirectory);

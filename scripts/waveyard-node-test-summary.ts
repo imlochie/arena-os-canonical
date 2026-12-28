@@ -19,3 +19,12 @@ export function nodeTestRunAccepted(summary:ReturnType<typeof readNodeTestSummar
   return exitCode===0&&summary!==null&&summary.tests>=minimumTests&&summary.passed===summary.tests&&
     summary.failed===0&&summary.cancelled===0&&summary.skipped===0&&summary.todo===0;
 }
+
+/** A name-filtered run may skip unrelated cases, but the precise required
+ * case must itself be reported as passed (never a skip/todo). */
+export function nodeNamedTestPassed(output:string,name:string){
+  const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+  const tap=new RegExp(String.raw`^ok \d+ - ${escaped}\s*$`,"m");
+  const spec=new RegExp(String.raw`^✔ ${escaped}(?: \([^\n]*ms\))?\s*$`,"m");
+  return tap.test(output)||spec.test(output);
+}

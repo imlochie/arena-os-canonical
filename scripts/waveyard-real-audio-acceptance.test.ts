@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { profileFor, verifyPinnedCorpusBytes } from "./waveyard-real-audio-acceptance.ts";
+import { describeAnalysis, profileFor, realAudioQualityAssessment, verifyPinnedCorpusBytes } from "./waveyard-real-audio-acceptance.ts";
 
 const measured = {
   file: "known-track.mp3",
@@ -46,4 +46,18 @@ test("real-audio acceptance refuses cache bytes that differ from the pinned mani
     () => verifyPinnedCorpusBytes(track, Buffer.from("substituted audio")),
     /does not match its pinned size and SHA-256/,
   );
+});
+
+test("the real robustness report retains the verified source identity and rights link", () => {
+  const row = describeAnalysis(measured);
+  assert.equal(row.sourceSha256, measured.sourceSha256);
+  assert.equal(row.title, measured.title);
+  assert.equal(row.creator, measured.creator);
+  assert.equal(row.itemUrl, measured.itemUrl);
+  assert.equal(row.durationSeconds, 240);
+});
+
+test("real mixed-source robustness explicitly abstains from a musical-quality verdict", () => {
+  assert.equal(realAudioQualityAssessment().status, "abstain");
+  assert.match(realAudioQualityAssessment().reason, /no verified stem or musical-quality ground truth/);
 });

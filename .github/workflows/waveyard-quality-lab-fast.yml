@@ -63,8 +63,17 @@ jobs:
       - name: Verify musical fixture sensitivity and review-gate behavior
         run: pnpm --filter @workspace/scripts run waveyard-quality-fast
 
-      - name: Render cross-song controls and write replay report
-        run: pnpm --filter @workspace/scripts run waveyard-quality-lab -- --run ci-${{ github.sha }}
+      # Cache only the verified CC0 corpus; the runner rechecks its pinned
+      # rights proof and hashes. Model weights are downloaded and verified
+      # for this run, not redistributed as a public cache or artifact.
+      - name: Restore pinned public-domain corpus cache
+        uses: actions/cache@v4
+        with:
+          path: generated-artifacts/waveyard-real-audio
+          key: waveyard-public-evidence-${{ runner.os }}-${{ hashFiles('scripts/fixtures/waveyard-real-audio/corpus.json') }}
+
+      - name: Render cross-song controls and write full replay report
+        run: pnpm --filter @workspace/scripts run waveyard-quality-lab -- --run ci-${{ github.sha }} --with-local-separation
 
       - name: Typecheck scripts workspace
         run: pnpm --filter @workspace/scripts run typecheck

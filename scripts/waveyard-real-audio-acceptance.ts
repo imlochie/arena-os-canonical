@@ -45,6 +45,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const corpusDirectory = resolve(here, "..", "generated-artifacts", "waveyard-real-audio");
 const ANALYSIS_RATE = 22_050;
 
+/** Real mixed source files prove executable robustness only. They have
+ * neither isolated-stem truth nor a listening verdict, so quality always
+ * abstains here regardless of how many planner candidates are returned. */
+export function realAudioQualityAssessment() {
+  return { status: "abstain" as const, reason: "Pinned full mixes have no verified stem or musical-quality ground truth and no listener verdict; decode, analysis and planner robustness only." };
+}
+
 export function verifyPinnedCorpusBytes(track: { file: string; bytes: number; sha256: string }, bytes: Uint8Array): string {
   const digest = createHash("sha256").update(bytes).digest("hex");
   if (bytes.byteLength !== track.bytes || digest !== track.sha256) {
@@ -53,7 +60,14 @@ export function verifyPinnedCorpusBytes(track: { file: string; bytes: number; sh
   return digest;
 }
 
-type TrackAnalysis = ReturnType<typeof analysePcm> & { file: string; durationMs: number };
+type TrackAnalysis = ReturnType<typeof analysePcm> & {
+  file: string;
+  durationMs: number;
+  sourceSha256: string;
+  title: string;
+  creator: string;
+  itemUrl: string;
+};
 
 function decode(file: string, ffmpeg: string): Float32Array {
   const stdout = execFileSync(
@@ -84,9 +98,13 @@ export function profileFor(role: "vocals" | "instrumental", analysis: TrackAnaly
   };
 }
 
-function describeAnalysis(analysis: TrackAnalysis) {
+export function describeAnalysis(analysis: TrackAnalysis) {
   return {
     file: analysis.file,
+    sourceSha256: analysis.sourceSha256,
+    title: analysis.title,
+    creator: analysis.creator,
+    itemUrl: analysis.itemUrl,
     durationSeconds: Math.round(analysis.durationMs / 100) / 10,
     bpm: analysis.bpm,
     bpmConfidence: analysis.bpmConfidence,
@@ -131,11 +149,20 @@ async function main(): Promise<void> {
 
   const analyses = new Map<string, TrackAnalysis>();
   for (const track of manifest.tracks) {
+    // Bind the measured PCM to the exact verified recording and its
+    // provenance, not only to a filename in the report. Recheck after decode.
+    const sourcePath = join(corpusDirectory, track.file);
+    const sourceSha256 = verifyPinnedCorpusBytes(track, readFileSync(sourcePath));
     const pcm = decode(track.file, ffmpeg);
+    verifyPinnedCorpusBytes(track, readFileSync(sourcePath));
     const analysis = analysePcm(pcm);
     analyses.set(track.file, {
       ...analysis,
       file: track.file,
+      sourceSha256,
+      title: track.title,
+      creator: track.creator,
+      itemUrl: track.sourceUrl,
       durationMs: Math.round((pcm.length / ANALYSIS_RATE) * 1000),
     });
   }
@@ -182,6 +209,7 @@ async function main(): Promise<void> {
     evidence: "hash- and rights-verified CC0 full mixes through production analysis and planning; robustness evidence only, NOT separation or musical-quality proof",
     listeners: 0,
     synthetic: false,
+    qualityAssessment: realAudioQualityAssessment(),
     scope: {
       input: "Full-mix recordings, not verified stems.",
       plannerSlots: "The planner's vocal/bed inputs are test slots only; the source recordings do not establish those roles.",
