@@ -157,7 +157,7 @@ async function main() {
   assert.equal(run("full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
     analysisReportPath,"0","full",vocals,bed]).status,0);
   const manifest=resolve(work,"real-fixture.json");
-  writeFileSync(manifest,JSON.stringify({vocals:donor,bed:backing,analysisReportPath}));
+  writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:backing,analysisReportPath}));
   const route=run("real-song-route",["--test","--test-reporter=tap","--test-force-exit",
     "scripts/waveyard-mashup-route-acceptance.test.ts"],{
     ...cpu,WAVEYARD_MASHUP_REAL_FIXTURE_MANIFEST:manifest,
@@ -169,7 +169,12 @@ async function main() {
   const routeAccepted=nodeTestRunAccepted(readNodeTestSummary(route.output),route.status,1)
     && nodeNamedTestPassed(route.output,"Waveyard real-song mashup persists, reopens, edits, restores, and exports")
     && existsSync(resolve(evidence,"route-report.json"));
+  const routeEvidence=existsSync(resolve(evidence,"route-report.json"))
+    ? JSON.parse(readFileSync(resolve(evidence,"route-report.json"),"utf8")) : null;
   write("acceptance.json",{revision:process.env.GITHUB_SHA,separationAccepted,routeAccepted,
+    nativeAccepted:routeEvidence?.nativeAdmission?.status===200,
+    nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
+    lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
     listeningParity:"not evaluated",scope:"actual full CC0 recording Standard banks and DB-backed route, no Stem.fm reference"});
   assert(separationAccepted && routeAccepted,"Full real-song acceptance is not green; see retained evidence.");
 }

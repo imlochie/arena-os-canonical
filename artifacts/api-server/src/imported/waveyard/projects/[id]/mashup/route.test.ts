@@ -73,6 +73,7 @@ type RealMashupSourceFixture = {
   separation: RealSeparationProvenance;
 };
 type RealMashupFixtureManifest = {
+  acceptanceProfile?: "full-length-cc0";
   vocals: RealMashupSourceFixture;
   bed: RealMashupSourceFixture;
   analysisReportPath: string;
@@ -763,6 +764,30 @@ test(
       });
     }
 
+    // Full native audition requires the complete donor bank, even when only
+    // its vocal is selected. The older supervised phrase fixture remains
+    // exactly as it was.
+    if (realFixture?.acceptanceProfile === "full-length-cc0") {
+      for (const role of ["bass", "other"] as const) {
+        const wav=await readRealStem(realFixture.vocals,role);
+        const decoded=decodeWav16(wav);
+        assert.ok(decoded && decoded.sampleRate===RATE && decoded.channels===2);
+        assert.equal(decoded.frames,decodedVocalStem.frames);
+        const local=path.join(fixtureRoot,`donor-${role}-stem.wav`);
+        const storageKey=`mashup-fixture/donor-${role}-stem.wav`;
+        await writeFile(local,wav);
+        await storage.putFile(storageKey,local);
+        await dbModule.db.insert(schema.stemAssets).values({
+          projectId:project.id,sourceAssetId:vocalsSource.id,separationJobId:vocalsJob.id,
+          stemType:role,engine:realFixture.vocals.separation.engine,
+          model:realFixture.vocals.separation.models[role].id,
+          modelVersion:realFixture.vocals.separation.models[role].sha256,storageKey,
+          checksumSha256:sha256(wav),durationSeconds:vocalsDurationSeconds,
+          sampleRate:RATE,channels:2,codec:"wav",format:"wav",fileSizeBytes:wav.length,
+        });
+      }
+    }
+
     if (realFixture && vocalsStemRow) {
       const [{
         decodeMonoPcm,
@@ -1337,6 +1362,167 @@ test(
       planResponse = await routeModule.POST(planRequest(), { params: Promise.resolve({ id: project.id }) });
       assert.equal(planResponse.status, 200);
       planBody = await planResponse.json() as typeof planBody;
+    }
+    if(realFixture?.acceptanceProfile==="full-length-cc0") {
+      // Run the actual full-length user workflow, not the previous
+      // September/Queen supervised phrase oracle (which assumes a particular
+      // ratio and arrangement). Save reports BEFORE checking admissions.
+      const out=process.env.WAVEYARD_MASHUP_REAL_REPORT_PATH?.trim();
+      assert.ok(out,"The full-length profile requires a technical report path");
+      const reportFile=realFixturePath(out);
+      await mkdir(path.dirname(reportFile),{recursive:true});
+      const report:Record<string,unknown>={scope:"full CC0 Standard banks, actual production route; not listening parity",
+        sourceSha256:{vocals:sha256(vocalsOriginal),bed:sha256(bedOriginal)},defaultPhrasePlan:planBody,
+        realSectionPassageEvidence};
+      const checkpoint=()=>writeFile(reportFile,JSON.stringify(report,null,2)+"\n");
+      await checkpoint();
+      for(const [source,which] of [[realFixture.vocals,"donor"],[realFixture.bed,"backing"]] as const){
+        const r=JSON.parse(await readFile(realFixturePath(source.separation.reportPath),"utf8"));
+        assert.equal(r.input.sha256,which==="donor"?sha256(vocalsOriginal):sha256(bedOriginal));
+        assert.equal(r.input.processedStartSeconds,0);
+        assert.equal(r.input.processedDurationSeconds,r.input.durationSeconds);
+        const checks=r.result.objectiveOutputChecks;
+        assert.equal(checks.allFourStemsMatchExcerptDuration,true);
+        assert.equal(checks.allFourStemFilesReadablePcm16Stereo44100,true);
+        assert.equal(checks.allSamplesFinite,true);
+        assert.equal(checks.allSamplesWithinPcmRange,true);
+        // The backing is independently verified instrumental-only. Its
+        // discarded vocal must not be required to look like an active singer.
+        assert.ok((checks.belowLiveSwapEnergyFloorStems as string[]).every(role=>which==="backing"&&role==="vocals"),
+          "Every selected musical stem must meet the original energy floor");
+      }
+      const params={params:Promise.resolve({id:project.id})};
+      const call=(body:Record<string,unknown>)=>routeModule.POST(new Request(
+        `http://localhost/api/waveyard/projects/${project.id}/mashup`,{method:"POST",headers:{"content-type":"application/json"},
+          body:JSON.stringify({vocalsSourceId:vocalsSource.id,instrumentalSourceId:bedSource.id,...body})}),params);
+      const banksResponse=await call({action:"native-banks"});
+      const banks=await banksResponse.json();
+      report.banks={status:banksResponse.status,body:banks};await checkpoint();
+      assert.equal(banksResponse.status,200);
+      assert.match(banks.nativeBankFingerprint,/^[a-f0-9]{64}$/);
+      assert.equal(banks.vocal.kind,"four");assert.equal(banks.bed.kind,"four");
+      const nativePayload={alignmentStrategy:"full-length",nativeLeadSourceId:bedSource.id,
+        nativeBankFingerprint:banks.nativeBankFingerprint,stemDecisions:{drums:"retain",bass:"retain",other:"retain"},
+        nativeGroupBalance:"vocal-space"};
+      const nativeReply=await call({action:"plan",...nativePayload});
+      const nativePlan=await nativeReply.json();
+      report.nativeAdmission={status:nativeReply.status,body:nativePlan};await checkpoint();
+      const native=nativeReply.status===200;
+      let payload:Record<string,unknown>;
+      let expectedFrames:number;
+      if(native){
+        assert.match(nativePlan.nativePlanFingerprint,/^[a-f0-9]{64}$/);
+        const p=nativePlan.nativeRolePlan;
+        assert.equal(p.leadSourceId,bedSource.id);
+        assert.equal(p.roles.length,4);
+        assert.ok(p.roles.every((r:any)=>r.sourceId===(r.role==="vocals"?vocalsSource.id:bedSource.id)));
+        const vocal=p.roles.find((r:any)=>r.role==="vocals");
+        assert.equal(vocal.preparedSourceFrames,decodedVocalStem.frames);
+        assert.equal(vocal.passes[0].sourceOffsetFrame,0);
+        assert.equal(vocal.passes[0].durationFrames,vocal.preparedOutputFrames,
+          "The first vocal pass must retain the entire prepared performance");
+        assert.ok(p.roles.filter((r:any)=>r.role!=="vocals").every((r:any)=>r.native&&r.durationRatio===1&&r.pitchSemitones===0&&
+          r.passes[0].sourceOffsetFrame===0&&r.passes[0].durationFrames===r.preparedSourceFrames));
+        expectedFrames=p.durationFrames;
+        payload={...nativePayload,nativePlanFingerprint:nativePlan.nativePlanFingerprint};
+      }else{
+        // An unsafe native fit must be honestly refused. Exercise the
+        // ordinary complete-song path separately; never call this native.
+        assert.equal(nativeReply.status,422,JSON.stringify(nativePlan));
+        assert.equal(typeof nativePlan.error,"string");
+        payload={alignmentStrategy:"full-length"};
+        const full=await call({action:"plan",...payload});
+        const body=await full.json();
+        report.fullLengthFallback={status:full.status,body};await checkpoint();
+        assert.equal(full.status,200,JSON.stringify(body));
+        const p=body.plan;
+        assert.equal(p.alignmentStrategy,"full-length");
+        assert.ok(p.segments.length>0);
+        const first=p.segments[0];
+        assert.equal(first.vocalsFromMs,0);
+        assert.ok(Math.abs(first.vocalsToMs-decodedVocalStem.frames*1000/RATE)<=1100,
+          "The full-length route must not truncate the donor ending");
+        expectedFrames=Math.round(p.durationMs*RATE/1000);
+        report.note="Native fit abstained; ordinary full-length fallback lifecycle is separate evidence.";
+      }
+      const previewResponse=await call({action:"render",...payload});
+      assert.equal(previewResponse.status,200,previewResponse.status===200?"":await previewResponse.text());
+      const previewBytes=new Uint8Array(await previewResponse.arrayBuffer());
+      const preview=decodeWav16(previewBytes);
+      assert.ok(preview&&preview.sampleRate===RATE&&preview.channels===2);
+      assert.ok(Math.abs(preview.frames-expectedFrames)<=(native?0:RATE*.025));
+      assert.ok(preview.samples.some(x=>Math.abs(x)>.001));
+      assert.ok(preview.samples.every(x=>Number.isFinite(x)&&Math.abs(x)<=1));
+      if(native)assert.equal(previewResponse.headers.get("x-waveyard-native-plan"),nativePlan.nativePlanFingerprint);
+      const previewPath=process.env.WAVEYARD_MASHUP_REAL_OUTPUT_PATH?.trim();
+      if(previewPath)await writeFile(realFixturePath(previewPath),previewBytes);
+      report.preview={frames:preview.frames,sha256:sha256(previewBytes),native};await checkpoint();
+      const savedResponse=await call({action:"save",...payload});
+      const saved=await savedResponse.json();
+      assert.equal(savedResponse.status,201,JSON.stringify(saved));
+      assert.ok(saved.remix.id&&saved.version.id);
+      if(native)assert.equal(saved.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+      const remixParams={params:Promise.resolve({id:saved.remix.id})};
+      const studio=await import("../../../../remixes/[id]/route");
+      const versions=await import("../../../../remixes/[id]/versions/route");
+      const restore=await import("../../../../remixes/[id]/versions/[versionId]/restore/route");
+      const readStudio=async()=>{
+        const r=await studio.GET(new Request(`http://localhost/api/remixes/${saved.remix.id}`),remixParams);
+        assert.equal(r.status,200);return await r.json();
+      };
+      const reopened=await readStudio();
+      assert.ok(reopened.tracks.length>=4);
+      const signature=(state:any)=>state.tracks.flatMap((track:any)=>track.clips.map((clip:any)=>({
+        id:clip.id,stemAssetId:clip.stemAssetId,timelineStartMs:clip.timelineStartMs,
+        sourceOffsetMs:clip.sourceOffsetMs,durationMs:clip.durationMs,pitchShiftSemitones:clip.pitchShiftSemitones,
+        localTempoMap:clip.localTempoMap??null}))).sort((a:any,b:any)=>a.id.localeCompare(b.id));
+      const geometry=signature(reopened);
+      assert.ok(geometry.length>=4);
+      if(native)assert.ok(geometry.every((c:any)=>c.localTempoMap?.preparedRole),
+        "Every native-clock clip must reopen with its exact prepared timing contract");
+      const newLevel=reopened.remix.masterVolume===.85?.75:.85;
+      const update=async(state:any,masterVolume:number)=>studio.PUT(new Request(`http://localhost/api/remixes/${saved.remix.id}`,{
+        method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({...state.remix,masterVolume,
+          tracks:state.tracks,automation:state.automation,expectedVersion:state.remix.version})}),remixParams);
+      assert.equal((await update(reopened,newLevel)).status,200);
+      const edited=await readStudio();assert.equal(edited.remix.masterVolume,newLevel);
+      assert.deepEqual(signature(edited),geometry,"Mixer edit must not change accepted clip geometry");
+      const versionResponse=await versions.POST(new Request(`http://localhost/api/remixes/${saved.remix.id}/versions`,{
+        method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Full-song acceptance edit"})}),remixParams);
+      assert.equal(versionResponse.status,201);
+      const editedVersion=await versionResponse.json();
+      assert.ok(editedVersion.version.id);
+      const restoredResponse=await restore.POST(new Request(`http://localhost/api/remixes/${saved.remix.id}/versions/${saved.version.id}/restore`,{method:"POST"}),
+        {params:Promise.resolve({id:saved.remix.id,versionId:saved.version.id})});
+      assert.equal(restoredResponse.status,200);
+      const restored=await readStudio();assert.equal(restored.remix.masterVolume,reopened.remix.masterVolume);
+      assert.deepEqual(signature(restored),geometry);
+      report.studio={native,clips:geometry.length,restored:true,editedVersion:editedVersion.version.id};await checkpoint();
+      const [job]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,
+        remixSessionId:saved.remix.id,remixVersionId:saved.version.id,requestedById:reopened.remix.ownerId??LOCAL_OWNER_ID,
+        status:"queued",stage:"queued",idempotencyKey:`cc0-full-song-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+      assert.ok(job);
+      const worker=await import("@workspace/arena/lib/waveyard/worker-local/export");
+      await worker.handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:saved.remix.id,remixVersionId:saved.version.id,format:"wav"});
+      const [complete]=await dbModule.db.select().from(schema.exportJobs).where(eq(schema.exportJobs.id,job.id));
+      assert.equal(complete.status,"complete",JSON.stringify(complete));
+      const [asset]=await dbModule.db.select().from(schema.exportAssets).where(eq(schema.exportAssets.exportJobId,job.id));
+      assert.ok(asset);
+      const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});
+      assert.equal(media.status,200);
+      const bytes=new Uint8Array(await media.arrayBuffer());assert.equal(sha256(bytes),asset.checksumSha256);
+      const exported=decodeWav16(bytes);assert.ok(exported&&exported.sampleRate===RATE&&exported.channels===2);
+      const compared=Math.min(exported.samples.length,preview.samples.length);
+      let mean=0,max=0;
+      for(let i=0;i<compared;i++){const delta=Math.abs(exported.samples[i]!-preview.samples[i]!);mean+=delta;max=Math.max(max,delta);}
+      report.export={frames:exported.frames,sha256:sha256(bytes),previewFrames:preview.frames,meanSampleLevelDelta:mean/compared*32768,maxSampleLevelDelta:max*32768};
+      const output=process.env.WAVEYARD_MASHUP_REAL_STUDIO_EXPORT_PATH?.trim();
+      if(output)await writeFile(realFixturePath(output),bytes);
+      await checkpoint();
+      assert.equal(exported.frames,preview.frames,"The saved full arrangement must retain exact rendered duration");
+      assert.ok(mean/compared*32768<=2,"Saved preview/export must agree within two 16-bit sample levels on average");
+      report.lifecycleAccepted=true;await checkpoint();
+      return;
     }
     assert.equal(planBody.bed?.source, "separated", "the plan must report the separated bed");
     assert.equal(planBody.evidence?.vocals.vocalPhrases.status, "measured",
