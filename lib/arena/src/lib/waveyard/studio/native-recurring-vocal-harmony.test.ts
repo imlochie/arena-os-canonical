@@ -47,8 +47,41 @@ const vocal=(conflict=false):VocalPitchFrame[]=>Array.from({length:Math.floor(to
 });
 test("long source uses the actual repeated backing in all quarters; late conflicting vocal abstains",()=>{
  const scored=scorePlacedRecurringVocal(voice,passes,core,vocal());
- assert.equal(scored.status,"measured");assert.equal(scored.semitones,-1);
+ assert.equal(scored.status,"measured",JSON.stringify(scored.passFits));assert.equal(scored.semitones,-1);
  assert.ok(scored.passFits[0]!.matchedFrames<scored.passFits[0]!.stableFrames);
  const conflict=scorePlacedRecurringVocal(voice,passes,core,vocal(true));
  assert.equal(conflict.status,"unavailable");assert.equal(conflict.semitones,0);
+});
+
+test("direct-window fallback needs independent distinct-event partitions, never a long repeated F0",()=>{
+ const noteAt=(ms:number)=>[0,2,4,7,9][Math.floor(ms/250)%5]!;
+ const directBank={durationMs,hopMs:50,windows:Array.from({length:durationMs/50},(_,i)=>({atMs:i*50+25,chroma:chroma(noteAt(i*50+25))}))};
+ const direct={summary:{...core.summary,method:"direct-source-windows" as const,periodBeats:0,heldOutNamed:0,heldOutAgreed:0,recurrenceCoverage:0},bassBank:directBank,melodyBank:directBank,
+  chords:Array.from({length:durationMs/250},(_,i)=>({start:i*250,end:(i+1)*250,pcs:[[0,4,7],[-4,0,3],[-7,-3,0]][i%3]!.map(offset=>pc(noteAt(i*250)+offset))}))};
+ const frames=vocal().map(f=>{const nearestMidiNote=60+noteAt(f.timestampMs%durationMs)+1;return {...f,nearestMidiNote,midiFloat:nearestMidiNote};});
+ const scored=scorePlacedRecurringVocal(voice,passes,direct,frames);
+ assert.equal(scored.status,"measured",JSON.stringify(scored.passFits));assert.equal(scored.semitones,-1);
+ assert.equal(scorePlacedRecurringVocal(voice,passes,{...core,summary:{...core.summary,method:"direct-source-windows"}},vocal()).status,"unavailable");
+ const changed=frames.map(f=>f.timestampMs>=68000&&f.timestampMs<74000?{...f,nearestMidiNote:f.nearestMidiNote!+2}:f);
+ assert.equal(scorePlacedRecurringVocal(voice,passes,direct,changed).status,"unavailable");
+});
+
+import {measureNativeDirectChordCores} from "./native-recurring-harmony-source";
+import type {NativeRolePcm} from "./native-lead-role-render";
+test("a blank tempo grid does not suppress corroborated stationary tonal test windows; silent or mismatched bass abstains",()=>{
+ const c={...lead,frames:48*S,beatGridMs:[],confidence:0,bpm:0};
+ const bassPcm=new Float32Array(c.frames*2),otherPcm=new Float32Array(c.frames*2);
+ // Stationary isolated calibration tones; test harmonic measurement, not music.
+ for(let i=0;i<c.frames;i++){
+  const t=i/S;
+  const b=.3*Math.sin(2*Math.PI*65.406*t);
+  const o=.2*(Math.sin(2*Math.PI*261.626*t)+Math.sin(2*Math.PI*329.628*t)+Math.sin(2*Math.PI*391.995*t));
+  bassPcm[2*i]=bassPcm[2*i+1]=b;otherPcm[2*i]=otherPcm[2*i+1]=o;
+ }
+ const role=(r:"bass"|"other",pcm:Float32Array):NativeRolePcm=>({role:r,sourceId:c.sourceId,sourceChecksumSha256:c.sourceChecksumSha256,stemChecksumSha256:c.stemChecksums[r]!,sampleRate:44100,pcm});
+ const result=measureNativeDirectChordCores(c,role("bass",bassPcm),role("other",otherPcm));
+ assert.ok(result);assert.equal(result.summary.method,"direct-source-windows");assert.equal(result.summary.periodBeats,0);
+ assert.ok(result.chords.every(ch=>ch.pcs.includes(0)&&ch.pcs.includes(4)&&ch.pcs.includes(7)));
+ assert.equal(measureNativeDirectChordCores(c,{...role("bass",bassPcm),sourceChecksumSha256:"x".repeat(64)},role("other",otherPcm)),null);
+ bassPcm.fill(0);assert.equal(measureNativeDirectChordCores(c,role("bass",bassPcm),role("other",otherPcm)),null);
 });

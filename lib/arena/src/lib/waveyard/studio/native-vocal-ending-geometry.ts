@@ -1,9 +1,15 @@
 import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
+// A partial repeat may end at a verified phrase rest rather than forcing
+// the opening syllable of the next phrase into the final second. The
+// original 40–220ms search stays preferred; the wider search requires
+// a longer independently quiet boundary in both source and preparation.
+export const SHORT_VOCAL_ENDING_MAX_FRAMES=9702;
+export const PHRASE_VOCAL_ENDING_MAX_FRAMES=35280;
 export type NativeVocalEndingProof={gapFrames:number;oldOutputCutFrame:number;sourceCutFrame:number;preparedCutFrame:number;sourceRmsDb:number;sourcePeakDb:number;preparedRmsDb:number;preparedPeakDb:number};
 export function validVocalEndingPlacement(v:NativeRolePlacement,frames:number){
  const gap=v.vocalEndingGapFrames,last=v.passes.at(-1),first=v.passes[0];
  return v.role==="vocals"&&!v.native&&v.pitchSemitones===0&&!v.renderMode&&!v.warpPoints&&!v.restartGapFrames&&v.passes.length===2&&
-  typeof gap==="number"&&Number.isSafeInteger(gap)&&gap>=1764&&gap<=9702&&!!first&&!!last&&Number.isFinite(v.durationRatio)&&v.durationRatio>=.75&&v.durationRatio<=1.33&&
+  typeof gap==="number"&&Number.isSafeInteger(gap)&&gap>=1764&&gap<=PHRASE_VOCAL_ENDING_MAX_FRAMES&&!!first&&!!last&&Number.isFinite(v.durationRatio)&&v.durationRatio>=.75&&v.durationRatio<=1.33&&
   first.sourceOffsetFrame===0&&first.timelineStartFrame===v.entryFrame&&first.durationFrames===v.preparedOutputFrames&&first.sourceDurationFrames===v.preparedSourceFrames&&
   last.sourceOffsetFrame===0&&last.timelineStartFrame===first.timelineStartFrame+first.durationFrames&&last.durationFrames>0&&
   last.durationFrames+gap<v.preparedOutputFrames&&last.timelineStartFrame+last.durationFrames+gap===frames&&

@@ -31,3 +31,23 @@ test("unchanged unity balance analysis may coexist with a checked quiet ending, 
  assert.equal(fitNativeVocalEnding(changed,[bank(true)]),changed);
  assert.equal(validateNativeVocalEndingGeometry({...result,groupBalance:changed.groupBalance}),false);
 });
+
+test("a longer partial-repeat tail may stop before the next phrase only at an independently sustained rest",()=>{
+ const s=bank(false);
+ for(let i=Math.round(sr*2.05);i<Math.round(sr*2.4);i++)s.pcm[i*2]=s.pcm[i*2+1]=0;
+ const next=fitNativeVocalEnding(plan,[s]),proof=next.nativeVocalEnding;
+ assert.ok(proof);
+ assert.ok(proof.gapFrames>9702&&proof.gapFrames<=35280);
+ assert.ok(validateNativeVocalEndingGeometry(next));
+ const old=renderNativeRoleTrack(plan.roles[0]!,s,lead),after=renderNativeRoleTrack(next.roles[0]!,s,lead);
+ assert.deepEqual(after.slice(0,frames*2),old.slice(0,frames*2));
+ assert.ok(after.slice((lead-proof.gapFrames)*2).every(x=>x===0));
+ assert.equal(next.roles[1],plan.roles[1]);
+ // A brief quiet valley at the same location is not a sustained rest.
+ const narrow=bank(false);
+ for(let i=Math.round(sr*2.17);i<Math.round(sr*2.29);i++)narrow.pcm[i*2]=narrow.pcm[i*2+1]=0;
+ assert.equal(fitNativeVocalEnding(plan,[narrow]),plan);
+ // A saved wider ending must be validated against actual audio, not only
+ // trusted from its earlier metadata.
+ assert.throws(()=>renderNativeRoleTrack(next.roles[0]!,narrow,lead),/Unverified vocal ending gap/);
+});

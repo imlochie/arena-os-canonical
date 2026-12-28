@@ -5899,3 +5899,38 @@ typecheck clean.
 **Real audio still not evaluated** (pinned stems absent, no substitution).
 **Listener count 0** — nobody listened. "Complementary" means different beat
 positions on a shared pulse, not "sounds good". See ledger §25.
+
+### Quiet ending follow-up (full-song CC0 evidence, 2026-12-29)
+
+The preceding complete production matrix passed all five lifecycle routes,
+but both partial-vocal-repeat genre arrangements still cut audible material
+at the final boundary. Their complete first vocal passes and native beds
+remain intact. The 220ms quiet-boundary search did not admit a correction.
+The next candidate retains the short search and also considers an earlier
+rest within 800ms of the end of the partial repeat. A longer move demands
+200ms of quiet in both exact source and actual prepared vocal, with stricter
+attack and pitch exclusion. This cannot modify the full first pass or bed,
+and the renderer independently rechecks the audio. It abstains on a brief
+quiet valley, a continued active phrase or changed source. The supplied
+controlled regression proves this behavior, not musical preference or a
+successful correction on either real arrangement; rerun the full route.
+
+### Clock-independent local vocal harmony (2026-12-29)
+
+The last three genre comparisons explain why global pitch collection
+abstains: two arrangements have near-tied bass/melodic collections, and
+the post-punk bed has only 110 of 825 usable bass windows. No recurring
+chord core was admitted. Do not force these songs into a guessed key.
+The next candidate evaluates only direct local cores when recurrence is
+unavailable. Two source subwindows must each independently name the
+same core from a chroma measurement and a separate spectral bank, and
+both native bass subwindows must support its tones. The edge of each
+interval is excluded; gaps are not filled. All retained exact source
+and pass checks remain. A candidate must pass the previous whole-
+performance scorer and separate distinct-note partitions of every
+quarter, then the existing actual prepared vocal pitch proof. If it
+cannot, retain the original singer. No timing edit or backing mutation.
+Stationary isolated calibration tones prove the grid-independent source
+measurement, with silent/wrong bass rejected; distinct-event tests
+reject repeated F0 or a later contradictory partition. Actual musical
+benefit remains subject to the full-song production acceptance.

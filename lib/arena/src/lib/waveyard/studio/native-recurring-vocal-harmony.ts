@@ -1,7 +1,7 @@
 import type {NativeRoleClock,NativeRoleClockPlan,NativeRolePlacement,NativeRolePass} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
 import type {VocalPitchFrame} from "../types/vocal-analysis";
-import {measureNativeRecurringChordCores} from "./native-recurring-harmony-source";
+import {measureNativeRecurringChordCores,measureNativeDirectChordCores} from "./native-recurring-harmony-source";
 import {stableVocalPitchFrames} from "./native-vocal-pitch-proof";
 import {chooseNativeDeepHarmony} from "./native-deep-vocal-harmony";
 import type {measureVocalBackingPitchBank} from "./full-length-vocal-harmony";
@@ -68,7 +68,7 @@ export function fitNativeRecurringVocalHarmony(plan:NativeRoleClockPlan,clocks:r
  const backingPasses=recurringNativeBackingPasses(plan,lead);
  if(!backingPasses)return null;
  const b=selected.find(x=>x.role==="bass"),o=selected.find(x=>x.role==="other");if(!b||!o)return null;
- const core=measureNativeRecurringChordCores(lead,b,o);if(!core)return null;
+ const core=measureNativeRecurringChordCores(lead,b,o)??measureNativeDirectChordCores(lead,b,o);if(!core)return null;
  return scorePlacedRecurringVocal(voice,backingPasses,core,pitchFrames);
 }
 /** The source core must have been independently verified before this pure
@@ -81,7 +81,26 @@ export function scorePlacedRecurringVocal(voice:NativeRolePlacement,backingPasse
    if(local===null)return [];
    const bc=at(core.bassBank,local),mc=at(core.melodyBank,local);
    return bc&&mc?[{note:x.nearestMidiNote!,quarter:Math.min(3,Math.floor(x.timestampMs/(pass.sourceDurationFrames/44.1)*4)),timeMs:t/44.1,chroma:{bass:bc,other:mc,melody:mc,guitar:null,piano:null},chord:core.chords.find(c=>local>=c.start&&local<c.end)?.pcs??null}]:[];
-  });return chooseNativeDeepHarmony(rows,fs.length);
+  });const decision=chooseNativeDeepHarmony(rows,fs.length);
+  if(core.summary.method==="direct-source-windows"&&decision.status==="measured"){
+   // Freeze the winner and independently inspect distinct note events
+   // in each half of each performance quarter. No recurring prediction
+   // or repeated singer source counts as a new observation.
+   const distinct=rows.filter((r,i)=>!i||r.note!==rows[i-1]!.note||r.timeMs-rows[i-1]!.timeMs>=150);
+   const p=decision.pitchSemitones, pc=(n:number)=>(n+120)%12;
+   const support=(group:typeof rows,role:"bass"|"melody",shift:number)=>group.reduce((sum,r)=>sum+r.chroma[role][pc(r.note+shift)]!,0)/Math.max(1,group.length);
+   for(let q=0;q<4;q++){
+    const g=distinct.filter(r=>r.quarter===q),mid=g[Math.floor(g.length/2)]?.timeMs;
+    for(const part of [g.filter(r=>r.timeMs<(mid??0)),g.filter(r=>r.timeMs>=(mid??0))]){
+     const named=part.filter(r=>r.chord);
+     if(part.length<12||named.length<12||new Set(part.map(r=>pc(r.note))).size<4||
+      (["bass","melody"] as const).some(role=>support(part,role,p)-Math.max(...Array.from({length:9},(_,i)=>i-4).filter(shift=>shift!==p).map(shift=>support(part,role,shift)))<.025)||
+      named.filter(r=>r.chord!.includes(pc(r.note+p))).length/named.length<.5)
+       return {...decision,status:"unavailable" as const,pitchSemitones:0,reason:"Direct source cores do not independently support this vocal pitch in every held-out event partition."};
+    }
+   }
+  }
+  return decision;
  });
  const agreed=passFits.every(f=>f.status==="measured"&&f.pitchSemitones===passFits[0]!.pitchSemitones);
  return {semitones:agreed?passFits[0]!.pitchSemitones:0,status:agreed?"measured" as const:"unavailable" as const,

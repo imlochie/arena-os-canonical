@@ -2310,7 +2310,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }catch{plan=base;}
         }
         if(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))){
-          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v2",base,selected.map(verifiedRoleMetadata)]);
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v3-phrase-rest",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
         }
         if(!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){

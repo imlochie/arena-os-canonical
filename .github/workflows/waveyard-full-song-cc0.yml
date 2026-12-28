@@ -18,6 +18,7 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-role-harmony.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony*.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-recurring-harmony-source.ts'
       - 'lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
