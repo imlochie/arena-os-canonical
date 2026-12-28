@@ -127,3 +127,19 @@ generated `dist/waveyard-separation-worker.mjs` successfully; the quality
 workflow now explicitly builds and checks that entry before dispatching
 real inference. The actual inference replay is pending; the missing-entry
 failure is not a model quality result. No Deep inference result yet.
+
+Browser calibration repair: the synthetic tone fixtures intentionally have
+no verified musical phrase. They now check that an unverified auto choice
+opens review without saving, then apply an explicit known manual donor entry.
+Tempo-matched review can prepare the existing donor cache while the user
+decides (respects Data Saver; no save/install), instead of waiting until
+Apply. A full diagnostic Chromium run completed all individual manual
+swap/save/audibility/restore/tempo/delay assertions before failing the
+unchanged latency budget. A targeted actual built-player check with the
+warm review showed a reused prepared tempo-matched buffer at 480.9 ms
+observed Apply-to-audible; the native sample on the local Lambda Chromium
+was slow (3.57 s), so hosted cross-browser median acceptance remains open.
+The fixture keeps the exact 5+5+delayed cases and every original latency,
+transfer, pitch/clock and persistence assertion. It logs measurements even
+on budget failure. Vite production frontend build succeeded and all three
+latency-budget regression tests passed. No musical-fit gate is weakened.

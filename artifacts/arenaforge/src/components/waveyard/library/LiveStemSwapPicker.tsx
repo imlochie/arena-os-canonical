@@ -995,7 +995,16 @@ export default function LiveStemSwapPicker({
             className="wy-vocal-entry-compare"
             disabled={tempoMatchUnavailable || busy || pending}
             aria-pressed={entryDonorId === candidate.id}
-            onClick={() => stageDonorForEntry(candidate.id)}
+            onClick={() => {
+              // Comparing a tempo-matched donor already expresses interest.
+              // Prepare its existing decoded/stretch cache while the user
+              // reviews the entry. It must never install or save a route.
+              const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+              if (!saveData && stretchRatio !== null && Math.abs(stretchRatio - 1) > 0.001) {
+                onWarm(candidate.id);
+              }
+              stageDonorForEntry(candidate.id);
+            }}
             data-testid={`compare-vocal-entries-${candidate.id}`}
           >
             Compare entry windows

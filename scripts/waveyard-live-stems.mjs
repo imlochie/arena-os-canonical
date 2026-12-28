@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { runAutomaticFadeAcceptance, runLoudAutomaticFadeAcceptance } from "./waveyard-auto-fades.mjs";
 import {
   assertLiveStemTimingBudget,
+  evaluateLiveStemTimingBudget,
   LIVE_STEM_TIMING_SAMPLE_COUNT,
 } from "./waveyard-live-stem-timing-budget.mjs";
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
@@ -353,7 +354,7 @@ if (mashupEvaluationOnly) {
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
       assets.set(key, wav(duration, 130 + index * 100 + i * 40));
-      return { id: key, stemType, engine: "synthetic-test" };
+      return { id: key, stemType, engine: "synthetic-test", ...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
     return { id, position: index, sourceAssetId: id === "a" ? "a-source" : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
@@ -364,6 +365,8 @@ if (mashupEvaluationOnly) {
         beatConfidence: index === 0 ? 0.9 : null,
         musicalKey: ["A minor", "C major", "C# major"][index],
         beatGridMs: index === 0 ? Array.from({ length: 6 }, (_, beat) => beat * 4_000) : null,
+        ...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration, vocalActivityStartsMs: [],
+          vocalActivityIntervals: [], voicedPhraseStartsMs: [], voicedPhraseIntervals: [], sections: [] } : {}),
       } };
   });
 }
@@ -371,7 +374,7 @@ const sourceOnlyTrack = { ...tracks[0], stems: [], playback: { kind: "source", a
 const externalStemKeys = types.map(stem => {
   const key = `d-${stem}`;
   assets.set(key, wav(4, 530 + types.indexOf(stem) * 40));
-  return { id: key, stemType: stem, engine: "synthetic-test" };
+  return { id: key, stemType: stem, engine: "synthetic-test", ...(timingOnly ? { durationSeconds: 4 } : {}) };
 });
 const webkitAudioFixtures = engineName === "webkit" && mobileBrowserEmulation
   ? Object.fromEntries([...assets.entries()].map(([id, data]) => [
@@ -1267,7 +1270,10 @@ try {
     id: "d",
     stems: externalStemKeys,
     analysis: null,
-  } } }));
+  }, ...(timingOnly ? { sessionAnalysis: {
+    bpm: 120, bpmConfidence: 0.9, beatConfidence: null,
+    vocalActivityStartsMs: [], vocalActivityIntervals: [], voicedPhraseStartsMs: [], voicedPhraseIntervals: [], sections: [],
+  } } : {}) } }));
   if (mashupEvaluationOnly) {
     await context.route("**/api/library/tracks/b**", route => {
       const donor = tracks.find(item => item.id === "b");
@@ -3151,11 +3157,11 @@ try {
     await page.waitForFunction(() => {
       const gain = type => window.audioProbe.currentStemGain(type);
       return gain("vocals") > 0.9 && ["drums", "bass", "other"].every(type => gain(type) < 0.01);
-    }, null, { timeout: 5_000 });
+    }, null, { timeout: 5_000, polling: 100 });
     await currentDeck.getByTestId("quick-restore-mix").click();
     await page.waitForFunction(() =>
       ["vocals", "drums", "bass", "other"].every(type => window.audioProbe.currentStemGain(type) > 0.9),
-    null, { timeout: 5_000 });
+    null, { timeout: 5_000, polling: 100 });
 
     const buffersBeforeSwap = await page.evaluate(() => window.audioProbe.buffers.length);
     const clocksBeforeSwap = await currentDeck.locator("audio").evaluateAll(elements =>
@@ -3164,10 +3170,20 @@ try {
     await currentDeck.getByTestId("open-live-swap-vocals").click();
     const donorChoice = currentDeck.getByTestId("live-swap-candidate-vocals-b");
     await donorChoice.waitFor({ timeout: 10_000 });
+    const beforeReviewSwaps = structuredClone(session.swaps);
+    // The constant-tone control has no source-verified vocal phrase.
+    // Clicking it must stage review, not silently pretend it is a musical fit.
+    await donorChoice.click();
+    const manualEntry = currentDeck.getByTestId("staged-donor-entry-slider");
+    await manualEntry.waitFor({ timeout: 10_000 });
+    assert.deepEqual(session.swaps, beforeReviewSwaps, "unverified vocal entry does not save automatically");
+    await manualEntry.fill("0");
+    assert.equal(Number(await manualEntry.inputValue()), 0);
+    const manualApply = currentDeck.getByTestId("button-apply-manual-entry");
     const swapSaved = page.waitForResponse(response =>
       response.url().endsWith("/swaps") && response.request().method() === "POST",
     );
-    await donorChoice.click();
+    await manualApply.click();
     assert.ok((await swapSaved).ok(), `${engineName}: saving the live donor succeeds`);
     await currentDeck.getByTestId("restore-live-swap-vocals").waitFor({ timeout: 15_000 });
     await page.waitForFunction(baseline => window.audioProbe.buffers.slice(baseline)
@@ -3263,7 +3279,7 @@ try {
           return audio.length === 4 && audio.every(element =>
             element.readyState === 4 && new URL(element.src).pathname.includes("/a-"),
           );
-        }, null, { timeout: 15_000 });
+        }, null, { timeout: 15_000, polling: 100 });
       } catch (error) {
         const state = await page.evaluate(() => [...document.querySelectorAll('[data-role="current"] audio')]
           .map(element => ({ readyState: element.readyState, networkState: element.networkState, src: element.src, error: element.error?.code ?? null }))).catch(() => "page unavailable");
@@ -3395,24 +3411,52 @@ try {
       await deck.getByTestId("open-live-swap-vocals").click();
       const candidate = deck.getByTestId(`live-swap-candidate-vocals-${scenario.donorId}`);
       await candidate.waitFor();
+      // These calibration tones deliberately have no musical phrase evidence.
+      // Measure the real explicit Apply action, not a refused auto-fit click.
+      // Session-controls separately proves the automatic refusal and review.
+      if (scenario.name === "nativeTempo" && scenario.sampleIndex === 1) {
+        await candidate.click(); // Unverified automatic entry must open review with no saved swap.
+      } else {
+        await deck.getByTestId(`compare-vocal-entries-${scenario.donorId}`).click();
+      }
+      const manualEntry = deck.getByTestId("staged-donor-entry-slider");
+      try { await manualEntry.waitFor({ timeout: 15_000 }); } catch (error) {
+        const review = await page.getByTestId("vocal-entry-alternatives").allTextContents().catch(() => []);
+        const visible = await page.getByRole("status").allTextContents().catch(() => []);
+        console.error("TIMING_MANUAL_REVIEW", scenarioLabel, JSON.stringify({review,visible,swaps:session.swaps.length}));
+        throw error;
+      }
+      await manualEntry.fill("0");
+      assert.equal(Number(await manualEntry.inputValue()), 0);
+      assert.equal(session.swaps.length, 0, "reviewing a tone must not save a swap");
+      const apply = deck.getByTestId("button-apply-manual-entry");
       const before = await page.evaluate(() => ({
         buffers: window.audioProbe.buffers.length,
         timings: window.liveStemTimings.length,
       }));
       timedAssetId = `${scenario.donorId}-vocals`;
       timedAssetDelayMs = scenario.delayMs ?? 0;
-      await candidate.evaluate(button => {
+      await apply.evaluate(button => {
         window.liveStemSelectionStart = null;
         window.liveStemObservedAudibleAt = null;
         button.addEventListener("click", () => {
           window.liveStemSelectionStart = performance.now();
         }, { once: true });
       });
-      const swapSave = page.waitForResponse(response =>
-        response.url().endsWith("/swaps") && response.request().method() === "POST",
-      );
-      await candidate.click();
-      const swapSaveResponse = await swapSave;
+      let swapSaveResponse;
+      try {
+        [swapSaveResponse] = await Promise.all([
+          page.waitForResponse(response => response.url().endsWith("/swaps") && response.request().method() === "POST"),
+          apply.click(),
+        ]);
+      } catch (error) {
+        console.error("TIMING_APPLY_FAILED", scenarioLabel, JSON.stringify({
+          review: await page.getByTestId("vocal-entry-alternatives").allTextContents().catch(() => []),
+          status: await page.getByRole("status").allTextContents().catch(() => []),
+          savedSwapCount: session.swaps.length,
+        }));
+        throw error;
+      }
       if (!swapSaveResponse.ok()) {
         const body = await swapSaveResponse.text().catch(() => "<unreadable>");
         throw new Error(`${engineName} ${scenarioLabel} swap save failed (${swapSaveResponse.status()}): ${body.slice(0, 240)}`);
@@ -3607,8 +3651,10 @@ try {
         throw error;
       }
     }
-    const latencyBudget = assertLiveStemTimingBudget(engineName, timings);
+    // Keep actual measurements even if a latency budget fails.
+    const latencyBudget = evaluateLiveStemTimingBudget(engineName, timings);
     console.log("LIVE_STEM_SWAP_TIMINGS", JSON.stringify({ browserEngine: engineName, timings, latencyBudget }));
+    assertLiveStemTimingBudget(engineName, timings);
     console.log(`PASS: ${engineName} native-tempo, tempo-matched, and injected-delay live stem timings`);
   } else if (process.argv.includes("--live-stem-device-benchmark-only")) {
     // This is a functional check of the real-device harness in a simulated
