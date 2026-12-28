@@ -428,6 +428,7 @@ test(
   let realVocalAnalysisId: string | null = null;
   let realGrooveTimingSummary: string | null = null;
   let realPersistedBassAttackCount: number | null = null;
+  let realBassDecodedProof:{decodedDurationMs:number;catalogDurationMs:number;expectedStemDurationMs:number;attackCount:number;tailAttackCount:number;latestAttackMs:number}|null=null;
   let realSectionPassageEvidence: {
     vocals: { status: string; sectionCount: number; fingerprintCount: number };
     bed: { status: string; sectionCount: number; fingerprintCount: number };
@@ -1120,8 +1121,20 @@ test(
         .where(eq(schema.bassEvents.bassAnalysisId, bassAnalysis.id));
       realPersistedBassAttackCount = persistedBass.length;
       assert.ok(persistedBass.length > 0, "the full-length real separated bass stem must yield persisted low-band attack events");
-      assert.equal((await dbModule.db.select().from(schema.bassAnalyses)
-        .where(eq(schema.bassAnalyses.id, bassAnalysis.id)))[0]?.status, "complete");
+      const [completedBass]=await dbModule.db.select().from(schema.bassAnalyses)
+        .where(eq(schema.bassAnalyses.id,bassAnalysis.id));
+      assert.equal(completedBass?.status,"complete");
+      assert.ok(typeof completedBass?.decodedDurationMs==="number");
+      const bassFixture=bedStemFixtures.find(stem=>stem.stemType==="bass");
+      const exactBass=bassFixture&&decodeWav16(bassFixture.wav);
+      assert.ok(exactBass);
+      const expectedStemDurationMs=Math.round(exactBass.frames/exactBass.sampleRate*1000);
+      assert.ok(Math.abs(completedBass.decodedDurationMs-expectedStemDurationMs)<=1,"persisted bass bounds follow the actual separated WAV");
+      assert.ok(persistedBass.every(e=>e.timestampMs<=completedBass.decodedDurationMs!),"no event extends beyond the measured stem");
+      realBassDecodedProof={decodedDurationMs:completedBass.decodedDurationMs,catalogDurationMs:bedDurationSeconds*1000,
+        expectedStemDurationMs,attackCount:persistedBass.length,tailAttackCount:persistedBass.filter(e=>e.timestampMs>bedDurationSeconds*1000).length,
+        latestAttackMs:Math.max(...persistedBass.map(e=>e.timestampMs))};
+      accTrace("real-bass-exact-duration:"+JSON.stringify(realBassDecodedProof));
     }
 
     const renderRequest = (
@@ -1373,7 +1386,7 @@ test(
       await mkdir(path.dirname(reportFile),{recursive:true});
       const report:Record<string,unknown>={scope:"full CC0 Standard banks, actual production route; not listening parity",
         sourceSha256:{vocals:sha256(vocalsOriginal),bed:sha256(bedOriginal)},defaultPhrasePlan:planBody,
-        realSectionPassageEvidence};
+        realSectionPassageEvidence,realBassDecodedProof};
       const checkpoint=()=>writeFile(reportFile,JSON.stringify(report,null,2)+"\n");
       await checkpoint();
       for(const [source,which] of [[realFixture.vocals,"donor"],[realFixture.bed,"backing"]] as const){

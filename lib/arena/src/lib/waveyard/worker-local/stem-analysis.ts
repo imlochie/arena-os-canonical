@@ -44,6 +44,7 @@ import {
   normaliseVocalPitchFrames, segmentVocalPhrases, vocalAnalysisProvenanceReason,
 } from "@workspace/arena/lib/waveyard/types/vocal-analysis";
 import { usableBeatGrid } from "@workspace/arena/lib/waveyard/types/beat-grid";
+import { decodedStemEventDurationMs } from "@workspace/arena/lib/waveyard/types/musical-events";
 import { regularDrumPulse } from "./drum-pulse";
 import { recoverSpectralDrumPulse } from "./spectral-drum-pulse";
 import { provisionDesktopSectionAnalysis } from "./analysis";
@@ -127,10 +128,13 @@ export async function handleDrumAnalysisJob(payloadInput: Record<string, unknown
   try {
     const inputPath = await prepareStemFile(storage, stem.storageKey);
     try {
+      if(await fileSha256(inputPath)!==job.stemChecksumSha256)throw new Error("The stored drum stem bytes do not match their saved checksum.");
       const pcm = await decode(inputPath);
       if (pcm.length < 2_205) throw new Error("The isolated drum stem is too short for transient analysis.");
+      const decodedDurationMs=decodedStemEventDurationMs(pcm.length,ANALYSIS_PCM_RATE,stem.durationSeconds);
+      if(decodedDurationMs===null)throw new Error("The isolated drum stem did not decode to a complete catalog-consistent duration.");
       const raw = detectDrumTransients(pcm);
-      const events = normaliseDrumEvents(raw, Math.round(source.durationSeconds * 1000));
+      const events = normaliseDrumEvents(raw, decodedDurationMs);
       if (events === null) throw new Error("The local DSP engine returned invalid drum events.");
       const drumOnsets = onsetEnvelope(pcm);
       const drumTempo = estimateTrackTempo(drumOnsets.envelope, drumOnsets.frameMs);
@@ -177,6 +181,7 @@ export async function handleDrumAnalysisJob(payloadInput: Record<string, unknown
         }));
         const [completed] = await tx.update(drumAnalyses).set({ status: "complete", stage: "complete", analysisEngine: LOCAL_DRUM_ANALYSIS_ENGINE,
           analysisEngineVersion: LOCAL_DRUM_ANALYSIS_ENGINE_VERSION, errorCode: null, errorMessage: null,
+          decodedDurationMs,
           bpm: drumTempoEvidence?.bpm ?? null,
           bpmConfidence: drumTempoEvidence?.bpmConfidence ?? null,
           beatGrid: drumTempoEvidence ? JSON.stringify(drumTempoEvidence.beatGridMs) : null,
@@ -270,15 +275,18 @@ export async function handleBassAnalysisJob(payloadInput: Record<string, unknown
       }
       const pcm = await decode(inputPath);
       if (pcm.length < 2_205) throw new Error("The isolated bass stem is too short for attack analysis.");
-      const events = normaliseBassEvents(detectBassAttacks(pcm), Math.round(source.durationSeconds * 1000));
-      if (events === null) throw new Error("The local DSP engine returned invalid bass attack events.");
+      const decodedDurationMs=decodedStemEventDurationMs(pcm.length,ANALYSIS_PCM_RATE,stem.durationSeconds);
+      if(decodedDurationMs===null)throw new Error("The isolated bass stem did not decode to a complete catalog-consistent duration.");
+      const detected=detectBassAttacks(pcm);
+      const events = normaliseBassEvents(detected, decodedDurationMs);
+      if (events === null) throw new Error(`The local DSP engine returned invalid bass attack events for the ${decodedDurationMs}ms decoded stem (catalog ${source.durationSeconds * 1000}ms; ${detected.length} events).`);
       // Independent pitch evidence from the same stem and the same analysis row.
       // Null here means the tracker produced something malformed; that is a
       // failed analysis, not an empty one, because absence of pitch must never
       // be indistinguishable from "the bass played nothing".
       const pitchSegments = normaliseBassPitchSegments(
         detectBassPitchSegments(pcm).map((segment) => ({ ...segment })),
-        Math.round(source.durationSeconds * 1000),
+        decodedDurationMs,
       );
       if (pitchSegments === null) throw new Error("The local DSP engine returned invalid bass pitch segments.");
       const [sourceTempo] = await database.select({ beatGrid: sourceAnalyses.beatGrid }).from(sourceAnalyses)
@@ -317,6 +325,7 @@ export async function handleBassAnalysisJob(payloadInput: Record<string, unknown
           status: "complete", stage: "complete",
           analysisEngine: LOCAL_BASS_ANALYSIS_ENGINE,
           analysisEngineVersion: LOCAL_BASS_ANALYSIS_ENGINE_VERSION,
+          decodedDurationMs,
           errorCode: null, errorMessage: null, analyzedAt, completedAt: analyzedAt, updatedAt: analyzedAt,
         }).where(and(
           eq(bassAnalyses.id, job.id),

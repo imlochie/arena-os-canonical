@@ -40,6 +40,7 @@ export type CandidateAlignmentCandidate = {
 export type CandidateAlignmentLabProps = {
   candidates: CandidateAlignmentCandidate[];
   selectedId: CandidateAlignmentId | null;
+  disabled?: boolean;
   onSelect: (id: CandidateAlignmentId) => void;
   onRender: (id: CandidateAlignmentId) => void;
   onAudioPlay: (id: CandidateAlignmentId) => void;
@@ -68,6 +69,7 @@ function formatPassage(passage: { startMs: number; endMs: number } | null | unde
 export function CandidateAlignmentLab({
   candidates,
   selectedId,
+  disabled=false,
   onSelect,
   onRender,
   onAudioPlay,
@@ -124,7 +126,7 @@ export function CandidateAlignmentLab({
                         aria-pressed={isSelected}
                         aria-label={`${isSelected ? "Selected" : "Select"} arrangement: ${candidate.title}`}
                         data-testid={`select-candidate-${candidate.id}`}
-                        disabled={!candidate.available}
+                        disabled={disabled||!candidate.available}
                         onClick={() => onSelect(candidate.id)}
                       >
                         <span className="candidate-alignment__radio" aria-hidden="true">
@@ -243,7 +245,7 @@ export function CandidateAlignmentLab({
                     <button
                       className="candidate-alignment__render"
                       type="button"
-                      disabled={!candidate.available || candidate.rendering}
+                      disabled={disabled||!candidate.available || candidate.rendering}
                       onClick={() => onRender(candidate.id)}
                       data-testid={`render-candidate-${candidate.id}`}
                     >

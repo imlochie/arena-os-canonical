@@ -1,3 +1,4 @@
+import { persistedStemEventDurationMs } from "@workspace/arena/lib/waveyard/types/musical-events";
 import { isUuid } from "@workspace/arena/lib/api/ids";
 
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -564,7 +565,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           })) return {};
           const segments = normaliseBassPitchSegments(
             evidence.segments,
-            source.durationSeconds * 1000,
+            persistedStemEventDurationMs(evidence.analysis.decodedDurationMs,bassStem.durationSeconds,source.durationSeconds),
           );
           if (!segments?.length) return {};
           return { bassLine: segments };
@@ -602,7 +603,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             version: evidence.analysis.analysisEngine === DRUM_ANALYSIS_ENGINE
               ? DRUM_ANALYSIS_ENGINE_VERSION : LOCAL_DRUM_ANALYSIS_ENGINE_VERSION,
           })) return {};
-          const durationMs = source.durationSeconds * 1000;
+          const durationMs = persistedStemEventDurationMs(evidence.analysis.decodedDurationMs,drumStem.durationSeconds,source.durationSeconds);
           const events = evidence.events
             .filter((event) => Number.isSafeInteger(event.timestampMs)
               && event.timestampMs >= 0

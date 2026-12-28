@@ -517,9 +517,10 @@ test("local bass analysis persists pitch segments bound to the versioned analysi
       }
       return mono;
     };
-    const mono = new Float32Array(RATE * 4);
+    const mono = new Float32Array(Math.round(RATE * 4.4));
     mono.set(bassTone(55, 0.9), 0);
     mono.set(bassTone(82.41, 0.9), Math.round(RATE * 1.6));
+    mono.set(bassTone(65.4, 0.24), Math.round(RATE * 4.1));
     const bytes = stereoWav(mono);
     const path = join(root, "bass.wav");
     await writeFile(path, bytes);
@@ -556,6 +557,7 @@ test("local bass analysis persists pitch segments bound to the versioned analysi
     const [done] = await db.select().from(bassAnalyses).where(eq(bassAnalyses.id, bass.id));
     assert.equal(done!.status, "complete");
     assert.equal(done!.analysisEngineVersion, LOCAL_BASS_ANALYSIS_ENGINE_VERSION);
+    assert.equal(done!.decodedDurationMs,4400,"the checksum-current decoded tail bound is retained despite a four-second catalog row");
 
     const segments = await db.select().from(bassPitchSegments)
       .where(eq(bassPitchSegments.bassAnalysisId, bass.id)).orderBy(bassPitchSegments.startMs);
@@ -571,10 +573,12 @@ test("local bass analysis persists pitch segments bound to the versioned analysi
         `persisted ${segment.frequencyHz}Hz must match its stored midi label ${segment.midiNote}`);
       assert.ok(segment.confidence >= 0.6 && segment.confidence <= 1);
       assert.ok(segment.endMs > segment.startMs);
-      assert.ok(segment.endMs <= 4_000, "pitch timing stays inside the decoded source");
+      assert.ok(segment.endMs <= 4_400, "pitch timing stays inside the decoded source");
     }
     // Attacks and pitch are separate evidence on the SAME analysis row.
-    assert.ok((await db.select().from(bassEvents).where(eq(bassEvents.bassAnalysisId, bass.id))).length > 0);
+    const measuredAttacks=await db.select().from(bassEvents).where(eq(bassEvents.bassAnalysisId,bass.id));
+    assert.ok(measuredAttacks.some(e=>e.timestampMs>4000&&e.timestampMs<=4400),"the real decoded tail attack survives persistence");
+    assert.ok(segments.some(e=>e.endMs>4000),"the real decoded tail held-pitch evidence survives persistence");
   } finally {
     await client.close();
     await rm(root, { recursive: true, force: true });

@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MashupArrangement } from "@workspace/arena/lib/waveyard/studio/mashup";
 import type { Source } from "./types";
 import { NativeSourceAudition } from "./NativeSourceAudition";
+import { resolveArrangementIntent } from "./arrangement-intent";
 import { compactMusicAnalysisLabel } from "@workspace/arena/lib/waveyard/types";
 import { applyEvidenceStemRecommendations } from "@workspace/arena/lib/waveyard/studio/mashup-bed";
 import {
@@ -212,6 +213,7 @@ export function MashupStudio({
    * plan. These are measurements, never a quality score.
    */
   const [mixReport, setMixReport] = useState<{
+    alignmentId: CandidateAlignmentId | null;
     balanceDb: string | null;
     balanceClamped: boolean;
     staticGainDb: string | null;
@@ -225,8 +227,8 @@ export function MashupStudio({
     stemDecisions: Record<string, "retain" | "replace" | "layer">;
   } | null>(null);
 
-  const readMixReport = (response: Response) => {
-    if (!response.headers.get("x-waveyard-mix-static-gain-db")) return;
+  const readMixReport = (response: Response, alignmentId: CandidateAlignmentId | null = null) => {
+    if (!response.headers.get("x-waveyard-mix-static-gain-db")) { setMixReport(null); return; }
     let stemDecisions: Record<string, "retain" | "replace" | "layer"> = {};
     try {
       const raw = JSON.parse(response.headers.get("x-waveyard-stem-decisions") ?? "{}");
@@ -238,6 +240,7 @@ export function MashupStudio({
       // Older server responses do not include the independent-choice header.
     }
     setMixReport({
+      alignmentId,
       balanceDb: response.headers.get("x-waveyard-mix-balance-db"),
       balanceClamped: response.headers.get("x-waveyard-mix-balance-clamped") === "true",
       staticGainDb: response.headers.get("x-waveyard-mix-static-gain-db"),
@@ -270,9 +273,12 @@ export function MashupStudio({
   });
   const [savingRemix, setSavingRemix] = useState(false);
   const [nativeBusy,setNativeBusy]=useState(false);
+  const arrangementBusy=nativeBusy||planning||candidateRendering!==null||rendering!==null||savingRemix;
   // A composition change invalidates the previous render: the mix report and
   // the saved-session claim describe audio that no longer matches the choice.
   const invalidateCompositionResults = () => {
+    // A superseded composition may not install the old plan or WAV.
+    sourceGenerationRef.current += 1;
     if (renderUrlRef.current !== null) URL.revokeObjectURL(renderUrlRef.current);
     renderUrlRef.current = null;
     for (const url of candidateRenderUrlsRef.current.values()) URL.revokeObjectURL(url);
@@ -286,15 +292,23 @@ export function MashupStudio({
     setSelectedAlignment(null);
     setPlan(null);
     setMixReport(null);
+    setEvidence(null);
+    setDrumRecommendation(null);
+    setBassRecommendation(null);
+    setBedInfo(null);
+    setPlanning(false);
+    setCandidateRendering(null);
+    setRendering(null);
     setSaveSuccess(null);
     setError("Stem choices changed. Compare alignment options again before rendering or saving.");
   };
   const setComposition = (stemType: "drums" | "bass", action: "retain" | "replace" | "layer") => {
+    if(arrangementBusy)return;
     setStemDecisions((current) => ({ ...current, [stemType]: action }));
     invalidateCompositionResults();
   };
   const applyEvidenceComposition = () => {
-    if (!evidenceDecisionPreview.changedRoles.length) return;
+    if (arrangementBusy || !evidenceDecisionPreview.changedRoles.length) return;
     setStemDecisions(evidenceDecisionPreview.stemDecisions);
     invalidateCompositionResults();
     void planMashup(evidenceDecisionPreview.stemDecisions);
@@ -306,37 +320,21 @@ export function MashupStudio({
   const sourceGenerationRef = useRef(0);
   const pendingDirectionRef = useRef<SourceDirectionComparison | null>(null);
 
+  const installRequestedArrangement = (requested: CandidateAlignmentId, candidates: AlignmentCandidatePlan[], explainUnavailable=true) => {
+    const selection=resolveArrangementIntent(requested,candidates);
+    const selected=selection.selected;
+    setSelectedAlignment(selected?.id ?? null);
+    setPlan(selected?.plan ?? null);
+    setDrumRecommendation(selected?.drumRecommendation ?? null);
+    setBassRecommendation(selected?.bassRecommendation ?? null);
+    setSaveSuccess(null);
+    setError(explainUnavailable ? selection.reason : null);
+  };
   const installComparison = (comparison: SourceDirectionComparison) => {
-    setError(null);
     setBedInfo(comparison.bed);
     setEvidence(comparison.evidence);
     setAlignmentCandidates(comparison.candidates);
-    const preferred = comparison.candidates.find((candidate) =>
-      candidate.id === arrangementMode && candidate.available);
-    const selected = preferred
-      ?? (["phrase-aware", "paired-grid", "downbeat", "continuous"] as CandidateAlignmentId[])
-        .map((id) => comparison.candidates.find((candidate) => candidate.id === id && candidate.available))
-        .find((candidate) => candidate !== undefined);
-    if (!selected) {
-      setSelectedAlignment(null);
-      setPlan(null);
-      setDrumRecommendation(null);
-      setBassRecommendation(null);
-      setError("No alignment option could place a vocal segment. Check the selected sources and their analysis.");
-      return;
-    }
-    setSelectedAlignment(selected.id);
-    setPlan(selected.plan);
-    setDrumRecommendation(selected.drumRecommendation ?? null);
-    setBassRecommendation(selected.bassRecommendation ?? null);
-    if (selected.id !== arrangementMode) {
-      setError(
-        `${arrangementMode === "full-length" ? "Full Length" : arrangementMode} was unavailable for this pair: ${
-          comparison.candidates.find((candidate) => candidate.id === arrangementMode)?.unavailableReason
-          ?? "the planner could not place the performance"
-        } Using ${selected.title} instead.`,
-      );
-    }
+    installRequestedArrangement(arrangementMode,comparison.candidates);
   };
 
   useEffect(() => {
@@ -439,7 +437,7 @@ export function MashupStudio({
   };
 
   const planMashup = async (decisions: Record<string, "retain" | "replace" | "layer"> = stemDecisions) => {
-    if(nativeBusy)return;
+    if(arrangementBusy)return;
     const sourceGeneration = sourceGenerationRef.current;
     setPlanning(true);
     setError(null);
@@ -450,6 +448,8 @@ export function MashupStudio({
     setAlignmentCandidates([]);
     setSelectedAlignment(null);
     setDirectionComparisons([]);
+    setMixReport(null);
+    setSaveSuccess(null);
     for (const url of candidateRenderUrlsRef.current.values()) URL.revokeObjectURL(url);
     candidateRenderUrlsRef.current.clear();
     candidateRenderOrderRef.current = [];
@@ -488,7 +488,7 @@ export function MashupStudio({
   };
 
   const compareBothDirections = async () => {
-    if (vocalsId === "" || bedId === "" || vocalsId === bedId || nativeBusy || planning || candidateRendering !== null || rendering !== null) return;
+    if (vocalsId === "" || bedId === "" || vocalsId === bedId || arrangementBusy) return;
     const sourceGeneration = sourceGenerationRef.current;
     const decisions = { ...stemDecisions };
     const directions = [
@@ -568,6 +568,7 @@ export function MashupStudio({
   };
 
   const useDirectionComparison = (comparison: SourceDirectionComparison) => {
+    if(arrangementBusy)return;
     setDirectionComparisons([]);
     pendingDirectionRef.current = null;
     if (comparison.vocalsSourceId === vocalsId && comparison.instrumentalSourceId === bedId) {
@@ -581,18 +582,14 @@ export function MashupStudio({
   };
 
   const selectAlignment = (id: CandidateAlignmentId) => {
-    const candidate = alignmentCandidates.find((item) => item.id === id);
-    if (!candidate?.available || !candidate.plan) return;
-    setSelectedAlignment(id);
-    setPlan(candidate.plan);
-    setDrumRecommendation(candidate.drumRecommendation ?? null);
-    setBassRecommendation(candidate.bassRecommendation ?? null);
-    setSaveSuccess(null);
+    if(arrangementBusy)return;
+    setArrangementMode(id);
+    installRequestedArrangement(id,alignmentCandidates,alignmentCandidates.length>0);
   };
 
   const renderAlignment = async (id: CandidateAlignmentId) => {
     const candidate = alignmentCandidates.find((item) => item.id === id);
-    if (nativeBusy || !candidate?.available || candidateRendering !== null || rendering !== null) {
+    if (arrangementBusy || !candidate?.available || !candidate.plan) {
       if (candidateRendering !== null || rendering !== null) setError("Wait for the current render to finish before starting another.");
       return;
     }
@@ -626,7 +623,7 @@ export function MashupStudio({
           includedStemTypes: response.headers.get("x-waveyard-bed-stems")?.split(",").filter(Boolean),
         });
       }
-      readMixReport(response);
+      readMixReport(response,id);
       const url = URL.createObjectURL(await response.blob());
       if (sourceGeneration !== sourceGenerationRef.current) {
         URL.revokeObjectURL(url);
@@ -661,7 +658,9 @@ export function MashupStudio({
   };
 
   const saveMashupAsRemix = async () => {
-    if (nativeBusy || plan === null || selectedAlignment === null) return;
+    if (arrangementBusy || plan === null || selectedAlignment === null || selectedAlignment!==arrangementMode
+      || resolveArrangementIntent(arrangementMode,alignmentCandidates).selected?.plan!==plan) return;
+    const sourceGeneration=sourceGenerationRef.current;
     setSavingRemix(true);
     setError(null);
     setSaveSuccess(null);
@@ -678,20 +677,21 @@ export function MashupStudio({
         }),
       });
       const data = await response.json();
+      if(sourceGeneration!==sourceGenerationRef.current)return;
       if (!response.ok) {
         setError(data.error ?? "Could not save mashup as remix.");
       } else {
           setSaveSuccess(`The ${alignmentCandidates.find((candidate) => candidate.id === selectedAlignment)?.title ?? "selected"} plan was saved to the project arrangement timeline as an editable remix.`);
       }
     } catch {
-      setError("Failed to save mashup as remix.");
+      if(sourceGeneration===sourceGenerationRef.current)setError("Failed to save mashup as remix.");
     } finally {
       setSavingRemix(false);
     }
   };
 
   const extendTrack = async () => {
-    if (nativeBusy || bedId === "") return;
+    if (arrangementBusy || bedId === "") return;
     if (candidateRendering !== null) {
       setError("Wait for the current mashup render to finish before extending the track.");
       return;
@@ -712,7 +712,7 @@ export function MashupStudio({
     return {
       id: candidate.id,
       title: candidate.title,
-      available: candidate.available,
+      available: candidate.available && candidate.plan!=null,
       ...(candidate.unavailableReason ? { unavailableReason: candidate.unavailableReason } : {}),
       selected: candidate.id === selectedAlignment,
       rendering: candidate.id === candidateRendering,
@@ -763,7 +763,7 @@ export function MashupStudio({
         <div className="mashup-pickers">
           <label>
             Vocals from
-            <select aria-label="Vocal track" value={vocalsId} onChange={(event) => setVocalsId(event.target.value)}>
+            <select aria-label="Vocal track" disabled={arrangementBusy} value={vocalsId} onChange={(event) => setVocalsId(event.target.value)}>
               {sources.map((source) => (
                 <option key={source.id} value={source.id}>
                   {source.originalFilename} · {compactMusicAnalysisLabel(source.analysis)}
@@ -773,7 +773,7 @@ export function MashupStudio({
           </label>
           <label>
             Over the instrumental of
-            <select aria-label="Instrumental track" value={bedId} onChange={(event) => setBedId(event.target.value)}>
+            <select aria-label="Instrumental track" disabled={arrangementBusy} value={bedId} onChange={(event) => setBedId(event.target.value)}>
               {sources.map((source) => (
                 <option key={source.id} value={source.id}>
                   {source.originalFilename} · {compactMusicAnalysisLabel(source.analysis)}
@@ -786,18 +786,8 @@ export function MashupStudio({
             <select
               aria-label="Arrangement mode"
               value={arrangementMode}
-              onChange={(event) => {
-                const next = event.target.value as CandidateAlignmentId;
-                setArrangementMode(next);
-                // The mode is the user's intent: a composition change must not
-                // quietly drop it back to the default.
-                const candidate = alignmentCandidates.find((item) => item.id === next && item.available);
-                if (candidate) {
-                  setSelectedAlignment(next);
-                  setPlan(candidate.plan);
-                  setSaveSuccess(null);
-                }
-              }}
+              disabled={arrangementBusy}
+              onChange={(event) => selectAlignment(event.target.value as CandidateAlignmentId)}
             >
               <option value="full-length">Full Length — complete performance, looped if the bed has room</option>
               <option value="phrase-aware">Fingerprint-ranked passage</option>
@@ -806,13 +796,13 @@ export function MashupStudio({
               <option value="downbeat">Measured downbeat</option>
             </select>
           </label>
-          <button className="button" disabled={nativeBusy || planning || candidateRendering !== null || rendering !== null || vocalsId === "" || bedId === "" || vocalsId === bedId} onClick={() => void planMashup()}>
+          <button className="button" disabled={arrangementBusy || vocalsId === "" || bedId === "" || vocalsId === bedId} onClick={() => void planMashup()}>
             {planning ? "Comparing real alternatives…" : "Compare alignment options"}
           </button>
           <button
             className="button secondary"
             data-testid="button-compare-mashup-directions"
-            disabled={nativeBusy || planning || candidateRendering !== null || rendering !== null || vocalsId === "" || bedId === "" || vocalsId === bedId}
+            disabled={arrangementBusy || vocalsId === "" || bedId === "" || vocalsId === bedId}
             onClick={() => void compareBothDirections()}
           >
             {planning ? "Checking both directions…" : "Compare both song directions"}
@@ -858,7 +848,7 @@ export function MashupStudio({
                   </div>
                   <button
                     className="button secondary"
-                    disabled={nativeBusy || available.length === 0 || Boolean(comparison.error) || planning || candidateRendering !== null || rendering !== null}
+                    disabled={arrangementBusy || available.length === 0 || Boolean(comparison.error)}
                     onClick={() => useDirectionComparison(comparison)}
                   >
                     Use this direction
@@ -874,6 +864,7 @@ export function MashupStudio({
         <CandidateAlignmentLab
           candidates={candidateViews}
           selectedId={selectedAlignment}
+          disabled={arrangementBusy}
           onSelect={selectAlignment}
           onRender={(id) => void renderAlignment(id)}
           onAudioPlay={keepOneCandidatePlaying}
@@ -1085,7 +1076,7 @@ export function MashupStudio({
           )}
           {canEdit && (
             <div className="remix-actions">
-              <button className="button secondary" disabled={nativeBusy || savingRemix || selectedAlignment === null || candidateRendering !== null} onClick={() => void saveMashupAsRemix()}>
+              <button className="button secondary" disabled={arrangementBusy || selectedAlignment === null || selectedAlignment!==arrangementMode} onClick={() => void saveMashupAsRemix()}>
                 {savingRemix ? "Saving…" : "Save as project remix"}
               </button>
               <small>Save the selected alignment as an editable project remix. Rendering a candidate above creates a separate WAV to audition.</small>
@@ -1113,7 +1104,7 @@ export function MashupStudio({
             : mixReport.layerStems.map((stemType) => `donor ${stemType} ${mixReport.stemDecisions[stemType] ?? "replace"}`).join("; ")}
           {mixReport.layerStems.length > 0 ? ". Each role was applied independently." : ""}
           <br />
-          <b>Mix (measured from this render):</b>{" "}
+          <b>Mix (measured from {mixReport.alignmentId ? alignmentCandidates.find(candidate=>candidate.id===mixReport.alignmentId)?.title ?? mixReport.alignmentId : "the last render"}):</b>{" "}
           vocal-to-bed balance {mixReport.balanceDb !== null ? `${mixReport.balanceDb} dB` : "not measurable"}
           {mixReport.balanceClamped ? " (clamped — the pair is very unbalanced)" : ""}; static gain{" "}
           {mixReport.staticGainDb ?? "n/a"} dB; limiter{" "}
@@ -1138,6 +1129,7 @@ export function MashupStudio({
             <select
               data-testid={`select-donor-${stemType}-action`}
               value={stemDecisions[stemType] ?? "retain"}
+              disabled={arrangementBusy}
               onChange={(event) => setComposition(
                 stemType,
                 event.target.value === "replace" || event.target.value === "layer"
@@ -1165,7 +1157,7 @@ export function MashupStudio({
             type="button"
             className="button secondary"
             data-testid="button-apply-supported-stem-decisions"
-            disabled={nativeBusy || !canEdit || evidenceDecisionPreview.changedRoles.length === 0}
+            disabled={arrangementBusy || !canEdit || evidenceDecisionPreview.changedRoles.length === 0}
             onClick={applyEvidenceComposition}
           >
             Apply supported drum/bass choices
@@ -1204,7 +1196,7 @@ export function MashupStudio({
                 type="button"
                 className="button secondary"
                 data-testid="button-apply-drum-recommendation"
-                disabled={!canEdit}
+                disabled={arrangementBusy || !canEdit}
                 onClick={() => setComposition(
                   "drums",
                   drumRecommendation.outcome === "replace" || drumRecommendation.outcome === "layer"
@@ -1245,7 +1237,7 @@ export function MashupStudio({
               type="button"
               className="button secondary"
               data-testid="button-apply-bass-recommendation"
-              disabled={!canEdit || bassRecommendation.outcome === "unavailable"}
+              disabled={arrangementBusy || !canEdit || bassRecommendation.outcome === "unavailable"}
               onClick={() => setComposition(
                 "bass",
                 bassRecommendation.outcome === "replace" ? "replace" : "retain",
@@ -1259,7 +1251,7 @@ export function MashupStudio({
 
       {canEdit && (
         <div className="remix-actions mashup-extend">
-          <button className="button secondary" disabled={nativeBusy || rendering !== null || candidateRendering !== null || bedId === ""} onClick={() => void extendTrack()}>
+          <button className="button secondary" disabled={arrangementBusy || bedId === ""} onClick={() => void extendTrack()}>
             {rendering === "extend" ? "Extending…" : "Extend the instrumental (+2 chorus loops)"}
           </button>
         </div>

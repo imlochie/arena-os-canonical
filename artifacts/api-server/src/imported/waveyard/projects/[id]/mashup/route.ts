@@ -18,6 +18,7 @@
  */
 
 
+import { persistedStemEventDurationMs } from "@workspace/arena/lib/waveyard/types/musical-events";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
@@ -809,6 +810,7 @@ async function loadMeasuredBedGrooveEvidence(
             analysisEngineVersion: analysis.analysisEngineVersion,
           });
         if (currentAnalysis) {
+          const eventDurationMs=persistedStemEventDurationMs(analysis.decodedDurationMs,stem.durationSeconds,source.durationSeconds);
           const persisted = await db.select({
             timestampMs: bassEvents.timestampMs,
             strength: bassEvents.strength,
@@ -819,7 +821,7 @@ async function loadMeasuredBedGrooveEvidence(
           evidence.bassEvents.push(...persisted
             .filter((event) => Number.isSafeInteger(event.timestampMs)
               && event.timestampMs >= 0
-              && event.timestampMs <= Math.round(source.durationSeconds * 1000)
+              && event.timestampMs <= eventDurationMs
               && Number.isFinite(event.strength)
               && event.strength >= 0
               && event.strength <= 1
@@ -838,7 +840,7 @@ async function loadMeasuredBedGrooveEvidence(
           });
           const pitchSegments = normaliseBassPitchSegments(
             bassPitchRowsByAnalysis.get(analysis.id) ?? [],
-            Math.round(source.durationSeconds * 1000),
+            eventDurationMs,
           );
           if (pitchSegments === null) {
             evidence.warnings.push("Persisted bass pitch segments are malformed; donor-bass harmonic guidance is unavailable for this stem.");
@@ -905,6 +907,7 @@ async function loadMeasuredBedGrooveEvidence(
           && analysis.sourceAssetId === bedId
           && analysis.sourceChecksumSha256 === source.checksumSha256
           && analysis.stemChecksumSha256 === actualChecksum) {
+          const eventDurationMs=persistedStemEventDurationMs(analysis.decodedDurationMs,stem.durationSeconds,source.durationSeconds);
           const persisted = await db
             .select({
               timestampMs: drumEvents.timestampMs,
@@ -917,7 +920,7 @@ async function loadMeasuredBedGrooveEvidence(
           evidence.drumEvents.push(...persisted
             .filter((event) => Number.isSafeInteger(event.timestampMs)
               && event.timestampMs >= 0
-              && event.timestampMs <= Math.round(source.durationSeconds * 1000)
+              && event.timestampMs <= eventDurationMs
               && Number.isFinite(event.strength)
               && event.strength >= 0
               && event.strength <= 1

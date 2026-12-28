@@ -881,8 +881,9 @@ try {
       const deck = document.querySelector('[data-role="current"]');
       const audio = [...(deck?.querySelectorAll("audio") ?? [])]
         .find(element => window.audioProbe.assetUrl(element).endsWith(`/a-${stemType}`));
-      const source = window.audioProbe.sources.find(entry => entry.mediaElement === audio);
-      return window.audioProbe.channelFaderGain(source);
+      const activeSources = window.audioProbe.sources.filter(entry =>
+        (entry.probeMediaElement ?? entry.mediaElement) === audio && entry.probeConnections?.length > 0);
+      return activeSources.length === 1 ? window.audioProbe.channelFaderGain(activeSources[0]) : null;
     };
     window.audioProbe.currentMasterGain = () => {
       const deckIndex = document.querySelector('[data-role="current"]')?.getAttribute("data-testid") === "session-deck-b" ? 1 : 0;
@@ -971,6 +972,33 @@ try {
       }
       return originalFetch(input, init);
     };
+    // Observe live graph edges rather than historical connect() calls.
+    // The Web Audio API ignores duplicate connects and permits disconnect
+    // followed by a new branch. Keeping stale edges can make the fader probe
+    // report no single fader even while the actual graph is routed correctly.
+    // Never record a native connection or disconnection that threw.
+    const recordProbeConnection=(node,target,args)=>{
+      const edge={target,output:args[0]??0,input:args[1]??0};
+      const edges=node.probeEdges??(node.probeEdges=[]);
+      if(!edges.some(x=>x.target===edge.target&&x.output===edge.output&&x.input===edge.input))edges.push(edge);
+      node.probeConnections=[...new Set(edges.map(e=>e.target))];
+    };
+    const trackProbeDisconnections=node=>{
+      const disconnect=node.disconnect.bind(node);
+      node.probeEdges=[];
+      node.probeConnections=[];
+      node.disconnect=(...args)=>{
+        const result=disconnect(...args);
+        const [target,output,input]=args;
+        node.probeEdges=node.probeEdges.filter(edge=>{
+          if(args.length===0)return false;
+          if(typeof target==="number")return edge.output!==target;
+          return !(edge.target===target&&(output===undefined||edge.output===output)&&(input===undefined||edge.input===input));
+        });
+        node.probeConnections=[...new Set(node.probeEdges.map(edge=>edge.target))];
+        return result;
+      };
+    };
     const Base = window.AudioContext;
     window.AudioContext = class extends Base {
       constructor(...args) {
@@ -989,9 +1017,11 @@ try {
       }
       createGain() {
         const node = super.createGain(), connect = node.connect.bind(node);
+        trackProbeDisconnections(node);
         node.connect = (target, ...args) => {
+          const result=connect(target, ...args);
           node.nextNode = target;
-          (node.probeConnections ??= []).push(target);
+          recordProbeConnection(node,target,args);
           if (target instanceof AnalyserNode) {
             (node.probeAnalysers ??= []).push(target);
           }
@@ -1012,7 +1042,7 @@ try {
               !window.audioProbe.outputAnalyzers.some(entry => entry.analyser === target)) {
             window.audioProbe.outputAnalyzers.push({ analyser: target, master: node });
           }
-          return connect(target, ...args);
+          return result;
         };
         return node;
       }
@@ -1028,10 +1058,13 @@ try {
           window.audioProbe.outputAnalyzers.sort((a, b) => (a.master.probeDeckIndex ?? 9) - (b.master.probeDeckIndex ?? 9));
         }
         const node = super.createMediaElementSource(media), connect = node.connect.bind(node);
+        node.probeMediaElement=media;
+        trackProbeDisconnections(node);
         node.connect = (target, ...args) => {
+          const result=connect(target, ...args);
           node.inputNode = target;
-          (node.probeConnections ??= []).push(target);
-          return connect(target, ...args);
+          recordProbeConnection(node,target,args);
+          return result;
         };
         window.audioProbe.sources.push(node); return node;
       }
@@ -3090,6 +3123,21 @@ try {
       );
     }, null, { timeout: 15_000 });
     const currentDeck = page.locator('[data-role="current"]');
+    const discovery = page.getByTestId("session-camelot-wheel");
+    await discovery.waitFor();
+    assert.match(await discovery.innerText(), /Current key is unconfirmed: tempo-first discovery/);
+    const tentative = discovery.getByRole("list", {name:"Suggested tracks in this session"}).getByRole("listitem").filter({hasText:"Test b"});
+    assert.equal(await tentative.getAttribute("data-discovery-tempo"),"unknown",
+      "missing BPM confidence must not be advertised as a confident tempo match");
+    assert.equal(await tentative.getAttribute("data-discovery-key"),"tentative");
+    await discovery.getByTestId("camelot-key-8B").evaluate(button=>button.click());
+    assert.match(await discovery.innerText(), /Browsing 8B; ranked by tempo evidence/);
+    assert.equal(await tentative.getAttribute("data-discovery-key"),"tentative",
+      "manual wheel browsing cannot promote an uncertain candidate key");
+    await discovery.getByRole("button",{name:"Back to current mix"}).click();
+    assert.match(await discovery.innerText(), /Current key is unconfirmed: tempo-first discovery/);
+    assert.equal(session.currentSessionTrackId,"a","browsing cannot change the current song");
+    assert.equal(session.tracks[1].id,"b","browsing cannot reorder the session");
     const sessionOrder = page.locator("summary").filter({ hasText: "Session order" });
     await sessionOrder.click();
     await page.locator("#sess-add").selectOption("d");
@@ -3188,6 +3236,13 @@ try {
       console.error(`SESSION_CONTROLS_ISOLATE_STATE ${engineName} ${JSON.stringify(await page.evaluate(() => ({
         pressed: document.querySelector('[data-testid="quick-isolate-vocals"]')?.getAttribute("aria-pressed"),
         faders: Object.fromEntries(["vocals", "drums", "bass", "other"].map(type => [type, window.audioProbe.currentStemGain(type)])),
+        activeAudio:[...document.querySelectorAll('[data-role="current"] audio')].map(audio=>({
+          asset:window.audioProbe.assetUrl(audio),paused:audio.paused,ended:audio.ended,
+          sources:window.audioProbe.sources.filter(source=>(source.probeMediaElement??source.mediaElement)===audio)
+            .map(source=>({context:source.context.state,outputs:source.probeConnections?.length??0,
+              fader:window.audioProbe.channelFaderGain(source)})),
+        })),
+        contexts:window.audioProbe.contexts.map(context=>context.state),
         status: document.querySelector('[data-testid="session-status"]')?.textContent,
       })))}`);
       throw error;
@@ -4478,6 +4533,82 @@ try {
       message: "Audio couldn't resume automatically. Activate Preview arrangement to try again.",
     });
     console.log("PASS: returning from a simulated background interruption exposes one linked retry announcement for stems and arrangement preview; repeated lifecycle events do not repeat blocked recovery, and manual retry resumes playback");
+
+    // Separate deterministic API fixture for the same Studio UI. A partial
+    // arrangement can remain an explicitly selectable alternative, but a
+    // failed Full Length request must never install or save that alternative.
+    const originalProject=studioProjectData;
+    const fixtureSecondSource={...studioProjectData.sources[0],id:"fixture-mashup-bed",originalFilename:"Fixture backing.wav",sectionAnalysis:undefined,sections:undefined,linkedFromLibrary:true};
+    const intentSources=[...studioProjectData.sources,fixtureSecondSource];
+    studioProjectData={...studioProjectData,sources:intentSources,studioSources:intentSources};
+    let intentCompareRequests=0,intentSaveRequests=[];
+    let releaseIntentCompare,signalIntentCompare;
+    const intentCompareGate=new Promise(resolve=>{releaseIntentCompare=resolve;});
+    const intentCompareStarted=new Promise(resolve=>{signalIntentCompare=resolve;});
+    const intentPlan={masterBpm:120,vocalsStretchRatio:1,vocalsPitchSemitones:0,keyRelationship:"unknown",durationMs:30000,
+      rationale:[],warnings:[],segments:[{mashupStartMs:0,mashupEndMs:30000,rationale:"Explicit passage only"}]};
+    await page.route(`**/api/waveyard/projects/${studioProjectId}/mashup`,async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="native-banks")return route.fulfill({status:422,json:{error:"Native banks unavailable in this arrangement-intent control."}});
+      if(body.action==="compare"){
+        intentCompareRequests++;
+        if(intentCompareRequests===1){signalIntentCompare();await intentCompareGate;}
+        const fullAvailable=intentCompareRequests>1;
+        return route.fulfill({json:{candidates:[
+          {id:"full-length",title:"Full Length",available:fullAvailable,
+            plan:fullAvailable?{...intentPlan,durationMs:60000,segments:[{mashupStartMs:0,mashupEndMs:60000,rationale:"Complete source"}]}:null,
+            unavailableReason:fullAvailable?undefined:"unverified complete-performance timing"},
+          {id:"phrase-aware",title:"Ranked passage",available:true,plan:intentPlan},
+        ],evidence:null,bed:null}});
+      }
+      if(body.action==="save"){intentSaveRequests.push(body);return route.fulfill({status:201,json:{ok:true}});}
+      return route.fulfill({status:422,json:{error:"Unrequested arrangement operation"}});
+    });
+    try{
+      await page.reload({waitUntil:"domcontentloaded"});
+      await page.getByRole("heading",{name:"Mixer console"}).waitFor();
+      await page.getByRole("tab",{name:"Analyze",exact:true}).click();
+      const mashup=page.getByTestId("mashup-studio");
+      await mashup.waitFor();
+      const arrangementMode=mashup.getByLabel("Arrangement mode");
+      assert.equal(await arrangementMode.inputValue(),"full-length");
+      const compare=mashup.getByRole("button",{name:"Compare alignment options",exact:true});
+      const intentRequest=page.waitForRequest(req=>req.url().endsWith("/mashup")&&req.method()==="POST"&&req.postDataJSON()?.action==="compare",{timeout:10000});
+      await compare.click();await intentRequest;await intentCompareStarted;
+      assert.equal(await arrangementMode.isDisabled(),true,"arrangement intent is frozen during planning");
+      assert.equal(await mashup.getByTestId("select-donor-bass-action").isDisabled(),true,"composition is frozen during planning");
+      releaseIntentCompare();
+      await mashup.getByRole("alert").filter({hasText:"No other arrangement has been selected"}).waitFor();
+      assert.equal(await arrangementMode.inputValue(),"full-length");
+      assert.equal(await mashup.getByTestId("mashup-plan").count(),0,"unavailable full arrangement leaves no saveable partial plan");
+      assert.equal(await mashup.getByTestId("select-candidate-phrase-aware").getAttribute("aria-pressed"),"false");
+      assert.equal(await mashup.getByRole("button",{name:"Save as project remix"}).count(),0);
+      await mashup.getByTestId("select-candidate-phrase-aware").click();
+      await mashup.getByTestId("mashup-plan").waitFor();
+      assert.equal(await arrangementMode.inputValue(),"phrase-aware","explicit alternative selection updates the user's arrangement mode");
+      assert.equal(await mashup.getByRole("button",{name:"Save as project remix"}).isEnabled(),true);
+      await arrangementMode.selectOption("full-length");
+      await mashup.getByRole("alert").filter({hasText:"No other arrangement has been selected"}).waitFor();
+      assert.equal(await mashup.getByTestId("mashup-plan").count(),0,"switching back to unavailable full length clears the previous partial plan");
+      assert.equal(await mashup.getByRole("button",{name:"Save as project remix"}).count(),0);
+      assert.equal(intentSaveRequests.length,0,"no unavailable or unselected plan was saved");
+      await compare.click();
+      await mashup.getByTestId("mashup-plan").waitFor();
+      assert.equal(await mashup.getByTestId("select-candidate-full-length").getAttribute("aria-pressed"),"true");
+      await mashup.getByRole("button",{name:"Save as project remix"}).click();
+      await mashup.getByRole("status").filter({hasText:"Full Length plan was saved"}).waitFor();
+      assert.equal(intentSaveRequests.length,1);
+      assert.equal(intentSaveRequests[0].alignmentStrategy,"full-length");
+      assert.deepEqual(intentSaveRequests[0].stemDecisions,{drums:"retain",bass:"retain"});
+      await mashup.getByTestId("select-donor-bass-action").selectOption("replace");
+      assert.equal(await mashup.getByTestId("mashup-plan").count(),0,"changed composition invalidates the old plan");
+      assert.equal(await mashup.getByRole("button",{name:"Save as project remix"}).count(),0,"the previous plan cannot be saved with new stem choices");
+      console.log("PASS: Studio never substitutes a partial arrangement for unavailable Full Length; explicit selection, pending configuration locks and the saved strategy agree.");
+    }finally{
+      releaseIntentCompare();
+      studioProjectData=originalProject;
+      await page.unroute(`**/api/waveyard/projects/${studioProjectId}/mashup`);
+    }
   } else if (sharedDonorRetryOnly) {
     tracks[0].track.durationSeconds = 90;
     for (const [index, type] of types.entries()) assets.set(`a-${type}`, wav(90, 130 + index * 40));

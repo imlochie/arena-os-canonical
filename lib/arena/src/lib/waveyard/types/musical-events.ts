@@ -93,3 +93,34 @@ export function normaliseSourceEvents(
   }
   return events;
 }
+
+/** The source catalog stores whole-second lengths. They cannot authorize or
+ * reject individual millisecond observations near a decoded stem's tail.
+ * A local worker has already verified the stem checksum before decoding.
+ * Reconcile the catalog only as a bounded completeness sanity check; event
+ * validation uses the actual decoded sample count, never a padded duration. */
+export function decodedStemEventDurationMs(samples: number, rate: number, catalogStemSeconds: number): number | null {
+  if (!Number.isSafeInteger(samples) || samples <= 0 || !Number.isSafeInteger(rate) || rate <= 0
+    || !Number.isFinite(catalogStemSeconds) || catalogStemSeconds <= 0) return null;
+  const seconds = samples / rate;
+  // Local decode has an explicit 900-second ceiling. A result that hits it
+  // cannot establish that the full original stem was analyzed.
+  if (seconds >= 900 || Math.abs(seconds - catalogStemSeconds) > 1) return null;
+  return Math.round(seconds * 1000);
+}
+
+/** For persisted checksum-current local analyses, keep the actual measured
+ * bound. Legacy/remote rows without decoded geometry keep their old strict
+ * catalog limit. A malformed duration cannot expand the evidence horizon. */
+export function persistedStemEventDurationMs(
+  decodedDurationMs: number | null | undefined,
+  catalogStemSeconds: number,
+  catalogSourceSeconds: number,
+): number {
+  if (typeof decodedDurationMs === "number" && Number.isSafeInteger(decodedDurationMs)
+    && decodedDurationMs > 0 && decodedDurationMs < 900_000
+    && Number.isFinite(catalogStemSeconds) && catalogStemSeconds > 0
+    && Math.abs(decodedDurationMs / 1000 - catalogStemSeconds) <= 1) return decodedDurationMs;
+  return Number.isFinite(catalogSourceSeconds) && catalogSourceSeconds > 0
+    ? Math.round(catalogSourceSeconds * 1000) : 0;
+}

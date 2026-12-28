@@ -49,6 +49,7 @@ import {
   SessionSaveQueue,
 } from "@workspace/arena/lib/waveyard/library/session-save-queue";
 import Stem2Panel from "@/components/waveyard/stem2/Stem2Panel";
+import { discoverySourceEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 import CamelotWheel from "./CamelotWheel";
 import SessionKeyMatchingControls from "./SessionKeyMatchingControls";
 import LiveStemSwapPicker, {
@@ -5485,6 +5486,63 @@ export default function SessionExperience({
     transitions, beginTransition, positions,
   ]);
 
+  // Use the same authoritative backing and tempo choices as the player.
+  // Bus speed is shared by both decks, so compare pre-bus tempo references.
+  // When pitch follows a non-unity native rate, do not advertise an integer
+  // key label for the changed recording. A kept variable clock is a local
+  // reference, not a guarantee about the entire performance.
+  const leadKeyUsable = !leadProblem && (pitchPreserving || !!savedLead
+    || Math.abs(normalizeSessionPlaybackRate(playbackRate * currentSwapSetup.tempoMasterRate) - 1) < .00001);
+  const nextKeyUsable = pitchPreserving
+    || Math.abs(normalizeSessionPlaybackRate(playbackRate * nextSwapSetup.tempoMasterRate) - 1) < .00001;
+  const currentDiscoveryEvidence = useMemo(() => ({
+    key: leadKeyUsable ? leadEffectiveKey : null,
+    keyConfidence: leadKeyUsable ? leadKeyConfidence : null,
+    bpm: savedClock ? savedLead?.partnerBpm ?? null : currentSwapSetup.tempoMasterBpm,
+    // The accepted alternate-lead map may vary over time. Do not rank it
+    // as a verified single BPM merely because the original has that BPM.
+    bpmConfidence: savedClock ? null : currentSwapSetup.tempoMasterConfidence,
+    manualTempo: !savedClock && currentItem !== null && currentSwapSetup.tempoMasterRate === 1
+      && manualTempoCorrections[currentItem.track.id] !== undefined,
+  }), [leadKeyUsable,leadEffectiveKey,leadKeyConfidence,savedClock,savedLead,currentSwapSetup,currentItem,manualTempoCorrections]);
+  const nextDiscoveryEvidence = useMemo(() => ({
+    key: nextItem && nextKeyUsable && !nextItem.transition.leadClock
+      ? nextSwapSetup.fullBedDonorTrackId !== null
+        ? nextSwapSetup.keyReferenceKey
+        : nextSwapSetup.hasInstrumentalSwap ? null : shiftMusicalKey(nextNativeDeckKey, nextKeyShift)
+      : null,
+    keyConfidence: nextItem && !nextItem.transition.leadClock && nextKeyUsable
+      ? nextSwapSetup.fullBedDonorTrackId !== null
+        ? nextSwapSetup.keyReferenceConfidence
+        : nextSwapSetup.hasInstrumentalSwap ? null : nextNativeDeckKeyConfidence
+      : null,
+    bpm: nextItem?.transition.leadClock ? null : nextSwapSetup.tempoMasterBpm,
+    bpmConfidence: nextItem?.transition.leadClock ? null : nextSwapSetup.tempoMasterConfidence,
+  }), [nextItem,nextKeyUsable,nextSwapSetup,nextNativeDeckKey,nextKeyShift,nextNativeDeckKeyConfidence]);
+  const discoveryTracks = useMemo(() => {
+    const backingChanges = new Set<string>(), drumChanges = new Set<string>();
+    for (const swap of session?.swaps ?? []) {
+      if (cancelledSwapIds.has(swap.id) || swap.stemType === "vocals") continue;
+      backingChanges.add(swap.sessionTrackId);
+      if (swap.stemType === "drums") drumChanges.add(swap.sessionTrackId);
+    }
+    return (session?.tracks ?? []).map(item => ({
+      id:item.id,title:item.track.title,artist:item.track.artist,
+      ...discoverySourceEvidence(item.analysis,{
+        manualBpm:manualTempoCorrections[item.track.id],
+        backingChanged:backingChanges.has(item.id),drumsChanged:drumChanges.has(item.id),
+        keptClock:!!item.transition.leadClock,
+      }),
+    }));
+  }, [session?.tracks,session?.swaps,cancelledSwapIds,manualTempoCorrections]);
+  const discoveryLibrary = useMemo(() => {
+    const inSession = new Set((session?.tracks ?? []).map(item=>item.track.id));
+    return library.filter(track=>!inSession.has(track.id)).map(track=>({
+      id:track.id,title:track.title,artist:track.artist,
+      ...discoverySourceEvidence(track.analysis,{manualBpm:manualTempoCorrections[track.id]}),
+    }));
+  }, [library,session?.tracks,manualTempoCorrections]);
+
   // ---------------------------------------------------------------- render
   if (loadError !== null && session === null) {
     if (variant === "compact") return null;
@@ -7483,23 +7541,11 @@ export default function SessionExperience({
               <CamelotWheel
                 key={currentItem.id}
                 currentTrackId={currentItem.id}
-                currentKey={currentItem.analysis?.musicalKey ?? null}
+                currentEvidence={currentDiscoveryEvidence}
                 nextTrackId={nextItem?.id ?? null}
-                nextKey={nextItem?.analysis?.musicalKey ?? null}
-                tracks={session.tracks.map((item) => ({
-                  id: item.id,
-                  title: item.track.title,
-                  artist: item.track.artist,
-                  key: item.analysis?.musicalKey ?? null,
-                }))}
-                libraryTracks={library
-                  .filter((track) => !session.tracks.some((item) => item.track.id === track.id))
-                  .map((track) => ({
-                    id: track.id,
-                    title: track.title,
-                    artist: track.artist,
-                    key: track.analysis?.musicalKey ?? null,
-                  }))}
+                nextEvidence={nextDiscoveryEvidence}
+                tracks={discoveryTracks}
+                libraryTracks={discoveryLibrary}
                 disabled={phase === "fading"}
                 onSetNext={setSessionTrackAsNext}
                 onAddNext={setLibraryTrackAsNext}

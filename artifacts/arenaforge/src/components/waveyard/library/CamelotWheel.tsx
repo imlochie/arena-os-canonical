@@ -5,15 +5,19 @@ import {
   CAMELOT_CELLS,
   camelotCodeForKey,
   camelotCompatibleCodes,
+  hasDiscoveryConfidence,
+  rankCamelotDiscovery,
+  type DiscoveryEvidence,
+  type DiscoveryTrack,
 } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 
-type CamelotTrack = { id: string; title: string; artist: string; key: string | null };
+type CamelotTrack = DiscoveryTrack;
 
 export default function CamelotWheel({
   currentTrackId,
-  currentKey,
+  currentEvidence,
   nextTrackId,
-  nextKey,
+  nextEvidence,
   tracks,
   libraryTracks,
   disabled = false,
@@ -21,9 +25,9 @@ export default function CamelotWheel({
   onAddNext,
 }: {
   currentTrackId: string;
-  currentKey: string | null;
+  currentEvidence: DiscoveryEvidence;
   nextTrackId: string | null;
-  nextKey: string | null;
+  nextEvidence: DiscoveryEvidence;
   tracks: CamelotTrack[];
   libraryTracks: CamelotTrack[];
   disabled?: boolean;
@@ -32,28 +36,33 @@ export default function CamelotWheel({
 }) {
   const [chosenCode, setChosenCode] = useState<CamelotCellCode | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [sessionLimit,setSessionLimit]=useState(24);
+  const [libraryLimit,setLibraryLimit]=useState(24);
+  const currentKey = currentEvidence.key;
+  const nextKey = nextEvidence.key;
   const currentCode = camelotCodeForKey(currentKey);
   const nextCode = camelotCodeForKey(nextKey);
-  const focusCode = chosenCode ?? currentCode;
-  const compatibleCodes = useMemo(() => new Set(camelotCompatibleCodes(focusCode)), [focusCode]);
+  const supportedLead = currentCode !== null && hasDiscoveryConfidence(currentEvidence.keyConfidence);
+  const supportedNext = nextCode !== null && hasDiscoveryConfidence(nextEvidence.keyConfidence);
+  const focusCode = chosenCode ?? (supportedLead ? currentCode : null);
   const currentCompatible = useMemo(() => new Set(camelotCompatibleCodes(currentCode)), [currentCode]);
-  const matches = tracks.filter((track) => {
-    const code = camelotCodeForKey(track.key);
-    return track.id !== currentTrackId && code !== null && compatibleCodes.has(code);
-  });
-  const libraryMatches = libraryTracks.filter((track) => {
-    const code = camelotCodeForKey(track.key);
-    return code !== null && compatibleCodes.has(code);
-  });
-
+  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode}),
+    [currentEvidence,tracks,currentTrackId,chosenCode]);
+  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode}),
+    [currentEvidence,libraryTracks,chosenCode]);
   useEffect(() => setChosenCode(null), [currentTrackId]);
+  const chooseKey=(code:CamelotCellCode|null)=>{
+    setChosenCode(code);setSessionLimit(24);setLibraryLimit(24);
+  };
 
-  const nextIsCompatible = nextCode !== null && currentCompatible.has(nextCode);
+  const nextIsCompatible = supportedLead && supportedNext && nextCode !== null && currentCompatible.has(nextCode);
   const keyStatus = currentCode === null || nextCode === null
-    ? "Analyze both keys to compare them."
-    : nextIsCompatible
-      ? "Next track fits the Camelot wheel."
-      : "Next track is outside the Camelot neighbors.";
+    ? "Current or next key unavailable."
+    : !supportedLead || !supportedNext
+      ? "Key estimates are tentative; audition to confirm."
+      : nextIsCompatible
+        ? "Next key is in the Camelot neighborhood."
+        : "Next key is outside the Camelot neighbors.";
 
   return (
     <section className="wy-camelot-panel" aria-label="Camelot harmonic matching" data-testid="session-camelot-wheel">
@@ -67,11 +76,11 @@ export default function CamelotWheel({
         </span>
       </div>
       <p className="wy-camelot-pair">
-        <span>Now <b>{currentCode ?? "—"}</b>{currentKey ? ` · ${currentKey}` : " · key unknown"}</span>
+        <span>Lead <b>{currentCode ?? "—"}</b>{currentKey ? ` · ${currentKey}` : " · key unknown"}</span>
         <span aria-hidden="true">→</span>
         <span>Next <b>{nextCode ?? "—"}</b>{nextKey ? ` · ${nextKey}` : " · key unknown"}</span>
       </p>
-      <div className="wy-camelot-wheel" role="group" aria-label="Choose a key to find compatible session and library tracks">
+      <div className="wy-camelot-wheel" role="group" aria-label="Choose a key neighborhood for session and library tracks">
         <div className="wy-camelot-core" aria-hidden="true"><b>KEY</b><span>A / B</span></div>
         {CAMELOT_CELLS.map((cell) => {
           const angle = ((cell.number - 1) * 30 - 90) * Math.PI / 180;
@@ -80,7 +89,7 @@ export default function CamelotWheel({
           const top = 50 - Math.cos(angle) * radius / 2.45;
           const isCurrent = cell.code === currentCode;
           const isNext = cell.code === nextCode;
-          const isCompatible = currentCompatible.has(cell.code);
+          const isCompatible = supportedLead && currentCompatible.has(cell.code);
           const isChosen = cell.code === focusCode;
           return (
             <button
@@ -95,11 +104,11 @@ export default function CamelotWheel({
                 isChosen ? "chosen" : "",
               ].filter(Boolean).join(" ")}
               style={{ left: `${left}%`, top: `${top}%` }}
-              title={`${cell.code} · ${cell.key}${isCompatible ? " · compatible with current key" : ""}`}
+              title={`${cell.code} · ${cell.key}${isCompatible ? " · neighbor of current key estimate" : ""}`}
               aria-label={`Choose ${cell.code}, ${cell.key}`}
               aria-pressed={isChosen}
               data-testid={`camelot-key-${cell.code}`}
-              onClick={() => setChosenCode(cell.code)}
+              onClick={() => chooseKey(cell.code)}
             >
               <b>{cell.code}</b>
               <small>{cell.key.split(" ")[0]}</small>
@@ -108,20 +117,24 @@ export default function CamelotWheel({
         })}
       </div>
       <p className="wy-camelot-hint">
-        {currentCode
-          ? "Tap a highlighted key to find tracks that fit this mix."
-          : "Current key is unknown. Tap any key to search that Camelot neighborhood."}
+        {chosenCode
+          ? `Browsing ${chosenCode}; ranked by tempo evidence. This is not a fit to the current mix.`
+          : supportedLead
+            ? "Ranked by key and tempo evidence. Tap any key to browse."
+            : "Current key is unconfirmed: tempo-first discovery. Tap any key to narrow results."}
       </p>
+      {chosenCode !== null && <button type="button" className="wy-camelot-next" onClick={() => chooseKey(null)}>Back to current mix</button>}
+      <p className="wy-camelot-hint">Source estimates guide auditioning, not confirmed phrase, chord, or rhythmic alignment.</p>
       {matches.length > 0 && (
         <>
           <p className="wy-camelot-hint">In this session</p>
-          <ul className="wy-camelot-matches" aria-label="Compatible tracks in this session">
-          {matches.map((track) => {
+          <ul className="wy-camelot-matches" aria-label="Suggested tracks in this session">
+          {matches.slice(0,sessionLimit).map((track) => {
             const code = camelotCodeForKey(track.key);
             const alreadyNext = track.id === nextTrackId;
             return (
-              <li key={track.id}>
-                <span><b>{track.title}</b><small>{code} · {track.key}</small></span>
+              <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic}>
+                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small></span>
                 <button
                   type="button"
                   className="wy-camelot-next"
@@ -142,18 +155,19 @@ export default function CamelotWheel({
             );
           })}
           </ul>
+          {matches.length>sessionLimit&&<button type="button" className="wy-camelot-next" onClick={()=>setSessionLimit(n=>n+24)}>Show more session tracks ({matches.length-sessionLimit})</button>}
         </>
       )}
       {libraryMatches.length > 0 && (
         <>
           <p className="wy-camelot-hint">From your library</p>
-          <ul className="wy-camelot-matches" aria-label="Compatible tracks in your library">
-            {libraryMatches.map((track) => {
+          <ul className="wy-camelot-matches" aria-label="Suggested tracks in your library">
+            {libraryMatches.slice(0,libraryLimit).map((track) => {
               const code = camelotCodeForKey(track.key);
               const pendingKey = `library:${track.id}`;
               return (
-                <li key={track.id}>
-                  <span><b>{track.title}</b><small>{code} · {track.key}{track.artist ? ` · ${track.artist}` : ""}</small></span>
+                <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic}>
+                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small></span>
                   <button
                     type="button"
                     className="wy-camelot-next"
@@ -174,13 +188,14 @@ export default function CamelotWheel({
               );
             })}
           </ul>
+          {libraryMatches.length>libraryLimit&&<button type="button" className="wy-camelot-next" onClick={()=>setLibraryLimit(n=>n+24)}>Show more library tracks ({libraryMatches.length-libraryLimit})</button>}
         </>
       )}
       {matches.length === 0 && libraryMatches.length === 0 && (
         <p className="wy-camelot-empty">
-          {focusCode
-            ? `No compatible analyzed tracks in the session or library for ${focusCode}.`
-            : "Track keys will appear here after analysis completes."}
+          {chosenCode || supportedLead
+            ? `No tracks in this key neighborhood. Choose another key to explore.`
+            : "No other candidates in this session or library yet."}
         </p>
       )}
     </section>

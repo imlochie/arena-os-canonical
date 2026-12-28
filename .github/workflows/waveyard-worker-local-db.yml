@@ -135,6 +135,7 @@ jobs:
           tests=(
             "../lib/arena/src/lib/waveyard/worker-local/separation.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/stem-analysis.test.ts"
+            "../lib/arena/src/lib/waveyard/worker-local/stem-event-duration.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/analysis-recovery.test.ts"
           )
           failed=0
