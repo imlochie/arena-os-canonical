@@ -7418,6 +7418,11 @@ test("real complete Standard and Deep banks compare when available and retain a 
  assert.equal(reply.status,200,JSON.stringify(proposed));assert.match(proposed.nativePlanFingerprint,/^[a-f0-9]{64}$/);
  const plan=proposed.nativeRolePlan;assert.equal(plan.roles.length,6);assert.equal(plan.leadSourceId,bed.id);
  if(manifest.playOnce){assert.equal(plan.nativeVocalPlayOnce,true);assert.equal(plan.roles.find((r:any)=>r.role==="vocals").passes.length,1);assert.equal(plan.durationFrames,manifest.bed.frames);}
+ if(plan.nativeDeepPhysicalRate){
+  assert.equal(plan.nativeDeepPhysicalRate.phase,"unverified");
+  assert(proposed.warnings.some((w:string)=>w.includes("Vocal entry phase, meter and phrase placement remain unverified")));
+  if(plan.roles.some((r:any)=>r.native&&r.passes.length>1))assert(proposed.warnings.some((w:string)=>w.includes("musical backing repeat seam remains unverified")));
+ }
  const intended=new Set<string>();
  for(const r of plan.roles){
   const native=r.role!=="vocals",asset=(native?deep:vocals).stems.get(r.role)!;assert(asset);

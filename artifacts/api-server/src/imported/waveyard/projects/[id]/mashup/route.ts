@@ -2055,7 +2055,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             // changing the source recording. Independently measure the
             // original and the exact isolated drums; cache evidence only.
             try{
-              const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["deep-physical-rate-v1",clockKey]);
+              const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["deep-physical-rate-v1-high-subdivision",clockKey]);
               const measured=nativeDeepRateCache.remember(key,()=>{
                 const raw=analyseStereoPcm(verified.pcm);
                 return raw.bpm?measureDeepRateWitness({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,sourcePcm:verified.pcm,drumPcm,originalBpm:raw.bpm,originalCandidates:raw.bpmCandidates??[],selectedBpm:metadata.bpm}):null;
@@ -2396,7 +2396,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
         const subdivisionWarnings:string[]=[];
-        if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");}
+        if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
+          if(plan.roles.some(r=>r.native&&r.passes.length>1))subdivisionWarnings.push("The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.");}
         if(wholeVocalPocket){
           if(wholeVocalPocket.scope==="first-complete-vocal-pass"&&!plan.nativeVocalPlayOnce)subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
           const finalVoice=plan.roles.find(r=>r.role==="vocals");

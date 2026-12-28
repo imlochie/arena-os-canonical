@@ -6436,3 +6436,52 @@ automatic pitch change is justified. A diagnostic-only check on the
 Deep postpunk source also found sparse phase corroboration in isolated
 bass and named-layer attacks; recurring physical frequency alone does
 not establish semantic meter or the vocal's local pocket.
+
+### High physical subdivision recovery, 29 December 2026
+
+The 80beec integration checkpoint passed all seven hosted workflows,
+including six complete CC0 song lifecycle comparisons (one acoustic
+fallback), both explicit instrumental outro alternatives, and the
+independent drums/Other role alternatives. No whole-pocket windows or
+subjective listening parity were established. The disputed Bass/Other
+restart and incompatible drums/bass selections remain refused.
+
+The prior actual Deep-only Slow Pogo / FREE.99 comparison found a
+corroborated physical subdivision of 259.980 BPM on the original and
+isolated drums, above the old semantic-BPM cap. FREE.99's measured
+159.999 physical pulse was independently supported, while its
+3:2 selected estimate was not. Allow the existing acoustic verifier to
+inspect the original octave family above 240, to a maximum of 480;
+keep the semantic metadata cap and every strength, spectral,
+phase-stability, and held-out test. The unsupported selected family
+must remain unsupported at the available higher subdivision as well.
+The shared frontend/renderer binding checks the measured rate and
+seed, not an arbitrary high BPM.
+
+Previous locally observed production replay: the incorrect 0.821185x
+vocal duration generated a cut partial repeat; the corrected
+1.230856x complete vocalist is 9,936,968 frames, 225.328 seconds.
+All five native backing lanes retain their exact 8,796,254-frame first
+pass, with a common original-clock repeat. Keep/reopen, individual
+fader edit, version restore and WAV export passed (11 editable clips,
+0.342540 mean PCM16 level delta). 199/200 observed vocal articulations
+matched; a separate exact affine context diagnostic corroborated
+all 8 measured quiet gaps (the old fixed-output-context detector
+missed one preserved breath). That diagnostic changes no audio and
+is not integrated here. No automatic pitch change, semantic phase,
+or restart fit is asserted. Actual alternating accents in the lead
+vary across quarters, so the repeat seam remains explicitly unverified.
+Both rate and seam cautions are now visible in the audition UI.
+
+The cloud checkout was subsequently re-provisioned before publication.
+This replacement candidate is reconstructed from the published 80beec
+tree; the core physical-rate implementation matches the previous
+local candidate's exact blob identity. The earlier actual Deep
+reports above are prior measured evidence, not a newly executed
+replay of this reconstructed tree. The new controlled full-spectrum
+transient test traverses the actual physical-rate verifier at 260 BPM,
+and exact geometry tests require the whole vocal and all five backing
+passes to remain intact while rejecting out-of-range or wrong-family
+proofs. Rebuilt focused tests: 47 passed, zero failed. Fresh full
+Deep inference and DB-backed replay remain a next acceptance task,
+not a claim of listening parity.

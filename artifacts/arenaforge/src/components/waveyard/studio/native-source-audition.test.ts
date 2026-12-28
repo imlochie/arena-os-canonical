@@ -306,7 +306,9 @@ test("instrumental outro is an explicit backing-only audition choice and a stale
 test("whole-song pocket notices surface actual coverage and first-pass limits without claiming verification",()=>{
  const uncertain="Whole-song vocal pocket: independent local rhythmic evidence covers only 0% of the performance or lacks sufficient articulation matches. Treat the automatic entry as unverified.";
  const limited="Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.";
- assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut"]),[uncertain,limited]);
+ const frequency="The verified original and isolated drum pulse frequencies support a 1.231x vocal duration instead of the uncorroborated 0.833x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.";
+ const seam="The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.";
+ assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam]),[uncertain,limited,frequency,seam]);
  assert.deepEqual(nativeWholePocketNotices(undefined),[]);
  assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
 });

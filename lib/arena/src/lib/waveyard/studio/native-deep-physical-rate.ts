@@ -17,6 +17,11 @@ const hash=(x:string)=>/^[a-f0-9]{64}$/.test(x);
 const octave=(x:number,y:number)=>[.25,.5,1,2,4].some(f=>Math.abs(x/y/f-1)<=.025);
 const triple=(x:number,y:number)=>[2/3,3/2].some(f=>Math.abs(x/y/f-1)<=.025);
 const legal=(x:number)=>Number.isFinite(x)&&x>=40&&x<=240;
+// A fast measured subdivision is not a new song BPM. Keep metadata
+// in the original range; the physical verifier independently checks
+// envelope resolution, strength, spectral agreement and held-out phase.
+const legalPhysical=(x:number)=>Number.isFinite(x)&&x>=40&&x<=480;
+const uniquePhysical=(values:readonly number[])=>values.filter(legalPhysical).filter((v,i,a)=>a.slice(0,i).every(x=>Math.abs(x/v-1)>.015));
 
 /** A frequency-only witness for a complete native Deep audition. An
  * incompatible legacy 3:2 selected family must lack independent source/drum
@@ -51,10 +56,14 @@ export function measureDeepRateWitness(input:{
   if(drumBands.length<2||!sourceBands.length||dq.some(q=>q.strength<.10))return null;
   return {physicalBpm:d.bpm,seedBpm,sourceStatus:s.status,sourceBands,drumBands};
  };
- const uniq=(values:readonly number[])=>values.filter(legal).filter((v,i,a)=>a.slice(0,i).every(x=>Math.abs(x/v-1)>.015));
  const incompatible=!octave(originalBpm,selectedBpm);
- if(incompatible&&uniq([selectedBpm,selectedBpm/2,selectedBpm*2]).some(seed=>probe(seed)))return null;
- const candidates=uniq([originalBpm,...input.originalCandidates.filter(x=>octave(x,originalBpm))]).slice(0,4);
+ if(incompatible&&uniquePhysical([selectedBpm,selectedBpm/2,selectedBpm*2,selectedBpm*4]).some(seed=>probe(seed)))return null;
+ const ordinary=uniquePhysical([originalBpm,...input.originalCandidates.filter(x=>legal(x)&&octave(x,originalBpm))]).slice(0,4);
+ // Only after the ordinary seeds fail, inspect the original's own octave
+ // family above the semantic BPM ceiling. A 130-BPM source may have an
+ // unambiguous 260 physical subdivision but no distinguished 130 accent.
+ const subdivisions=uniquePhysical([originalBpm*2,originalBpm*4,...input.originalCandidates.filter(x=>x>240&&octave(x,originalBpm))]).filter(x=>x>240&&octave(x,originalBpm));
+ const candidates=[...ordinary,...subdivisions];
  let chosen:ReturnType<typeof probe>=null;
  for(const seed of candidates){chosen=probe(seed);if(chosen)break;}
  if(!chosen)return null;
@@ -62,7 +71,7 @@ export function measureDeepRateWitness(input:{
 }
 function validWitness(w:DeepRateWitness,c:NativeRoleClock){
  return w.sourceId===c.sourceId&&w.sourceChecksumSha256===c.sourceChecksumSha256&&w.sourceFrames===c.frames&&hash(w.drumChecksumSha256)&&
-  w.selectedBpm===c.bpm&&legal(w.physicalBpm)&&legal(w.originalBpm)&&legal(w.seedBpm)&&octave(w.seedBpm,w.originalBpm)&&Math.abs(w.physicalBpm/w.seedBpm-1)<=.0201&&
+  w.selectedBpm===c.bpm&&legalPhysical(w.physicalBpm)&&legal(w.originalBpm)&&legalPhysical(w.seedBpm)&&octave(w.seedBpm,w.originalBpm)&&Math.abs(w.physicalBpm/w.seedBpm-1)<=.0201&&
   ["frequency-corroborated-phase-ambiguous","broadband-clock-supported"].includes(w.sourceStatus)&&
   w.sourceBands.length>=1&&w.drumBands.length>=2&&new Set(w.drumBands).size===w.drumBands.length&&new Set(w.sourceBands).size===w.sourceBands.length&&
   w.sourceBands.every(b=>bands.includes(b)&&w.drumBands.includes(b))&&w.drumBands.every(b=>bands.includes(b))&&
