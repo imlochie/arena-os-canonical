@@ -8,7 +8,7 @@ import {validateNativeDrumAttackPlan} from "@workspace/arena/lib/waveyard/studio
 import {validateNativeVariableDrumPlan} from "@workspace/arena/lib/waveyard/studio/variable-drum-geometry";
 import type {NativeRoleClockPlan} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {validateNativeDrumQuietTailGeometry} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail-geometry";
-import {validateNativeVocalEndingGeometry} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
+import {validateNativeVocalEndingGeometry,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
 import {validateNativeVocalLoopTiming} from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing-geometry";
 /** Explicit presets corresponding to the experimental scoped native API.
  * Keep the existing MashupStudio plan/compare payload and state independent. */
@@ -88,7 +88,7 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={}){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
@@ -100,6 +100,7 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   ...selection,
   ...(choice==="vocal-drums-bass"&&bassPreparation==="legacy"?{nativeBassRenderMode:"legacy" as const}:{}),
   stemDecisions:Object.fromEntries([...ROLE_NAMES.map(r=>[r,preset.fromBed.includes(r)?"retain":"replace"]),...(choice==="bed-vocal-deep"?[["guitar","retain"],["piano","retain"]]:[])]),
+  ...(choice==="bed-vocal"&&vocalPlayOnce?{nativeVocalPlayOnce:true as const}:{}),
   ...(choice==="bed-vocal-deep"?{nativeDeepBacking:true,...(balance==="deep-vocal"?{nativeDeepVocalBalance:true}:{})}:{}),
   nativeGroupBalance:choice==="bed-vocal-deep"?false:balance==="vocal-space"?"vocal-space":balance==="source-level",
  };
@@ -131,6 +132,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(!body.nativeRolePlan||!Array.isArray(body.nativeRolePlan.roles)||body.nativeRolePlan.roles.length!==(payload.nativeDeepBacking?6:4)||! /^[a-f0-9]{64}$/.test(body.nativePlanFingerprint))
   throw Error("The native plan response was incomplete.");
  if(payload.nativeBankFingerprint&&body.nativeBankFingerprint!==payload.nativeBankFingerprint)throw Error("The plan returned a different separation bank.");
+ if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce)||
+  (body.nativeRolePlan.nativeVocalPlayOnce!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(body.nativeRolePlan))throw Error("The plan returned a different complete vocal ending.");
  if(body.nativeRolePlan.nativeExtendedVocalEntry&&!validateNativeExtendedVocalEntry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal entry.");
  if((body.nativeRolePlan.nativeDrumQuietTail||body.nativeRolePlan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified drum ending.");
  if((body.nativeRolePlan.nativeVocalEnding||body.nativeRolePlan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal ending.");

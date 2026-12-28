@@ -66,6 +66,8 @@ export type NativeRolePlacement={
  entryFrame:number;
  restartGapFrames?:number;
  vocalEndingGapFrames?:number;
+ /** Explicit user-selected complete-vocal-only arrangement. */
+ vocalPlayOnce?:true;
  drumQuietTailGapFrames?:number;
  nativeBackingRestartGapFrames?:number;
  passes:NativeRolePass[];
@@ -75,6 +77,7 @@ import type {BoundVariableDrumProof} from "./variable-drum-geometry";
 import type {ExtendedVocalEntryEvidence} from "./native-extended-vocal-entry-geometry";
 export type NativeRoleClockPlan={
  nativeExtendedVocalEntry?:ExtendedVocalEntryEvidence;
+ nativeVocalPlayOnce?:true;
  nativeVocalEnding?:import("./native-vocal-ending-geometry").NativeVocalEndingProof;
  nativeDrumQuietTail?:import("./native-drum-quiet-tail-geometry").NativeDrumQuietTailProof;
  nativeVocalBackingTiming?:import("./native-vocal-loop-timing-geometry").NativeVocalBackingTiming;

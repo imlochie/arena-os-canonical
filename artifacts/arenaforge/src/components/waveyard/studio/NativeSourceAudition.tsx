@@ -21,6 +21,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const [balance,setBalance]=useState<NativeBalanceChoice>("vocal-space");
  const [bassPreparation,setBassPreparation]=useState<NativeBassPreparationChoice>("auto");
  const [inspectGroove,setInspectGroove]=useState(false);
+ const [vocalPlayOnce,setVocalPlayOnce]=useState(false);
  const [result,setResult]=useState<NativeAuditionPlanReply|null>(null);
  const [preview,setPreview]=useState<string|null>(null);
  const [busy,setBusy]=useState<"plan"|"render"|"save"|"audit"|null>(null);
@@ -63,7 +64,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   if(!enabled||busy||action!=="plan"&&!result||action==="save"&&(!preview||saved))return;
   const requestedChoice=choiceOverride??choice;
   if(!allowedChoices.includes(requestedChoice)){setError("Choose a supported stem arrangement for the selected separation banks.");return;}
-  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
+  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,vocalPlayOnce),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
   if(action==="plan"){invalidate();choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);}
   const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy(action);onBusyChange?.(true);setError(null);
   try{
@@ -160,6 +161,9 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    {choice==="vocal-drums-bass"&&<label>Bass preparation <select aria-label="Native bass preparation" value={bassPreparation} disabled={Boolean(busy)} onChange={e=>{invalidate();setBassPreparation(e.target.value as NativeBassPreparationChoice);}}>
     <option value="auto">Automatic (verified timing)</option><option value="legacy">Original preparation (compare)</option>
    </select></label>}
+   {choice==="bed-vocal"&&<label>Vocal ending <select aria-label="Native vocal ending" value={vocalPlayOnce?"once":"repeat"} disabled={Boolean(busy)} onChange={e=>{invalidate();setVocalPlayOnce(e.target.value==="once");}}>
+    <option value="repeat">Repeat vocal to fill backing (automatic ending)</option><option value="once">Play complete vocal once, then instrumental outro</option>
+   </select><small>Keep the full singer and backing; choose whether to repeat the singer.</small></label>}
    <label><input type="checkbox" aria-label="Check source groove context on next plan" checked={inspectGroove} disabled={Boolean(busy)} onChange={e=>setInspectGroove(e.target.checked)}/> Check source groove context on next plan <small>(extra analysis; never changes the arrangement)</small></label>
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||!allowedChoices.includes(choice)} onClick={()=>void run("plan")}>{busy==="plan"?"Checking source clocks…":"Plan this blend"}</button>
   </div>
@@ -167,6 +171,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   {plan&&<div data-testid="native-source-plan">
    <p><b>{name(plan.leadSourceId)}</b> clock at {plan.masterBpm.toFixed(2)} BPM · complete {format(plan.durationFrames/44100)} arrangement</p>
    <ul>{plan.roles.map(r=><li key={r.role}>{label(r.role)} from {name(r.sourceId)} · {r.native?"native timing":`${r.durationRatio.toFixed(3)}× duration, enters ${(r.entryFrame/44100).toFixed(3)}s`} · {r.pitchSemitones} semitones · {(20*Math.log10(plan.groupBalance?.volume[r.role]??1)).toFixed(1)} dB fader · {r.passes.length} pass{r.passes.length===1?"":"es"}</li>)}</ul>
+   {plan.nativeVocalPlayOnce&&<p data-testid="native-vocal-play-once">Complete vocal plays once. The original backing continues to its ending; no repeated vocal is added.</p>}
    {plan.nativeExtendedVocalEntry&&<p data-testid="native-extended-vocal-entry">Measured coarse vocal entry: {(plan.nativeExtendedVocalEntry.entryFrames/44.1).toFixed(0)} ms later. Source beats and voiced attacks agreed in measured and withheld sections, and the complete vocal and original backing clock remain intact. Fine phrase timing still needs auditioning.</p>}
    {plan.nativeMeterAlias&&<p data-testid="native-meter-alias-proof">Verified alternate native pulse: {plan.nativeMeterAlias.nominalLeadBpm.toFixed(1)} → {plan.nativeMeterAlias.leadBpm.toFixed(1)} BPM without changing the backing. Full incoming singer and drums stay together. The original backing restarts after {(plan.nativeMeterAlias.backingRestart.gapFrames/44.1).toFixed(0)} ms of additional quiet space; audition for musical feel.</p>}
    {plan.nativeSharedClockDrumRestart&&<p data-testid="native-shared-clock-drum-proof">Independently verified source pulse: {plan.nativeSharedClockDrumRestart.sourceBpm.toFixed(2)} BPM. Incoming drums and the complete backing restart have measured pocket support. Audition for musical feel.</p>}

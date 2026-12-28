@@ -5,7 +5,7 @@ import {cropPreparedRole,prepareWholeRoleSource,bassSourceEnvelopeEligible,prepa
 import {verifyVocalEndingAudio} from "./native-vocal-ending-fit";
 import {verifyQuietDrumTailAudio,verifyRetainedDrumTailSource} from "./native-drum-quiet-tail";
 import {validateNativeDrumQuietTailGeometry} from "./native-drum-quiet-tail-geometry";
-import {validateNativeVocalEndingGeometry} from "./native-vocal-ending-geometry";
+import {validateNativeVocalEndingGeometry,validVocalPlayOncePlacement,validateNativeVocalPlayOnce} from "./native-vocal-ending-geometry";
 import {validateNativeVocalLoopTiming} from "./native-vocal-loop-timing-geometry";
 import {quietNativeVocalLoopJoin} from "./native-vocal-loop-timing";
 import {DRUM_ATTACK_RENDER_MODE,drumAttackTransformEligible,validateNativeDrumAttackPlan} from "./native-drum-attack-proof";
@@ -59,6 +59,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  if(placement.quietPhraseRotation&&(placement.role!=="vocals"||placement.native||placement.pitchSemitones!==0||placement.renderMode!==undefined))throw Error("Invalid local vocal placement.");
  if(placement.renderMode!==VARIABLE_DRUM_RENDER_MODE&&placement.warpPoints!==undefined)throw Error("Unexpected prepared drum map.");
  if(placement.native&&placement.drumQuietTailGapFrames!==undefined)throw Error("Native role cannot omit its ending.");
+ if(placement.vocalPlayOnce!==undefined&&!validVocalPlayOncePlacement(placement,frames))throw Error("Invalid complete vocal outro.");
  if(placement.native&&placement.vocalEndingGapFrames!==undefined)throw Error("Native role cannot have a vocal ending gap.");
  if(placement.native){
   const backingGap=placement.nativeBackingRestartGapFrames??0;
@@ -118,10 +119,12 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  }
  if(placement.vocalEndingGapFrames!==undefined){if(next!==frames-placement.vocalEndingGapFrames||!verifyVocalEndingAudio(placement,frames,source.pcm,fitted))throw Error("Unverified vocal ending gap.");}
  else if(placement.drumQuietTailGapFrames!==undefined){if(next!==frames-placement.drumQuietTailGapFrames||!verifyQuietDrumTailAudio(placement,frames,fitted))throw Error("Unverified quiet drum ending.");}
+ else if(placement.vocalPlayOnce===true){if(!validVocalPlayOncePlacement(placement,frames)||next!==placement.entryFrame+placement.preparedOutputFrames)throw Error("Invalid complete vocal outro.");}
  else if(next!==frames)throw Error("The selected donor stops before the lead ends.");
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if((plan.nativeVocalPlayOnce!==undefined||plan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(plan))throw Error("Invalid complete vocal outro plan.");
  if((plan.nativeDrumQuietTail||plan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(plan))throw Error("Invalid verified drum quiet ending.");
  if((plan.nativeVocalEnding||plan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(plan))throw Error("Invalid verified vocal ending.");
  if(plan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(plan))throw Error("Invalid verified vocal/backing timing.");

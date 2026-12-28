@@ -1,3 +1,4 @@
+import {chooseNativeVocalPlayOnce,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
 /**
  * Mashup plan + render â€” song Ã— song (vision: "Waveyard's main goal will
  * always be making mashups").
@@ -260,6 +261,7 @@ type MashupBody = {
   /** Explicit opt-in source clock for native-singer role swaps; never inferred from the number of picks. */
   nativeLeadSourceId?: unknown;
   nativeDeepBacking?: unknown;
+  nativeVocalPlayOnce?: unknown;
   nativeDeepVocalBalance?: unknown;
   /** Experimental automatic group faders. Absent means unity. */
   nativeGroupBalance?: unknown;
@@ -1772,6 +1774,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         || body.stemDecisions === undefined || body.layerStemTypes !== undefined || body.stemLayerMode !== undefined)) {
         return Response.json({error:"Native-source-clock requires an explicit full-length native source and independent role selections."},{status:422});
       }
+      if(body.nativeVocalPlayOnce!==undefined&&(body.nativeVocalPlayOnce!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking!==undefined))
+        return Response.json({error:"A complete-vocal instrumental outro requires the explicit four-lane backing lead."},{status:422});
       if(body.nativeDeepVocalBalance!==undefined&&(body.nativeDeepVocalBalance!==true||body.nativeDeepBacking!==true))
         return Response.json({error:"Deep vocal balance requires the explicit six-lane backing preset."},{status:422});
       if(body.nativeDeepBacking!==undefined&&(body.nativeDeepBacking!==true||body.nativeLeadSourceId===undefined))
@@ -2183,6 +2187,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
+        if(body.nativeVocalPlayOnce===true){
+          if(!localVocalRequested)return Response.json({error:"The instrumental outro requires the original drums, bass and instruments."},{status:422});
+          const once=chooseNativeVocalPlayOnce(proposal.plan);
+          if(!once)return Response.json({error:"This complete singer does not fit the original backing without changing its clock. Keep the original full-length option."},{status:422});
+          proposal.plan=once;
+        }
         const balanceMode=body.nativeGroupBalance==="vocal-space"?"vocal-space":body.nativeGroupBalance===true?"group":"none";
         const originals:NativeRolePcm[]=[];
         const anchorRoles=NATIVE_ROLES.filter(r=>roles[r]!==vocalsId);
@@ -2346,6 +2356,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
         }
         if(inspectSubdivision&&!subdivisionWarnings.length)subdivisionWarnings.push("Source groove context: insufficient independently corroborated overlapping subdivision evidence. No groove compatibility judgment was made.");
+        if(body.nativeVocalPlayOnce===true&&!validateNativeVocalPlayOnce(plan))
+          return Response.json({error:"The requested full vocal and instrumental outro could not be preserved."},{status:422});
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
         if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)
           return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});

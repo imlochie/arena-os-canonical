@@ -5934,3 +5934,27 @@ Stationary isolated calibration tones prove the grid-independent source
 measurement, with silent/wrong bass rejected; distinct-event tests
 reject repeated F0 or a later contradictory partition. Actual musical
 benefit remains subject to the full-song production acceptance.
+
+### Explicit instrumental outro alternative (2026-12-29)
+
+The full-song genre tests demonstrate a separate creative choice: two
+shorter complete vocals are automatically repeated and the final prefix
+can cut active material. A quiet correction is valuable, but some
+arrangements should not repeat a singer at all. The four-lane backing
+lead now has an explicit Vocal ending choice: repeat to fill the bed
+(default unchanged), or play the complete fitted vocal once and let
+native drums, bass and instruments finish. This is a requested
+arrangement, never an inferred silence or a hidden crop. The precise
+first complete affine pass, role source identities and full native bed
+geometry are checked by both the planner and renderer. Unsupported
+groups or a longer singer requiring an extended bed are refused for
+this option; the original full-length mode remains available. The
+choice participates in exact preview/save identity and stale mismatch
+rejection; Studio stores the original vocal clip and all three native
+clips. The controlled renderer test confirms the first pass is
+sample-identical and the outro contains no additional vocal; malformed
+or clipped geometry rejects. The actual production lifecycle test
+additionally requires a second plan, stale-save refusal, exact preview,
+save, cold reopen and export for eligible real partial-repeat cases.
+This is user-directed arrangement control, not a claim of listening
+parity or a change to previous automatic repeat behavior.

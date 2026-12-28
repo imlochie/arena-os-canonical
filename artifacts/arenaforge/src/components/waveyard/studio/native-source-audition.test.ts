@@ -293,3 +293,12 @@ test("V2 Bass evidence never authorizes another render version or role",()=>{
  assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...plan,nativeMelodicGroupClock:{bassRenderMode:"bass-source-envelope-v1"}}},payload),/unverified/);
  assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...plan,roles:roles.map(r=>r.role==="other"?{...r,renderMode:"bass-source-envelope-v2"}:r)}},payload),/unverified/);
 });
+
+test("instrumental outro is an explicit backing-only audition choice and a stale repeat response is rejected",()=>{
+ const p=nativeSourceAuditionPayload("A","B","bed-vocal","unity",undefined,"auto",{},true);
+ assert.equal(p.nativeVocalPlayOnce,true);
+ assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal","unity").nativeVocalPlayOnce,undefined);
+ assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal-drums","unity",undefined,"auto",{},true).nativeVocalPlayOnce,undefined);
+ const response={nativePlanFingerprint:"a".repeat(64),nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"other",sourceId:"B"},{role:"drums",sourceId:"B"}]}};
+ assert.throws(()=>verifyNativeAuditionPlan(response as any,p),/different complete vocal ending/);
+});

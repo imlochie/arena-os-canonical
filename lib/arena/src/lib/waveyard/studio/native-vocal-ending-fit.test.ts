@@ -51,3 +51,18 @@ test("a longer partial-repeat tail may stop before the next phrase only at an in
  // trusted from its earlier metadata.
  assert.throws(()=>renderNativeRoleTrack(next.roles[0]!,narrow,lead),/Unverified vocal ending gap/);
 });
+
+import {chooseNativeVocalPlayOnce,validateNativeVocalPlayOnce} from "./native-vocal-ending-geometry";
+test("explicit instrumental outro preserves complete first vocal and every native backing sample",()=>{
+ const nativeRoles=(["drums","bass","other"] as const).map(role=>({role,native:true,sourceId:"lead",sourceChecksumSha256:"l",stemChecksumSha256:role,preparedSourceFrames:lead,preparedOutputFrames:lead,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[{timelineStartFrame:0,durationFrames:lead,sourceOffsetFrame:0,sourceDurationFrames:lead,tempoMap:null}]}));
+ const base={...plan,roles:[plan.roles[0]!,...nativeRoles]};
+ const once=chooseNativeVocalPlayOnce(base);assert.ok(once);assert.ok(validateNativeVocalPlayOnce(once));
+ assert.equal(once.durationFrames,base.durationFrames);assert.deepEqual(once.roles.slice(1),base.roles.slice(1));
+ const s=bank(false),old=renderNativeRoleTrack(base.roles[0]!,s,lead),after=renderNativeRoleTrack(once.roles[0]!,s,lead);
+ assert.deepEqual(after.slice(0,frames*2),old.slice(0,frames*2));assert.ok(after.slice(frames*2).every(x=>x===0));
+ const cropped={...once.roles[0]!,passes:[{...once.roles[0]!.passes[0]!,durationFrames:frames-100}]};
+ assert.equal(validateNativeVocalPlayOnce({...once,roles:[cropped,...nativeRoles]}),false);
+ assert.throws(()=>renderNativeRoleTrack(cropped,s,lead),/Invalid complete vocal outro/);
+ assert.equal(chooseNativeVocalPlayOnce({...base,roles:[base.roles[0]!,{...nativeRoles[0]!,native:false},...nativeRoles.slice(1)]}),null);
+ assert.equal(validateNativeVocalPlayOnce({...once,nativeVocalPlayOnce:undefined}),false);
+});

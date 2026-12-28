@@ -1563,6 +1563,49 @@ test(
       assert.equal(exported.frames,preview.frames,"The saved full arrangement must retain exact rendered duration");
       assert.ok(mean/compared*32768<=2,"Saved preview/export must agree within two 16-bit sample levels on average");
       report.lifecycleAccepted=true;await checkpoint();
+      // The user may prefer not to repeat a shorter singer at all. Verify an
+      // independently auditionable, editable complete-vocal alternative on
+      // actual full production banks (not a shorter preview or silent trim).
+      if(native&&nativePlan.nativeRolePlan.roles.find((r:any)=>r.role==="vocals").passes.length>1&&
+        nativePlan.nativeRolePlan.roles.filter((r:any)=>r.role!=="vocals").every((r:any)=>r.passes.length===1)){
+        const oncePayload={...nativePayload,nativeVocalPlayOnce:true};
+        const onceReply=await call({action:"plan",...oncePayload});
+        const once=await onceReply.json();
+        report.instrumentalOutro={status:onceReply.status,plan:once};await checkpoint();
+        assert.equal(onceReply.status,200,JSON.stringify(once));assert.ok(once.nativeRolePlan.nativeVocalPlayOnce);
+        assert.notEqual(once.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+        const v=once.nativeRolePlan.roles.find((r:any)=>r.role==="vocals");
+        const prev=nativePlan.nativeRolePlan.roles.find((r:any)=>r.role==="vocals");
+        assert.equal(v.passes.length,1);assert.deepEqual(v.passes[0],prev.passes[0]);
+        assert.equal(v.passes[0].sourceDurationFrames,decodedVocalStem.frames);
+        assert.equal(once.nativeRolePlan.durationFrames,expectedFrames);
+        assert.deepEqual(once.nativeRolePlan.roles.filter((r:any)=>r.role!=="vocals"),nativePlan.nativeRolePlan.roles.filter((r:any)=>r.role!=="vocals"));
+        const before=(await dbModule.db.select().from(schema.remixSessions)).length;
+        const stale=await call({action:"save",...oncePayload,nativePlanFingerprint:nativePlan.nativePlanFingerprint});
+        assert.equal(stale.status,409);assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before);
+        const bound={...oncePayload,nativePlanFingerprint:once.nativePlanFingerprint};
+        const onceRender=await call({action:"render",...bound});assert.equal(onceRender.status,200);
+        const oncePreview=decodeWav16(new Uint8Array(await onceRender.arrayBuffer()));assert.ok(oncePreview);
+        assert.equal(oncePreview.frames,expectedFrames);
+        const onceSavedReply=await call({action:"save",...bound}),onceSaved=await onceSavedReply.json();assert.equal(onceSavedReply.status,201);
+        assert.equal(onceSaved.nativePlanFingerprint,once.nativePlanFingerprint);
+        const onceStateReply=await studio.GET(new Request(`http://localhost/api/remixes/${onceSaved.remix.id}`),{params:Promise.resolve({id:onceSaved.remix.id})});
+        assert.equal(onceStateReply.status,200);const onceState=await onceStateReply.json();
+        assert.equal(onceState.tracks.length,4);assert.ok(onceState.tracks.every((r:any)=>r.clips.length===1&&r.clips[0].localTempoMap?.preparedRole));
+        const [onceJob]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,
+          remixSessionId:onceSaved.remix.id,remixVersionId:onceSaved.version.id,requestedById:onceState.remix.ownerId??LOCAL_OWNER_ID,
+          status:"queued",stage:"queued",idempotencyKey:`cc0-instrumental-outro-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+        await worker.handleExportJob({exportJobId:onceJob.id,projectId:project.id,remixSessionId:onceSaved.remix.id,remixVersionId:onceSaved.version.id,format:"wav"});
+        const onceMedia=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${onceJob.id}/media`),{params:Promise.resolve({id:onceJob.id})});
+        assert.equal(onceMedia.status,200);
+        const onceExport=decodeWav16(new Uint8Array(await onceMedia.arrayBuffer()));assert.ok(onceExport);
+        assert.equal(onceExport.frames,oncePreview.frames);
+        let onceMean=0;for(let i=0;i<oncePreview.samples.length;i++)onceMean+=Math.abs(onceExport.samples[i]!-oncePreview.samples[i]!);
+        const onceDelta=onceMean/oncePreview.samples.length*32768;
+        assert.ok(onceDelta<=2);
+        report.instrumentalOutro={status:200,completeVocalFrames:v.preparedOutputFrames,outroFrames:expectedFrames-v.entryFrame-v.preparedOutputFrames,
+          nativeBackingUnchanged:true,previousFingerprintRejected:true,studioClips:4,previewFrames:oncePreview.frames,exportFrames:onceExport.frames,meanSampleLevelDelta:onceDelta,lifecycleAccepted:true};await checkpoint();
+      }
       return;
     }
     assert.equal(planBody.bed?.source, "separated", "the plan must report the separated bed");
