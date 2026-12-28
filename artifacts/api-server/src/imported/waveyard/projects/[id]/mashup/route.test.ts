@@ -1386,8 +1386,9 @@ test(
         assert.equal(checks.allFourStemFilesReadablePcm16Stereo44100,true);
         assert.equal(checks.allSamplesFinite,true);
         assert.equal(checks.allSamplesWithinPcmRange,true);
-        // The backing is independently verified instrumental-only. Its
-        // discarded vocal must not be required to look like an active singer.
+        // This voice-over-backing route discards the backing's vocals,
+        // whether the original is instrumental or a complete band recording.
+        // Only the discarded role may fall below the active-stem floor.
         assert.ok((checks.belowLiveSwapEnergyFloorStems as string[]).every(role=>which==="backing"&&role==="vocals"),
           "Every selected musical stem must meet the original energy floor");
       }

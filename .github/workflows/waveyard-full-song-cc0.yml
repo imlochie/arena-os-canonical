@@ -8,6 +8,9 @@ on:
     paths:
       - '.github/workflows/waveyard-full-song-cc0.yml'
       - 'scripts/waveyard-full-song-cc0-acceptance.ts'
+      - 'scripts/fixtures/waveyard-real-audio/genre-contrast-cc0.json'
+      - 'scripts/waveyard-cc0-source-pulse-report.ts'
+      - 'lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
       - 'lib/arena/src/lib/waveyard/studio/independent-local-pulse.ts'
@@ -19,6 +22,10 @@ permissions:
 
 jobs:
   full-song-standard:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [baseline, genre-contrast]
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -59,17 +66,20 @@ jobs:
       # rechecks every pinned license proof and byte hash before use. This
       # restore-only action cannot publish any recording or model cache.
       - name: Restore existing verified public corpus cache
+        if: matrix.profile == 'baseline'
         uses: actions/cache/restore@v4
         with:
           path: generated-artifacts/waveyard-real-audio
           key: waveyard-public-evidence-${{ runner.os }}-${{ hashFiles('scripts/fixtures/waveyard-real-audio/corpus.json') }}
       - name: Run full CC0 songs through production separation and Studio
+        env:
+          WAVEYARD_CC0_ACCEPTANCE_PROFILE: ${{ matrix.profile }}
         run: scripts/node_modules/.bin/tsx scripts/waveyard-full-song-cc0-acceptance.ts
       - name: Retain technical evidence only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: waveyard-full-song-cc0-evidence
+          name: waveyard-full-song-cc0-evidence-${{ matrix.profile }}
           path: |
             generated-artifacts/waveyard-full-song-cc0/evidence/*.json
             generated-artifacts/waveyard-full-song-cc0/evidence/*.log

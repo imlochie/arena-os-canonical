@@ -14,6 +14,8 @@ import { REAL_AUDIO_CORPUS_DIRECTORY, verifyWaveyardRealAudioCorpusCache } from 
 import { nodeNamedTestPassed, readNodeTestSummary, nodeTestRunAccepted } from "./waveyard-node-test-summary";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const profile=process.env.WAVEYARD_CC0_ACCEPTANCE_PROFILE??"baseline";
+assert(profile==="baseline"||profile==="genre-contrast","Unknown acceptance profile");
 const work = resolve(root, "generated-artifacts", "waveyard-full-song-cc0");
 const evidence = resolve(work, "evidence");
 const tsx = resolve(root, "scripts/node_modules/.bin/tsx");
@@ -22,7 +24,10 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 const digest = (path: string) => sha(readFileSync(path));
 const write = (name: string, value: unknown) =>
   writeFileSync(resolve(evidence, name), JSON.stringify(value, null, 2) + "\n");
-const input = {
+type PinnedCc0Track={id:string;title:string;creator:string;trackId:number;license:string;licenseUrl:string;sourcePage:string;fileUrl:string;sha256:string;bytes:number;durationSeconds:number;evidenceMarker:string;intendedRole:"vocal"|"backing"};
+type PairSpec={label:string;donorId:string;bedId:string};
+const input:PinnedCc0Track = {
+  id:"lay-down-the-law",evidenceMarker:"Todd Olson guitar and vocals",intendedRole:"vocal",
   title: "Lay down the law", creator: "Stumble Bee", trackId: 212204,
   license: "CC0-1.0", licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
   sourcePage: "https://freemusicarchive.org/music/stumble-bee/single/lay-down-the-law/",
@@ -30,7 +35,6 @@ const input = {
   sha256: "e9b8c753a006fbd1557d158b0316ac80324bc01a516f824a1a5ac89f8214a65d",
   bytes: 3501025, durationSeconds: 218.542063,
 };
-const vocals = resolve(work, "lay-down-the-law.mp3");
 const bed = resolve(REAL_AUDIO_CORPUS_DIRECTORY, "dangerous-voyage.mp3");
 const alternateBed = resolve(REAL_AUDIO_CORPUS_DIRECTORY, "busking-in-the-sunlight.mp3");
 const cpu = { ...process.env, DATABASE_URL: "postgresql://unit:unit@127.0.0.1:1/unit",
@@ -67,31 +71,53 @@ async function grab(url: string, maximum: number) {
   assert(size > 0, "Empty source");
   return Buffer.concat(chunks, size);
 }
+/** Recheck the *track-specific* dedication before requesting its exact
+ * pinned original. The FMA page, source URL and checksum all must agree.
+ * A genre label alone cannot establish a vocal performance or rights. */
+async function acquireFmaTrack(spec:PinnedCc0Track){
+  assert(spec.license==="CC0-1.0"&&spec.licenseUrl==="https://creativecommons.org/publicdomain/zero/1.0/");
+  assert(/^https:\/\/freemusicarchive\.org\/music\//.test(spec.sourcePage));
+  assert(/^https:\/\/files\.freemusicarchive\.org\/storage-freemusicarchive-org\//.test(spec.fileUrl));
+  assert(/^[a-f0-9]{64}$/.test(spec.sha256)&&Number.isSafeInteger(spec.bytes)&&spec.bytes>0&&spec.bytes<=25_000_000);
+  const proof=await grab(spec.sourcePage,2_000_000);
+  const html=Buffer.from(proof).toString("utf8");
+  const entries=Array.from(html.matchAll(/data-track-info='([^']+)'/g),match=>JSON.parse(match[1]!));
+  assert(entries.some(item=>item.id===spec.trackId&&item.title===spec.title&&item.artistName===spec.creator&&item.fileUrl===spec.fileUrl),"Track identity changed");
+  const visible=html.replace(/<[^>]*>/g," ").replace(/&amp;/g,"&").replace(/&nbsp;/g," ").replace(/\s+/g," ");
+  assert(html.includes(spec.licenseUrl)&&visible.includes(spec.title+" by "+spec.creator+" is licensed under a CC0 1.0 Universal License")
+    &&visible.includes(spec.evidenceMarker)&&(spec.intendedRole!=="vocal"||/Instrumental\s*<\/span>\s*<span[^>]*>\s*No\s*</i.test(html)),
+    "Recording is not verified as the requested CC0 track");
+  const master=await grab(spec.fileUrl,spec.bytes);
+  assert.equal(master.length,spec.bytes);assert.equal(sha(master),spec.sha256,"Recording bytes changed");
+  const path=resolve(work,spec.id+".mp3");writeFileSync(path,master);
+  return {...spec,path,proofSha256:sha(proof)};
+}
 async function main() {
-  // Fetch only the authoritative page before accessing any recording. Verify
-  // track identity, linked asset, explicit CC0 dedication and genuine vocals.
-  const proof = await grab(input.sourcePage, 2_000_000);
-  const html = Buffer.from(proof).toString("utf8");
-  const entries = Array.from(html.matchAll(/data-track-info='([^']+)'/g),
-    match => JSON.parse(match[1]!));
-  assert(entries.some(item => item.id === input.trackId && item.title === input.title
-    && item.artistName === input.creator && item.fileUrl === input.fileUrl), "Track identity changed");
-  assert(html.includes(input.licenseUrl) && html.includes("CC0 1.0 Universal License")
-    && html.includes("Todd Olson guitar and vocals") && /Instrumental\s*<\/span>\s*<span[^>]*>\s*No\s*</i.test(html),
-    "Recording is not verified as a CC0 vocal performance");
-  const master = await grab(input.fileUrl, input.bytes);
-  assert.equal(master.length, input.bytes);
-  assert.equal(sha(master), input.sha256, "Recording bytes changed");
-  writeFileSync(vocals, master);
-  const fetchCorpus = run("pinned-corpus", ["scripts/waveyard-real-audio-corpus.ts"]);
-  assert.equal(fetchCorpus.status, 0);
-  const corpus = verifyWaveyardRealAudioCorpusCache();
-  const instrumental = corpus.tracks.find(track=>track.id==="holizna-dangerous-voyage");
-  assert(corpus.ok && instrumental?.verified && instrumental.rightsVerified);
-  const alternate=corpus.tracks.find(track=>track.id==="holizna-busking-in-the-sunlight");
-  assert(alternate?.verified && alternate.rightsVerified);
-  write("source-provenance.json", { vocals: { ...input, proofSha256: sha(proof) }, bed: instrumental, alternateBed: alternate });
-  if (process.argv.includes("--sources-only")) return;
+  type Acquired={id:string;path:string;sha256:string};
+  let acquired:Acquired[],pairs:PairSpec[];
+  if(profile==="genre-contrast"){
+    const genre=JSON.parse(readFileSync(resolve(root,"scripts/fixtures/waveyard-real-audio/genre-contrast-cc0.json"),"utf8")) as {tracks:PinnedCc0Track[];pairs:PairSpec[];profile:string};
+    assert.equal(genre.profile,profile);assert.equal(genre.tracks.length,3);
+    const verified=await Promise.all(genre.tracks.map(acquireFmaTrack));
+    acquired=verified;pairs=genre.pairs;
+    write("source-provenance.json",{profile,tracks:verified,pairs});
+  }else{
+    const voice=await acquireFmaTrack(input);
+    const fetchCorpus=run("pinned-corpus",["scripts/waveyard-real-audio-corpus.ts"]);
+    assert.equal(fetchCorpus.status,0);
+    const corpus=verifyWaveyardRealAudioCorpusCache();
+    const instrumental=corpus.tracks.find(track=>track.id==="holizna-dangerous-voyage");
+    assert(corpus.ok&&instrumental?.verified&&instrumental.rightsVerified);
+    const alternate=corpus.tracks.find(track=>track.id==="holizna-busking-in-the-sunlight");
+    assert(alternate?.verified&&alternate.rightsVerified);
+    acquired=[{id:"dangerous-voyage",path:bed,sha256:instrumental.audioSha256},voice,
+      {id:"busking-in-the-sunlight",path:alternateBed,sha256:alternate.audioSha256}];
+    pairs=[{label:"baseline",donorId:voice.id,bedId:"dangerous-voyage"},{label:"acoustic-contrast",donorId:voice.id,bedId:"busking-in-the-sunlight"}];
+    write("source-provenance.json",{vocals:{...input,proofSha256:voice.proofSha256},bed:instrumental,alternateBed:alternate});
+  }
+  assert.equal(new Set(acquired.map(t=>t.id)).size,acquired.length);
+  assert(pairs.length>=2&&pairs.every(p=>p.bedId!==p.donorId&&acquired.some(t=>t.id===p.bedId)&&acquired.some(t=>t.id===p.donorId)));
+  if(process.argv.includes("--sources-only"))return;
 
   const modelDirectory = resolve(work, "model-cache");
   mkdirSync(modelDirectory, { recursive: true });
@@ -151,16 +177,27 @@ async function main() {
     const stems=Object.fromEntries(roles.map(role=>[role,resolve(stemDir,role+"-estimate.wav")]));
     write(id+"-bank-identity.json",{sha256:checksum,passed,stemHashes:Object.fromEntries(
       Object.entries(stems).map(([role,p])=>[role,digest(p)])),durationSeconds:report.input.durationSeconds});
+    if(profile==="genre-contrast"){
+      const pulse=run(id+"-source-pulse",["scripts/waveyard-cc0-source-pulse-report.ts",
+        path,stems.drums!,checksum,digest(stems.drums!),resolve(evidence,id+"-source-pulse.json")],cpu,5*60_000);
+      assert.equal(pulse.status,0,"Source pulse evidence runner failed");
+    }
     return {path,filename:id+".mp3",durationSeconds:report.input.durationSeconds,
       stems,separation:{engine:"mdx",recipeModel:"stems_4",models,reportPath}};
   }
-  const backing=fullBank("dangerous-voyage",bed,instrumental.audioSha256);
-  const donor=fullBank("lay-down-the-law",vocals,input.sha256);
-  function evaluatePair(label:string, pairBed:ReturnType<typeof fullBank>, pairBedPath:string){
+  const banks=new Map<string,ReturnType<typeof fullBank>>();
+  const bankFor=(id:string)=>{
+    let bank=banks.get(id);if(!bank){
+      const source=acquired.find(t=>t.id===id);assert(source);
+      bank=fullBank(id,source.path,source.sha256);banks.set(id,bank);
+    }
+    return bank;
+  };
+  function evaluatePair(label:string, pairBed:ReturnType<typeof fullBank>, donor:ReturnType<typeof fullBank>){
     const prefix=label==="baseline"?"":label+"-";
     const analysisReportPath=resolve(evidence,prefix+"full-source-analysis.json");
     assert.equal(run(prefix+"full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
-      analysisReportPath,"0","full",vocals,pairBedPath]).status,0);
+      analysisReportPath,"0","full",donor.path,pairBed.path]).status,0);
     const manifest=resolve(work,prefix+"real-fixture.json");
     writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath}));
     const routeReportPath=resolve(evidence,prefix+"route-report.json");
@@ -185,18 +222,17 @@ async function main() {
         independentWindowStatus:pocket.windowEvidence?.map((w:any)=>({
           donor:w.donor.independent?.status??null,lead:w.lead.independent?.status??null}))??[]}:null};
   }
-  const baseline=evaluatePair("baseline",backing,bed);
-  // Checkpoint the original case first. Reuse the exact same production
-  // vocal bank in a deliberately different acoustic backing; do not run
-  // another donor separation or choose an easier diagnostic excerpt.
-  const summary=(additional:unknown)=>({revision:process.env.GITHUB_SHA,separationAccepted,
-    ...baseline,additionalPair:additional,listeningParity:"not evaluated",
-    scope:"actual full CC0 recording Standard banks and DB-backed routes, including exact measured-tempo mixer edits, no Stem.fm reference"});
-  write("acceptance.json",summary(null));
-  const secondBacking=fullBank("busking-in-the-sunlight",alternateBed,alternate.audioSha256);
-  const second=evaluatePair("acoustic-contrast",secondBacking,alternateBed);
-  write("acceptance.json",summary(second));
-  assert(separationAccepted && baseline.routeAccepted && second.routeAccepted,
-    "Full real-song acceptance is not green across both complete pairings; see retained evidence.");
+  const results:Array<ReturnType<typeof evaluatePair>>=[];
+  for(const p of pairs){
+    const result=evaluatePair(p.label,bankFor(p.bedId),bankFor(p.donorId));
+    results.push(result);
+    // Keep each completed pairing even if a later real route fails. Physical
+    // bank provenance is reused, not inferred again for every combination.
+    write("acceptance.json",{revision:process.env.GITHUB_SHA,profile,separationAccepted,
+      ...(profile==="baseline"?{...results[0],additionalPair:results[1]??null}:{}),
+      pairs:results,listeningParity:"not evaluated",scope:"complete CC0 recordings, actual Standard banks and DB-backed routes, no Stem.fm reference"});
+  }
+  assert(separationAccepted&&results.length===pairs.length&&results.every(p=>p.routeAccepted),
+    "Full real-song acceptance is not green across all complete pairings; see retained evidence.");
 }
 await main();

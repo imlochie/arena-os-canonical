@@ -1,0 +1,68 @@
+{
+  "profile": "genre-contrast",
+  "rights": "Explicit CC0 Public Domain Dedication on each original FMA track page; exact byte identities acquired only from that page's declared asset. The Beauxregard recording is an independently CC0-dedicated entry in FMA's public-domain composition Revitalize Music Contest. No other source or recording is permitted.",
+  "tracks": [
+    {
+      "id": "outpastmidnight-free99",
+      "title": "FREE.99",
+      "creator": "OutPastMidnight",
+      "trackId": 212489,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourcePage": "https://freemusicarchive.org/music/outpastmidnight/single/free99/",
+      "fileUrl": "https://files.freemusicarchive.org/storage-freemusicarchive-org/tracks/bqcbAPOuJzAvnE2PmapRuyNAtXly1iFn50fxBafL.mp3",
+      "sha256": "8a8a20747ee33a569f1bc6a6de0df384bfafb6040995e8f71e2b384819a7bd80",
+      "bytes": 7324773,
+      "durationSeconds": 183.066125,
+      "evidenceMarker": "Hip-Hop",
+      "intendedRole": "vocal"
+    },
+    {
+      "id": "loyalty-freak-slow-pogo",
+      "title": "Slow Pogo",
+      "creator": "Loyalty Freak Music",
+      "trackId": 175565,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourcePage": "https://freemusicarchive.org/music/Loyalty_Freak_Music/INSTRUMENTAL_RB_BEATS_TO_SING_OR_RAP_ON/Loyalty_Freak_Music_-_INSTRUMENTAL_RB_BEATS_TO_SING_OR_RAP_ON_-_10_Slow_Pogo/",
+      "fileUrl": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/Music_for_Video/Loyalty_Freak_Music/INSTRUMENTAL_RB_BEATS_TO_SING_OR_RAP_ON/Loyalty_Freak_Music_-_10_-_Slow_Pogo.mp3",
+      "sha256": "63c91b3b1e1aa611dc7661683d232f7831b313620b44fdf34df4ba2baffd2810",
+      "bytes": 8079243,
+      "durationSeconds": 199.497143,
+      "evidenceMarker": "INSTRUMENTAL R&B BEATS TO SING OR RAP ON",
+      "intendedRole": "backing"
+    },
+    {
+      "id": "beauxregard-the-spaniard",
+      "title": "The Spaniard",
+      "creator": "Beauxregard",
+      "trackId": 83514,
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourcePage": "https://freemusicarchive.org/music/Beauxregard/Revitalize_Music_Contest/thespaniard/",
+      "fileUrl": "https://files.freemusicarchive.org/storage-freemusicarchive-org/music/WFMU/Beauxregard/Revitalize_Music_Contest/Beauxregard_-_The_Spaniard.mp3",
+      "sha256": "bad0c69dab0e7596655d36747f03344c996a91404c2ab4ede40012008f3afea0",
+      "bytes": 6339085,
+      "durationSeconds": 198.064406,
+      "evidenceMarker": "Revitalize Music Contest",
+      "intendedRole": "vocal"
+    }
+  ],
+  "pairs": [
+    {
+      "label": "hiphop-beat",
+      "donorId": "outpastmidnight-free99",
+      "bedId": "loyalty-freak-slow-pogo"
+    },
+    {
+      "label": "postpunk-beat",
+      "donorId": "beauxregard-the-spaniard",
+      "bedId": "loyalty-freak-slow-pogo"
+    },
+    {
+      "label": "hiphop-postpunk",
+      "donorId": "outpastmidnight-free99",
+      "bedId": "beauxregard-the-spaniard"
+    }
+  ]
+}
