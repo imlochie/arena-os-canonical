@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,type NativeAuditionBanks} from "./native-source-audition";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
 const wav=(frames=2,rate=44100)=>encodeWav16(new Float32Array(frames*2),rate);
 const previewReply=(fingerprint:string,lead:string,frames=2,bytes=wav(frames))=>new Response(bytes as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-plan":fingerprint,"x-waveyard-native-lead":lead,"x-waveyard-native-frames":String(frames)}});
@@ -353,4 +353,19 @@ test("the outro recommendation must bind to an exact full source geometry, not a
  assert.equal(verifiedVocalOutroRecommendation({...result,recommendedVocalOutro:{...result.recommendedVocalOutro,outroFrames:P+1}}),null);
  assert.equal(verifiedVocalOutroRecommendation({...result,nativeRolePlan:{...result.nativeRolePlan,roles:roles.map(r=>r.role==="bass"?{...r,native:false}:r)}}),null);
  assert.equal(verifiedVocalOutroRecommendation({...result,recommendedVocalOutro:undefined}),null);
+});
+
+
+test("backing bank audit binds both banks and refuses an invented alternate recommendation",async()=>{
+ const a={...bankFixture("four").bed,jobId:"11111111-1111-4111-8111-111111111111",model:"stems_4",fingerprint:"a".repeat(64)},b={...bankFixture("deep").bed,jobId:"22222222-2222-4222-8222-222222222222",model:"deep_6s",fingerprint:"b".repeat(64)};
+ const sourceChecksumSha256="c".repeat(64),base={version:"original-low-budget-v1",sourceId:"B",sourceChecksumSha256,reason:"measured"};
+ const halves=(delta:number)=>[168,170].map(activeWindows=>({activeWindows,deficitShare:delta< -2?.9:.02,combinedDeltaDb:delta,rhythmDeltaDb:-5}));
+ const report={version:"rhythm-bank-comparison-v1",sourceId:"B",sourceChecksumSha256,banks:[{jobId:a.jobId,budget:{...base,bank:"four",status:"measured-loss",halves:halves(-2.8)}},{jobId:b.jobId,budget:{...base,bank:"deep",status:"no-consistent-loss",halves:halves(-.35)}}],status:"alternate-recovers-source",recommendedJobId:b.jobId};
+ const calls:any[]=[],fetcher=(value:unknown):typeof fetch=>async(_url,init)=>{calls.push(JSON.parse(init!.body as string));return new Response(JSON.stringify(value));};
+ const value={fingerprints:[a.fingerprint,b.fingerprint],report};
+ assert.equal((await getNativeRhythmBankAudit("/test","B",a,b,fetcher(value),new AbortController().signal)).recommendedJobId,b.jobId);
+ assert.deepEqual(calls[0],{action:"native-rhythm-bank-audit",sourceAssetId:"B",auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]});
+ await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,fingerprints:[b.fingerprint,a.fingerprint]}),new AbortController().signal));
+ await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,report:{...report,recommendedJobId:a.jobId}}),new AbortController().signal));
+ await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,report:{...report,banks:[report.banks[0],{...report.banks[1],budget:{...report.banks[1].budget,halves:halves(3)}}]}}),new AbortController().signal));
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {PausedChannelRecovery,needsRunningChannelResync} from "./paused-channel-recovery.ts";
+import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor} from "./paused-channel-recovery.ts";
 const paused={paused:true,ended:false,seeking:false};
 const running={...paused,paused:false};
 test("one unexpected paused channel recovers without restarting healthy or ended channels",()=>{
@@ -37,4 +37,19 @@ test("paused seeking cannot reset recovery indefinitely or get repeated drift se
  assert.equal(needsRunningChannelResync({...running,seeking:true,currentTime:1},2),false);
  assert.equal(needsRunningChannelResync({...running,currentTime:1},2),true);
  assert.equal(needsRunningChannelResync({...running,currentTime:1.98},2),false);
+});
+
+test("a stale first lane cannot pull three retained running lanes backwards (actual WebKit failure geometry)",()=>{
+ const vocal={...running,currentTime:2.414875284},drums={...running,currentTime:3.529433107};
+ const bass={...drums},other={...drums};
+ const a=selectRunningChannelAnchor([vocal,drums,bass,other]);assert.equal(a,drums);
+ assert.deepEqual([vocal,drums,bass,other].filter(e=>needsRunningChannelResync(e,a!.currentTime)),[vocal]);
+});
+test("synchronized order is unchanged; no strict majority means no fabricated clock",()=>{
+ const voice={...running,currentTime:11},drums={...running,currentTime:11.02};
+ const bass={...running,currentTime:11.03},other={...running,currentTime:11.01};
+ assert.equal(selectRunningChannelAnchor([voice,drums,bass,other]),voice);
+ assert.equal(selectRunningChannelAnchor([voice,drums,{...bass,currentTime:12},{...other,currentTime:12}]),voice);
+ assert.equal(selectRunningChannelAnchor([{...voice,seeking:true},drums,{...bass,paused:true},undefined]),drums);
+ assert.equal(selectRunningChannelAnchor([undefined,{...voice,ended:true}]),undefined);
 });

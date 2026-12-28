@@ -13,6 +13,26 @@ export function needsRunningChannelResync(element:{paused:boolean;seeking:boolea
   return !element.paused&&!element.seeking&&!element.ended&&Number.isFinite(anchorTime)
     &&Number.isFinite(element.currentTime)&&Math.abs(element.currentTime-anchorTime)>.075;
 }
+/** A replaced or stalled first HTML media lane is not authority to rewind
+ * three mutually advancing original lanes. Only a strict majority of the
+ * whole active bank, agreeing within the existing 75ms correction bound,
+ * can overrule its original order. No majority: retain the first running
+ * lane (prefer a settled seek) rather than fabricate a clock or median
+ * between conflicting clusters. The shared PCM clock never calls this. */
+export function selectRunningChannelAnchor<T extends {paused:boolean;seeking:boolean;ended:boolean;currentTime:number}>(elements:readonly (T|null|undefined)[]):T|undefined{
+ const running=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&Number.isFinite(e.currentTime));
+ const settled=running.filter(e=>!e.seeking);
+ if(settled.length>=3){
+  const sorted=[...settled].sort((a,b)=>a.currentTime-b.currentTime);
+  let best:T[]=[];
+  for(let i=0;i<sorted.length;i++){
+   const group=sorted.slice(i).filter(e=>e.currentTime-sorted[i]!.currentTime<=.075);
+   if(group.length>best.length)best=group;
+  }
+  if(best.length>elements.length/2)return settled.find(e=>best.includes(e));
+ }
+ return settled[0]??running[0];
+}
 export class PausedChannelRecovery {
   private observed=new Map<string,number>();
   private attempted=new Set<string>();

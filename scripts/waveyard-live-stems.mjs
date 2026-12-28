@@ -3251,6 +3251,32 @@ try {
     await page.waitForTimeout(150);
     assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the recipient`);
     assert.ok(await currentDeck.locator("audio").evaluateAll(elements=>elements.length===4&&elements.every(audio=>window.audioProbe.assetUrl(audio).includes("/a-"))));
+    // Replay the observed WebKit stale first-lane clock as a deterministic
+    // controlled browser mutation. Only the reported clock of one lane is
+    // perturbed; verify the three actual retained lanes are never rewound.
+    if(engineName==="chromium"){
+      await page.waitForFunction(()=>{
+        const a=[...document.querySelectorAll('[data-role="current"] audio')];
+        return a.length===4&&a.every(x=>!x.paused&&!x.seeking)&&Math.max(...a.map(x=>x.currentTime))-Math.min(...a.map(x=>x.currentTime))<.075&&a[0].currentTime>1.2;
+      },null,{timeout:5000});
+      const consensus=await page.evaluate(async()=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')];
+        const d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");
+        if(!d?.get||!d.set)throw Error("Missing real media clock descriptor.");
+        const original=lanes.map(x=>Object.getOwnPropertyDescriptor(x,"currentTime"));
+        const get=x=>d.get.call(x),starts=lanes.map(get),writes=lanes.map(()=>[]);
+        try {
+          lanes.forEach((lane,i)=>Object.defineProperty(lane,"currentTime",{configurable:true,
+            get:()=>i===0?Math.max(0,get(lane)-1.1):get(lane),
+            set:value=>{writes[i].push({from:get(lane),to:value});if(i!==0)d.set.call(lane,value);}}));
+          await new Promise(resolve=>setTimeout(resolve,220));
+          return {writes,starts,ends:lanes.map(get)};
+        } finally {lanes.forEach((lane,i)=>{if(original[i])Object.defineProperty(lane,"currentTime",original[i]);else delete lane.currentTime;});}
+      });
+      assert.ok(consensus.writes[0].length>0,"the isolated stale clock is detected");
+      assert.ok(consensus.writes.slice(1).flat().every(w=>w.to>=w.from-.075),"the stale first lane cannot rewind the retained bank: "+JSON.stringify(consensus));
+      assert.ok(consensus.ends.slice(1).every((v,i)=>v>consensus.starts[i+1]),"the real retained lanes continue advancing");
+    }
     await currentDeck.getByTestId("quick-isolate-vocals").click();
     try {
       await page.waitForFunction(() => {
@@ -4722,11 +4748,24 @@ try {
           nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(once?{nativeVocalPlayOnce:true}:{})},
           ...(!once?{recommendedVocalOutro:{kind:"audible-cut-in-partial-repeat",sourceCutFrame:fixtureFrames-voiceFrames,outroFrames:fixtureFrames-voiceFrames}}:{})};
       };
+      const standardBankJob="11111111-1111-4111-8111-111111111111",deepBankJob="22222222-2222-4222-8222-222222222222";
+      const rhythmAuditRequests=[];
       await page.route(matchRoute,async route=>{
         const body=route.request().postDataJSON();
         if(body.action==="native-banks"){
           const bank=id=>({sourceId:id,kind:"four",roles:["bass","drums","other","vocals"],fingerprint:"e".repeat(64)});
-          return route.fulfill({json:{vocal:bank(body.vocalsSourceId),bed:bank(body.instrumentalSourceId),nativeBankFingerprint}});
+          const standard={...bank(body.instrumentalSourceId),jobId:standardBankJob,model:"stems_4"};
+          const deep={...standard,jobId:deepBankJob,kind:"deep",roles:["bass","drums","guitar","other","piano","vocals"],fingerprint:"f".repeat(64),model:"deep_6s"};
+          return route.fulfill({json:{vocal:bank(body.vocalsSourceId),bed:body.nativeBedBankJobId===deepBankJob?deep:standard,
+            bedOptions:[standard,deep],nativeBankFingerprint:body.nativeBedBankJobId===deepBankJob?"9".repeat(64):nativeBankFingerprint}});
+        }
+        if(body.action==="native-rhythm-bank-audit"){
+          rhythmAuditRequests.push(body);
+          const sourceId=body.sourceAssetId,sourceChecksumSha256="3".repeat(64),base={version:"original-low-budget-v1",sourceId,sourceChecksumSha256,reason:"measured"};
+          const halves=x=>[168,170].map(activeWindows=>({activeWindows,deficitShare:x< -2?.9:.02,combinedDeltaDb:x,rhythmDeltaDb:-5}));
+          return route.fulfill({json:{fingerprints:["e".repeat(64),"f".repeat(64)],report:{version:"rhythm-bank-comparison-v1",sourceId,sourceChecksumSha256,
+            banks:[{jobId:standardBankJob,budget:{...base,bank:"four",status:"measured-loss",halves:halves(-2.8)}},{jobId:deepBankJob,budget:{...base,bank:"deep",status:"no-consistent-loss",halves:halves(-.35)}}],
+            status:"alternate-recovers-source",recommendedJobId:deepBankJob}}});
         }
         nativeRequests.push(body);
         if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
@@ -4785,6 +4824,20 @@ try {
       assert.equal(await reference.count(),0,"mix-setting change revokes the old reference");
       assert.equal(await active.count(),0,"mix-setting change revokes the old active preview");
       console.log("PASS: exact vocal-arrangement A/B uses the same timestamp, promotes the matching saved fingerprint, preserves a reference on refusal, and clears both on mix change.");
+      await planButton.click();await renderButton.click();await active.waitFor();
+      const priorAuditPreview=await active.getAttribute("src"),beforeAudit=nativeRequests.length;
+      await mashup.getByRole("button",{name:"Compare backing separation banks"}).click();
+      await mashup.getByTestId("native-rhythm-bank-audit-result").filter({hasText:"Alternate complete bank retains more low end"}).waitFor();
+      assert.equal(rhythmAuditRequests.length,1);assert.deepEqual(rhythmAuditRequests[0].auditBankJobIds,[standardBankJob,deepBankJob]);
+      assert.equal(await active.getAttribute("src"),priorAuditPreview,"read-only comparison must keep the active preview");
+      assert.equal(nativeRequests.length,beforeAudit,"comparison neither replans nor saves");
+      await mashup.getByRole("button",{name:"Select alternate bank for a new audition"}).click();
+      await mashup.getByLabel("Backing source separation bank").waitFor();
+      assert.equal(await mashup.getByLabel("Backing source separation bank").inputValue(),deepBankJob);
+      await native.getByLabel("Native audition roles").locator('option[value="bed-vocal-deep"]').waitFor({state:"attached"});
+      assert.equal(await active.count(),0,"explicit alternate selection discards stale preview, not a saved remix");
+      assert.equal(nativeRequests.length,beforeAudit);assert.equal(nativeSaves.length,1);
+      console.log("PASS: exact alternate backing bank comparison preserves preview until explicitly switched and never saves automatically.");
     }finally{
       releaseIntentCompare();
       studioProjectData=originalProject;

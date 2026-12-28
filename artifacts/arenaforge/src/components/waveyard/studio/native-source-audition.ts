@@ -1,3 +1,4 @@
+import {compareNativeRhythmBanks,type NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {validateVocalGrooveOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening-geometry";
 import {validateNativeLocalVocalPlan} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,validateNativeVocalIntensityPlan} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-geometry";
@@ -293,6 +294,23 @@ export async function getNativeVocalBankAudit(url:string,sourceId:string,a:Nativ
  r.spans.some(s=>!Number.isSafeInteger(s.startFrame)||!Number.isSafeInteger(s.endFrame)||s.startFrame<0||s.endFrame<=s.startFrame||!r.jobIds.includes(s.strongerVocalJobId)||!r.jobIds.includes(s.otherAssignmentJobId)||s.strongerVocalJobId===s.otherAssignmentJobId||!Number.isFinite(s.medianVocalDifferenceDb)||s.medianVocalDifferenceDb<12))
  throw Error("The comparison did not match the selected source and bank identities.");
  return r;
+}
+
+export async function getNativeRhythmBankAudit(url:string,sourceId:string,a:NativeAuditionBankOption,b:NativeAuditionBankOption,request:typeof fetch,signal:AbortSignal){
+ if(!bankMatches(a,sourceId)||!bankMatches(b,sourceId)||a.kind==="unsupported"||b.kind==="unsupported"||!jobId(a.jobId)||!jobId(b.jobId)||a.jobId===b.jobId)throw Error("Choose two complete separation banks from the same source.");
+ const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"native-rhythm-bank-audit",sourceAssetId:sourceId,auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]})});
+ await requireAuditionReply(response,"Could not compare these separation banks.");
+ const value=await response.json() as {fingerprints:string[];report:NativeRhythmBankComparison},r=value.report;
+ if(!r||r.version!=="rhythm-bank-comparison-v1"||r.sourceId!==sourceId||!hash(r.sourceChecksumSha256)||!Array.isArray(r.banks)||r.banks.length!==2||
+  !Array.isArray(value.fingerprints)||value.fingerprints.length!==2||value.fingerprints[0]!==a.fingerprint||value.fingerprints[1]!==b.fingerprint||
+  r.banks.some((row,i)=>!row||row.jobId!==[a,b][i]!.jobId||!row.budget||row.budget.version!=="original-low-budget-v1"||
+   row.budget.sourceId!==sourceId||row.budget.sourceChecksumSha256!==r.sourceChecksumSha256||row.budget.bank!==[a,b][i]!.kind||
+   !["measured-loss","no-consistent-loss","unverified"].includes(row.budget.status)||
+   (row.budget.halves!==undefined&&(!Array.isArray(row.budget.halves)||row.budget.halves.length!==2||row.budget.halves.some(h=>!h||!Number.isFinite(h.combinedDeltaDb)||!Number.isFinite(h.rhythmDeltaDb))))))
+  throw Error("The comparison did not match the selected source and bank identities.");
+ const verified=compareNativeRhythmBanks(r.banks[0],r.banks[1]);
+ if(verified.status!==r.status||verified.recommendedJobId!==r.recommendedJobId)throw Error("The separation recommendation did not match its measured evidence.");
+ return verified;
 }
 
 // The reference-style routing surface is only a view of certified presets.

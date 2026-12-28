@@ -6191,3 +6191,146 @@ browser acceptance exercises the one-click plan/render, retained
 reference, same-position playback and exact saved fingerprint. The 39
 focused helper/ending tests passed locally; route and UI parse passed.
 Hosted browser and actual source comparison remain pending.
+
+### Physical subdivision restart: previously refused melodic role pair
+
+The completed 7a33 full CC0 suite was green across all seven workflows.
+The additional hip-hop/beat drums-only direction kept the native vocals,
+bass and Instruments with ratio 1, pitch 0 and entry 0. The replacement
+drums were fitted at 0.8111621422, and the complete 8,073,216-frame
+arrangement saved/reopened/exported with mean delta 0.341316 PCM16
+levels. The other two distinct role attempts abstained. In particular
+the post-punk lead / beat Bass+Instruments selection refused the
+complete native drum restart. These are actual production route
+observations, NOT a comparison by ear.
+
+The matching source-pulse report independently found 199.99264
+physical pulses/minute in both the original post-punk mix and isolated
+drums. Across its four quarters, original phase was approximately
+6.63/7.97/12.90/22.66 degrees and drums 7.23/8.53/10.48/13.69 degrees.
+The roughly 100 BPM semantic-rate recurrence was weak, not an
+independently supported accent origin. The old extended melodic
+restart requires BOTH the semantic-rate and doubled pulse to pass,
+even if the original and drums strongly corroborate the latter.
+
+A narrow alternative keeps the already accepted semantic cycle of two
+physical pulses: original and isolated drum physical frequency and
+phase must agree across all four quarters, both pass unchanged
+coherence/strength thresholds, and half that frequency must agree
+with the existing refined semantic rate. A conflicting stable
+semantic phase may not be overridden. The restart still falls on a
+whole accepted cycle, has the same bounded gap and verified quiet
+drum edges, and must pass the existing physical timeline phase
+checks PLUS an independent original-source virtual repeat timeline
+with active head evidence (no quiet-head exception). The unchanged
+downstream melodic-pair phase, pitch, paired attack and level gates
+remain mandatory. This is not an inferred bar/downbeat; it cannot
+force a previously refused role pair to work.
+
+The diagnostic 190s non-musical pulse-bank test exercised the actual
+planner and native drum render: the first pass was sample-identical,
+the verified gap silent, and the returning prefix retained its source
+samples; a deliberately nonquiet source head refused at the edge
+gate. Negative metadata tests included conflicting phase, stale
+semantic rate, forged proof and held-out drift. All 11 targeted
+restart/melodic group tests passed. Actual song admission still
+requires hosted production proof. Refusals now record their exact
+stage and bounded numeric evidence, so a remaining unsafe restart
+cannot be misidentified as merely a tempo failure. Accepted varied
+role reports retain both complete restart and melodic-pair proof.
+
+### Retained playback consensus, observed cross-browser failure
+
+At exact 4b1445 the first WebKit session-control attempt failed after its
+actual native timing suites had passed. The failing browser captured
+all three retained media clocks at 3.529433107 seconds and the first
+(vocal) clock stuck at 2.414875284 seconds. Repeated correction then
+sought all three agreeing lanes backwards to the stale first clock;
+they returned to their mutual position and correction repeated. This is
+not merely a slow network response or a reason to relax the test.
+
+HTML-media fallback now selects a settled strict majority of the
+entire bank within the unchanged 75ms drift bound, preserving original
+lane order when synchronized and refusing to manufacture an average
+between conflicting clusters. A lone stale first lane can be corrected
+to the three agreeing retained lanes, not vice versa. The actual
+shared PCM clock path is unchanged. Position readback, context
+scheduling and the frame correction use the same selector. Five
+focused tests passed including the exact measured failure coordinates,
+stable order, split clusters, ongoing seeks and ended lanes. The
+browser script includes a deterministic Chromium mutation of ONLY
+one reported clock while actual retained media continue playing; its
+assertions verify no backward seek and continued advancement of all
+three. Hosted browser confirmation remains mandatory; one failed-job
+rerun of the published revision is in progress, but a retry passing
+alone would not remove this demonstrated defect.
+
+### Complete alternate separation: real source evidence and read-only audition choice
+
+On the same checksum-verified CC0 master of Beauxregard's `The Spaniard`
+(8,734,464 stereo frames at 44.1 kHz, source SHA256
+`bad0c69dab0e7596655d36747f03344c996a91404c2ab4ede40012008f3afea0`),
+the previous hosted Standard route at 7a33fa5 measured combined low-end
+deficits of -2.769 / -2.871 dB and rhythm-only energy of -7.474 / -7.200 dB
+relative to the original. A separate isolated Linux CPU run loaded the real
+Deep six-stem production bridge using CPython 3.11.9, torch 2.0.1+cpu,
+torchaudio 2.0.2+cpu, Demucs 4.0.1 and exact htdemucs_6s checkpoint
+`34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd`.
+The worker's existing DC-centered input and canonical signed PCM output
+helpers were applied; all six stems independently matched the complete
+source clock (8,734,464 frames). No inference, source or model binary was
+uploaded or added to Git.
+
+The actual Deep bank reduced the full-bank deficit to -0.299 / -0.366 dB
+(168 / 170 active windows, same source geometry, compared with 90.5% /
+94.7% Standard loss windows: Deep 1.8% / 3.5%). Rhythm-only relative
+energy was -5.440 / -5.159 dB. Guitar and Piano contributed 4.323 dB of
+nonvocal low-frequency backing in the second half (65.9% support).
+Do NOT interpret the remaining rhythm-only deficit as missing Bass:
+legitimate non-rhythm layers carry energy. Both banks corroborated the
+same 199.993 physical pulses/min; the semantic 100 BPM accent was still
+unverified. No subjective listening, reference-stem SDR, Deep database
+lifecycle, or successful new rhythm-swap claim follows from this comparison.
+
+Expose a read-only backing separation comparison using two explicit
+completed bank job IDs and their bound fingerprints, exact original and
+every complete role's verified source geometry. Decode a single bank at
+a time with a five-minute memory cap. Recommend an alternate only when
+both halves recover at least 1.5 dB of absolute source-level error and
+finish within 1.5 dB of the unchanged original. The comparator accepted
+the real measured Standard / Deep result; it refuses excessive boost,
+single-half or mismatched source observations. Display total and
+rhythm-only evidence independently. Selecting the proposed alternate
+only updates the explicit bank choice, invalidates obsolete preview,
+and requires a new plan. No automatic fader or remap, no change to an
+existing saved mix. The exact selected engine / stem fingerprint and
+independent musical fit rules remain mandatory; do not silently drop
+Deep Guitar or Piano for a four-role audition.
+
+34 local comparator/client regressions passed; added real DB-route
+generated diagnostic fixture for two matching-source complete banks,
+stale fingerprint rejection and no storage/session mutation, plus
+actual Studio browser control fixture (read-only compare leaves preview,
+explicit selection invalidates it). Hosted DB/browser confirmation pending.
+
+Follow-up verification: the preceding public candidate 4b1445a passed all
+seven hosted workflows, with the previously failed WebKit session rerun
+passing (the independent stale-lane correction remains valuable regression
+coverage). Verified both full-song artifact digests:
+genre e4f02de8e661d40b274d84adf96e8aaa9e1189f5969664d5b46b87590eb35da7
+and baseline 14543699fcd18756e4806b03395572becf60248c59299b3a50e56c4a7b761c76.
+Six full-song routes passed, one explicitly acoustic fallback. Two of four
+independent role variations accepted: drums-only and the new reverse
+Instruments-only fit (0.800177 duration ratio; unchanged vocals, bass,
+drums clock; 8,734,464 preview/export frames, 5 editable clips, mean
+0.339 sample-level difference; harmonic fit unverified). Two role swaps
+and two groove-opening alternatives refused. Both real partial-repeat
+outro recommendations had accepted complete-vocal alternate renders.
+No verified independent whole-vocal local pocket windows yet.
+The complete-bank comparison route and both pre-existing kept-lead / fitted
+version cases passed real disposable PostgreSQL 17.12 locally (3/3, zero
+skips). The full API build and API typecheck also passed after building
+referenced declarations. The expanded browser acceptance is still
+pending hosted execution. All source/model downloads for the measurements
+were confined to pinned approved CC0 originals and published model files,
+outside Git.

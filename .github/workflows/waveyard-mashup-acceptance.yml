@@ -115,6 +115,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/donor-stem-integrity.test.ts \
             ../lib/arena/src/lib/waveyard/worker-local/render-helpers.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-rhythm-bank-comparison.test.ts \
             ../lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony.test.ts \
@@ -122,6 +123,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-fit.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-melodic-restart.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-groove-opening.test.ts \
             ../lib/arena/src/lib/waveyard/library/session-logic.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-risk.test.ts \
@@ -155,10 +157,11 @@ jobs:
           evidence="$PWD/generated-artifacts/mashup-linux"
           mkdir -p "$evidence"
           scripts/node_modules/.bin/tsx --test --test-reporter=tap --test-force-exit \
-            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard' \
+            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard|backing bank comparison measures exact Standard' \
             lib/arena/src/lib/waveyard/library/service.test.ts 2>&1 | tee "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - restoring a fitted version rebinds' "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - kept alternate lead derives.*Standard' "$evidence/kept-lead-db.txt"
+          grep -qE '^ok [0-9]+ - backing bank comparison measures exact Standard' "$evidence/kept-lead-db.txt"
           grep -qE '^# fail 0$' "$evidence/kept-lead-db.txt"
 
       # The route that serves the Studio. Runs its synthetic fixture path and

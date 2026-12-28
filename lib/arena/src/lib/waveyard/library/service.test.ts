@@ -7309,3 +7309,50 @@ test("verified native local vocal pocket survives actual native plan, Studio and
  let squares=0;for(let i=0;i<exported.samples.length;i++)squares+=(exported.samples[i]!-previewPcm.samples[i]!)**2;
  const rms=Math.sqrt(squares/exported.samples.length)*32768;assert(rms<=1,"prepared local vocal pocket preview/export RMS sample error "+rms);console.log(JSON.stringify({frames:exported.frames,rms}));
 });
+
+test("backing bank comparison measures exact Standard and complete Deep banks without changing projects",async()=>{
+ const routeOwner=(await import("../local-context")).LOCAL_OWNER_ID;
+ const {encodeWav16}=await import("../mixer/synth");
+ const sr=44100,frames=sr*24,sourcePcm=new Float32Array(frames*2);
+ const roles=["vocals","drums","bass","other","guitar","piano"] as const;
+ const lanes=new Map(roles.map((r,i)=>[r,new Float32Array(frames*2)]));
+ for(let f=0;f<frames;f++){
+  const t=f/sr;let sum=0;
+  for(const [i,r] of roles.entries()){
+   const x=(r==="bass"?.25:.004)*Math.sin(2*Math.PI*(r==="bass"?75:390+83*i)*t);const lane=lanes.get(r)!;lane[2*f]=lane[2*f+1]=x;sum+=x;
+  }
+  sourcePcm[2*f]=sourcePcm[2*f+1]=sum;
+ }
+ const [project]=await db.db.insert(schema.projects).values({ownerId:routeOwner,title:"Complete source bank comparison",kind:"studio"}).returning();
+ const put=async(name:string,pcm:Float32Array)=>{
+  const bytes=encodeWav16(pcm,sr),file=path.join(root!,"bank-audit-"+name+"-"+project.id+".wav"),storageKey="native-bank-audit/"+project.id+"/"+name+".wav";
+  writeFileSync(file,bytes);await getStorage().putFile(storageKey,file,"audio/wav");
+  return {storageKey,checksumSha256:createHash("sha256").update(bytes).digest("hex"),fileSizeBytes:bytes.length};
+ };
+ const [source]=await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:"diagnostic.wav",mimeType:"audio/wav",...await put("original",sourcePcm),durationSeconds:24,sampleRate:sr,channels:2,codec:"pcm_s16le"}).returning();
+ const makeBank=async(deep:boolean)=>{
+  const model=deep?"deep_6s":"stems_4";
+  const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"rhythm-bank-audit:"+model+":"+source.id,model,metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256}),requestedDevice:"cpu",completedAt:new Date()}).returning();
+  for(const r of deep?roles:roles.slice(0,4)){
+   const pcm=lanes.get(r)!.slice();
+   if(!deep&&r==="bass")for(let n=0;n<pcm.length;n++)pcm[n]*=.65;
+   if(!deep&&r==="other")for(let n=0;n<pcm.length;n++)pcm[n]+=lanes.get("piano")![n]!+lanes.get("guitar")![n]!;
+   await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:r,engine:deep?"demucs":"mdx",model,modelVersion:"fixture",...await put(model+"-"+r,pcm),durationSeconds:24,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"});
+  }
+  return job;
+ };
+ const standard=await makeBank(false),deep=await makeBank(true);
+ const route=await import(new URL("../../../../../../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup/route.ts",import.meta.url).href);
+ const call=(body:unknown)=>route.POST(new Request("http://localhost/api/waveyard/projects/"+project.id+"/mashup",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}),{params:Promise.resolve({id:project.id})});
+ const listed=await call({action:"native-banks",vocalsSourceId:randomUUID(),instrumentalSourceId:source.id});assert.equal(listed.status,200,await listed.clone().text());
+ const {bedOptions}=await listed.json();const a=bedOptions.find((o:any)=>o.jobId===standard.id),b=bedOptions.find((o:any)=>o.jobId===deep.id);
+ assert.equal(a.kind,"four");assert.equal(b.kind,"deep");assert.notEqual(a.fingerprint,b.fingerprint);
+ const request={action:"native-rhythm-bank-audit",sourceAssetId:source.id,auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]};
+ const wrong=await call({...request,auditBankFingerprints:[b.fingerprint,a.fingerprint]});assert.equal(wrong.status,409);
+ const reply=await call(request);assert.equal(reply.status,200,await reply.clone().text());const {report}=await reply.json();
+ assert.equal(report.status,"alternate-recovers-source");assert.equal(report.recommendedJobId,deep.id);assert.equal(report.sourceChecksumSha256,source.checksumSha256);
+ assert(report.banks[0].budget.halves.every((h:any)=>h.combinedDeltaDb< -3));
+ assert(report.banks[1].budget.halves.every((h:any)=>Math.abs(h.combinedDeltaDb)<.02));
+ assert.equal((await db.db.select().from(schema.remixSessions).where(eq(schema.remixSessions.projectId,project.id))).length,0);
+ assert.equal((await db.db.select().from(schema.processingJobs).where(eq(schema.processingJobs.projectId,project.id))).length,2);
+});

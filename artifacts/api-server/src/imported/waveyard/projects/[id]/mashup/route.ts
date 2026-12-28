@@ -57,10 +57,11 @@ import {fitNativeMeterAlias} from "@workspace/arena/lib/waveyard/studio/native-m
 import {fitSharedClockDrumRestart} from "@workspace/arena/lib/waveyard/studio/native-shared-clock-drum";
 import {analysePhysicalDrumSource,fitNativeDrumPhysicalClock,type PhysicalSourcePulse} from "@workspace/arena/lib/waveyard/studio/native-drum-physical-clock";
 import {weightedPulseEnvelope} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
-import {fitNativeMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
+import {fitNativeMelodicRestart,type NativeMelodicRestartRefusal} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
 import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/native-role-harmony";
 import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
+import {compareNativeRhythmBanks,type NativeRhythmBankResult} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 import {fitNativeLocalVocal,type LocalVocalClockWitness} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-fit";
 import {fitWholeVocalPocket,type WholeVocalPocketReport} from "@workspace/arena/lib/waveyard/studio/native-whole-vocal-pocket";
@@ -1674,7 +1675,7 @@ const nativePhysicalSourceCache=new NativeAnalysisCache<PhysicalSourcePulse>(8);
 const nativePhysicalDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumPhysicalClock>>(4);
 const nativeSharedClockDrumCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitSharedClockDrumRestart>}>(4);
 const nativeMelodicOriginalCache=new NativeAnalysisCache<ReturnType<typeof weightedPulseEnvelope>>(4);
-const nativeMelodicRestartCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMelodicRestart>}>(4);
+const nativeMelodicRestartCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMelodicRestart>;refusal:NativeMelodicRestartRefusal|null}>(4);
 const nativeCoherentRhythmCache=new NativeAnalysisCache<ReturnType<typeof fitNativeCoherentRhythmGroup>>(2);
 const nativeRhythmSourceBudgetCache=new NativeAnalysisCache<NativeRhythmSourceBudget>(4);
 const nativeFusedBassCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeFusedBass>}>(2);
@@ -1714,25 +1715,52 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       (action!=="native-banks" && (body.nativeLeadSourceId===undefined||typeof body.nativeBankFingerprint!=="string"||!["plan","render","save"].includes(action)))))
       return Response.json({error:"Explicit native banks require valid job IDs and a verified native bank fingerprint."},{status:422});
     const vocalJobId=body.nativeVocalBankJobId as string|undefined, bedJobId=body.nativeBedBankJobId as string|undefined;
-    if(action==="native-vocal-bank-audit"){
+    if(action==="native-vocal-bank-audit"||action==="native-rhythm-bank-audit"){
+      const rhythmAudit=action==="native-rhythm-bank-audit";
+      const acceptedKind=(kind:string)=>kind==="four"||rhythmAudit&&kind==="deep";
       const sourceId=typeof body.sourceAssetId==="string"?body.sourceAssetId:"";
       const jobs=body.auditBankJobIds,fingerprints=body.auditBankFingerprints;
       if(!isUuid(sourceId)||!Array.isArray(jobs)||jobs.length!==2||jobs.some(x=>typeof x!=="string"||!isUuid(x))||jobs[0]===jobs[1]||
         !Array.isArray(fingerprints)||fingerprints.length!==2||fingerprints.some(x=>typeof x!=="string"||!/^[a-f0-9]{64}$/.test(x)))
-        return Response.json({error:"Select two distinct completed four-stem separation banks."},{status:422});
+        return Response.json({error:rhythmAudit?"Select two distinct complete separation banks.":"Select two distinct completed four-stem separation banks."},{status:422});
       const [source]=await db.select({checksumSha256:sourceAssets.checksumSha256}).from(sourceAssets)
         .where(and(eq(sourceAssets.id,sourceId),eq(sourceAssets.projectId,projectId))).limit(1);
       if(!source?.checksumSha256)return Response.json({error:"Source unavailable in this project."},{status:404});
       const eligible=await listNativeAuditionBanks(projectId,sourceId);
-      if(!jobs.every((id,i)=>eligible.some(o=>o.jobId===id&&o.kind==="four"&&o.fingerprint===fingerprints[i])))
+      if(!jobs.every((id,i)=>eligible.some(o=>o.jobId===id&&acceptedKind(o.kind)&&o.fingerprint===fingerprints[i])))
         return Response.json({error:"A separation bank is no longer current or belongs to a different source."},{status:409});
       const loaded=await Promise.all(jobs.map(id=>findBedSource(projectId,sourceId,id)));
-      if(!loaded.every((bank,i)=>{const d=describeNativeAuditionBank(sourceId,bank);return d.jobId===jobs[i]&&d.kind==="four"&&d.fingerprint===fingerprints[i];}))
+      if(!loaded.every((bank,i)=>{const d=describeNativeAuditionBank(sourceId,bank);return d.jobId===jobs[i]&&acceptedKind(d.kind)&&d.fingerprint===fingerprints[i];}))
         return Response.json({error:"The selected separation bank changed."},{status:409});
       await mkdir(tempDir,{recursive:true});
       const original=await sourcePcm(projectId,sourceId,tempDir,true).catch(()=>null);
       if(!original||original.checksumSha256!==source.checksumSha256)return Response.json({error:"Could not verify the original source bytes."},{status:409});
       if(original.pcm.length>44100*2*360)return Response.json({error:"This full-source comparison currently supports tracks up to six minutes to limit memory use."},{status:422});
+      if(rhythmAudit){
+        // Read and measure one complete bank at a time. Never mix roles from
+        // different jobs, or turn a source-level finding into a fader change.
+        if(original.pcm.length>44100*2*300)return Response.json({error:"This complete-bank comparison currently supports tracks up to five minutes to limit memory use."},{status:422});
+        const readBudget=async(bank:BedSource,index:number):Promise<NativeRhythmBankResult|null>=>{
+          const description=describeNativeAuditionBank(sourceId,bank);
+          const roles=description.kind==="deep"?NATIVE_DEEP_ROLES:NATIVE_ROLES;
+          const pcmBank:NativeRolePcm[]=[];
+          for(const role of roles){
+            const asset=bank.allStems.find(s=>s.stemType===role);
+            const pcm=asset?await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null):null;
+            if(!asset||!pcm||pcm.length!==original.pcm.length)return null;
+            pcmBank.push({sourceId,sourceChecksumSha256:original.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
+          }
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+            ["rhythm-bank-comparison-v1",sourceId,original.checksumSha256,jobs[index],fingerprints[index],pcmBank.map(verifiedRoleMetadata)]);
+          return {jobId:jobs[index] as string,budget:nativeRhythmSourceBudgetCache.remember(key,()=>measureNativeRhythmSourceBudget({sourceId,sourceChecksumSha256:original.checksumSha256,pcm:original.pcm},pcmBank),value=>value.status!=="unverified")};
+        };
+        const a=await readBudget(loaded[0]!,0),b=await readBudget(loaded[1]!,1);
+        if(!a||!b)return Response.json({error:"Complete checksum-current stem geometry could not be verified."},{status:422});
+        const current=await listNativeAuditionBanks(projectId,sourceId);
+        if(!jobs.every((id,i)=>current.some(o=>o.jobId===id&&acceptedKind(o.kind)&&o.fingerprint===fingerprints[i])))
+          return Response.json({error:"A separation changed during the comparison."},{status:409});
+        return Response.json({fingerprints,report:compareNativeRhythmBanks(a,b)});
+      }
       const readBank=async(bank:BedSource,index:number)=>{
         const read=async(role:"vocals"|"other"):Promise<NativeRolePcm|null>=>{
           const asset=bank.allStems.find(s=>s.stemType===role);
@@ -1746,7 +1774,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const a=await readBank(loaded[0]!,0),b=await readBank(loaded[1]!,1);
       if(!a||!b)return Response.json({error:"The exact selected role assets could not be verified."},{status:422});
       const current=await listNativeAuditionBanks(projectId,sourceId);
-      if(!jobs.every((id,i)=>current.some(o=>o.jobId===id&&o.kind==="four"&&o.fingerprint===fingerprints[i])))
+      if(!jobs.every((id,i)=>current.some(o=>o.jobId===id&&acceptedKind(o.kind)&&o.fingerprint===fingerprints[i])))
         return Response.json({error:"A separation changed during the comparison."},{status:409});
       const report=measureNativeVocalBankDisagreement({sourceId,sourceChecksumSha256:original.checksumSha256,sampleRate:44100,pcm:original.pcm},a,b);
       return Response.json({fingerprints,report});
@@ -2162,10 +2190,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(melodicGroupRequested&&proposal.plan.durationFrames>nativeClock.frames&&nativeMelodicOriginal){
           const retained=selected.find(s=>s.sourceId===nativeLeadId&&s.role==="drums");
           if(!retained)return Response.json({error:"The complete native drum performance is unavailable."},{status:422});
-          const restartKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-melodic-restart-v1",proposal.plan,clocks,selected.map(verifiedRoleMetadata)]);
+          const restartKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-melodic-restart-v2",proposal.plan,clocks,selected.map(verifiedRoleMetadata)]);
           const base=proposal.plan;
-          const restart=nativeMelodicRestartCache.remember(restartKey,()=>({plan:fitNativeMelodicRestart({plan:base,clocks,nativeDrums:retained,nativeOriginal:nativeMelodicOriginal!})}),()=>true);
-          if(!restart.plan)return Response.json({error:"The complete native drum restart did not independently verify musical timing and quiet source edges."},{status:422});
+          const restart=nativeMelodicRestartCache.remember(restartKey,()=>{
+            let refusal:NativeMelodicRestartRefusal|null=null;
+            const plan=fitNativeMelodicRestart({plan:base,clocks,nativeDrums:retained,nativeOriginal:nativeMelodicOriginal!},reason=>{refusal=reason;});
+            return {plan,refusal};
+          },()=>true);
+          if(!restart.plan)return Response.json({error:restart.refusal?.message??"The complete native drum restart did not independently verify musical timing and quiet source edges.",nativeMelodicRestartEvidence:restart.refusal},{status:422});
           proposal.plan=restart.plan;
         }
         if(recoveredSourceClocks.size){

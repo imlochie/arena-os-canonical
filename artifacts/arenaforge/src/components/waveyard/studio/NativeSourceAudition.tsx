@@ -1,8 +1,9 @@
+import type {NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
@@ -34,6 +35,8 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const [saved,setSaved]=useState(false);
  const [audit,setAudit]=useState<NativeVocalBankDisagreement|null>(null);
  const [auditError,setAuditError]=useState<string|null>(null);
+ const [rhythmAudit,setRhythmAudit]=useState<NativeRhythmBankComparison|null>(null);
+ const [rhythmAuditError,setRhythmAuditError]=useState<string|null>(null);
  const urlRef=useRef<string|null>(null),generation=useRef(0),requestRef=useRef<AbortController|null>(null);
  const detailsRef=useRef<HTMLDetailsElement|null>(null);
  const choiceTouched=useRef(false),fromCurrentChoices=useRef(false);
@@ -43,7 +46,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  useEffect(()=>{
   if(!needsCurrentBank||!vocalsId||!bedId||vocalsId===bedId)return;
   const controller=new AbortController();
-  setBanks(null);setBankError(null);setAudit(null);setAuditError(null);
+  setBanks(null);setBankError(null);setAudit(null);setAuditError(null);setRhythmAudit(null);setRhythmAuditError(null);
   void getNativeAuditionBanks(`/api/waveyard/projects/${projectId}/mashup`,vocalsId,bedId,fetch,controller.signal,bankSelection).then(value=>{
    if(!controller.signal.aborted){setBanks(value);setBankOptions({vocal:value.vocalOptions??[],bed:value.bedOptions??[]});}
   }).catch(e=>{if(!controller.signal.aborted)setBankError(e instanceof Error?e.message:"Current separation banks unavailable.");});
@@ -166,6 +169,18 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
  }
 
+ // Compare the selected backing bank with a complete alternate engine.
+ // No musical arrangement or active preview changes until the user chooses.
+ const rhythmCurrent=bankOptions.bed.find(o=>o.jobId===banks?.bed.jobId);
+ const rhythmAlternate=bankOptions.bed.find(o=>o.jobId!==rhythmCurrent?.jobId&&o.kind!==rhythmCurrent?.kind)??bankOptions.bed.find(o=>o.jobId!==rhythmCurrent?.jobId);
+ async function compareRhythmBanks(){
+  if(!enabled||busy||!rhythmCurrent||!rhythmAlternate)return;
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("audit");onBusyChange?.(true);setRhythmAudit(null);setRhythmAuditError(null);
+  try{const value=await getNativeRhythmBankAudit(`/api/waveyard/projects/${projectId}/mashup`,bedId,rhythmCurrent,rhythmAlternate,fetch,controller.signal);if(id===generation.current)setRhythmAudit(value);}
+  catch(e){if(id===generation.current&&!controller.signal.aborted)setRhythmAuditError(e instanceof Error?e.message:"Backing separation comparison failed.");}
+  finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
+ }
+ const alternateRecovered=Boolean(rhythmAudit?.recommendedJobId&&rhythmAudit.recommendedJobId===rhythmAlternate?.jobId&&rhythmAudit.banks[0].jobId===rhythmCurrent?.jobId);
  const name=(id:string)=>id===vocalsId?vocalName:bedName;
  const plan=result?.nativeRolePlan;
  const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
@@ -191,6 +206,19 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     </div>}
   </div>}
 
+  {rhythmCurrent&&rhythmAlternate&&<div data-testid="native-rhythm-bank-audit-control" style={{marginBottom:8}}>
+    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void compareRhythmBanks()}>Compare backing separation banks</button>
+    <small style={{display:"block"}}>Measures complete-bank low-end recovery against the unchanged original. No stem, level, or saved blend is changed.</small>
+    {rhythmAuditError&&<p role="alert">{rhythmAuditError}</p>}
+    {rhythmAudit&&<div data-testid="native-rhythm-bank-audit-result" role="status">
+      <p><b>{alternateRecovered?"Alternate complete bank retains more low end":rhythmAudit.status==="unverified"?"Comparison unverified":"No verified alternate recovery"}</b>: {rhythmAudit.reason}</p>
+      {rhythmAudit.banks.map(row=><p key={row.jobId}>{(bankOptions.bed.find(o=>o.jobId===row.jobId)?nativeBankOptionLabel(bankOptions.bed.find(o=>o.jobId===row.jobId)!):"Compared bank")}: {row.budget.halves?row.budget.halves.map(h=>`${h.combinedDeltaDb.toFixed(1)} dB`).join(" / ")+" relative to the original (first / second half). Rhythm lanes alone: "+row.budget.halves.map(h=>`${h.rhythmDeltaDb.toFixed(1)} dB`).join(" / "):"insufficient evidence."}</p>)}
+      {alternateRecovered&&<button type="button" className="button secondary" disabled={Boolean(busy)} onClick={()=>{
+        if(!rhythmAlternate)return;invalidate();setBanks(null);choiceTouched.current=false;fromCurrentChoices.current=false;
+        setBankSelection(old=>({...old,nativeBedBankJobId:rhythmAlternate.jobId}));
+      }}>Select alternate bank for a new audition</button>}
+    </div>}
+  </div>}
   {currentChoice&&<div style={{marginBottom:8}}>
    <button type="button" className="button" data-testid="native-audition-current-choices" disabled={!enabled||Boolean(busy)}
     onClick={()=>{if(detailsRef.current)detailsRef.current.open=true;void run("plan",currentChoice,true);}}>{busy?"Preparing blend…":"Audition my current stem choices"}</button>

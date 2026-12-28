@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
-import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, needsRunningChannelResync } from "./paused-channel-recovery";
+import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, needsRunningChannelResync, selectRunningChannelAnchor } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
@@ -862,9 +862,7 @@ export function useStemTransport(
   const currentPosition = useCallback(() => {
     const pcm = nativePcm.current?.clock;
     if (pcm) return pcm.active ? pcm.positionSeconds() : positionRef.current;
-    const anchor = playbackIds
-      .map((id) => media.current[id])
-      .find((element) => element && !element.paused)
+    const anchor = selectRunningChannelAnchor(playbackIds.map(id=>media.current[id]))
       ?? media.current[playbackIds[0]];
     const current = anchor?.currentTime;
     if (typeof current === "number" && Number.isFinite(current)) {
@@ -878,9 +876,7 @@ export function useStemTransport(
     const ctx = context.current;
     const pcm = nativePcm.current?.clock;
     if (pcm) return pcm.contextTimeAtPosition(targetPosition);
-    const anchor = playbackIds
-      .map((id) => media.current[id])
-      .find((element) => element && !element.paused && !element.ended);
+    const anchor = selectRunningChannelAnchor(playbackIds.map(id=>media.current[id]));
     if (
       !ctx
       || ctx.state !== "running"
@@ -1301,11 +1297,8 @@ export function useStemTransport(
         pause();
         return;
       }
-      const anchor =
-        playbackIds
-          .map((id) => media.current[id])
-          .find((element) => element && !element.paused) ??
-        media.current[playbackIds[0]];
+      const anchor = selectRunningChannelAnchor(playbackIds.map(id=>media.current[id]))
+        ?? media.current[playbackIds[0]];
       if (!anchor) {
         pause();
         return;

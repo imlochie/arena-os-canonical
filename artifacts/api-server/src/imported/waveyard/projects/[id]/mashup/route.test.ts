@@ -1725,7 +1725,7 @@ test(
           const delta=diff/wave.samples.length*32768;assert.ok(delta<=2);
           report.roleComparison={choice,status:200,nativeRoles:p.roles.filter((r:any)=>r.native).map((r:any)=>r.role),
             selectedRoles:p.roles.map((r:any)=>({role:r.role,native:r.native,sourceId:r.sourceId,stemChecksumSha256:r.stemChecksumSha256,durationRatio:r.durationRatio,pitchSemitones:r.pitchSemitones,entryFrame:r.entryFrame})),
-            harmony:proposed.harmony??null,warnings:proposed.warnings??[],studioClips:clips.length,previewFrames:wave.frames,exportFrames:rendered.frames,
+            harmony:proposed.harmony??null,warnings:proposed.warnings??[],nativeMelodicRestart:p.nativeMelodicRestart??null,nativeMelodicGroupClock:p.nativeMelodicGroupClock??null,studioClips:clips.length,previewFrames:wave.frames,exportFrames:rendered.frames,
             previewSha256:sha256(auditionBytes),exportSha256:sha256(bytes),meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
         }
       }
