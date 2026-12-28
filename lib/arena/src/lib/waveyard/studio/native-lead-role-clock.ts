@@ -1,3 +1,4 @@
+import {validateNativeDeepPhysicalRate,type NativeDeepPhysicalRate} from "./native-deep-physical-rate";
 /** Experimental standalone native-lead role-clock proposal.
  * Explicit selected lead owns the source clock. Either retain its original
  * vocal and a rhythm anchor, or retain both bass and instruments and fit a
@@ -88,6 +89,7 @@ export type NativeRoleClockPlan={
  durationFrames:number;
  masterBpm:number;
  nativeDeepBacking?:true;
+ nativeDeepPhysicalRate?:NativeDeepPhysicalRate;
  nativeBackingRestart?:NativeDeepBackingRestart;
  nativeDeepHarmony?:NativeDeepHarmony;
  nativeVocalPitchProof?:NativeVocalPitchProof;
@@ -143,6 +145,8 @@ export function planNativeRoleClock(input:{
  leadSourceId:string;
  roleSourceIds:Readonly<Record<NativeRole,string>>;
  nativeDeepBacking?:boolean;
+ /** Independently measured rate only; never grants an entry-phase claim. */
+ nativeDeepPhysicalRate?:NativeDeepPhysicalRate;
  clocks:readonly NativeRoleClock[];
  /** Optional verified role phase adjustment only for the fitted source group.
   * Explicit role-level or pitch decisions are made by downstream evidence.
@@ -204,15 +208,18 @@ export function planNativeRoleClock(input:{
    Math.abs(samePulseRatio-1)>.01&&Math.abs(samePulseRatio-1)<=.025
    ?samePulseRatio:null;
  const coarse=evidence?.durationRatio??octaveSnapCorrection??octave.ratio;
- const timingRefinement=coarse===1&&!evidence
+ const physicalRate=input.nativeDeepPhysicalRate;
+ if(physicalRate&&(!input.nativeDeepBacking||evidence||input.groupEntryMs!==undefined||!validateNativeDeepPhysicalRate(physicalRate,lead,donor,coarse)))return fail("Physical vocal rate does not match the exact complete source clocks.");
+ const timingRefinement=physicalRate?null:coarse===1&&!evidence
    ? (!nativeSinger?refineNearUnityNativeRatio({...inputs,usualRatio:coarse}):null)
    : refineSelectedNativeRatio({...inputs,usualRatio:coarse,...(evidence?{family:evidence.leadBeats/evidence.donorBeats}:{})});
- const ratio=timingRefinement?.durationRatio??coarse;
+ const ratio=physicalRate?.durationRatio??timingRefinement?.durationRatio??coarse;
  if(!Number.isFinite(ratio))return fail("No finite replacement rate could be independently verified.");
  if(ratio<.75||ratio>1.33)return fail(`The detected source clocks (${lead.bpm.toFixed(2)} BPM lead, ${donor.bpm.toFixed(2)} BPM incoming) require a ${ratio.toFixed(3)}x duration ratio outside the verified 0.75–1.33 range. No supported alternate pulse relationship was verified for this selection. Try another completed separation or pair; no audio was changed.`);
  const leadBeatMs=timingRefinement?.lead.periodMs??60000/lead.bpm;
  const base=mod(lead.beatGridMs[0]!-donor.beatGridMs[0]!*ratio,leadBeatMs*(evidence?.leadBeats??1));
- const entryMs=input.groupEntryMs??base;
+ // The frequency-only evidence cannot authorize a moved phrase or a guessed beat phase.
+ const entryMs=physicalRate?0:input.groupEntryMs??base;
  if(!Number.isFinite(entryMs)||entryMs<0||entryMs>4*leadBeatMs)return fail("Invalid group entry.");
  const entryFrame=samples(entryMs);
  if(entryFrame>=lead.frames)return fail("Replacement begins beyond the lead.");
@@ -248,5 +255,5 @@ export function planNativeRoleClock(input:{
  nativePasses(role):
  donorPasses.map(p=>({...p,tempoMap:p.tempoMap?{...p.tempoMap,points:p.tempoMap.points.map(x=>({...x}))}:null}))};
  });
- return {ok:true,plan:{leadSourceId:lead.sourceId,durationFrames,masterBpm:timingRefinement?.lead.bpm??lead.bpm,...(input.nativeDeepBacking?{nativeDeepBacking:true as const}:{}),...(evidence?{crossPulse:evidence}:{}),...(timingRefinement?{clockRefinement:timingRefinement}:{}),...(octaveSnapCorrection?{octaveSnapCorrection}:{}),...(melodyAnchor?{nativeMelodyPulse:nativeMelody}:{}),roles}};
+ return {ok:true,plan:{leadSourceId:lead.sourceId,durationFrames,masterBpm:timingRefinement?.lead.bpm??lead.bpm,...(input.nativeDeepBacking?{nativeDeepBacking:true as const}:{}),...(evidence?{crossPulse:evidence}:{}),...(timingRefinement?{clockRefinement:timingRefinement}:{}),...(!physicalRate&&octaveSnapCorrection?{octaveSnapCorrection}:{}),...(physicalRate?{nativeDeepPhysicalRate:physicalRate}:{}),...(melodyAnchor?{nativeMelodyPulse:nativeMelody}:{}),roles}};
 }

@@ -53,6 +53,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   return ()=>controller.abort();
  },[needsCurrentBank,projectId,vocalsId,bedId,bankRefresh,bankSelection]);
  useEffect(()=>{if(currentChoice&&!choiceTouched.current)setChoice(currentChoice);},[currentChoice]);
+ useEffect(()=>{if(choice==="bed-vocal-deep"&&(vocalEnding==="opening"||balance==="deep-vocal"&&vocalEnding==="once"))setVocalEnding("repeat");},[choice,balance,vocalEnding]);
  const enabled=!disabled&&vocalsId!==bedId&&Boolean(vocalsId&&bedId)&&Boolean(banks?.nativeBankFingerprint);
  const clearComparison=()=>{
   comparisonAudio.current?.pause();
@@ -79,6 +80,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   // chain. React state may not update until after the first fetch begins.
   if(!enabled||busy||action!=="plan"&&!result||action==="save"&&(!preview||saved))return;
   const requestedChoice=choiceOverride??choice,requestedEnding=endingOverride??vocalEnding;
+  if(requestedChoice==="bed-vocal-deep"&&(requestedEnding==="opening"||requestedEnding==="once"&&balance==="deep-vocal")){setError("For a Deep instrumental outro choose original levels and Complete vocal once; measured opening is available on Standard backing only.");return;}
   if(!allowedChoices.includes(requestedChoice)){setError("Choose a supported stem arrangement for the selected separation banks.");return;}
   const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,requestedEnding!=="repeat",requestedEnding==="opening"),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
   if(action==="plan"){invalidate(Boolean(comparisonRef.current&&comparisonRef.current.scope===nativeVocalComparisonScope(payload)));choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);}
@@ -122,7 +124,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   }}
   finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
  }
- const currentComparisonScope=()=>vocalsId&&bedId&&vocalsId!==bedId&&banks?.nativeBankFingerprint&&choice==="bed-vocal"?nativeVocalComparisonScope(nativeSourceAuditionPayload(
+ const currentComparisonScope=()=>vocalsId&&bedId&&vocalsId!==bedId&&banks?.nativeBankFingerprint&&(choice==="bed-vocal"||choice==="bed-vocal-deep")?nativeVocalComparisonScope(nativeSourceAuditionPayload(
   vocalsId,bedId,choice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection)):null;
  function changeVocalArrangement(next:NativeVocalArrangementChoice,renderImmediately=false){
   if(next===vocalEnding||busy||!enabled)return;
@@ -185,7 +187,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const plan=result?.nativeRolePlan;
  const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
  const vocalTimingNotice=plan?nativeVocalTimingNotice(plan.roles):null;
- const recommendedOutro=choice==="bed-vocal"&&vocalEnding==="repeat"?verifiedVocalOutroRecommendation(result):null;
+ const recommendedOutro=(choice==="bed-vocal"||choice==="bed-vocal-deep"&&balance!=="deep-vocal")&&vocalEnding==="repeat"?verifiedVocalOutroRecommendation(result):null;
  return <section className="mashup-plan-summary" style={{marginTop:12,padding:12}} aria-label="Source-clock audition">
   {stemDecisions&&!banks&&!bankError&&<p><small>Checking the current separation banks…</small></p>}
   {(bankOptions.vocal.length>1||bankOptions.bed.length>1||bankSelection.nativeVocalBankJobId||bankSelection.nativeBedBankJobId)&&<div className="mashup-pickers" data-testid="native-bank-selectors">
@@ -230,19 +232,19 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   {stemDecisions&&banks&&!currentChoice&&<p data-testid="native-current-choice-unavailable"><small>The current separation banks and stem picks do not support an exact source-clock preview. No role will be silently dropped or replaced.</small></p>}
   {banks?.vocal.kind==="four"&&banks?.bed.kind==="four"&&choice!=="bed-vocal-deep"&&<NativeRoutingPlayer choice={choice} vocalName={vocalName} bedName={bedName} disabled={!enabled||Boolean(busy)} onChoice={next=>{invalidate();choiceTouched.current=true;fromCurrentChoices.current=false;setChoice(next);if(balance==="deep-vocal")setBalance("vocal-space");}} onAudition={()=>void run("plan",undefined,true)}/>}
   <div className="mashup-pickers">
-   <label>Stem choices <select aria-label="Native audition roles" value={choice} disabled={Boolean(busy)||!allowedChoices.length} onChange={e=>{invalidate();choiceTouched.current=true;fromCurrentChoices.current=false;setChoice(e.target.value as NativeRoleChoice);if(e.target.value!=="bed-vocal-deep"&&balance==="deep-vocal")setBalance("vocal-space");}}>
+   <label>Stem choices <select aria-label="Native audition roles" value={choice} disabled={Boolean(busy)||!allowedChoices.length} onChange={e=>{invalidate();choiceTouched.current=true;fromCurrentChoices.current=false;setChoice(e.target.value as NativeRoleChoice);if(e.target.value==="bed-vocal-deep"&&vocalEnding==="opening")setVocalEnding("repeat");if(e.target.value!=="bed-vocal-deep"&&balance==="deep-vocal")setBalance("vocal-space");}}>
     {NATIVE_CHOICES.map(p=><option key={p.id} value={p.id} disabled={!allowedChoices.includes(p.id)}>{p.label}</option>)}
    </select></label>
    {banks&&!allowedChoices.includes(choice)&&<p role="status" data-testid="native-bank-role-unavailable"><small>These separation banks do not support the selected arrangement. {allowedChoices.length?"Choose an available stem arrangement above.":"Choose compatible complete separation banks."} Nothing has been changed.</small></p>}
-   <label>Mix balance <select aria-label="Native audition balance" value={balance} disabled={Boolean(busy)} onChange={e=>{invalidate();setBalance(e.target.value as NativeBalanceChoice);}}>
+   <label>Mix balance <select aria-label="Native audition balance" value={balance} disabled={Boolean(busy)} onChange={e=>{invalidate();setBalance(e.target.value as NativeBalanceChoice);if(e.target.value==="deep-vocal"&&vocalEnding!=="repeat")setVocalEnding("repeat");}}>
     <option value="vocal-space">Vocal space (measured overlap)</option><option value="source-level">Match source role levels</option><option value="unity">Original stem levels</option><option value="deep-vocal" disabled={choice!=="bed-vocal-deep"}>Deep: lift buried vocal only</option>
    </select></label>
    {choice==="vocal-drums-bass"&&<label>Bass preparation <select aria-label="Native bass preparation" value={bassPreparation} disabled={Boolean(busy)} onChange={e=>{invalidate();setBassPreparation(e.target.value as NativeBassPreparationChoice);}}>
     <option value="auto">Automatic (verified timing)</option><option value="legacy">Original preparation (compare)</option>
    </select></label>}
-   {choice==="bed-vocal"&&<label>Vocal arrangement <select aria-label="Native vocal arrangement" value={vocalEnding} disabled={!enabled||Boolean(busy)} onChange={e=>changeVocalArrangement(e.target.value as NativeVocalArrangementChoice)}>
-    <option value="repeat">Repeat vocal to fill backing (automatic ending)</option><option value="once">Play complete vocal once, then instrumental outro</option><option value="opening">Fit complete vocal to measured backing opening</option>
-   </select><small>Keep the full singer and backing; optionally wait for a verified bass-and-instruments opening without repeating the singer.</small></label>}
+   {(choice==="bed-vocal"||choice==="bed-vocal-deep")&&<label>Vocal arrangement <select aria-label="Native vocal arrangement" value={vocalEnding} disabled={!enabled||Boolean(busy)} onChange={e=>changeVocalArrangement(e.target.value as NativeVocalArrangementChoice)}>
+    <option value="repeat">Repeat vocal to fill backing (automatic ending)</option><option value="once" disabled={choice==="bed-vocal-deep"&&balance==="deep-vocal"}>Play complete vocal once, then instrumental outro</option>{choice==="bed-vocal"&&<option value="opening">Fit complete vocal to measured backing opening</option>}
+   </select><small>Keep the full singer and original backing. {choice==="bed-vocal"?"Optionally wait for a verified bass-and-instruments opening.":"All five Deep backing lanes stay intact; measured opening needs Standard backing."}</small></label>}
    <label><input type="checkbox" aria-label="Check source groove context on next plan" checked={inspectGroove} disabled={Boolean(busy)} onChange={e=>setInspectGroove(e.target.checked)}/> Check source groove context on next plan <small>(extra analysis; never changes the arrangement)</small></label>
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||!allowedChoices.includes(choice)} onClick={()=>void run("plan")}>{busy==="plan"?"Checking source clocks…":"Plan this blend"}</button>
   </div>
@@ -250,6 +252,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   {plan&&<div data-testid="native-source-plan">
    <p><b>{name(plan.leadSourceId)}</b> clock at {plan.masterBpm.toFixed(2)} BPM · complete {format(plan.durationFrames/44100)} arrangement</p>
    <ul>{plan.roles.map(r=><li key={r.role}>{label(r.role)} from {name(r.sourceId)} · {r.native?"native timing":`${r.durationRatio.toFixed(3)}× duration, enters ${(r.entryFrame/44100).toFixed(3)}s`} · {r.pitchSemitones} semitones · {(20*Math.log10(plan.groupBalance?.volume[r.role]??1)).toFixed(1)} dB fader · {r.passes.length} pass{r.passes.length===1?"":"es"}</li>)}</ul>
+   {plan.nativeDeepPhysicalRate&&<p role="status" data-testid="native-deep-physical-rate">Measured source pulse frequencies corrected the vocal duration from {plan.nativeDeepPhysicalRate.previousRatio.toFixed(3)}× to {plan.nativeDeepPhysicalRate.durationRatio.toFixed(3)}×. Entry phase and meter are unverified; the original backing stays unchanged.</p>}
    {plan.nativeVocalPlayOnce&&<p data-testid="native-vocal-play-once">Complete vocal plays once. The original backing continues to its ending; no repeated vocal is added.</p>}
    {plan.nativeVocalGrooveOpening&&<p role="status" data-testid="native-vocal-groove-opening">Sustained vocal-stem activity begins near the measured backing expansion at {(plan.nativeVocalGrooveOpening.backingOpeningFrame/44100).toFixed(2)}s, with a +{((plan.nativeVocalGrooveOpening.entryFrame-plan.nativeVocalGrooveOpening.previousEntryFrame)/44100).toFixed(2)}s complete-source entry shift. Both backing lanes rose by at least 10 dB; the original backing and singer performance stay intact. Audition the whole-song pocket before keeping.</p>}
    {plan.nativeExtendedVocalEntry&&<p data-testid="native-extended-vocal-entry">Measured coarse vocal entry: {(plan.nativeExtendedVocalEntry.entryFrames/44.1).toFixed(0)} ms later. Source beats and voiced attacks agreed in measured and withheld sections, and the complete vocal and original backing clock remain intact. Fine phrase timing still needs auditioning.</p>}

@@ -485,6 +485,8 @@
     "./lib/waveyard/studio/vocal-form-context": "./src/lib/waveyard/studio/vocal-form-context.ts",
     "./lib/waveyard/studio/local-subtitle-context": "./src/lib/waveyard/studio/local-subtitle-context.ts",
     "./lib/waveyard/studio/native-coherent-pulse": "./src/lib/waveyard/studio/native-coherent-pulse.ts",
+    "./lib/waveyard/studio/native-deep-physical-rate": "./src/lib/waveyard/studio/native-deep-physical-rate.ts",
+    "./lib/waveyard/studio/native-deep-physical-rate-geometry": "./src/lib/waveyard/studio/native-deep-physical-rate-geometry.ts",
     "./lib/waveyard/studio/native-clock-refinement": "./src/lib/waveyard/studio/native-clock-refinement.ts",
     "./lib/waveyard/studio/native-shared-pulse-clock": "./src/lib/waveyard/studio/native-shared-pulse-clock.ts",
     "./lib/waveyard/studio/native-shared-clock-drum": "./src/lib/waveyard/studio/native-shared-clock-drum.ts",

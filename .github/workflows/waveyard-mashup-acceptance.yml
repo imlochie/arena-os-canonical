@@ -116,6 +116,8 @@ jobs:
             ../lib/arena/src/lib/waveyard/worker-local/render-helpers.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-bank-comparison.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-deep-physical-rate.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-lead-role-clock.test.ts \
             ../lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony.test.ts \

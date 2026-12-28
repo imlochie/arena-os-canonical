@@ -145,6 +145,14 @@ export function verifyPreparedVocalPitch(stable:readonly MeasuredNote[],after:re
  });
  return {quarters,verified:quarters.every(q=>q.n>=30&&q.n>=.7*q.stable&&q.median===shift&&q.exact>=.80)};
 }
+/** Partition the placed singer performance, not the song's backing length.
+ * An instrumental outro or leading instrumental opening is not a missing
+ * vocal observation. Each repeat still has its own independent quarters. */
+export function nativeDeepPlacedVocalQuarter(timeFrame:number,pass:{timelineStartFrame:number;durationFrames:number}):number|null{
+ if(!Number.isFinite(timeFrame)||!Number.isSafeInteger(pass.timelineStartFrame)||!Number.isSafeInteger(pass.durationFrames)||pass.durationFrames<=0||
+  timeFrame<pass.timelineStartFrame||timeFrame>=pass.timelineStartFrame+pass.durationFrames)return null;
+ return Math.min(3,Math.floor(4*(timeFrame-pass.timelineStartFrame)/pass.durationFrames));
+}
 /** Analyse only immutable selected audio, and project into the actual pass
  * maps (including a measured backing gap). Never extrapolate through silence,
  * count a repeated singer as independent evidence, or shift any native lane. */
@@ -172,8 +180,8 @@ export function fitNativeDeepVocalHarmony(plan:NativeRoleClockPlan,selected:read
    const b=bass.passes.find(r=>time>=r.timelineStartFrame&&time<r.timelineStartFrame+r.durationFrames);
    if(!b)return [];
    const t=(time-b.timelineStartFrame+b.sourceOffsetFrame)/44.1,chroma=Object.fromEntries(lanes.map(l=>[l,at(l,t)])) as Row["chroma"];
-   const relative=voice.passes.length===1?time/plan.durationFrames:(time-p.timelineStartFrame)/p.durationFrames;
-   return [{note:x.nearestMidiNote!,quarter:Math.min(3,Math.floor(relative*4)),timeMs:time/44.1,chroma,chord:chords.find(c=>t>=c.start&&t<c.end)?.pcs??null}];
+   const quarter=nativeDeepPlacedVocalQuarter(time,p);if(quarter===null)return [];
+   return [{note:x.nearestMidiNote!,quarter,timeMs:time/44.1,chroma,chord:chords.find(c=>t>=c.start&&t<c.end)?.pcs??null}];
   });
   const rows=placedRows.filter(r=>r.chroma.bass&&r.chroma.other&&r.chroma.melody);
   const count=voice.passes.length===1?stable.length:frames.length;

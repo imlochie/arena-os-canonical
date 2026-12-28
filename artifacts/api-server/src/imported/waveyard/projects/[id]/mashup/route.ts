@@ -56,6 +56,7 @@ import {fitNativeFusedBass} from "@workspace/arena/lib/waveyard/studio/native-fu
 import {fitNativeMeterAlias} from "@workspace/arena/lib/waveyard/studio/native-meter-alias";
 import {fitSharedClockDrumRestart} from "@workspace/arena/lib/waveyard/studio/native-shared-clock-drum";
 import {analysePhysicalDrumSource,fitNativeDrumPhysicalClock,type PhysicalSourcePulse} from "@workspace/arena/lib/waveyard/studio/native-drum-physical-clock";
+import {measureDeepRateWitness,selectNativeDeepPhysicalRate,type DeepRateWitness} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate";
 import {weightedPulseEnvelope} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
 import {fitNativeMelodicRestart,type NativeMelodicRestartRefusal} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
 import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/native-role-harmony";
@@ -1671,6 +1672,7 @@ const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNa
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeVariableDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVariableDrum>>(4);
+const nativeDeepRateCache=new NativeAnalysisCache<DeepRateWitness|null>(8);
 const nativePhysicalSourceCache=new NativeAnalysisCache<PhysicalSourcePulse>(8);
 const nativePhysicalDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumPhysicalClock>>(4);
 const nativeSharedClockDrumCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitSharedClockDrumRestart>}>(4);
@@ -1805,9 +1807,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         || body.stemDecisions === undefined || body.layerStemTypes !== undefined || body.stemLayerMode !== undefined)) {
         return Response.json({error:"Native-source-clock requires an explicit full-length native source and independent role selections."},{status:422});
       }
-      if(body.nativeVocalPlayOnce!==undefined&&(body.nativeVocalPlayOnce!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking!==undefined))
+      if(body.nativeVocalPlayOnce!==undefined&&(body.nativeVocalPlayOnce!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepVocalBalance===true))
         return Response.json({error:"A complete-vocal instrumental outro requires the explicit four-lane backing lead."},{status:422});
-      if(body.nativeVocalGrooveOpening!==undefined&&(body.nativeVocalGrooveOpening!==true||body.nativeVocalPlayOnce!==true))
+      if(body.nativeVocalGrooveOpening!==undefined&&(body.nativeVocalGrooveOpening!==true||body.nativeVocalPlayOnce!==true||body.nativeDeepBacking===true))
         return Response.json({error:"A measured groove opening requires an explicit complete-vocal once arrangement."},{status:422});
       if(body.nativeDeepVocalBalance!==undefined&&(body.nativeDeepVocalBalance!==true||body.nativeDeepBacking!==true))
         return Response.json({error:"Deep vocal balance requires the explicit six-lane backing preset."},{status:422});
@@ -2019,6 +2021,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const coherentGroupRequested=!deepBacking&&roles.vocals===nativeLeadId&&roles.other===nativeLeadId&&roles.drums!==nativeLeadId&&roles.bass===roles.drums;
         const physicalDrumRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===1&&replacementRoles[0]==="drums";
         const physicalOriginals:PhysicalSourcePulse[]=[];
+        const deepRateWitnesses:DeepRateWitness[]=[];
         const variableOriginals:VerifiedClockOriginal[]=[];
         let nativeMelodicOriginal:ReturnType<typeof weightedPulseEnvelope>|null=null;
         let deepBassOriginal:Parameters<typeof fitNativeDeepBassBudget>[2]=null;
@@ -2047,6 +2050,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!assessed.ok)return Response.json({error:assessed.reason},{status:422});
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
+          if(deepBacking&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
+            // A separated bank can change the detected tempo family without
+            // changing the source recording. Independently measure the
+            // original and the exact isolated drums; cache evidence only.
+            try{
+              const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["deep-physical-rate-v1",clockKey]);
+              const measured=nativeDeepRateCache.remember(key,()=>{
+                const raw=analyseStereoPcm(verified.pcm);
+                return raw.bpm?measureDeepRateWitness({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,sourcePcm:verified.pcm,drumPcm,originalBpm:raw.bpm,originalCandidates:raw.bpmCandidates??[],selectedBpm:metadata.bpm}):null;
+              },()=>true);
+              if(measured)deepRateWitnesses.push(measured);
+            }catch{/* Do not grant an alternate rate from a failed measurement. */}
+          }
           if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
             try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v3",clockKey]);
               localVocalWitnesses.push(nativeLocalWitnessCache.remember(key,()=>({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,
@@ -2143,7 +2159,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const originalBassAsset=(nativeLeadId===vocalsId?resolvedVocalSource:resolvedBedSource).allStems.find(s=>s.stemType==="bass");
         const originalBass=roles.bass!==nativeLeadId&&originalBassAsset?await stemPcm(originalBassAsset.storageKey,originalBassAsset.checksumSha256).catch(()=>null):null;
         const verifiedOriginalBass=originalBass&&originalBass.length===nativeClock.frames*2?originalBass:null;
-        let proposal=planNativeRoleClock({leadSourceId:nativeLeadId,roleSourceIds:roles,clocks,nativeDeepBacking:deepBacking,extendForCompleteDonor:true,...(crossPulse?{crossPulse}:{}),...(nativeMelodyPulse?{nativeMelodyPulse}:{})});
+        const deepPhysicalRate=deepBacking&&ordinary.ratio!==1?selectNativeDeepPhysicalRate({lead:nativeClock,donor:donorClock,witnesses:deepRateWitnesses,previousRatio:ordinary.ratio}):null;
+        let proposal=planNativeRoleClock({leadSourceId:nativeLeadId,roleSourceIds:roles,clocks,nativeDeepBacking:deepBacking,extendForCompleteDonor:true,...(deepPhysicalRate?{nativeDeepPhysicalRate:deepPhysicalRate}:{}),...(crossPulse?{crossPulse}:{}),...(nativeMelodyPulse?{nativeMelodyPulse}:{})});
         let coherentFit:ReturnType<typeof fitNativeCoherentRhythmGroup>=null;
         let coherentRefusal:string|undefined;
         // A weak retained melody onset is not enough to accept a drum+bass
@@ -2226,7 +2243,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
         if(body.nativeVocalPlayOnce===true){
-          if(!localVocalRequested)return Response.json({error:"The instrumental outro requires the original drums, bass and instruments."},{status:422});
+          if(!localVocalRequested&&!deepBacking)return Response.json({error:"The instrumental outro requires the original drums, bass and instruments."},{status:422});
           const once=chooseNativeVocalPlayOnce(proposal.plan);
           if(!once)return Response.json({error:"This complete singer does not fit the original backing without changing its clock. Keep the original full-length option."},{status:422});
           proposal.plan=once;
@@ -2270,7 +2287,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           (balanceMode==="none"||originals.length===anchorRoles.length&&value.plan.groupBalance?.status!=="unverified")&&
           (value.harmony.status==="measured"||("recurringCore" in value.harmony&&Boolean(value.harmony.recurringCore))||Boolean(melodicGroupRequested&&value.plan.nativeMelodicGroupClock)));
         if(melodicGroupRequested&&!fit.plan.nativeMelodicGroupClock)return Response.json({error:fit.harmony.reason},{status:422});
-        let plan=deepBacking?fitNativeDeepBackingRestart(fit.plan,clocks,selected):fit.plan;
+        let plan=deepBacking&&!deepPhysicalRate?fitNativeDeepBackingRestart(fit.plan,clocks,selected):fit.plan;
         let harmony:typeof fit.harmony|ReturnType<typeof fitNativeDeepVocalHarmony>["harmony"]=fit.harmony;
         if(deepBacking){
           // A restart changes the chord placement. If the final vocal
@@ -2280,7 +2297,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["deep-harmony",basePlan,selected.map(verifiedRoleMetadata)]);
             const result=nativeDeepHarmonyCache.remember(key,()=>fitNativeDeepVocalHarmony(basePlan,selected),()=>true);
             let next=result.plan;
-            if(!deepVocalBalance&&next.nativeDeepHarmony?.status==="measured"&&next.nativeDeepHarmony.pitchSemitones!==0){
+            if(!deepVocalBalance&&!next.nativeVocalPlayOnce&&next.nativeDeepHarmony?.status==="measured"&&next.nativeDeepHarmony.pitchSemitones!==0){
               const base=next,fusedKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["fused-vocal-v1",base,selected.map(verifiedRoleMetadata)]);
               try{next=nativeFusedVocalCache.remember(fusedKey,()=>fitNativeFusedVocal(base,selected),()=>true);}catch{next=base;}
             }
@@ -2379,6 +2396,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");}
         if(wholeVocalPocket){
           if(wholeVocalPocket.scope==="first-complete-vocal-pass"&&!plan.nativeVocalPlayOnce)subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
           const finalVoice=plan.roles.find(r=>r.role==="vocals");

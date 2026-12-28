@@ -93,3 +93,12 @@ test("recommend the proven complete-vocal alternate only for an audible partial 
  assert.equal(recommendNativeVocalOutro(base,quiet),null);
  assert.equal(recommendNativeVocalOutro(chooseNativeVocalPlayOnce(base)!,voice),null);
 });
+test("Deep instrumental outro retains all five complete original lanes and refuses a dropped or moved named lane",()=>{
+ const nativeRoles=(["drums","bass","other","guitar","piano"] as const).map(role=>({role,native:true,sourceId:"lead",sourceChecksumSha256:"l",stemChecksumSha256:role,preparedSourceFrames:lead,preparedOutputFrames:lead,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[{timelineStartFrame:0,durationFrames:lead,sourceOffsetFrame:0,sourceDurationFrames:lead,tempoMap:null}]}));
+ const base={...plan,nativeDeepBacking:true as const,roles:[plan.roles[0]!,...nativeRoles]};
+ assert.deepEqual(recommendNativeVocalOutro(base,bank(false)),{kind:"audible-cut-in-partial-repeat",sourceCutFrame:cut,outroFrames:cut});
+ const once=chooseNativeVocalPlayOnce(base);assert(once);assert(validateNativeVocalPlayOnce(once));assert.equal(once.roles.length,6);
+ assert.equal(once.roles[0]!.passes.length,1);assert.deepEqual(once.roles.slice(1),nativeRoles);
+ assert.equal(chooseNativeVocalPlayOnce({...base,roles:base.roles.filter(r=>r.role!=="piano")}),null);
+ assert.equal(chooseNativeVocalPlayOnce({...base,roles:base.roles.map(r=>r.role==="guitar"?{...r,entryFrame:1}:r)}),null);
+});

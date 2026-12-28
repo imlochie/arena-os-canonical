@@ -1,3 +1,4 @@
+import {verifyNativeDeepPhysicalRatePlan} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate-geometry";
 import {compareNativeRhythmBanks,type NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {validateVocalGrooveOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening-geometry";
 import {validateNativeLocalVocalPlan} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-geometry";
@@ -102,7 +103,7 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   ...selection,
   ...(choice==="vocal-drums-bass"&&bassPreparation==="legacy"?{nativeBassRenderMode:"legacy" as const}:{}),
   stemDecisions:Object.fromEntries([...ROLE_NAMES.map(r=>[r,preset.fromBed.includes(r)?"retain":"replace"]),...(choice==="bed-vocal-deep"?[["guitar","retain"],["piano","retain"]]:[])]),
-  ...(choice==="bed-vocal"&&vocalPlayOnce?{nativeVocalPlayOnce:true as const,...(grooveOpening?{nativeVocalGrooveOpening:true as const}:{})}:{}),
+  ...((choice==="bed-vocal"||choice==="bed-vocal-deep"&&balance!=="deep-vocal"&&!grooveOpening)&&vocalPlayOnce?{nativeVocalPlayOnce:true as const,...(choice==="bed-vocal"&&grooveOpening?{nativeVocalGrooveOpening:true as const}:{})}:{}),
   ...(choice==="bed-vocal-deep"?{nativeDeepBacking:true,...(balance==="deep-vocal"?{nativeDeepVocalBalance:true}:{})}:{}),
   nativeGroupBalance:choice==="bed-vocal-deep"?false:balance==="vocal-space"?"vocal-space":balance==="source-level",
  };
@@ -117,10 +118,10 @@ export const NATIVE_VOCAL_ARRANGEMENTS:Readonly<Record<NativeVocalArrangementCho
  * No generic cache: changing a bank or mix invalidates the old audio. */
 export function nativeVocalComparisonScope(payload:ReturnType<typeof nativeSourceAuditionPayload>):string|null{
  if(!hash(payload.nativeBankFingerprint)||payload.nativeLeadSourceId!==payload.instrumentalSourceId||
-  payload.nativeDeepBacking||payload.nativeBassRenderMode||Object.keys(payload.stemDecisions).length!==3||
-  ROLE_NAMES.some(role=>payload.stemDecisions[role]!=="retain"))return null;
+  payload.nativeBassRenderMode||payload.nativeDeepVocalBalance||Object.keys(payload.stemDecisions).length!==(payload.nativeDeepBacking?5:3)||
+  [...ROLE_NAMES,...(payload.nativeDeepBacking?["guitar","piano"]:[])].some(role=>payload.stemDecisions[role]!=="retain"))return null;
  return JSON.stringify([payload.vocalsSourceId,payload.instrumentalSourceId,payload.nativeBankFingerprint,
-  payload.nativeVocalBankJobId??null,payload.nativeBedBankJobId??null,payload.nativeGroupBalance]);
+  payload.nativeVocalBankJobId??null,payload.nativeBedBankJobId??null,payload.nativeGroupBalance,Boolean(payload.nativeDeepBacking)]);
 }
 export function nativeVocalComparisonPosition(time:number,duration:number):number|null{
  // Refuse to jump to a different passage if the reference is shorter.
@@ -161,6 +162,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(!body.nativeRolePlan||!Array.isArray(body.nativeRolePlan.roles)||body.nativeRolePlan.roles.length!==(payload.nativeDeepBacking?6:4)||! /^[a-f0-9]{64}$/.test(body.nativePlanFingerprint))
   throw Error("The native plan response was incomplete.");
  if(payload.nativeBankFingerprint&&body.nativeBankFingerprint!==payload.nativeBankFingerprint)throw Error("The plan returned a different separation bank.");
+ if(!verifyNativeDeepPhysicalRatePlan(body.nativeRolePlan))throw Error("The measured Deep vocal rate no longer matches the returned arrangement.");
  if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce)||
   (body.nativeRolePlan.nativeVocalPlayOnce!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(body.nativeRolePlan))throw Error("The plan returned a different complete vocal ending.");
  if(Boolean(body.nativeRolePlan.nativeVocalGrooveOpening)!==Boolean(payload.nativeVocalGrooveOpening)||

@@ -87,3 +87,15 @@ test("repeated F0 frames cannot masquerade as distinct note events in named-lane
  const all=observed().map((r,i)=>({...r,note:60+Math.floor(i/50),timeMs:i*10,chroma:{...r.chroma,other:null,guitar:r.chroma.other,piano:r.chroma.other}}));
  assert.equal(chooseNativeDeepNamedHarmonyFallback(all,200),null);
 });
+
+import {nativeDeepPlacedVocalQuarter} from "./native-deep-vocal-harmony";
+test("placed singer quarters exclude an instrumental outro and any earlier instrumental opening",()=>{
+ const complete={timelineStartFrame:0,durationFrames:6458771}; // complete placed vocal in real 8,734,464-frame Deep backing
+ assert.equal(nativeDeepPlacedVocalQuarter(6458770,complete),3);
+ assert.equal(nativeDeepPlacedVocalQuarter(6458771,complete),null);
+ assert.equal(nativeDeepPlacedVocalQuarter(8734463,complete),null);
+ const late={timelineStartFrame:44100,durationFrames:complete.durationFrames};
+ assert.equal(nativeDeepPlacedVocalQuarter(44099,late),null);
+ assert.equal(nativeDeepPlacedVocalQuarter(44100,late),0);
+ assert.equal(nativeDeepPlacedVocalQuarter(44100+Math.ceil(complete.durationFrames*.75),late),3);
+});

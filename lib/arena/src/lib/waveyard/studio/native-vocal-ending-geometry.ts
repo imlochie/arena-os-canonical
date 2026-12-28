@@ -48,10 +48,11 @@ export function validVocalPlayOncePlacement(v:NativeRolePlacement,frames:number)
 }
 export function validateNativeVocalPlayOnce(plan:NativeRoleClockPlan){
  const v=plan.roles.find(r=>r.role==="vocals");
- return plan.nativeVocalPlayOnce===true&&!!v&&plan.roles.length===4&&new Set(plan.roles.map(r=>r.role)).size===4&&
-  !plan.nativeDeepBacking&&!plan.nativeVocalEnding&&!plan.nativeExtendedVocalEntry&&!plan.vocalRestartTiming&&!plan.nativeVocalBackingTiming&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&!plan.nativeLocalVocal&&
+ const backing=plan.nativeDeepBacking?["bass","drums","other","guitar","piano"]:["bass","drums","other"];
+ return plan.nativeVocalPlayOnce===true&&!!v&&plan.roles.length===backing.length+1&&new Set(plan.roles.map(r=>r.role)).size===backing.length+1&&
+  !plan.deepVocalBalance&&!(plan.nativeDeepBacking&&plan.nativeVocalGrooveOpening)&&!plan.nativeVocalEnding&&!plan.nativeExtendedVocalEntry&&!plan.vocalRestartTiming&&!plan.nativeVocalBackingTiming&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&!plan.nativeLocalVocal&&
   v.sourceId!==plan.leadSourceId&&validVocalPlayOncePlacement(v,plan.durationFrames)&&
-  ["bass","drums","other"].every(role=>{
+  backing.every(role=>{
    const r=plan.roles.find(r=>r.role===role),p=r?.passes[0];
    return !!r&&r.native&&r.sourceId===plan.leadSourceId&&r.vocalPlayOnce===undefined&&r.durationRatio===1&&r.pitchSemitones===0&&r.entryFrame===0&&
     r.preparedSourceFrames===plan.durationFrames&&r.preparedOutputFrames===plan.durationFrames&&r.passes.length===1&&!!p&&p.timelineStartFrame===0&&p.sourceOffsetFrame===0&&

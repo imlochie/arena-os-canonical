@@ -330,7 +330,11 @@ test("vocal arrangement comparison retains only same-bank and same-mix exact bac
  assert.notEqual(nativeVocalComparisonScope({...base,vocalsSourceId:"other"}),scope);
  assert.equal(nativeVocalComparisonScope({...base,nativeBankFingerprint:undefined}),null);
  assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal-drums","vocal-space",fp)),null);
- assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal-deep","vocal-space",fp)),null);
+ const deep=nativeSourceAuditionPayload("A","B","bed-vocal-deep","vocal-space",fp);
+ const deepScope=nativeVocalComparisonScope(deep);assert.ok(deepScope);assert.notEqual(deepScope,scope);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal-deep","unity",fp,"auto",{},true)),deepScope);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal-deep","deep-vocal",fp)),null);
+ assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal-deep","unity",fp,"auto",{},true).nativeVocalPlayOnce,true);
  assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","vocal-drums-bass","vocal-space",fp)),null);
 });
 test("A/B comparison uses the identical timestamp or refuses a different passage",()=>{
@@ -368,4 +372,10 @@ test("backing bank audit binds both banks and refuses an invented alternate reco
  await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,fingerprints:[b.fingerprint,a.fingerprint]}),new AbortController().signal));
  await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,report:{...report,recommendedJobId:a.jobId}}),new AbortController().signal));
  await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,report:{...report,banks:[report.banks[0],{...report.banks[1],budget:{...report.banks[1].budget,halves:halves(3)}}]}}),new AbortController().signal));
+});
+
+test("Deep audition refuses a forged rate-only marker without matching selected role geometry",()=>{
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal-deep","unity","f".repeat(64));
+ const plan={nativeDeepBacking:true,leadSourceId:"B",durationFrames:44100,roles:[{role:"vocals",sourceId:"A"},...["bass","drums","other","guitar","piano"].map(role=>({role,sourceId:"B"}))],nativeDeepPhysicalRate:{version:"deep-physical-rate-v1",phase:"unverified",durationRatio:.8,previousRatio:1.083}};
+ assert.throws(()=>verifyNativeAuditionPlan({nativeRolePlan:plan,nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:"f".repeat(64)},payload),/measured Deep vocal rate/);
 });

@@ -7356,3 +7356,101 @@ test("backing bank comparison measures exact Standard and complete Deep banks wi
  assert.equal((await db.db.select().from(schema.remixSessions).where(eq(schema.remixSessions.projectId,project.id))).length,0);
  assert.equal((await db.db.select().from(schema.processingJobs).where(eq(schema.processingJobs.projectId,project.id))).length,2);
 });
+
+/** A real-model replay is opt-in and uses only owner-provided or rights-verified
+ * complete files already on the test host. Never acquire or upload recordings
+ * from this contract. A musical admission refusal is recorded, not bypassed. */
+test("real complete Standard and Deep banks compare when available and retain a six-lane listening audition",
+ {skip:!process.env.WAVEYARD_REAL_DEEP_AUDITION_MANIFEST},async()=>{
+ const manifest=JSON.parse(readFileSync(process.env.WAVEYARD_REAL_DEEP_AUDITION_MANIFEST!,"utf8")) as {
+  reportPath:string;playOnce?:boolean;bed:{path:string;sha256:string;frames:number;standard?:Bank;deep:Bank};
+  voice:{path:string;sha256:string;frames:number;standard?:Bank;deep?:Bank};
+ };
+ type Bank={engine:"mdx"|"demucs";model:string;roles:{role:string;path:string;sha256:string;modelId:string;modelVersion:string}[]};
+ const owner=(await import("../local-context")).LOCAL_OWNER_ID;
+ const {decodeWav16}=await import("../mixer/synth");
+ const {decodeSourceToStereoPcm}=await import("../measure/pcm");
+ const sr=44100;
+ const report:Record<string,any>={scope:"real complete local source banks",lifecycleAccepted:false};
+ const checkpoint=()=>writeFileSync(manifest.reportPath,JSON.stringify(report,null,2)+"\n");
+ const [project]=await db.db.insert(schema.projects).values({ownerId:owner,title:"Real complete separation audition",kind:"studio"}).returning();
+ async function seedSource(name:string,s:{path:string;sha256:string;frames:number}){
+  assert.match(s.sha256,/^[a-f0-9]{64}$/);assert.equal(await checksumFile(s.path),s.sha256);
+  const pcm=await decodeSourceToStereoPcm(s.path,{},{},{requireSampleRate:sr});assert.equal(pcm.pcm.length/2,s.frames);
+  const storageKey="real-deep-audition/"+project.id+"/"+name+".mp3";await getStorage().putFile(storageKey,s.path,"audio/mpeg");
+  const [source]=await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:name+".mp3",mimeType:"audio/mpeg",storageKey,checksumSha256:s.sha256,fileSizeBytes:statSync(s.path).size,durationSeconds:Math.round(s.frames/sr),sampleRate:sr,channels:2,codec:"mp3"}).returning();
+  return source;
+ }
+ async function seedBank(source:Awaited<ReturnType<typeof seedSource>>,name:string,frames:number,bank:Bank){
+  const expected=bank.model==="deep_6s"?["bass","drums","guitar","other","piano","vocals"]:["bass","drums","other","vocals"];
+  assert.deepEqual(bank.roles.map(r=>r.role).sort(),expected);
+  const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"real-deep-audition:"+name+":"+source.id,model:bank.model,metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256}),requestedDevice:"cpu",completedAt:new Date()}).returning();
+  const stems=new Map<string,{id:string;sha256:string}>();
+  for(const r of bank.roles){
+   assert.match(r.sha256,/^[a-f0-9]{64}$/);assert.equal(await checksumFile(r.path),r.sha256);
+   const bytes=readFileSync(r.path),pcm=decodeWav16(bytes);assert(pcm&&pcm.frames===frames&&pcm.sampleRate===sr&&pcm.channels===2);
+   const storageKey="real-deep-audition/"+project.id+"/"+name+"-"+r.role+".wav";await getStorage().putFile(storageKey,r.path,"audio/wav");
+   const [stem]=await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:r.role,engine:bank.engine,model:r.modelId,modelVersion:r.modelVersion,storageKey,checksumSha256:r.sha256,fileSizeBytes:bytes.length,durationSeconds:Math.round(frames/sr),sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"}).returning();
+   stems.set(r.role,{id:stem.id,sha256:r.sha256});
+  }
+  return {job,stems};
+ }
+ const bed=await seedSource("native-backing",manifest.bed),voice=await seedSource("incoming-vocal",manifest.voice);
+ const voiceBank=manifest.voice.standard??manifest.voice.deep;assert(voiceBank,"An exact complete vocal source bank is required.");
+ const standard=manifest.bed.standard?await seedBank(bed,"standard-bed",manifest.bed.frames,manifest.bed.standard):null,
+  deep=await seedBank(bed,"deep-bed",manifest.bed.frames,manifest.bed.deep),
+  vocals=await seedBank(voice,"selected-vocal",manifest.voice.frames,voiceBank);
+ report.bankKinds={bed:manifest.bed.deep.model,voice:voiceBank.model,standardAuditAvailable:!!standard};
+ const route=await import(new URL("../../../../../../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup/route.ts",import.meta.url).href);
+ const call=(body:unknown)=>route.POST(new Request("http://localhost/api/waveyard/projects/"+project.id+"/mashup",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}),{params:Promise.resolve({id:project.id})});
+ const selections={vocalsSourceId:voice.id,instrumentalSourceId:bed.id,nativeVocalBankJobId:vocals.job.id,nativeBedBankJobId:deep.job.id};
+ const listed=await call({action:"native-banks",...selections});assert.equal(listed.status,200,await listed.clone().text());const banks=await listed.json();
+ const b=banks.bedOptions.find((o:any)=>o.jobId===deep.job.id);assert(b);
+ if(standard){
+  const a=banks.bedOptions.find((o:any)=>o.jobId===standard.job.id);assert(a);
+  const auditResponse=await call({action:"native-rhythm-bank-audit",sourceAssetId:bed.id,auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]});
+  assert.equal(auditResponse.status,200,await auditResponse.clone().text());report.audit=(await auditResponse.json()).report;
+ }else report.audit={status:"unavailable",reason:"No Standard alternative supplied; Deep-only lifecycle is independent evidence."};
+ await checkpoint();
+ const payload={...selections,nativeBankFingerprint:banks.nativeBankFingerprint,nativeLeadSourceId:bed.id,alignmentStrategy:"full-length",nativeDeepBacking:true,...(manifest.playOnce?{nativeVocalPlayOnce:true}:{}),stemDecisions:{drums:"retain",bass:"retain",other:"retain",guitar:"retain",piano:"retain"}};
+ const reply=await call({action:"plan",...payload}),proposed=await reply.json();report.admission={status:reply.status,body:proposed};await checkpoint();
+ if(reply.status===422){assert.equal(typeof proposed.error,"string");console.log("Real Deep route withheld:",proposed.error);return;}
+ assert.equal(reply.status,200,JSON.stringify(proposed));assert.match(proposed.nativePlanFingerprint,/^[a-f0-9]{64}$/);
+ const plan=proposed.nativeRolePlan;assert.equal(plan.roles.length,6);assert.equal(plan.leadSourceId,bed.id);
+ if(manifest.playOnce){assert.equal(plan.nativeVocalPlayOnce,true);assert.equal(plan.roles.find((r:any)=>r.role==="vocals").passes.length,1);assert.equal(plan.durationFrames,manifest.bed.frames);}
+ const intended=new Set<string>();
+ for(const r of plan.roles){
+  const native=r.role!=="vocals",asset=(native?deep:vocals).stems.get(r.role)!;assert(asset);
+  assert.equal(r.sourceId,native?bed.id:voice.id);assert.equal(r.stemChecksumSha256,asset.sha256);assert.equal(r.native,native);
+  assert.equal(r.preparedSourceFrames,native?manifest.bed.frames:manifest.voice.frames);
+  assert.equal(r.passes[0].sourceOffsetFrame,0);assert.equal(r.passes[0].durationFrames,r.preparedOutputFrames);
+  if(native){assert.equal(r.entryFrame,0);assert.equal(r.pitchSemitones,0);assert.equal(r.durationRatio,1);}
+  intended.add(asset.id);
+ }
+ const bound={...payload,nativePlanFingerprint:proposed.nativePlanFingerprint};
+ const render=await call({action:"render",...bound});assert.equal(render.status,200,render.status===200?"":await render.text());
+ assert.equal(render.headers.get("x-waveyard-native-plan"),proposed.nativePlanFingerprint);
+ const previewBytes=new Uint8Array(await render.arrayBuffer()),preview=decodeWav16(previewBytes);assert(preview&&preview.frames===plan.durationFrames);
+ const saved=await call({action:"save",...bound});assert.equal(saved.status,201,await saved.clone().text());const kept=await saved.json();
+ const remixRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/route.ts",import.meta.url).href);
+ const versionRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/versions/route.ts",import.meta.url).href);
+ const restoreRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/versions/[versionId]/restore/route.ts",import.meta.url).href);
+ const params={params:Promise.resolve({id:kept.remix.id})},url="http://localhost/api/remixes/"+kept.remix.id;
+ const reopen=async()=>{const res=await remixRoute.GET(new Request(url),params);assert.equal(res.status,200);return res.json();};
+ const original=await reopen();assert.equal(original.tracks.length,6);
+ const clipShape=(state:any)=>state.tracks.flatMap((t:any)=>t.clips.map((c:any)=>[c.stemAssetId,c.timelineStartMs,c.durationMs,c.localTempoMap]));
+ assert.deepEqual(new Set(original.tracks.flatMap((t:any)=>t.clips.map((c:any)=>c.stemAssetId))),intended);
+ assert(original.tracks.every((t:any)=>t.clips.every((c:any)=>c.localTempoMap?.preparedRole)));
+ const put=await remixRoute.PUT(new Request(url,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({...original.remix,tracks:original.tracks.map((t:any,i:number)=>i===0?{...t,volume:t.volume*.85}:t),automation:original.automation,expectedVersion:original.remix.version})}),params);assert.equal(put.status,200,await put.clone().text());
+ const edited=await reopen();assert.deepEqual(clipShape(edited),clipShape(original));assert.notEqual(edited.tracks[0].volume,original.tracks[0].volume);
+ const version=await versionRoute.POST(new Request(url+"/versions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Real independent fader edit"})}),params);assert.equal(version.status,201);
+ const restore=await restoreRoute.POST(new Request(url+"/versions/"+kept.version.id+"/restore",{method:"POST"}),{params:Promise.resolve({id:kept.remix.id,versionId:kept.version.id})});assert.equal(restore.status,200,await restore.clone().text());
+ const restored=await reopen();assert.deepEqual(clipShape(restored),clipShape(original));assert.deepEqual(restored.tracks.map((t:any)=>t.volume),original.tracks.map((t:any)=>t.volume));
+ const [job]=await db.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,requestedById:owner,idempotencyKey:"real-deep:"+randomUUID(),format:"wav",sampleRate:sr,channels:2}).returning();
+ const {handleExportJob}=await import("../worker-local/export");await handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,format:"wav"});
+ const [asset]=await db.db.select().from(schema.exportAssets).where(eq(schema.exportAssets.exportJobId,job.id));assert(asset);
+ const local=path.join(root!,"real-deep-export.wav");await getStorage().getToFile(asset.storageKey,local);const output=decodeWav16(readFileSync(local));assert(output&&output.frames===preview.frames);
+ let diff=0;for(let n=0;n<preview.samples.length;n++)diff+=Math.abs(preview.samples[n]!-output.samples[n]!);
+ const delta=diff/preview.samples.length*32768;assert(delta<=2);
+ report.lifecycleAccepted=true;report.export={frames:output.frames,sourceFrames:[manifest.bed.frames,manifest.voice.frames],meanSampleLevelDelta:delta,clips:clipShape(original).length};await checkpoint();
+});

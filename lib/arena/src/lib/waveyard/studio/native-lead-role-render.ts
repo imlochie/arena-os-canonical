@@ -1,3 +1,4 @@
+import {verifyNativeDeepPhysicalRatePlan} from "./native-deep-physical-rate-geometry";
 import {validateVocalGrooveOpening,verifyVocalGrooveOpeningSource,verifyVocalGrooveOpeningOutput} from "./native-vocal-groove-opening";
 import {validateNativeLocalVocalPlan} from "./native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,vocalIntensityClockEligible,validateNativeVocalIntensityPlan} from "./native-vocal-intensity-geometry";
@@ -125,6 +126,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if(!verifyNativeDeepPhysicalRatePlan(plan))throw Error("The measured rate-only Deep source binding no longer matches this arrangement.");
  if(plan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(plan))throw Error("Invalid measured vocal groove opening.");
  if((plan.nativeVocalPlayOnce!==undefined||plan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(plan))throw Error("Invalid complete vocal outro plan.");
  if((plan.nativeDrumQuietTail||plan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(plan))throw Error("Invalid verified drum quiet ending.");

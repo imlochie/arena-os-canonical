@@ -6334,3 +6334,105 @@ referenced declarations. The expanded browser acceptance is still
 pending hosted execution. All source/model downloads for the measurements
 were confined to pinned approved CC0 originals and published model files,
 outside Git.
+
+### Real six-lane Deep audition: catch a bank-dependent tempo alias, retain the complete singer
+
+The actual public-domain-dedicated source pair The Spaniard / FREE.99
+was separated independently with the pinned six-stem Deep CPU model,
+all roles canonical stereo PCM16 at 44.1 kHz. Sources are
+8,734,464 and 8,073,216 frames, respectively. FREE.99 Deep complete
+bank reconstruction has -0.739 / -0.751 dB low-end difference (74/70
+active windows, 2.7/4.3% deficit windows), not ground-truth separation.
+The first unmodified six-lane production audition passed plan/render,
+Keep/cold reopen, independent fader edit, save version, restore,
+worker export (8,745,984 frames, 11 clips, mean 0.3413 PCM16 levels).
+However its bank-dependent Deep drum estimate selected 107.666 BPM,
+contradicting the actual original candidate 161.499 BPM and previous
+Standard audition of the same source. This is a musical timing defect
+despite the successful lifecycle. Do not count an incorrect rate as
+listening parity.
+
+The original plus exact isolated Deep drums independently corroborate
+199.99264 physical pulses/min for The Spaniard (three shared spectral
+bands), and 159.99902 for FREE.99 (source low band corroborated; isolated
+drum low/middle both independently stable against broadband). The
+latter's source broadband phase remains ambiguous, and candidate
+107.666 / its octave relatives cannot independently corroborate a
+shared frequency. At the selected physical rates the stringent drum
+event phase verifier still abstains. The corrected Deep route therefore
+authorizes **frequency/ratio only**, normalized within the existing
+0.75–1.33 range: 0.80002454× vs 1.08333333× duration. The actual source
+and exact drum asset identities, source frames and proof summary bind
+the plan. It does not fabricate a phase, meter, downbeat or shifted
+phrase. Entry is zero; all five original backing roles remain pitch 0,
+rate 1, complete native source and sample-clock intact. An already
+supported conflicting coarse family, missing shared spectral witness,
+non-3:2 disagreement or changed source refuses the override. Standard
+paths are unchanged. No fitted vocal groove or harmonic pitch claim.
+
+The corrected repeated-vocal production route passed the entire
+lifecycle: 8,734,464 frames (3:18.0604), 7 clips,
+mean 0.343041 PCM16 levels between preview/export. The repeated
+partial singer ends inside active audio (-24.36/-21.16 dB RMS
+before/after the cut; peaks -14.34/-10.75). The six-lane exact
+once-only option now retains all five backing lanes and the
+entire fitted vocalist before a 2,275,693-frame (51.6030s)
+instrumental outro. Actual separate audition passed the full
+keep/reopen/edit/restore/export route (8,734,464 frames, 6 clips,
+mean 0.341284 PCM16 levels). Source-role and stem checksums,
+all backing passes, complete first vocal pass, pitch, rate and entry
+are identical between the repeat and once results. The measured
+cut prompts an explicit alternate rather than silently removing the
+repeat. Same-bank, same-mix reference A/B stays explicit and is
+invalidated when the bank, roles, or levels change. Deep measured
+opening and Deep vocal-lift automation are not claimed for this
+once-only variant. Both actual harmonic assessments remain unverified
+(Bass and Other coverage inadequate; Guitar carries useful separate
+observations). No auto-transpose, no listening-quality verdict.
+The new regression replays actual provided complete model outputs
+opt-in without downloading recordings or exporting them to Git.
+
+Local verification: 13 native role/physical rate tests passed;
+40 frontend helper + vocal ending + physical-rate tests passed;
+expanded ending geometry including all five native roles passed 8/8;
+API and UI typecheck exit 0. Actual rate-only and once Deep database
+replays each passed with exact full first performance.
+
+Further verification: the actual Chromium Studio regression passed,
+including both Standard and Deep same-timestamp A/B, exact alternate
+bank fingerprint, all five native Deep backing lanes, explicit save of
+the selected once-only version, and no unsupported Deep groove-opening
+option. API and UI typechecks passed. A final pure geometry check is
+shared by the browser and native renderer; malformed or inconsistent
+rate markers are rejected, not used as proof for a wrong source.
+
+A same-host Standard CPU run completed real four-role inference on the
+exact 8,734,464-frame bed. Pinned four model SHA256s and every decoded
+finite stereo role passed the geometry checks. The *full test did not
+pass*: longest playback timer gap 1,827 ms during concurrent cloud
+workloads, four-thread inference elapsed 1,138,147 ms. Do not infer a
+controlled speed benchmark or waive that responsiveness failure. Exact
+Standard outputs were independently used for the real database-backed
+two-bank comparison. Both same-host measured halves reproduce the
+previously observed Standard deficits (-2.769/-2.871 dB) and Deep
+complete-bank recovery (-0.299/-0.366 dB), and the actual bank-audit
+route recommends the identified alternate Deep separation. Selected
+exact Deep backing then passes plan/render/Keep/cold reopen/fader
+edit/version restore/export of the complete once singer with its
+51.603-second outro, 8,734,464 frames and 0.341284 sample mean delta.
+The incoming bank in this replay is actual Deep, not mislabeled
+Standard. No need to rerun the expensive Standard inference just to
+reproduce its already verified PCM outputs.
+
+The actual once-vocal harmony report exposed a separate geometry bug:
+quarter 4 was empty because time was divided by the entire backing
+length rather than the placed complete singer. Partition every actual
+placed singing pass into its own four quarters, excluding the leading
+instrumental interval and trailing instrumental outro. Do not relax
+any sustain, overlap, pitch or separate-passage thresholds. The real
+observations now populate all four quarters (30, 78, 49, 82; matched
+14, 26, 1, 28). Bass/Other coverage remains insufficient, so no
+automatic pitch change is justified. A diagnostic-only check on the
+Deep postpunk source also found sparse phase corroboration in isolated
+bass and named-layer attacks; recurring physical frequency alone does
+not establish semantic meter or the vocal's local pocket.
