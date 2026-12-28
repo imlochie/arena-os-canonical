@@ -116,3 +116,14 @@ budget on the constrained browser. Do not relax the budget. A bounded
 existing-cache warm-up when comparing a tempo-matched vocal is under separate
 evaluation, not included in this checkpoint. Continue toward hosted
 cross-browser acceptance.
+
+At `e0f1358`, the hosted quality lab now passed pinned real-corpus
+robustness, production route, actual browser swap, and local analysis.
+Its only remaining gate is local separation. Four exact production Standard
+MDX checkpoints were separately downloaded and checksum-verified on the
+cloud machine. The first actual worker test failed because the API build
+had not produced the isolated worker entry. Building the production API
+generated `dist/waveyard-separation-worker.mjs` successfully; the quality
+workflow now explicitly builds and checks that entry before dispatching
+real inference. The actual inference replay is pending; the missing-entry
+failure is not a model quality result. No Deep inference result yet.

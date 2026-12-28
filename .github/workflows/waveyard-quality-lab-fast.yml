@@ -60,6 +60,13 @@ jobs:
       - name: Install Chromium and Linux libraries
         run: node artifacts/api-server/node_modules/playwright-core/cli.js install --with-deps chromium
 
+      # Real Standard inference dispatches through the isolated production
+      # worker; installing workspace dependencies alone leaves it unavailable.
+      - name: Build and verify isolated production separation worker
+        run: |
+          pnpm --filter @workspace/api-server run build
+          test -s artifacts/api-server/dist/waveyard-separation-worker.mjs
+
       - name: Verify musical fixture sensitivity and review-gate behavior
         run: pnpm --filter @workspace/scripts run waveyard-quality-fast
 
