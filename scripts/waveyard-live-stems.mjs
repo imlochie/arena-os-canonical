@@ -3211,10 +3211,15 @@ try {
     await page.evaluate(()=>{
       const watched=[...document.querySelectorAll('[data-role="current"] audio')]
         .filter(audio=>!window.audioProbe.assetUrl(audio).endsWith("/a-vocals"))
-        .map(audio=>({audio,source:window.audioProbe.assetUrl(audio),since:0,maxPausedMs:0}));
+        .map(audio=>({audio,source:window.audioProbe.assetUrl(audio),since:0,maxPausedMs:0,events:[],last:null}));
       const sample=()=>{
         const now=performance.now();
         for(const item of watched){
+          const state=JSON.stringify({paused:item.audio.paused,seeking:item.audio.seeking,ended:item.audio.ended,readyState:item.audio.readyState});
+          if(state!==item.last){
+            item.last=state;
+            if(item.events.length<40)item.events.push({atMs:Math.round(now),time:item.audio.currentTime,...JSON.parse(state)});
+          }
           if(item.audio.paused){
             if(!item.since)item.since=now;
             item.maxPausedMs=Math.max(item.maxPausedMs,now-item.since);
@@ -3224,7 +3229,7 @@ try {
         }
       };
       const interval=setInterval(sample,20);sample();
-      window.__unchangedStemContinuity={finish(){sample();clearInterval(interval);return watched.map(({source,maxPausedMs})=>({source,maxPausedMs}));}};
+      window.__unchangedStemContinuity={finish(){sample();clearInterval(interval);return watched.map(({source,maxPausedMs,events})=>({source,maxPausedMs,events}));}};
     });
     // The constant-tone control has no source-verified vocal phrase.
     // Clicking it must stage review, not silently pretend it is a musical fit.
@@ -3247,12 +3252,27 @@ try {
     assert.equal(session.currentSessionTrackId, "a", `${engineName}: the live swap keeps the intended session track current`);
     assert.equal(session.swaps.find(swap => swap.sessionTrackId === "a" && swap.stemType === "vocals")?.toTrackId,
       "b", `${engineName}: the selected donor is saved against the vocal layer`);
-    await page.waitForFunction(before=>{
-      const originals=before.filter(item=>!item.source.endsWith("/a-vocals"));
-      const current=[...document.querySelectorAll('[data-role="current"] audio')];
-      return originals.length===3&&originals.every(item=>current.some(audio=>
-        window.audioProbe.assetUrl(audio)===item.source&&!audio.paused&&audio.currentTime>item.time));
-    },clocksBeforeSwap,{timeout:500,polling:25});
+    try{
+      await page.waitForFunction(before=>{
+        const originals=before.filter(item=>!item.source.endsWith("/a-vocals"));
+        const current=[...document.querySelectorAll('[data-role="current"] audio')];
+        return originals.length===3&&originals.every(item=>current.some(audio=>
+          window.audioProbe.assetUrl(audio)===item.source&&!audio.paused&&audio.currentTime>item.time));
+      },clocksBeforeSwap,{timeout:500,polling:25});
+    }catch(error){
+      console.error("SESSION_RETAINED_CHANNEL_FAILURE "+engineName+" "+JSON.stringify(await page.evaluate(()=>({
+        continuity:window.__unchangedStemContinuity.finish(),
+        current:[...document.querySelectorAll('[data-role="current"] audio')].map(audio=>({
+          source:window.audioProbe.assetUrl(audio),time:audio.currentTime,paused:audio.paused,seeking:audio.seeking,
+          ended:audio.ended,readyState:audio.readyState,error:audio.error?.code??null
+        })),
+        contexts:window.audioProbe.contexts.map(context=>({state:context.state,currentTime:context.currentTime})),
+        status:document.querySelector('[data-testid="session-status"]')?.textContent,
+        alerts:[...document.querySelectorAll('[role="alert"]')].map(node=>node.textContent),
+        playRejections:window.audioProbe.playRejections.slice(-6)
+      }))));
+      throw error;
+    }
     const continuity=await page.evaluate(()=>window.__unchangedStemContinuity.finish());
     console.log("SESSION_UNCHANGED_STEM_CONTINUITY "+engineName+" "+JSON.stringify(continuity));
     assert.equal(continuity.length,3);

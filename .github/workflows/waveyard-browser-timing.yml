@@ -101,7 +101,7 @@ jobs:
       - name: Verify live-swap latency budgets and bounded channel recovery
         run: |
           node --test scripts/waveyard-live-stem-timing-budget.test.mjs
-          node --experimental-strip-types --test lib/arena/src/lib/waveyard/paused-channel-recovery.test.ts
+          node --experimental-strip-types --test lib/arena/src/lib/waveyard/paused-channel-recovery.test.ts lib/arena/src/lib/waveyard/media-playback-settings.test.ts
 
       - name: Run cross-browser session and live-stem checks
         env:

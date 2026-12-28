@@ -1,5 +1,7 @@
 "use client";
 
+import { mediaPitchProperties, applyMediaPlaybackRate } from "./media-playback-settings";
+
 import { NativeBankCorrectionRouter, nativeCorrectionBankMap, type NativeCorrectionBank } from "./native-bank-correction";
 import { NativePcmBankClock } from "./native-pcm-bank-clock";
 
@@ -7,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
-import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS } from "./paused-channel-recovery";
+import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, needsRunningChannelResync } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
@@ -267,7 +269,6 @@ const DEFAULT_MIXER_VALUES: MixerValues = {
   solo: false,
 };
 
-const mediaPitchProperties = ["preservesPitch", "webkitPreservesPitch", "mozPreservesPitch"] as const;
 
 export function supportsLiveKeyMatching() {
   if (typeof window === "undefined") return false;
@@ -281,19 +282,6 @@ export function supportsLiveKeyMatching() {
   );
 }
 
-function setMediaPitchPreserving(element: HTMLAudioElement, enabled: boolean) {
-  const capabilities = element as unknown as Record<string, unknown>;
-  for (const property of mediaPitchProperties) {
-    if (!(property in capabilities)) continue;
-    try {
-      capabilities[property] = enabled;
-      if (capabilities[property] === enabled) return true;
-    } catch {
-      // Try a browser-prefixed implementation before declaring the mode unavailable.
-    }
-  }
-  return false;
-}
 
 export function supportsSessionPitchModes() {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
@@ -324,13 +312,6 @@ export function supportsSessionPitchModes() {
   }
 }
 
-function applyMediaPlaybackRate(element: HTMLAudioElement, rate: number, pitchPreserving = false) {
-  if (pitchPreserving && !setMediaPitchPreserving(element, true)) {
-    throw new Error("Pitch lock is unavailable for this audio element.");
-  }
-  if (!pitchPreserving) setMediaPitchPreserving(element, false);
-  element.playbackRate = rate;
-}
 
 /** Resolve mixer intent only for the currently loaded audio channels. */
 export function resolveActiveMixerState(
@@ -1358,7 +1339,10 @@ export function useStemTransport(
           }
           if(decision==="resume"){
             const request=playRequest.current;
-            if(Math.abs(element.currentTime-current)>.075)element.currentTime=current;
+            // Never repeatedly reset an outstanding seek; the paused
+            // channel gets a single bounded resume, while healthy lanes
+            // and their actual playback clocks remain untouched.
+            if(!element.seeking&&Math.abs(element.currentTime-current)>.075)element.currentTime=current;
             void startMediaWithin(element,CHANNEL_RECOVERY_TIMEOUT_MS).then(outcome=>{
               guard.settled(id);
               if(request!==playRequest.current||media.current[id]!==element){
@@ -1379,8 +1363,7 @@ export function useStemTransport(
         if (
           element &&
           element !== anchor &&
-          !element.seeking && !element.ended &&
-          Math.abs(element.currentTime - current) > 0.075
+          needsRunningChannelResync(element,current)
         ) {
           element.currentTime = current;
           resyncedIds.push(id);

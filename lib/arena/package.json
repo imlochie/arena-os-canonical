@@ -323,6 +323,8 @@
     "./lib/waveyard/library/session-logic.test": "./src/lib/waveyard/library/session-logic.test.ts",
     "./lib/waveyard/library/lead-groove": "./src/lib/waveyard/library/lead-groove.ts",
     "./lib/waveyard/library/lead-clock-witness": "./src/lib/waveyard/library/lead-clock-witness.ts",
+    "./lib/waveyard/library/kept-lead-geometry": "./src/lib/waveyard/library/kept-lead-geometry.ts",
+    "./lib/waveyard/library/kept-lead-replay": "./src/lib/waveyard/library/kept-lead-replay.ts",
     "./lib/waveyard/library/session-logic": "./src/lib/waveyard/library/session-logic.ts",
     "./lib/waveyard/library/session-key-matching.test": "./src/lib/waveyard/library/session-key-matching.test.ts",
     "./lib/waveyard/library/session-key-matching": "./src/lib/waveyard/library/session-key-matching.ts",

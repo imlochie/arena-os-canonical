@@ -10,6 +10,8 @@
  * audio-to-MIDI route. Desktop-local DSP results are first-class inputs.
  */
 
+import { createHash } from "node:crypto";
+import { replayKeptLeadClip } from "../library/kept-lead-replay";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -173,7 +175,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
     if(track&&typeof track==="object"&&Array.isArray(track.clips))
       for(const clip of track.clips)if(clip&&typeof clip.id==="string")liveClipIds.add(clip.id);
   }
-  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds);
+  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredKeptLeadClipIds:undefined);
   if(!mapByClipId)throw new ExportFailure("invalid_snapshot","Saved prepared clip timing bindings are invalid or duplicated.");
   const tracks = value.tracks.map((track): SnapshotTrack => {
     if (!track || typeof track !== "object") throw new ExportFailure("invalid_snapshot", "Persisted remix track is invalid.");
@@ -603,7 +605,19 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     if(map.preparedRole){
       const p=map.preparedRole;
       if(decoded.sampleRate!==44100||job.sampleRate!==44100||decoded.frames!==p.sourceFrames||
-        clip.sourceOffsetMs!==0||clip.pitchShiftSemitones!==p.pitchSemitones||!map.uniformStretchRatio)continue;
+        clip.pitchShiftSemitones!==p.pitchSemitones)continue;
+      if(p.keptReplay){
+        const k=p.keptReplay,c=k.receipt.clips.find(x=>x.clipId===k.clipId);
+        if(!c||c.role!==stem.stemType||createHash("sha256").update(JSON.stringify(k.receipt)).digest("hex")!==k.receiptSha256)continue;
+        const rendered=replayKeptLeadClip(k.receipt,k.clipId,{sourceAssetId:source.id,stemAssetId:stem.id,
+          sourceChecksum:source.checksumSha256,stemChecksum:stem.checksumSha256!,pcm:decoded.samples});
+        if(!rendered||rendered.length!==p.clipFrames*2)continue;
+        const mappedPath=join(temporaryDirectory,"mapped-clip-"+index+".wav");
+        await writeFile(mappedPath,encodeFloatWav32(rendered,44100));
+        mappedInputByClipIndex.set(index,{path:mappedPath,inputIndex:nextInputIndex++});
+        continue;
+      }
+      if(clip.sourceOffsetMs!==0||!map.uniformStretchRatio)continue;
       if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals")continue;
       const key=stem.id+":"+stem.checksumSha256+":"+map.uniformStretchRatio+":"+p.pitchSemitones+":"+(p.renderMode??"legacy")+(p.warpPoints?":"+JSON.stringify(p.warpPoints):"")+(p.quietPhraseRotation?":quiet-phrase:"+JSON.stringify(p.quietPhraseRotation):"");
       if(!preparedCache||preparedCache.key!==key)preparedCache={key,pcm:prepareWholeRoleSource(decoded.samples,map.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation)};

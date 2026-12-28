@@ -15,7 +15,12 @@
  * explicitly named object the user then edits with the normal Studio tools.
  */
 
-import { randomUUID } from "node:crypto";
+import { randomUUID,createHash } from "node:crypto";
+import { freemem } from "node:os";
+import { captureKeptLeadGeometry,parseKeptClockHandoff,type KeptClockHandoff } from "./kept-lead-geometry";
+import {createKeptLeadReplayReceipt,type KeptReplayClip,type KeptReplaySource,type KeptLeadReplayReceipt} from "./kept-lead-replay";
+import {createKeptLeadClipTempoMap} from "../studio/local-tempo-map";
+import {decodeWav16} from "../mixer/synth";
 import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { extname } from "node:path";
 import { endAnchoredFadeCapacityMs, endAnchoredFadeOutMs } from "./end-anchored-fade";
@@ -1888,9 +1893,14 @@ function verifiedKeptStudioClock(
   const planned = planLeadGroove(host.beatGridMs, guest.beatGridMs, pin.start * 1000,
     guest.bpm / host.bpm, routes, SESSION_PLAYBACK_RATE_MIN, SESSION_PLAYBACK_RATE_MAX,
     [host.bpm, guest.bpm], pin);
-  const span = planned.groove && constantLeadSpan(planned.groove, pin.start * 1000, host.beatGridMs);
-  if (!span) return null;
-  return { span, tempoBpm: host.bpm * span.rate, tempoReference: partner.track.title };
+  if(!planned.groove)return null;
+  const span=constantLeadSpan(planned.groove,pin.start*1000,host.beatGridMs);
+  const geometry=captureKeptLeadGeometry(planned.groove,pin.start*1000,host.beatGridMs);
+  if(!geometry)return null;
+  // A non-affine handoff needs the original accepted witness, not a
+  // legacy session whose clock can be derived from newly analysed audio.
+  if(!span&&!witness)return null;
+  return {span,geometry,tempoBpm:span?host.bpm*span.rate:guest.bpm,tempoReference:partner.track.title};
 }
 
 /**
@@ -1905,7 +1915,7 @@ export async function sendSessionToStudio(
   sessionId: string,
   selectedSessionTrackIds?: string[],
   trackEdits?: StudioHandoffTrackEdit[],
-  keptClock?: { startMs: number; endMs: number; rate: number },
+  keptClock?: KeptClockHandoff,
 ): Promise<StudioHandoffResult> {
   await requireUser();
   await ownedSession(ownerId, sessionId);
@@ -1929,11 +1939,11 @@ export async function sendSessionToStudio(
   const pinnedClock = selectedTracks.find(entry => entry.transition.leadClock)?.transition.leadClock;
   if (pinnedClock || keptClock) {
     if (!pinnedClock || !keptClock || selectedTracks.length !== 1
-      || ![keptClock.startMs, keptClock.endMs, keptClock.rate].every(Number.isFinite)
+      || !parseKeptClockHandoff(keptClock)
       || Math.abs(pinnedClock.start * 1000 - keptClock.startMs) > 1
       || keptClock.startMs < 0 || keptClock.endMs <= keptClock.startMs
       || keptClock.endMs > selectedTracks[0]!.track.durationSeconds * 1000 + 1
-      || keptClock.rate < SESSION_PLAYBACK_RATE_MIN || keptClock.rate > SESSION_PLAYBACK_RATE_MAX) {
+      || ("rate" in keptClock&&(keptClock.rate < SESSION_PLAYBACK_RATE_MIN || keptClock.rate > SESSION_PLAYBACK_RATE_MAX))) {
       throw new StudioHandoffSelectionError("The saved alternate lead clock cannot be preserved for this Studio selection.");
     }
   }
@@ -1996,12 +2006,13 @@ export async function sendSessionToStudio(
       throw new StudioHandoffSelectionError("The exact kept separation bank is unavailable. Restore the saved stem files before sending to Studio.");
     }
     verifiedKept = verifiedKeptStudioClock(detail, selected, fittedTransformsByTrack.get(selected.id) ?? new Map());
-    if (!verifiedKept || Math.abs(verifiedKept.span.startMs - keptClock.startMs) > 1e-6
-      || Math.abs(verifiedKept.span.endMs - keptClock.endMs) > 1e-6
-      || Math.abs(verifiedKept.span.rate - keptClock.rate) > 1e-9) {
+    if(!verifiedKept||Math.abs(verifiedKept.geometry.startMs-keptClock.startMs)>1e-6||
+      Math.abs(verifiedKept.geometry.endMs-keptClock.endMs)>1e-6||
+      ("rate" in keptClock?(!verifiedKept.span||Math.abs(verifiedKept.span.rate-keptClock.rate)>1e-9):
+        (!!verifiedKept.span||JSON.stringify(verifiedKept.geometry)!==JSON.stringify(keptClock.geometry)))){
       throw new StudioHandoffSelectionError("The kept lead clock or playable span changed. Preview the current blend again before sending it to Studio.");
     }
-    keptClock = verifiedKept.span;
+    keptClock=verifiedKept.span??{startMs:verifiedKept.geometry.startMs,endMs:verifiedKept.geometry.endMs,geometry:verifiedKept.geometry};
   }
 
   const bindable: Array<{
@@ -2019,6 +2030,7 @@ export async function sendSessionToStudio(
     pitchShiftSemitones: number | null;
     sourceRate: number | null;
     fittedGain?: number;
+    keptClipId?:string;
   }> = [];
   const refused: Array<{ title: string; reason: string }> = [];
   const transitionWarnings: NonNullable<StudioHandoffResult["transitionWarnings"]> = [];
@@ -2175,7 +2187,7 @@ export async function sendSessionToStudio(
       const sourceRate = replacement?.resolvedTransform?.sourceRate ?? null;
       const tempoSyncEnabled = sourceRate !== null
         ? Math.abs(sourceRate - 1) > 0.0001
-        : proposedTempoRatio !== null && Math.abs(proposedTempoRatio - 1) > 0.0001;
+        : keptClock&&"geometry" in keptClock?false:proposedTempoRatio !== null && Math.abs(proposedTempoRatio - 1) > 0.0001;
       const tempoRatio = sourceRate ?? (tempoSyncEnabled ? proposedTempoRatio! : 1);
       const vocalKeyCorrection = trackTransform?.key !== null && trackTransform?.key !== undefined
         && stem.stemType === "vocals"
@@ -2513,7 +2525,8 @@ export async function sendSessionToStudio(
       if (completeSeconds !== null && bank.length === 5 && assets.length===assetIds.length && geometry.size===assets.length && eligibleNativeResidualTrackId(proposed, assets) === correctionId) bindable.push(candidate);
     }
   }
-  if (keptClock) {
+  let keptReplay:KeptLeadReplayReceipt|null=null;
+  if (keptClock&&"rate" in keptClock) {
     if (refused.length > 0) throw new StudioHandoffSelectionError("The kept lead has unavailable audio. Restore its saved stems before sending it to Studio.");
     const selected = selectedTracks[0]!;
     const nativeIds = new Set(selected.stems.map(stem => stem.id));
@@ -2543,6 +2556,63 @@ export async function sendSessionToStudio(
     tempoSyncedClipCount = bindable.filter(c => c.tempoSyncEnabled).length;
     keySyncedClipCount = bindable.filter(c => c.keySyncEnabled).length;
   }
+  if(keptClock&&"geometry" in keptClock){
+    const selected=selectedTracks[0]!,partner=detail.tracks.find(t=>t.id!==selected.id);
+    const fail=(reason:string):never=>{throw new StudioHandoffSelectionError(reason+" No Studio arrangement was created.");};
+    if(refused.length||selected.stems.length!==4||partner?.stems.length!==4||
+      selected.mixCorrectionAssetId||partner.mixCorrectionAssetId||selected.transition.performance?.isolatedStem)
+      fail("The exact variable lead requires complete Standard banks without hidden reconstruction or isolation.");
+    const nativeIds=new Set(selected.stems.map(s=>s.id)),nativeShift=detail.keyShifts[selected.id];
+    const nativeSemitones=nativeShift?.trackId===selected.track.id?nativeShift.semitones:0;
+    const clock=keptClock.geometry,active=bindable.filter(c=>Math.min(c.timelineStartMs+c.durationMs,clock.endMs)>Math.max(c.timelineStartMs,clock.startMs));
+    if(active.length<4||new Set(active.map(c=>c.stemType)).size!==4||active.some(c=>c.fadeInMs||c.fadeOutMs||!["vocals","drums","bass","other"].includes(c.stemType)))
+      fail("The variable lead contains a role or fade that cannot yet be preserved exactly.");
+    const stemIds=[...new Set(active.map(c=>c.stemId))];
+    const assets=await db.select().from(stemAssets).where(inArray(stemAssets.id,stemIds));
+    const sourceIds=[...new Set(assets.map(s=>s.sourceAssetId))];
+    const sourceRows=sourceIds.length?await db.select().from(sourceAssets).where(inArray(sourceAssets.id,sourceIds)):[];
+    const sourceById=new Map(sourceRows.map(s=>[s.id,s]));
+    // Bound raw PCM and the five-or-fewer shared guide lanes before
+    // decoding expensive complete banks; no background fan-out.
+    const sourceBytes=assets.reduce((n,s)=>n+Number(s.fileSizeBytes??0)*2,0);
+    const hostBytes=Math.ceil((clock.endMs-clock.startMs)*44.1)*8,outputBytes=Math.ceil(clock.points.at(-1)!.outputMs*44.1)*8;
+    if(assets.length!==stemIds.length||!Number.isFinite(sourceBytes)||sourceBytes<=0||sourceBytes>512*1024*1024||
+      hostBytes>44100*300*8||outputBytes>44100*300*8||freemem()<512*1024*1024+sourceBytes+hostBytes*7+outputBytes*3)
+      fail("The complete variable lead exceeds the current safe local preparation budget.");
+    const sources:KeptReplaySource[]=[];
+    for(const stem of assets){
+      const source=sourceById.get(stem.sourceAssetId);
+      if(!source||source.projectId!==stem.projectId||!stem.checksumSha256||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
+        !stem.fileSizeBytes||Number(stem.fileSizeBytes)>96*1024*1024)fail("A selected role does not have a verified complete stereo source.");
+      const bytes=await handoffStorage.getBuffer(stem.storageKey,96*1024*1024);
+      if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)fail("A selected stem no longer matches its saved checksum.");
+      const decoded=decodeWav16(bytes);
+      if(!decoded||decoded.channels!==2||decoded.sampleRate!==44100||decoded.frames*8>192*1024*1024)fail("A selected stem lacks the exact 44.1 kHz source clock.");
+      sources.push({sourceAssetId:source!.id,stemAssetId:stem.id,sourceChecksum:source!.checksumSha256,stemChecksum:stem.checksumSha256!,pcm:decoded!.samples});
+    }
+    const mix=mixEdits.get(selected.id)??selected.stemMix;
+    const clips:KeptReplayClip[]=active.map(entry=>{
+      const source=sources.find(s=>s.stemAssetId===entry.stemId)!;
+      entry.keptClipId=randomUUID();
+      const pitch=nativeIds.has(entry.stemId)?nativeSemitones:entry.pitchShiftSemitones??0;
+      return {clipId:entry.keptClipId,role:entry.stemType as KeptReplayClip["role"],sourceAssetId:source.sourceAssetId,
+        stemAssetId:source.stemAssetId,sourceChecksum:source.sourceChecksum,stemChecksum:source.stemChecksum,sourceFrames:source.pcm.length/2,
+        hostStartMs:entry.timelineStartMs,hostDurationMs:entry.durationMs,sourceOffsetMs:entry.sourceOffsetMs,sourceRate:entry.sourceRate??1,
+        pitchSemitones:pitch,fittedGain:(entry.fittedGain??1)*(mix[entry.stemType]??1)};
+    });
+    keptReplay=createKeptLeadReplayReceipt({clock,clips,sources});
+    if(!keptReplay)fail("The saved source takes and variable clock cannot be reconstructed by one verified shared render program.");
+    bindable.splice(0,bindable.length,...active);
+    for(const entry of bindable){
+      const c=keptReplay!.clips.find(x=>x.clipId===entry.keptClipId)!;
+      entry.sourceOffsetMs=Math.round(c.geometry.points[0]!.sourceFrame/44.1);
+      entry.timelineStartMs=Math.round(c.geometry.timelineStartFrame/44.1);
+      entry.durationMs=Math.round((c.geometry.timelineStartFrame+c.geometry.clipFrames)/44.1)-entry.timelineStartMs;
+      if(entry.durationMs<=0)fail("A selected role's exact variable span is too short to edit.");
+      entry.sourceRate=null;entry.pitchShiftSemitones=c.pitchSemitones;entry.tempoSyncEnabled=true;entry.keySyncEnabled=false;
+    }
+    tempoSyncedClipCount=bindable.length;keySyncedClipCount=0;
+  }
   if (bindable.length === 0) {
     const reasons = refused.map((item) => `${item.title}: ${item.reason}`).join("; ");
     throw new StemSwapRefusedError(
@@ -2555,7 +2625,7 @@ export async function sendSessionToStudio(
     && bindable.some((entry) => entry.sessionTrack.id === transformPlan.sessionTrackId)
     ? verifiedKept ? {
       ...transformPlan, tempoBpm: verifiedKept.tempoBpm, tempoReference: verifiedKept.tempoReference,
-      tempoDecisionNote: "The saved constant alternate lead clock is applied exactly once to every clip.",
+      tempoDecisionNote: keptReplay?"The accepted variable lead clock uses a single shared sample replay for every saved clip.":"The saved constant alternate lead clock is applied exactly once to every clip.",
     } : transformPlan
     : null;
 
@@ -2591,6 +2661,7 @@ export async function sendSessionToStudio(
     }))).returning();
     const idBySortOrder = new Map(createdTracks.map((track) => [track.sortOrder, track.id]));
     const createdClips = await tx.insert(remixClips).values(bindable.map((entry, sortOrder) => ({
+      ...(entry.keptClipId?{id:entry.keptClipId}:{}),
       remixTrackId: idBySortOrder.get(sortOrder)!,
       stemAssetId: entry.stemId,
       timelineStartMs: entry.timelineStartMs,
@@ -2605,6 +2676,17 @@ export async function sendSessionToStudio(
       sourceRate: entry.sourceRate,
     }))).returning();
     const correction = bindable.find(entry => entry.stemType === "mix-correction");
+    if(keptReplay){
+      const [state]=await tx.select().from(remixSessions).where(eq(remixSessions.id,remix.id)).limit(1);
+      if(!state)throw Error("Kept lead Studio session is missing.");
+      const receiptSha256=createHash("sha256").update(JSON.stringify(keptReplay)).digest("hex");
+      const maps=createdClips.map(c=>createKeptLeadClipTempoMap({receipt:keptReplay!,receiptSha256,clipId:c.id,
+        remixTrackId:c.remixTrackId,sessionTempoBpm:state.tempoBpm}));
+      if(maps.some(m=>!m))throw Error("Kept lead sample-clock map could not be bound to its Studio clip.");
+      const snapshot=buildVersionSnapshot({remix:state,tracks:createdTracks,clips:createdClips,automation:[]});
+      await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:ownerId,name:"Kept variable lead clock",
+        snapshot:JSON.stringify({...snapshot,mashupPlan:{clipTimingMaps:maps,requiredKeptLeadClipIds:createdClips.map(c=>c.id)}})});
+    }
     if (correction) {
       const [state] = await tx.select().from(remixSessions).where(eq(remixSessions.id, remix.id)).limit(1);
       if (!state) throw new Error("Native reconstruction session is missing.");

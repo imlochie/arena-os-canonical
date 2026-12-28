@@ -14,6 +14,19 @@ export type KeptLeadGeometry = {
 const MAX_POINTS = 16_384;
 const EPSILON = 1e-6;
 
+/** Validate the JSON form before any geometry is used in a saved replay. */
+export function parseKeptLeadGeometry(raw: unknown): KeptLeadGeometry | null {
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+  const value=raw as Partial<KeptLeadGeometry>;
+  const {startMs,endMs,points}=value;
+  if(typeof startMs!=="number"||typeof endMs!=="number"||!Number.isFinite(startMs)||!Number.isFinite(endMs)
+    ||startMs<0||endMs<=startMs||endMs>86_400_000||!Array.isArray(points)||points.length<2||points.length>MAX_POINTS)return null;
+  if(points.some((p,i)=>!p||!Number.isFinite(p.hostMs)||!Number.isFinite(p.outputMs)||p.hostMs<startMs||p.hostMs>endMs||
+    p.outputMs<0||p.outputMs>86_400_000||i>0&&(p.hostMs<=points[i-1]!.hostMs||p.outputMs<=points[i-1]!.outputMs)))return null;
+  if(points[0]!.hostMs!==startMs||points[0]!.outputMs!==0||points.at(-1)!.hostMs!==endMs)return null;
+  return {startMs,endMs,points:points.map(p=>({hostMs:p.hostMs,outputMs:p.outputMs}))};
+}
+
 export function captureKeptLeadGeometry(groove: LeadGroove, startMs: number,
     hostGrid: readonly number[]): KeptLeadGeometry | null {
   const endMs = groove.endMs;
@@ -41,7 +54,7 @@ export function captureKeptLeadGeometry(groove: LeadGroove, startMs: number,
     if (![actual, inverse].every(Number.isFinite) || Math.abs(actual - leadMid) > EPSILON
         || Math.abs(inverse - hostMid) > EPSILON) return null;
   }
-  return { points, startMs, endMs };
+  return parseKeptLeadGeometry({ points, startMs, endMs });
 }
 
 function outputAt(geometry: KeptLeadGeometry, hostMs: number): number | null {
@@ -76,7 +89,7 @@ export function projectKeptRoleGeometry(geometry: KeptLeadGeometry, role: {
     hostStartMs: number; hostDurationMs: number; sourceOffsetMs: number;
     sourceRate: number; sourceFrames: number;
   }, sampleRate = 44_100): KeptRoleGeometry | null {
-  if (![role.hostStartMs, role.hostDurationMs, role.sourceOffsetMs, role.sourceRate].every(Number.isFinite)
+  if (!parseKeptLeadGeometry(geometry) || ![role.hostStartMs, role.hostDurationMs, role.sourceOffsetMs, role.sourceRate].every(Number.isFinite)
       || role.hostStartMs < 0 || role.hostDurationMs <= 0 || role.sourceOffsetMs < 0 || role.sourceRate <= 0
       || !Number.isSafeInteger(role.sourceFrames) || role.sourceFrames <= 0
       || !Number.isSafeInteger(sampleRate) || sampleRate <= 0) return null;
@@ -105,7 +118,7 @@ export function projectKeptRoleGeometry(geometry: KeptLeadGeometry, role: {
  * program; running independent similarity searches would change their
  * relative groove. No additional fit is selected here. */
 export function keptSharedFrameMap(geometry: KeptLeadGeometry, sampleRate=44_100) {
-  if (!Number.isSafeInteger(sampleRate) || sampleRate < 8_000 || sampleRate > 192_000) return null;
+  if (!parseKeptLeadGeometry(geometry) || !Number.isSafeInteger(sampleRate) || sampleRate < 8_000 || sampleRate > 192_000) return null;
   const first = Math.round(geometry.startMs * sampleRate / 1000);
   const points = geometry.points.map(p => ({
     inputFrame: Math.round(p.hostMs * sampleRate / 1000) - first,
@@ -116,4 +129,19 @@ export function keptSharedFrameMap(geometry: KeptLeadGeometry, sampleRate=44_100
       || points.some((p,i) => !Number.isSafeInteger(p.inputFrame) || !Number.isSafeInteger(p.outputFrame)
         || (i>0 && (p.inputFrame<=points[i-1]!.inputFrame || p.outputFrame<=points[i-1]!.outputFrame)))) return null;
   return {hostStartFrame:first, hostFrames:last.inputFrame, outputFrames:last.outputFrame, points};
+}
+
+/** Existing constant handoffs remain wire-compatible; a truly variable
+ * clock submits every accepted vertex for independent server verification. */
+export type KeptClockHandoff={startMs:number;endMs:number;rate:number}|{startMs:number;endMs:number;geometry:KeptLeadGeometry};
+export function parseKeptClockHandoff(raw:unknown):KeptClockHandoff|null{
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+ const c=raw as Record<string,unknown>;
+ if(typeof c.startMs!=="number"||typeof c.endMs!=="number"||!Number.isFinite(c.startMs)||!Number.isFinite(c.endMs)||c.startMs<0||c.endMs<=c.startMs)return null;
+ if(c.geometry!==undefined){
+  if(c.rate!==undefined)return null;
+  const geometry=parseKeptLeadGeometry(c.geometry);
+  return geometry&&geometry.startMs===c.startMs&&geometry.endMs===c.endMs?{startMs:c.startMs,endMs:c.endMs,geometry}:null;
+ }
+ return typeof c.rate==="number"&&Number.isFinite(c.rate)&&c.rate>0?{startMs:c.startMs,endMs:c.endMs,rate:c.rate}:null;
 }

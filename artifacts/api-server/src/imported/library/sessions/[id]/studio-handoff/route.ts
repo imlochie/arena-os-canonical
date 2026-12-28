@@ -1,4 +1,5 @@
 
+import { parseKeptClockHandoff,type KeptClockHandoff } from "@workspace/arena/lib/waveyard/library/kept-lead-geometry";
 import { isUuid } from "@workspace/arena/lib/api/ids";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import {
@@ -22,7 +23,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     if (!isUuid(id)) return Response.json({ error: "Invalid id parameter." }, { status: 400 });
     let selectedSessionTrackIds: string[] | undefined;
-    let keptClock: { startMs: number; endMs: number; rate: number } | undefined;
+    let keptClock: KeptClockHandoff | undefined;
     let trackEdits: Array<{
       sessionTrackId: string;
       stemMix: Record<string, number>;
@@ -47,11 +48,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       const requestBody = body as { sessionTrackIds?: unknown; trackEdits?: unknown; keptClock?: unknown };
       if (requestBody.keptClock !== undefined) {
-        const c = requestBody.keptClock as { startMs?: number; endMs?: number; rate?: number } | null;
-        if (!c || [c.startMs, c.endMs, c.rate].some(n => typeof n !== "number" || !Number.isFinite(n))) {
-          return Response.json({ error: "The saved lead clock is invalid." }, { status: 400 });
-        }
-        keptClock = { startMs: c.startMs!, endMs: c.endMs!, rate: c.rate! };
+        const c=parseKeptClockHandoff(requestBody.keptClock);
+        if(!c)return Response.json({error:"The saved lead clock is invalid."},{status:400});
+        keptClock=c;
       }
       const requestedIds = requestBody.sessionTrackIds;
       if (requestedIds !== undefined) {

@@ -1496,6 +1496,10 @@ test(
           tracks:state.tracks,automation:state.automation,expectedVersion:state.remix.version})}),remixParams);
       assert.equal((await update(reopened,newLevel)).status,200);
       const edited=await readStudio();assert.equal(edited.remix.masterVolume,newLevel);
+      report.mixerEditCheckpoint={beforeBpm:reopened.remix.tempoBpm,afterBpm:edited.remix.tempoBpm,
+        beforeMappedClips:geometry.filter((c:any)=>c.localTempoMap).length,
+        afterMappedClips:signature(edited).filter((c:any)=>c.localTempoMap).length};
+      await checkpoint();
       assert.deepEqual(signature(edited),geometry,"Mixer edit must not change accepted clip geometry");
       const versionResponse=await versions.POST(new Request(`http://localhost/api/remixes/${saved.remix.id}/versions`,{
         method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Full-song acceptance edit"})}),remixParams);

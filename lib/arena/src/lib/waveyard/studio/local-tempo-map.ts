@@ -1,3 +1,4 @@
+import {parseKeptLeadReplayReceipt,replayKeptLeadClip,type KeptLeadReplayReceipt} from "../library/kept-lead-replay";
 import {parseQuietPhraseRotation,reconstructQuietPhraseRotation,type QuietPhraseRotation} from "./native-quiet-phrase-rotation";
 import { pitchShift, timeStretch, timeStretchDrumAttacks,timeStretchMappedDrumAttacks, resampleBuffer, type TimeStretchMapPoint } from "../elastic";
 import { SOURCE_DURATION_ROUNDING_TOLERANCE_MS } from "../types/clip-editing";
@@ -31,6 +32,8 @@ export type PreparedRoleExtent = {
   renderMode?:PreparedRoleRenderMode;
   warpPoints?:TimeStretchMapPoint[];
   quietPhraseRotation?:QuietPhraseRotation;
+  /** Exact accepted common host clock, not a constant tempo transform. */
+  keptReplay?:{receipt:KeptLeadReplayReceipt;receiptSha256:string;clipId:string};
   /** An exact crop of the already prepared parent clip, not a new stretch. */
   draftSlice?:{startFrame:number;parentClipFrames:number};
 };
@@ -41,7 +44,7 @@ export type LocalTempoMap = {
   correctedFit: { matchedBeats: number; comparedBeats: number; meanErrorMs: number };
   maximumRateDeviationPercent: number;
   /** Deliberately wider correction only for a measured full-track source grid. */
-  rateMode?: "measured-full-track";
+  rateMode?: "measured-full-track" | "kept-lead-replay";
   /** A persisted whole vocal that the Instant preview stretched uniformly,
    * without WSOLA's explicit anchor interpolation. Bound to the exact ratio. */
   uniformStretchRatio?: number;
@@ -201,8 +204,54 @@ function fit(raw: unknown) {
   };
 }
 
+/** The accepted alternate lead has its own clock contract. It never
+ * borrows the generic local-phrase rate bounds or uniform prepared mode. */
+function keptRoleFields(receipt:KeptLeadReplayReceipt,clipId:string,receiptSha256:string){
+ const c=receipt.clips.find(x=>x.clipId===clipId);if(!c||!SHA256.test(receiptSha256))return null;
+ const first=c.geometry.points[0]!;
+ const points=c.geometry.points.map(p=>({sourceMs:(p.sourceFrame-first.sourceFrame)/44.1,outputMs:(p.outputFrame-first.outputFrame)/44.1}));
+ const last=points.at(-1)!;if(points.length<2||last.sourceMs<=0||last.outputMs<=0)return null;
+ const ratio=last.outputMs/last.sourceMs;
+ const deviations=points.slice(1).map((p,i)=>Math.abs((p.outputMs-points[i]!.outputMs)/(p.sourceMs-points[i]!.sourceMs)/ratio-1)*100);
+ const fit={matchedBeats:0,comparedBeats:1,meanErrorMs:0};
+ const map:LocalTempoMap={points,rateMode:"kept-lead-replay",baselineFit:fit,correctedFit:fit,
+  maximumRateDeviationPercent:Math.max(...deviations),entryShiftMs:0,
+  preparedRole:{sourceFrames:c.sourceFrames,preparedFrames:c.geometry.clipFrames,timelineStartFrame:c.geometry.timelineStartFrame,
+   clipFrames:c.geometry.clipFrames,pitchSemitones:c.pitchSemitones,taper:false,keptReplay:{receipt,receiptSha256,clipId}}};
+ return {c,map,ratio,sourceOffsetMs:Math.round(first.sourceFrame/44.1)};
+}
+function parseKeptRoleMap(value:Record<string,unknown>,baseStretchRatio:number):LocalTempoMap|null{
+ const p=record(value.preparedRole),k=record(p?.keptReplay);
+ if(!finite(baseStretchRatio)||baseStretchRatio<=0||!p||!k||typeof k.clipId!=="string"||typeof k.receiptSha256!=="string"||value.uniformStretchRatio!==undefined)return null;
+ const receipt=parseKeptLeadReplayReceipt(k.receipt);if(!receipt)return null;
+ const f=keptRoleFields(receipt,k.clipId,k.receiptSha256);if(!f||Math.abs(f.ratio-baseStretchRatio)>1e-10)return null;
+ const expected=f.map.preparedRole!;
+ // Match every exact sample coordinate and explicit transform; a draft
+ // slice, new pitch or unrelated render mode cannot reuse this receipt.
+ if(p.sourceFrames!==expected.sourceFrames||p.preparedFrames!==expected.preparedFrames||p.timelineStartFrame!==expected.timelineStartFrame||
+  p.clipFrames!==expected.clipFrames||p.pitchSemitones!==expected.pitchSemitones||p.taper!==false||
+  p.renderMode!==undefined||p.warpPoints!==undefined||p.quietPhraseRotation!==undefined||p.draftSlice!==undefined||
+  value.entryShiftMs!==0||value.maximumRateDeviationPercent!==f.map.maximumRateDeviationPercent||
+  JSON.stringify(value.points)!==JSON.stringify(f.map.points)||JSON.stringify(fit(value.baselineFit))!==JSON.stringify(f.map.baselineFit)||
+  JSON.stringify(fit(value.correctedFit))!==JSON.stringify(f.map.correctedFit))return null;
+ return f.map;
+}
+
+export function createKeptLeadClipTempoMap(input:{receipt:KeptLeadReplayReceipt;receiptSha256:string;clipId:string;remixTrackId:string;sessionTempoBpm:number}):PersistedClipTempoMap|null{
+ const r=parseKeptLeadReplayReceipt(input.receipt);if(!r)return null;
+ const f=keptRoleFields(r,input.clipId,input.receiptSha256);if(!f)return null;
+ const p=f.map.preparedRole!,timelineStartMs=Math.round(p.timelineStartFrame/44.1);
+ return parsePersistedClipTempoMap({...f.map,format:FORMAT,clipId:input.clipId,remixTrackId:input.remixTrackId,
+  stemAssetId:f.c.stemAssetId,sourceAssetId:f.c.sourceAssetId,sourceChecksumSha256:f.c.sourceChecksum,stemChecksumSha256:f.c.stemChecksum,
+  sourceOffsetMs:f.sourceOffsetMs,timelineStartMs,durationMs:Math.round((p.timelineStartFrame+p.clipFrames)/44.1)-timelineStartMs,
+  sessionTempoBpm:input.sessionTempoBpm,baseStretchRatio:f.ratio});
+}
+
 export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): LocalTempoMap | null {
   const value = record(raw);
+  if(value?.rateMode==="kept-lead-replay")return parseKeptRoleMap(value,baseStretchRatio);
+  // A kept replay cannot hide inside a legacy/optional preparation.
+  if(record(value?.preparedRole)?.keptReplay!==undefined)return null;
   const rateBound = value?.rateMode === "measured-full-track" ? FULL_TRACK_MEASURED_RATE_DEVIATION_PERCENT : MAX_RATE_DEVIATION_PERCENT;
   if (!value || (value.rateMode !== undefined && value.rateMode !== "measured-full-track") || !Array.isArray(value.points) || value.points.length < 3 || value.points.length > MAX_MAP_POINTS
     || !finite(baseStretchRatio) || baseStretchRatio < 0.1 || baseStretchRatio > 10
@@ -309,9 +358,15 @@ export function parsePersistedClipTempoMap(raw: unknown): PersistedClipTempoMap 
     || !finite(value.sessionTempoBpm) || value.sessionTempoBpm < 20 || value.sessionTempoBpm > 300
     || !finite(value.baseStretchRatio) || value.baseStretchRatio < 0.1 || value.baseStretchRatio > 10
     || Math.abs(map.points.at(-1)!.outputMs - value.durationMs) > TIMING_TOLERANCE_MS
-    || (map.preparedRole && (value.sourceOffsetMs!==0
+    || (map.preparedRole && (!map.preparedRole.keptReplay&&value.sourceOffsetMs!==0
        ||Math.round(map.preparedRole.timelineStartFrame/44.1)!==value.timelineStartMs
        ||Math.round((map.preparedRole.timelineStartFrame+map.preparedRole.clipFrames)/44.1)-value.timelineStartMs!==value.durationMs))) return null;
+  const kept=map.preparedRole?.keptReplay;
+  if(kept){
+    const f=keptRoleFields(kept.receipt,kept.clipId,kept.receiptSha256);
+    if(!f||value.clipId!==f.c.clipId||value.stemAssetId!==f.c.stemAssetId||value.sourceAssetId!==f.c.sourceAssetId||
+      value.sourceChecksumSha256!==f.c.sourceChecksum||value.stemChecksumSha256!==f.c.stemChecksum||value.sourceOffsetMs!==f.sourceOffsetMs)return null;
+  }
 
   return {
     ...map,
@@ -334,9 +389,12 @@ export function parsePersistedClipTempoMap(raw: unknown): PersistedClipTempoMap 
  * invalid or competing prepared binding must not disappear during parsing
  * and expose a different raw/constant-tempo clip. Old non-prepared maps keep
  * their historic permissive parsing; explicit deletions are not resurrected. */
-export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<string>):Map<string,PersistedClipTempoMap>|null {
+export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<string>,requiredKeptLeadClipIds?:unknown):Map<string,PersistedClipTempoMap>|null {
   const maps=new Map<string,PersistedClipTempoMap>();
-  if(raw===undefined)return maps;
+  if(requiredKeptLeadClipIds!==undefined&&(!Array.isArray(requiredKeptLeadClipIds)||requiredKeptLeadClipIds.length>12||
+    requiredKeptLeadClipIds.some(id=>typeof id!=="string"||!id)||new Set(requiredKeptLeadClipIds).size!==requiredKeptLeadClipIds.length))return null;
+  const required=(requiredKeptLeadClipIds as string[]|undefined??[]).filter(id=>liveClipIds.has(id));
+  if(raw===undefined)return required.length?null:maps;
   if(!Array.isArray(raw))return null;
   const seen=new Set<string>(),prepared=new Set<string>();
   for(const candidate of raw){
@@ -350,6 +408,13 @@ export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<str
     const map=parsePersistedClipTempoMap(candidate);
     if(claimsPrepared&&!map?.preparedRole)return null;
     if(map&&!maps.has(id))maps.set(id,map);
+  }
+  if(required.some(id=>!maps.get(id)?.preparedRole?.keptReplay))return null;
+  const kept=[...maps.values()].flatMap(m=>m.preparedRole?.keptReplay?[m.preparedRole.keptReplay]:[]);
+  if(kept.length){
+    const first=kept[0]!;
+    if(kept.some(k=>k.receiptSha256!==first.receiptSha256)||
+      first.receipt.clips.some(c=>liveClipIds.has(c.clipId)&&!maps.get(c.clipId)?.preparedRole?.keptReplay))return null;
   }
   return maps;
 }
@@ -371,7 +436,7 @@ export function clipTempoMapMatches(
     && map.durationMs === identity.durationMs
     && map.sessionTempoBpm === identity.sessionTempoBpm
     && Math.abs(outputSpan - identity.durationMs) <= TIMING_TOLERANCE_MS
-    && map.sourceOffsetMs + sourceSpan <= identity.stemDurationMs + (identity.stemDurationIsRounded ? SOURCE_DURATION_ROUNDING_TOLERANCE_MS : TIMING_TOLERANCE_MS);
+    && (map.preparedRole?.keptReplay?sourceSpan:map.sourceOffsetMs + sourceSpan) <= identity.stemDurationMs + (identity.stemDurationIsRounded ? SOURCE_DURATION_ROUNDING_TOLERANCE_MS : TIMING_TOLERANCE_MS);
 }
 
 export function localTempoSourceAtOutputMs(map: LocalTempoMap, outputMs: number): number {
@@ -405,13 +470,16 @@ export function makeLocalTempoMapWindow(
     || !finite(contextMs) || contextMs < 0 || contextMs > 2_000) return null;
   if(map.preparedRole){
     const p=map.preparedRole;
-    if(sampleRate!==44100||map.uniformStretchRatio===undefined)return null;
+    if(sampleRate!==44100||!p.keptReplay&&map.uniformStretchRatio===undefined)return null;
     const start=Math.min(p.clipFrames,Math.round(outputStartMs*44.1));
     const projectedDuration=Math.round((p.timelineStartFrame+p.clipFrames)/44.1)-Math.round(p.timelineStartFrame/44.1);
     const requestedEnd=outputStartMs+outputDurationMs;
     const end=requestedEnd>=projectedDuration&&requestedEnd>=p.clipFrames/44.1-1?p.clipFrames:
       Math.min(p.clipFrames,Math.round(requestedEnd*44.1));
     if(end<=start)return null;
+    if(p.keptReplay)return {inputStartFrame:0,inputEndFrame:p.sourceFrames,outputStartFrame:start,outputEndFrame:end,
+      renderMap:[{inputFrame:0,outputFrame:0},{inputFrame:p.sourceFrames,outputFrame:p.preparedFrames}],
+      cropStartFrame:start,cropEndFrame:end,preparedRole:p};
     if(!p.taper)return {inputStartFrame:start,inputEndFrame:end,outputStartFrame:start,outputEndFrame:end,
       renderMap:[{inputFrame:0,outputFrame:0},{inputFrame:end-start,outputFrame:end-start}],
       cropStartFrame:0,cropEndFrame:end-start,uniformStretchRatio:1};
@@ -512,6 +580,12 @@ export function renderLocalTempoMapRange(
 ): Float32Array | null {
   if(window.preparedRole){
     const p=window.preparedRole;
+    if(p.keptReplay){
+      const k=p.keptReplay,c=k.receipt.clips.find(x=>x.clipId===k.clipId);
+      if(!c||sampleRate!==44100||explicitPitchSemitones!==p.pitchSemitones||sourceWindow.length!==p.sourceFrames*2)return null;
+      return replayKeptLeadClip(k.receipt,k.clipId,{sourceAssetId:c.sourceAssetId,stemAssetId:c.stemAssetId,
+        sourceChecksum:c.sourceChecksum,stemChecksum:c.stemChecksum,pcm:sourceWindow},window.cropStartFrame,window.cropEndFrame);
+    }
     if(sampleRate!==44100||window.uniformStretchRatio===undefined||explicitPitchSemitones!==p.pitchSemitones
       ||sourceWindow.length!==p.sourceFrames*2)return null;
     const prepared=prepareWholeRoleSource(sourceWindow,window.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation);

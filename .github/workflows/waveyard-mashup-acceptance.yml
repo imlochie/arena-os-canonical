@@ -117,6 +117,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
             ../lib/arena/src/lib/waveyard/studio/independent-local-pulse.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-geometry.test.ts \
+            ../lib/arena/src/lib/waveyard/library/kept-lead-replay.test.ts \
             2>&1 | tee "$evidence/studio-suites.txt"
           # tee masks the exit status, so read the summary back explicitly.
           grep -qE '^# fail 0$' "$evidence/studio-suites.txt" || {
@@ -127,6 +128,24 @@ jobs:
             echo "::error::Studio mashup suites skipped tests. A skip here is the blind spot this job exists to close."
             exit 1
           }
+
+      # Direct Library → Keep → variable Studio → exact preview ranges,
+      # mixer edit/version restore and worker export, using diagnostic PCM.
+      # Also regress the fractional measured BPM loss on ordinary fits.
+      - name: Kept lead and fitted-version database acceptance
+        shell: bash
+        env:
+          DATABASE_URL: postgres://unit@127.0.0.1:1/unit
+        run: |
+          set -euo pipefail
+          evidence="$PWD/generated-artifacts/mashup-linux"
+          mkdir -p "$evidence"
+          scripts/node_modules/.bin/tsx --test --test-reporter=tap --test-force-exit \
+            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard' \
+            lib/arena/src/lib/waveyard/library/service.test.ts 2>&1 | tee "$evidence/kept-lead-db.txt"
+          grep -qE '^ok [0-9]+ - restoring a fitted version rebinds' "$evidence/kept-lead-db.txt"
+          grep -qE '^ok [0-9]+ - kept alternate lead derives.*Standard' "$evidence/kept-lead-db.txt"
+          grep -qE '^# fail 0$' "$evidence/kept-lead-db.txt"
 
       # The route that serves the Studio. Runs its synthetic fixture path and
       # must report a pass, not a skip.

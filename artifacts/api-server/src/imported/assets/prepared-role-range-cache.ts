@@ -13,6 +13,9 @@ type Entry = { key: string; frames: number; last: number; readers: number }
 type Request = {
   key: string; sourceFrames: number; preparedFrames: number;
   pitchSemitones: number; from: number; to: number;
+  /** Optional full-clock scratch budget for a cropped exact role whose
+   * parent shared replay is substantially longer than the returned clip. */
+  workingBytes?:number;
   prepare: () => Promise<Float32Array>;
 };
 type Result = { status: 200; samples: Float32Array } | { status: 409 | 422; error: string };
@@ -85,6 +88,9 @@ export class PreparedRoleRangeCache {
       if (this.pending) {
         if (this.pending.key !== key) return { status: 409, error: "Another prepared role is loading. Retry shortly." };
       } else {
+        if(request.workingBytes!==undefined&&(!Number.isSafeInteger(request.workingBytes)||request.workingBytes<0||
+          this.freeMemory()<request.workingBytes))
+          return {status:409,error:"Not enough free memory for the complete accepted lead clock. Retry shortly."};
         const disk = Math.max(sourceBytes, preparedBytes) > this.ramBytes;
         if (disk) {
           // Budget the input, decoded stereo, elastic output + working arrays,

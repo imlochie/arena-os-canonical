@@ -6061,12 +6061,12 @@ test("restoring a fitted version rebinds the selected timing and mix provenance"
   const [source] = await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:"fixture.wav",mimeType:"audio/wav",storageKey:"fixture/"+randomUUID(),checksumSha256:"a".repeat(64),durationSeconds:6,sampleRate:44100,channels:2,codec:"pcm_s16le",fileSizeBytes:10}).returning();
   const [job] = await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",idempotencyKey:randomUUID(),model:"fixture",requestedDevice:"cpu"}).returning();
   const [stem] = await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:"vocals",engine:"fixture",model:"fixture",modelVersion:"1",storageKey:"fixture/"+randomUUID(),checksumSha256:"b".repeat(64),durationSeconds:6,sampleRate:44100,channels:2,codec:"pcm_s16le",format:"wav",fileSizeBytes:10}).returning();
-  const [remix] = await db.db.insert(schema.remixSessions).values({projectId:project.id,ownerId:LOCAL_OWNER_ID,name:"Restore fixture"}).returning();
+  const [remix] = await db.db.insert(schema.remixSessions).values({projectId:project.id,ownerId:LOCAL_OWNER_ID,name:"Restore fixture",tempoBpm:95.703}).returning();
   const [track] = await db.db.insert(schema.remixTracks).values({remixSessionId:remix.id,stemAssetId:stem.id,name:"Vocal"}).returning();
   const [clip] = await db.db.insert(schema.remixClips).values({remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs:544,durationMs:4000,tempoSyncEnabled:true,pitchShiftSemitones:0}).returning();
   const make = (start:number,depth:number) => {
     const fit={matchedBeats:8,comparedBeats:8,meanErrorMs:10};
-    const map=createPersistedClipTempoMap({clipId:clip.id,remixTrackId:track.id,stemAssetId:stem.id,sourceAssetId:source.id,sourceChecksumSha256:source.checksumSha256,stemChecksumSha256:stem.checksumSha256!,sourceOffsetMs:0,timelineStartMs:start,durationMs:4000,sessionTempoBpm:120,baseStretchRatio:1,map:{
+    const map=createPersistedClipTempoMap({clipId:clip.id,remixTrackId:track.id,stemAssetId:stem.id,sourceAssetId:source.id,sourceChecksumSha256:source.checksumSha256,stemChecksumSha256:stem.checksumSha256!,sourceOffsetMs:0,timelineStartMs:start,durationMs:4000,sessionTempoBpm:remix.tempoBpm,baseStretchRatio:1,map:{
       points:[{sourceMs:0,outputMs:0},{sourceMs:2000,outputMs:2000},{sourceMs:4000,outputMs:4000}],baselineFit:fit,correctedFit:fit,maximumRateDeviationPercent:0,uniformStretchRatio:1,entryShiftMs:0,
     }});
     assert(map);
@@ -6084,6 +6084,14 @@ test("restoring a fitted version rebinds the selected timing and mix provenance"
   const getCurrent=async()=>{const r=await route.GET(new Request(url),params);assert.equal(r.status,200,await r.clone().text());return r.json();};
   const doRestore=async(id:string)=>{const r=await restore.POST(new Request(url+"/versions/"+id+"/restore",{method:"POST"}),{params:Promise.resolve({id:remix.id,versionId:id})});assert.equal(r.status,200,await r.clone().text());return r.json();};
   let current=await getCurrent();assert.equal(current.tracks[0].clips[0].localTempoMap.timelineStartMs,544);
+  assert.equal(current.remix.tempoBpm,95.703);
+  const beforeMixerMap=current.tracks[0].clips[0].localTempoMap;
+  const mixerEdit=await route.PUT(new Request(url,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({
+    ...current.remix,masterVolume:.85,tracks:current.tracks,automation:current.automation,expectedVersion:current.remix.version})}),params);
+  assert.equal(mixerEdit.status,200,await mixerEdit.clone().text());
+  current=await getCurrent();
+  assert.equal(current.remix.tempoBpm,95.703);
+  assert.deepEqual(current.tracks[0].clips[0].localTempoMap,beforeMixerMap,"mixer-only edit must retain fractional measured BPM and ordinary vocal warp");
   const result=await doRestore(v1.id);assert(result.restoredCheckpointId);
   current=await getCurrent();assert.equal(current.tracks[0].clips[0].timelineStartMs,500);
   assert.equal(current.tracks[0].clips[0].localTempoMap.timelineStartMs,500);
@@ -6571,7 +6579,7 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
     writeFileSync(file,encodeWav16(pcm,44100));
     return await checksumFile(file);
   };
-  const seed = async (name: string, seconds: number, bpm: number, frequencies: number[]) => {
+  const seed = async (name: string, seconds: number, bpm: number, frequencies: number[],variable=false) => {
     const file = path.join(root!, name + ".wav");
     writeWav(file, seconds, frequencies[0]! + (deep?7:0));
     const { track } = await service.addTrackFromAudioFile({ ownerId: owner, filePath: file, filename: name + ".wav", mimeType: "audio/wav" });
@@ -6579,7 +6587,7 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
     const [source] = await db.db.select().from(schema.sourceAssets).where(eq(schema.sourceAssets.id, row.sourceAssetId));
     const [job] = await db.db.select().from(schema.processingJobs).where(eq(schema.processingJobs.sourceAssetId, row.sourceAssetId));
     const stems = new Map<string, string>();
-    const beatGrid = Array.from({ length: Math.ceil(seconds * bpm / 60) }, (_, i) => Math.round(i * 60000 / bpm));
+    const beatGrid = Array.from({ length: Math.ceil(seconds * bpm / 60) }, (_, i) => Math.round(i * 60000 / bpm)+(variable&&i%2?12:0));
     const activity: import("../types/passage-compatibility").PassageStemActivity[]=[];
     const { PASSAGE_FINGERPRINT_ENGINE, PASSAGE_FINGERPRINT_ENGINE_VERSION } = await import("../types/passage-compatibility");
     for (const [i, stemType] of roles.entries()) {
@@ -7015,6 +7023,105 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
   const futureLibrary=await service.getTrack(owner,a.track.id);
   assert.equal(futureLibrary!.stems.find(s=>s.stemType==="drums")!.id,newA.get("drums"));
   assert.equal((await handoff(clock,preserveSpecs)).status,400);
+
+  if(!deep){
+    // A separate exact Standard bank, with no hidden residual support.
+    // Deliberately different beat intervals make the accepted B clock
+    // non-affine. All audio here is diagnostic PCM, not a song or demix.
+    const va=await seed("Variable-clock A",20,120,[301,733,230,997]);
+    const vb=await seed("Variable-clock B",26,108,[523,880,330,1400],true);
+    const session=await sessions.createSession(owner,"Variable kept lead diagnostic");
+    const first=await sessions.addTrackToSession({ownerId:owner,sessionId:session.id,trackId:va.track.id});
+    const entryId=first.tracks[0]!.id;
+    await sessions.addTrackToSession({ownerId:owner,sessionId:session.id,trackId:vb.track.id});
+    await sessions.saveSessionState(owner,session.id,entryId,2,{mode:"match",shifts:{}});
+    const picks=[{stemType:"bass" as const,atSeconds:0,donorEntryOffsetMs:0,passageShift:2},
+      {stemType:"vocals" as const,atSeconds:4,donorEntryOffsetMs:4444,passageShift:0}];
+    for(const spec of picks)await sessions.saveStemSelection({ownerId:owner,sessionId:session.id,sessionTrackId:entryId,
+      ...spec,toTrackId:vb.track.id,toStemAssetId:vb.stems.get(spec.stemType)!,fittedStretchRatio:.9,fittedGain:1});
+    const before=await sessions.getSession(owner,session.id);
+    const routes=picks.map(spec=>makeLeadClockRoute({role:spec.stemType,stretch:.9,fromStemAssetId:va.stems.get(spec.stemType)!,
+      toStemAssetId:vb.stems.get(spec.stemType)!,startMs:spec.atSeconds*1000,donorEntryOffsetMs:spec.donorEntryOffsetMs,durationMs:26000,fittedGain:1}));
+    const proof=readLeadClockWitness({version:1,host:{trackId:va.track.id,stemAssetIds:[...va.stems.values()],mixCorrectionAssetId:null,bpm:120,beatGridMs:va.beatGrid},
+      guest:{trackId:vb.track.id,stemAssetIds:[...vb.stems.values()],mixCorrectionAssetId:null,bpm:108,beatGridMs:vb.beatGrid},routes});
+    assert.ok(proof);
+    const plan=planLeadGroove(va.beatGrid,vb.beatGrid,2000,.9,routes,.8,1.2,[120,108]);
+    assert.ok(plan.groove,plan.problem);
+    const {captureKeptLeadGeometry}=await import("./kept-lead-geometry");
+    const geometry=captureKeptLeadGeometry(plan.groove,2000,va.beatGrid);assert.ok(geometry);
+    const gain={vocals:.42,drums:.32,bass:.4,other:.35};
+    const copy=await copyRequest({name:"Kept variable",leadCopy:{sessionId:session.id,itemId:entryId,swapIds:before.swaps.map(s=>s.id),
+      stemMix:gain,keyMatchMode:"match",keyShifts:{},transition:{mode:"manual",crossfadeSeconds:0,keepStems:[],
+      leadClock:{trackId:vb.track.id,start:2,...plan.groove.pin,witness:proof}}}});
+    assert.equal(copy.status,201,await copy.clone().text());
+    const copyId=(await copy.json()).session.id as string;
+    const cold=await sessions.getSession(owner,copyId),keptEntry=cold.tracks.find(t=>t.id===cold.currentSessionTrackId)!;
+    const send=(clock:unknown)=>handoffRoute.POST(new Request("http://localhost/api/library/sessions/"+copyId+"/studio-handoff",{
+      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({sessionTrackIds:[keptEntry.id],keptClock:clock,
+        trackEdits:[{sessionTrackId:keptEntry.id,stemMix:gain,fittedTransforms:picks.map(s=>({stemType:s.stemType,stemAssetId:vb.stems.get(s.stemType),
+          sourceRate:1/.9,pitchShiftSemitones:s.passageShift,fittedGain:1}))}]})}),{params:Promise.resolve({id:copyId})});
+    const requestClock={startMs:geometry.startMs,endMs:geometry.endMs,geometry};
+    const tampered=structuredClone(requestClock);(tampered.geometry.points[2] as {outputMs:number}).outputMs+=1;
+    assert.equal((await send(tampered)).status,400);
+    const result=await send(requestClock);assert.equal(result.status,201,await result.clone().text());
+    const studio=(await result.json()).handoff as Awaited<ReturnType<typeof sessions.sendSessionToStudio>>;
+    const url="http://localhost/api/remixes/"+studio.remixSessionId,params={params:Promise.resolve({id:studio.remixSessionId})};
+    const read=async()=>{const response=await remixRoute.GET(new Request(url),params);assert.equal(response.status,200,await response.clone().text());return await response.json() as any;};
+    const initial=await read(),all=initial.tracks.flatMap((t:any)=>t.clips);
+    assert.equal(all.length,5);assert.ok(all.every((c:any)=>c.localTempoMap?.preparedRole?.keptReplay&&c.sourceRate===null));
+    const donorVoice=all.find((c:any)=>c.stemAssetId===vb.stems.get("vocals")),hostVoice=all.find((c:any)=>c.stemAssetId===va.stems.get("vocals"));
+    assert.ok(donorVoice&&hostVoice);assert.equal(donorVoice.sourceOffsetMs,4444);
+    assert.equal(hostVoice.localTempoMap.preparedRole.timelineStartFrame+hostVoice.localTempoMap.preparedRole.clipFrames,
+      donorVoice.localTempoMap.preparedRole.timelineStartFrame);
+    assert.equal(all.find((c:any)=>c.stemAssetId===vb.stems.get("bass")).pitchShiftSemitones,2);
+    const [initialVersion]=await db.db.select().from(schema.remixVersions).where(eq(schema.remixVersions.remixSessionId,studio.remixSessionId));
+    assert.ok(initialVersion);
+    // Mixer edits keep the exact shared clock and do not refit other roles.
+    const adjusted={...initial,tracks:initial.tracks.map((t:any,i:number)=>i===0?{...t,volume:.2}:t)};
+    const edit=await remixRoute.PUT(new Request(url,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({
+      ...adjusted.remix,tracks:adjusted.tracks,automation:adjusted.automation,expectedVersion:initial.remix.version})}),params);
+    assert.equal(edit.status,200,await edit.clone().text());
+    const edited=await read();
+    assert.deepEqual(edited.tracks.map((t:any)=>t.clips.map((c:any)=>c.localTempoMap)),initial.tracks.map((t:any)=>t.clips.map((c:any)=>c.localTempoMap)));
+    const versionResponse=await versionsRoute.POST(new Request(url+"/versions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Variable lead mixer edit"})}),params);
+    assert.equal(versionResponse.status,201,await versionResponse.clone().text());
+    const version=(await versionResponse.json()).version;
+    const restoreRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/versions/[versionId]/restore/route.ts",import.meta.url).href);
+    for(const id of [initialVersion.id,version.id]){
+      const restored=await restoreRoute.POST(new Request(url+"/versions/"+id+"/restore",{method:"POST"}),{params:Promise.resolve({id:studio.remixSessionId,versionId:id})});
+      assert.equal(restored.status,200,await restored.clone().text());
+    }
+    const state=await read();
+    const assetRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/assets/[id]/route.ts",import.meta.url).href);
+    const {preparedRangeSourceBinding}=await import("../studio/prepared-range-binding");
+    const {decodeWav16}=await import("../mixer/synth");
+    const outputFrames=Math.round(geometry.points.at(-1)!.outputMs*44.1);
+    const mix=new Float32Array(outputFrames*2);
+    for(const track of state.tracks){
+      for(const c of track.clips){
+        const map=c.localTempoMap,p=map.preparedRole,binding=preparedRangeSourceBinding(map);
+        assert.ok(binding);
+        for(let from=0;from<p.clipFrames;from+=44100*10){
+          const to=Math.min(p.clipFrames,from+44100*10);
+          const response=await assetRoute.GET(new Request("http://localhost/api/assets/"+c.stemAssetId+"?nativeClip="+c.id+"&fromFrame="+from+"&toFrame="+to+"&preparedBinding="+encodeURIComponent(binding)),{params:Promise.resolve({id:c.stemAssetId})});
+          assert.equal(response.status,200,response.status===200?"":await response.clone().text());
+          const values=new Float32Array(await response.arrayBuffer());assert.equal(values.length,(to-from)*2);
+          for(let i=0;i<values.length;i++)mix[(p.timelineStartFrame+from)*2+i]+=values[i]!*track.volume*c.gain;
+        }
+      }
+    }
+    const [job]=await db.db.insert(schema.exportJobs).values({projectId:studio.projectId,remixSessionId:studio.remixSessionId,remixVersionId:version.id,
+      requestedById:owner,idempotencyKey:"variable-kept:"+randomUUID(),format:"wav",sampleRate:44100,channels:2}).returning();
+    await handleExportJob({exportJobId:job.id,projectId:studio.projectId,remixSessionId:studio.remixSessionId,remixVersionId:version.id,format:"wav"});
+    const [completed]=await db.db.select().from(schema.exportJobs).where(eq(schema.exportJobs.id,job.id));
+    assert.equal(completed.status,"complete",completed.errorMessage??"exact variable lead export");
+    const [asset]=await db.db.select().from(schema.exportAssets).where(eq(schema.exportAssets.exportJobId,job.id));
+    const output=path.join(root!,"variable-kept-full.wav");await getStorage().getToFile(asset.storageKey,output);
+    const pcm=decodeWav16(readFileSync(output));assert.ok(pcm);
+    assert.equal(pcm.frames,outputFrames);
+    let squares=0;for(let i=0;i<mix.length;i++)squares+=(mix[i]!-pcm.samples[i]!)**2;
+    assert.ok(Math.sqrt(squares/mix.length)*32768<=2,"actual prepared Studio ranges and exact export agree");
+  }
 });
 
 test("protected spectral native Bass and Instruments use the same audible clock in preview, cold Studio and WAV export",async()=>{

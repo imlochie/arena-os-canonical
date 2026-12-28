@@ -3,7 +3,9 @@ import {parsePersistedClipTempoMap,type PersistedClipTempoMap} from "./local-tem
  * checking a draft offset must request the same parent audio and crop. */
 export function preparedRangeSourceBinding(input:PersistedClipTempoMap):string|null{
  const m=parsePersistedClipTempoMap(input),p=m?.preparedRole;
- if(!m||!p||m.uniformStretchRatio===undefined)return null;
+ if(!m||!p)return null;
+ if(p.keptReplay)return JSON.stringify(["kept-lead-range-v1",m.clipId,m.remixTrackId,m.stemAssetId,m.sourceAssetId,m.sourceChecksumSha256,m.stemChecksumSha256,m.sourceOffsetMs,m.durationMs,p.sourceFrames,p.clipFrames,p.pitchSemitones,p.keptReplay.receiptSha256]);
+ if(m.uniformStretchRatio===undefined)return null;
  return JSON.stringify(["prepared-range-v1",m.clipId,m.remixTrackId,m.stemAssetId,m.sourceAssetId,m.sourceChecksumSha256,m.stemChecksumSha256,m.sourceOffsetMs,m.durationMs,m.uniformStretchRatio,p.sourceFrames,p.preparedFrames,p.clipFrames,p.pitchSemitones,p.taper,p.renderMode??null,p.draftSlice?.startFrame??null,p.draftSlice?.parentClipFrames??null,...(p.warpPoints?[p.warpPoints]:[]),...(p.quietPhraseRotation?["quiet-phrase",p.quietPhraseRotation]:[])]);
 }
 export function preparedRangeBindingMatches(input:PersistedClipTempoMap,binding:string|null,expectedVersion:string|null,currentVersion:number):boolean{

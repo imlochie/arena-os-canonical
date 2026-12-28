@@ -18,10 +18,11 @@ import { getStorage } from "@workspace/arena/lib/waveyard/storage";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context";
 
+import { replayKeptLeadClip } from "@workspace/arena/lib/waveyard/library/kept-lead-replay";
 import { preparedRoleRanges, preparedRoleKey, PREPARED_MAX_BYTES, PREPARED_RAM_BYTES } from "../prepared-role-range-cache";
 
 /** Only saved authorized clip bindings can use the prepared-role cache. */
-async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLSearchParams){
+async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSelect,search:URLSearchParams){
   const clipId=search.get("nativeClip");
   const fromRaw=search.get("fromFrame"),toRaw=search.get("toFrame");
   const from=Number(fromRaw),to=Number(toRaw);
@@ -30,15 +31,18 @@ async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLS
   const [row]=await db.select({clip:remixClips,track:remixTracks,remix:remixSessions})
     .from(remixClips).innerJoin(remixTracks,eq(remixClips.remixTrackId,remixTracks.id))
     .innerJoin(remixSessions,eq(remixTracks.remixSessionId,remixSessions.id)).where(eq(remixClips.id,clipId)).limit(1);
-  if(!row||row.remix.projectId!==stem.projectId||row.clip.stemAssetId!==stem.id||row.track.stemAssetId!==stem.id)
+  if(!row||row.clip.stemAssetId!==stem.id||row.track.stemAssetId!==stem.id)
     return Response.json({error:"Prepared clip not found for this asset."},{status:404});
+  // Asset access AND remix access are independently checked: a Studio
+  // session can link an existing Library stem in a different project.
+  await requireProjectRole(userId,row.remix.projectId,"viewer");
   const [version]=await db.select({snapshot:remixVersions.snapshot}).from(remixVersions)
     .where(eq(remixVersions.remixSessionId,row.remix.id)).orderBy(desc(remixVersions.createdAt)).limit(1);
   const [original]=await db.select().from(sourceAssets).where(eq(sourceAssets.id,stem.sourceAssetId)).limit(1);
   let map:PersistedClipTempoMap|undefined;
   try {
-    const bindings=JSON.parse(version?.snapshot??"{}").mashupPlan?.clipTimingMaps;
-    map=parseSavedClipTimingMaps(bindings,new Set([clipId]))?.get(clipId);
+    const plan=JSON.parse(version?.snapshot??"{}").mashupPlan;
+    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds)?.get(clipId);
   }catch{}
   if(!map?.preparedRole||!original||original.projectId!==stem.projectId||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
     !row.clip.tempoSyncEnabled||row.clip.sourceRate!==null||row.clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||
@@ -49,20 +53,35 @@ async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLS
     return Response.json({error:"Saved prepared role no longer matches its original stem and clip."},{status:422});
   if(!preparedRangeBindingMatches(map,search.get("preparedBinding"),search.get("expectedVersion"),row.remix.version))return Response.json({error:"This prepared preview is stale. Reopen or recheck the arrangement."},{status:409});
   const p=map.preparedRole,ratio=map.uniformStretchRatio!;
+  const kept=p.keptReplay;
+  if(row.remix.projectId!==stem.projectId&&!kept)return Response.json({error:"Prepared clip not found for this asset."},{status:404});
+  const exactKeptClip=kept?.receipt.clips.find(c=>c.clipId===kept.clipId);
+  if(kept&&(!exactKeptClip||exactKeptClip.role!==stem.stemType||
+    createHash("sha256").update(JSON.stringify(kept.receipt)).digest("hex")!==kept.receiptSha256))
+    return Response.json({error:"Accepted lead replay identity is invalid."},{status:422});
   if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals")return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
   if(to>p.clipFrames||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)
     return Response.json({error:"Prepared role exceeds the server preview budget or clip range."},{status:422});
-  const key=preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints,p.quietPhraseRotation);
+  const key=kept?JSON.stringify(["kept-lead-replay-v1",stem.id,stem.checksumSha256,kept.clipId,kept.receiptSha256]):
+    preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints,p.quietPhraseRotation);
   const sourceRange=preparedRoleSourceRange(p,from,to);
   if(!sourceRange)return Response.json({error:"Invalid prepared role slice."},{status:422});
   const range=await preparedRoleRanges.read({key,sourceFrames:p.sourceFrames,preparedFrames:p.preparedFrames,
-    pitchSemitones:p.pitchSemitones,from:sourceRange.from,to:sourceRange.to,prepare:async()=>{
+    pitchSemitones:p.pitchSemitones,from:sourceRange.from,to:sourceRange.to,
+    ...(kept?{workingBytes:512*1024*1024+p.sourceFrames*8*3+(kept.receipt.schedule.sourceFrames+kept.receipt.schedule.outputFrames)*8*4}:{}),
+    prepare:async()=>{
       // WAV16 is half the decoded stereo Float32 size. Keep a bounded extra
       // allowance for a legitimate WAV header / metadata.
       const bytes=await getStorage().getBuffer(stem.storageKey,Math.max(PREPARED_RAM_BYTES,p.sourceFrames*4+1024*1024));
       if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)throw Error("Prepared stem checksum mismatch.");
       const decoded=decodeWav16(bytes);
       if(!decoded||decoded.sampleRate!==44100||decoded.channels!==2||decoded.frames!==p.sourceFrames)throw Error("Prepared stem frame clock mismatch.");
+      if(kept){
+        const rendered=replayKeptLeadClip(kept.receipt,kept.clipId,{sourceAssetId:original.id,stemAssetId:stem.id,
+          sourceChecksum:original.checksumSha256,stemChecksum:stem.checksumSha256!,pcm:decoded.samples});
+        if(!rendered||rendered.length!==p.preparedFrames*2)throw Error("Accepted lead replay could not reconstruct the exact clip.");
+        return rendered;
+      }
       return prepareWholeRoleSource(decoded.samples,ratio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation);
     }});
   if(range.status!==200)return Response.json({error:range.error},{status:range.status});
@@ -87,7 +106,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const search=new URL(request.url).searchParams;
     if(search.has("nativeClip")){
       if(!stem)return Response.json({error:"Prepared clips require a stem asset."},{status:400});
-      return await preparedRoleRange(stem,search);
+      return await preparedRoleRange(user.id,stem,search);
     }
     const download = search.get("download") === "1";
     const range = request.headers.get("range");

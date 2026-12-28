@@ -226,11 +226,24 @@ export function planLeadGroove(
 export function constantLeadSpan(groove: LeadGroove, startMs: number, mixGrid: readonly number[]) {
   const endMs = groove.endMs;
   const rate = groove.rateAt(startMs);
-  if (![startMs, endMs, rate].every(Number.isFinite) || startMs < 0 || endMs <= startMs || rate <= 0
+  const leadStart = groove.leadAt(startMs);
+  if (![startMs, endMs, rate, leadStart].every(Number.isFinite) || startMs < 0 || endMs <= startMs || rate <= 0
     || mixGrid.some(ms => {
       if (ms <= startMs || ms >= endMs) return false;
       const local = groove.rateAt(ms);
       return !Number.isFinite(local) || Math.abs(local - rate) > 1e-6;
     })) return null;
+  // rateAt deliberately snaps near-nominal playback rates to avoid tiny
+  // browser-rate changes. That does NOT make the accepted lead geometry
+  // affine. Studio must not flatten a distinct measured source position
+  // merely because every reported playback-rate bin is the same.
+  const vertices=[startMs,...mixGrid.filter(ms=>ms>startMs&&ms<endMs),endMs];
+  if(vertices.some(ms=>{
+    const lead=groove.leadAt(ms);
+    // Millisecond-quantised input grids may differ by the endpoint
+    // rounding at both the cue and vertex. Permit only that bounded
+    // quantisation, not an error which accumulates across intervals.
+    return !Number.isFinite(lead)||Math.abs(lead-(leadStart+(ms-startMs)/rate))>1+1/rate+1e-6;
+  }))return null;
   return { startMs, endMs, rate };
 }

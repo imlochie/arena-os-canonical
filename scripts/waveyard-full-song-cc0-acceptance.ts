@@ -191,7 +191,7 @@ async function main() {
   // another donor separation or choose an easier diagnostic excerpt.
   const summary=(additional:unknown)=>({revision:process.env.GITHUB_SHA,separationAccepted,
     ...baseline,additionalPair:additional,listeningParity:"not evaluated",
-    scope:"actual full CC0 recording Standard banks and DB-backed routes, no Stem.fm reference"});
+    scope:"actual full CC0 recording Standard banks and DB-backed routes, including exact measured-tempo mixer edits, no Stem.fm reference"});
   write("acceptance.json",summary(null));
   const secondBacking=fullBank("busking-in-the-sunlight",alternateBed,alternate.audioSha256);
   const second=evaluatePair("acoustic-contrast",secondBacking,alternateBed);

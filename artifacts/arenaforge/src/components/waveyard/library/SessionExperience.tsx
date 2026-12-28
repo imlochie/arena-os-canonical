@@ -5,6 +5,7 @@ import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-ba
 import Link from "@/routing/Link";
 import { resolveCompleteBedAuthority, canUseRawDonorBedKey } from "@workspace/arena/lib/waveyard/library/complete-bed-authority";
 import { LeadComparison, leadTime, type LeadPreview } from "./LeadComparison";
+import { captureKeptLeadGeometry,type KeptClockHandoff } from "@workspace/arena/lib/waveyard/library/kept-lead-geometry";
 import { constantLeadSpan, firstRhythmGap, planLeadGroove } from "@workspace/arena/lib/waveyard/library/lead-groove";
 import { makeLeadClockRoute, readLeadClockWitness, resolveLeadClockGrids, witnessMatchesBanks, witnessedLeadRoute, type LeadClockFitRoute, type LeadClockBank } from "@workspace/arena/lib/waveyard/library/lead-clock-witness";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -4935,7 +4936,7 @@ export default function SessionExperience({
           return;
         }
         const keptEntry = latest.session.tracks.find(item => handoffTrackIds.includes(item.id) && item.transition.leadClock);
-        let keptClock: { startMs: number; endMs: number; rate: number } | undefined;
+        let keptClock: KeptClockHandoff | undefined;
         if (keptEntry) {
           const lead = savedLead;
           if (keptEntry.id !== currentItem?.id || handoffTrackIds.length !== 1 || !lead || lead.speed !== 1
@@ -4944,11 +4945,12 @@ export default function SessionExperience({
             return;
           }
           const span = constantLeadSpan(lead.groove, lead.start * 1000, lead.hostBeatGridMs);
-          if (!span) {
-            setStatus("Studio cannot yet preserve a kept lead with changing or unverified tempo. No arrangement was created.");
-            return;
+          if(span)keptClock=span;
+          else{
+            const geometry=captureKeptLeadGeometry(lead.groove,lead.start*1000,lead.hostBeatGridMs);
+            if(!geometry){setStatus("The kept lead clock could not be verified. No arrangement was created.");return;}
+            keptClock={startMs:geometry.startMs,endMs:geometry.endMs,geometry};
           }
-          keptClock = span;
         }
         const response = await fetch(`/api/library/sessions/${latest.session.id}/studio-handoff`, {
           method: "POST",

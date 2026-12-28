@@ -137,3 +137,11 @@ test("Studio span is constant only on the actual selected measured clock", () =>
   const malformed = { ...stable, rateAt: (ms: number) => ms >= 9000 ? NaN : .9 };
   assert.equal(constantLeadSpan(malformed, 7200, mix), null);
 });
+
+test("nominal browser rate snapping cannot disguise non-affine accepted geometry",()=>{
+ const jitter=fit(parts,mix.map((ms,i)=>ms/.9+i*.4)).groove;
+ assert.ok(jitter);
+ assert.equal(jitter.rateAt(7200),.9);assert.equal(jitter.rateAt(7650),.9);
+ assert.ok(Math.abs(jitter.leadAt(jitter.endMs)-jitter.leadAt(7200)-(jitter.endMs-7200)/.9)>8);
+ assert.equal(constantLeadSpan(jitter,7200,mix),null);
+});

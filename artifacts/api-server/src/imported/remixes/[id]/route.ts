@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isUuid } from "@workspace/arena/lib/api/ids";
 
 import { nearestBeat } from "@workspace/arena/lib/waveyard/types";
@@ -164,7 +165,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
       instantMixContract = verifiedMix.contract;
     }
     const bindings = (mashupPlan as Record<string, unknown>).clipTimingMaps;
-    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)));
+    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)),(mashupPlan as Record<string,unknown>).requiredKeptLeadClipIds);
     if(!maps)throw Response.json({error:"Saved prepared clip timing bindings are invalid or duplicated. Regenerate the fit."},{status:422});
     for(const [id,map] of maps)mapByClipId.set(id,map);
   }
@@ -176,7 +177,10 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     if (!map) return clip;
     const stem = stemById.get(clip.stemAssetId);
     const source = stem ? sourceById.get(stem.sourceAssetId) : undefined;
-    if (!stem || !source || source.projectId !== stem.projectId || stem.projectId !== remix.projectId
+    const kept=map.preparedRole?.keptReplay;
+    if(kept&&createHash("sha256").update(JSON.stringify(kept.receipt)).digest("hex")!==kept.receiptSha256)
+      throw Response.json({error:"The saved accepted lead clock is invalid."},{status:422});
+    if (!stem || !source || source.projectId !== stem.projectId || !kept&&stem.projectId !== remix.projectId
       || stem.format?.toLowerCase() !== "wav"
       || stem.channels !== 2
       || !clipTempoMapMatches(map, {
@@ -424,6 +428,13 @@ export async function PUT(
     // edit must not round away the persisted native clock. Validate before
     // the transaction so a rejected transform never corrupts the saved blend.
     const currentState = await stateFor(remix);
+    // Ordinary full-song fits also bind the exact measured BPM, even
+    // without a preparedRole. A mixer-only PUT carries the same BPM but
+    // normaliseRemixState rounds it; that used to orphan the entire saved
+    // vocal warp (e.g. 95.703 -> 95.70) on a real contrasting song pair.
+    // Preserve exact BPM only when the user did not request a tempo edit.
+    const hasSavedTiming=currentState.tracks.some(t=>t.clips.some(c=>"localTempoMap" in c&&!!c.localTempoMap));
+    if(hasSavedTiming&&rawInput.tempoBpm===remix.tempoBpm)input={...input,tempoBpm:remix.tempoBpm};
     const nativeClips = new Map(currentState.tracks.flatMap(track =>
       track.clips.flatMap(clip => "localTempoMap" in clip && clip.localTempoMap?.preparedRole
         ? [[clip.id, clip] as const] : [])));
@@ -435,7 +446,7 @@ export async function PUT(
       for (const track of input.tracks) {
         for (const clip of track.clips) {
           const original = clip.id ? nativeClips.get(clip.id) : undefined;
-          if (original && (clip.sourceOffsetMs !== original.sourceOffsetMs
+          if (original && (clip.stemAssetId!==original.stemAssetId||track.id!==original.remixTrackId||clip.sourceOffsetMs !== original.sourceOffsetMs
             || clip.timelineStartMs !== original.timelineStartMs
             || clip.durationMs !== original.durationMs
             || clip.pitchShiftSemitones !== original.pitchShiftSemitones
