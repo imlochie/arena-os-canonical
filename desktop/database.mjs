@@ -4,9 +4,10 @@
  * SQL migrations transactionally; stop with pg_ctl, never delete on failure.
  */
 import { spawn } from "node:child_process";
-import { access, mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, writeFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import pg from "pg";
+import { isConfirmedLoopbackBindFailure, LoopbackBindFailure } from "./postgres-loopback-start.mjs";
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -137,6 +138,10 @@ export class DesktopDatabase {
     // pg_ctl starts the server with a restricted token. Launching postgres.exe
     // directly is refused when the user is an elevated administrator.
     const serverLog = path.join(this.root, "logs/postgres.log");
+    const logStart = await stat(serverLog).then(info=>info.size,error=>{
+      if(error.code==="ENOENT")return 0;
+      throw error;
+    });
     const started = await new Promise((resolve, reject) => {
       const starter = spawn(path.join(this.bin, "pg_ctl.exe"), [
         "-D", this.dir, "-w", "-t", "60", "-l", serverLog,
@@ -147,9 +152,17 @@ export class DesktopDatabase {
     });
     this.child = { exitCode: null };
     if (started !== 0) {
-      const detail = await readFile(serverLog, "utf8").then(text => text.slice(-2000), () => "");
+      const fresh = await readFile(serverLog).then(bytes=>bytes.subarray(logStart<=bytes.length?logStart:0).toString("utf8"),()=>"");
+      const detail=fresh.slice(-2000);
       this.log("database", detail);
-      throw new Error(`PostgreSQL could not start (pg_ctl exit ${started})${detail ? `: ${detail.trim().split("\n").pop()}` : ""}`);
+      const message=`PostgreSQL could not start (pg_ctl exit ${started})${detail ? `: ${detail.trim().split("\n").pop()}` : ""}`;
+      const pidAbsent=await access(path.join(this.dir,"postmaster.pid")).then(()=>false,error=>error.code==="ENOENT");
+      if(started===1&&isConfirmedLoopbackBindFailure(fresh,pidAbsent)){
+        // No live database to stop; leave its data and logs intact.
+        this.child=null;
+        throw new LoopbackBindFailure(message);
+      }
+      throw new Error(message);
     }
     const deadline = Date.now() + 60_000;
     let ready = false;

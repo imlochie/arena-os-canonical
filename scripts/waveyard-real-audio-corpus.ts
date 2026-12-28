@@ -74,6 +74,20 @@ function pinnedUrl(repository: string, commit: string, path: string): string {
   return `https://raw.githubusercontent.com/${repoPath}/${commit}/${encodedPath}`;
 }
 
+/** Recover a transient upstream service error on the SAME pinned URL.
+ * No alternate source, no retry of forbidden/not-found or bad checksum bytes. */
+export async function fetchPinnedCorpusResponse(
+  url:string, request:typeof fetch=fetch,
+  wait:(ms:number)=>Promise<void>=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
+):Promise<Response>{
+  for(let attempt=0;;attempt++){
+    const response=await request(url,{signal:AbortSignal.timeout(120_000)});
+    if(attempt===2||![429,500,502,503,504].includes(response.status))return response;
+    await response.body?.cancel();
+    await wait(attempt===0?1000:3000);
+  }
+}
+
 async function ensurePinnedFile(options: {
   repository: string;
   commit: string;
@@ -98,7 +112,7 @@ async function ensurePinnedFile(options: {
     return null;
   }
 
-  const response = await fetch(pinnedUrl(options.repository, options.commit, options.upstreamPath));
+  const response = await fetchPinnedCorpusResponse(pinnedUrl(options.repository, options.commit, options.upstreamPath));
   if (!response.ok) {
     options.failures.push(`${options.upstreamPath}: HTTP ${response.status}`);
     return null;

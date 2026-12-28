@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { fetchPinnedCorpusResponse } from "./waveyard-real-audio-corpus.ts";
 
 const manifestPath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -91,4 +92,24 @@ test("the corpus explicitly keeps musical ground truth unverified", () => {
   for (const field of ["bpm", "key", "semanticSections", "stemContent", "separationQuality", "musicalQuality"]) {
     assert.ok(manifest.groundTruth.fields.includes(field), `ground-truth limitations must include ${field}`);
   }
+});
+
+test("pinned corpus retries temporary 503 on the same immutable URL only",async()=>{
+ const url="https://raw.githubusercontent.com/example/repo/pinned/catalog.json";
+ const urls:string[]=[],delays:number[]=[];
+ const statuses=[503,503,200];
+ const response=await fetchPinnedCorpusResponse(url,(async(input)=>{
+   urls.push(String(input));return new Response(null,{status:statuses.shift()!});
+ }) as typeof fetch,async ms=>{delays.push(ms)});
+ assert.equal(response.status,200);
+ assert.deepEqual(urls,[url,url,url]);assert.deepEqual(delays,[1000,3000]);
+});
+test("pinned corpus never retries forbidden/not-found and bounds service retries",async()=>{
+ for(const status of [403,404,503]){
+  let calls=0;
+  const response=await fetchPinnedCorpusResponse("https://example.invalid/pinned",async()=>{
+    calls++;return new Response(null,{status});
+  },async()=>{});
+  assert.equal(response.status,status);assert.equal(calls,status===503?3:1);
+ }
 });

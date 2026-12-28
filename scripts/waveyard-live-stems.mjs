@@ -347,10 +347,14 @@ if (mashupEvaluationOnly) {
   // The timing-only browser run loops its recipient media element while it
   // measures several swaps in sequence. Keep the compressed fixture compact;
   // the loop prevents a slow WebKit run from naturally ending the session.
-  assets.set("a-source", wav(20, 130));
+  // Session controls exercise pause/resume and live donor insertion, not
+  // natural queue advancement. Give that longer interaction actual media
+  // headroom rather than letting WebKit's headless clock reach the test EOF.
+  const recipientDuration=sessionControlsOnly?60:20;
+  assets.set("a-source", wav(recipientDuration, 130));
   assets.set("b-source", wav(8, 230));
   tracks = ["a", "b", "c"].map((id, index) => {
-    const duration = [20, 8, 12][index];
+    const duration = [recipientDuration, 8, 12][index];
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
       assets.set(key, wav(duration, 130 + index * 100 + i * 40));
@@ -3130,6 +3134,9 @@ try {
     const pausedClock = await currentDeck.locator("audio").first().evaluate(audio => audio.currentTime);
     await page.waitForTimeout(200);
     const settledPausedClock = await currentDeck.locator("audio").first().evaluate(audio => audio.currentTime);
+    assert.equal(session.currentSessionTrackId,"a",`${engineName}: pause must retain the recipient track`);
+    assert.ok(await currentDeck.locator("audio").evaluateAll(elements=>elements.length===4&&
+      elements.every(audio=>window.audioProbe.assetUrl(audio).includes("/a-"))));
     assert.ok(Math.abs(settledPausedClock - pausedClock) < 0.08,
       `${engineName}: pausing freezes the actual session audio clock`);
     await play.click();
@@ -3198,6 +3205,27 @@ try {
     const donorChoice = currentDeck.getByTestId("live-swap-candidate-vocals-b");
     await donorChoice.waitFor({ timeout: 10_000 });
     const beforeReviewSwaps = structuredClone(session.swaps);
+    // Observe every unchanged channel during the whole donor operation, not
+    // just one arbitrary instant. A genuine sustained interruption must fail,
+    // even if the channel eventually starts again.
+    await page.evaluate(()=>{
+      const watched=[...document.querySelectorAll('[data-role="current"] audio')]
+        .filter(audio=>!window.audioProbe.assetUrl(audio).endsWith("/a-vocals"))
+        .map(audio=>({audio,source:window.audioProbe.assetUrl(audio),since:0,maxPausedMs:0}));
+      const sample=()=>{
+        const now=performance.now();
+        for(const item of watched){
+          if(item.audio.paused){
+            if(!item.since)item.since=now;
+            item.maxPausedMs=Math.max(item.maxPausedMs,now-item.since);
+          }else if(item.since){
+            item.maxPausedMs=Math.max(item.maxPausedMs,now-item.since);item.since=0;
+          }
+        }
+      };
+      const interval=setInterval(sample,20);sample();
+      window.__unchangedStemContinuity={finish(){sample();clearInterval(interval);return watched.map(({source,maxPausedMs})=>({source,maxPausedMs}));}};
+    });
     // The constant-tone control has no source-verified vocal phrase.
     // Clicking it must stage review, not silently pretend it is a musical fit.
     await donorChoice.click();
@@ -3219,6 +3247,17 @@ try {
     assert.equal(session.currentSessionTrackId, "a", `${engineName}: the live swap keeps the intended session track current`);
     assert.equal(session.swaps.find(swap => swap.sessionTrackId === "a" && swap.stemType === "vocals")?.toTrackId,
       "b", `${engineName}: the selected donor is saved against the vocal layer`);
+    await page.waitForFunction(before=>{
+      const originals=before.filter(item=>!item.source.endsWith("/a-vocals"));
+      const current=[...document.querySelectorAll('[data-role="current"] audio')];
+      return originals.length===3&&originals.every(item=>current.some(audio=>
+        window.audioProbe.assetUrl(audio)===item.source&&!audio.paused&&audio.currentTime>item.time));
+    },clocksBeforeSwap,{timeout:500,polling:25});
+    const continuity=await page.evaluate(()=>window.__unchangedStemContinuity.finish());
+    console.log("SESSION_UNCHANGED_STEM_CONTINUITY "+engineName+" "+JSON.stringify(continuity));
+    assert.equal(continuity.length,3);
+    assert.ok(continuity.every(item=>item.maxPausedMs<=400),
+      `${engineName}: a retained channel was interrupted longer than the bounded recovery window: ${JSON.stringify(continuity)}`);
     const swapAudioState = await currentDeck.locator("audio").evaluateAll(elements =>
       elements.map(audio => ({ source: window.audioProbe.assetUrl(audio), time: audio.currentTime, paused: audio.paused })),
     );

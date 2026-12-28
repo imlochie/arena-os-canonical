@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { ARENA_BACKUP_SCOPES, ARENA_WAVEYARD_BACKUP_PARTS, dataRoot } from "./data-paths.mjs";
 import { DesktopDatabase } from "./database.mjs";
+import { startDatabaseOnAvailablePort } from "./postgres-loopback-start.mjs";
 import {
   backupContentSummary,
   createArenaBackup,
@@ -526,9 +527,12 @@ async function start() {
   log = (scope, text) => appendFileSync(path.join(root, "logs/desktop.log"), `${new Date().toISOString()} [${scope}] ${text.trim()}\n`);
   const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "stage");
   const dbPassword = password(root);
-  const dbPort = await port();
-  database = new DesktopDatabase({ resources, root, port: dbPort, password: dbPassword, log });
-  await database.start();
+  const {port:dbPort}=await startDatabaseOnAvailablePort({
+    pickPort:port,
+    create:dbPort=>new DesktopDatabase({resources,root,port:dbPort,password:dbPassword,log}),
+    onCandidate:db=>{database=db;},
+    onRetry:(dbPort,error)=>log("database",`Retrying confirmed loopback bind failure on port ${dbPort}: ${error.message}`),
+  });
 
   // A stable origin preserves browser-local model selections across restarts.
   const portFile = path.join(root, "runtime/vite-express-port.json");

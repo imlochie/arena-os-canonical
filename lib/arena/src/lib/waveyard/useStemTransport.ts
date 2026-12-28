@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
+import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
@@ -1298,6 +1299,8 @@ export function useStemTransport(
 
   useEffect(() => {
     if (!playing) return;
+    let channelRecovery=new PausedChannelRecovery();
+    let channelRecoveryRequest=playRequest.current;
     const tick = (now: number) => {
       // A handoff can replace the active channel set while the previous
       // animation frame is already queued. Do not validate removed elements
@@ -1339,12 +1342,44 @@ export function useStemTransport(
         return;
       }
       const resyncedIds: string[] = [];
+      if(channelRecoveryRequest!==playRequest.current){
+        channelRecoveryRequest=playRequest.current;
+        channelRecovery=new PausedChannelRecovery();
+      }
       for (const id of playbackIds) {
         const element = media.current[id];
+        if(element&&wantsPlayback.current&&!recoveryInFlight.current
+          &&document.visibilityState==="visible"&&context.current?.state==="running"){
+          const guard=channelRecovery;
+          const decision=guard.observe(id,now,element);
+          if(decision==="fail"){
+            setError("A stem repeatedly stopped during playback. Activate Play stems to retry.");
+            pause();return;
+          }
+          if(decision==="resume"){
+            const request=playRequest.current;
+            if(Math.abs(element.currentTime-current)>.075)element.currentTime=current;
+            void startMediaWithin(element,CHANNEL_RECOVERY_TIMEOUT_MS).then(outcome=>{
+              guard.settled(id);
+              if(request!==playRequest.current||media.current[id]!==element){
+                // A late completion must never undo an explicit pause.
+                if(!wantsPlayback.current)element.pause();
+                return;
+              }
+              if(!wantsPlayback.current){element.pause();return;}
+              if(outcome.status!=="started"||element.paused||element.error){
+                setError("A required stem stopped during playback. Activate Play stems to retry.");
+                pause();return;
+              }
+              liveLayers.current?.sync([id]);
+            });
+          }
+        }
         // This is a browser-level drift correction, not a sample-perfect DAW claim.
         if (
           element &&
           element !== anchor &&
+          !element.seeking && !element.ended &&
           Math.abs(element.currentTime - current) > 0.075
         ) {
           element.currentTime = current;

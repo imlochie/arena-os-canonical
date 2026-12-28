@@ -51,6 +51,14 @@ jobs:
         run: |
           pnpm --filter @workspace/api-server run build
           test -s artifacts/api-server/dist/waveyard-separation-worker.mjs
+      # Reuse only the existing public CC0 input cache. The corpus verifier
+      # rechecks every pinned license proof and byte hash before use. This
+      # restore-only action cannot publish any recording or model cache.
+      - name: Restore existing verified public corpus cache
+        uses: actions/cache/restore@v4
+        with:
+          path: generated-artifacts/waveyard-real-audio
+          key: waveyard-public-evidence-${{ runner.os }}-${{ hashFiles('scripts/fixtures/waveyard-real-audio/corpus.json') }}
       - name: Run full CC0 songs through production separation and Studio
         run: scripts/node_modules/.bin/tsx scripts/waveyard-full-song-cc0-acceptance.ts
       - name: Retain technical evidence only
