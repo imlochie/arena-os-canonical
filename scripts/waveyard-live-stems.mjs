@@ -3182,6 +3182,15 @@ try {
     const pausedClock = await currentDeck.locator("audio").first().evaluate(audio => audio.currentTime);
     await page.waitForTimeout(200);
     const settledPausedClock = await currentDeck.locator("audio").first().evaluate(audio => audio.currentTime);
+    if(session.currentSessionTrackId!=="a"){
+      console.error("SESSION_CONTROLS_PAUSE_ADVANCED "+engineName+" "+JSON.stringify(await page.evaluate(()=>({
+        status:document.querySelector('[data-testid="session-status"]')?.textContent,
+        decks:[...document.querySelectorAll('[data-testid="session-deck-a"],[data-testid="session-deck-b"]')].map(deck=>({
+          role:deck.getAttribute("data-role"),media:[...deck.querySelectorAll("audio")].map(audio=>({asset:window.audioProbe.assetUrl(audio),time:audio.currentTime,duration:audio.duration,ended:audio.ended,paused:audio.paused}))
+        })),
+        pageErrors:window.audioProbe.pageErrors.slice(-6),playRejections:window.audioProbe.playRejections.slice(-6)
+      }))));
+    }
     assert.equal(session.currentSessionTrackId,"a",`${engineName}: pause must retain the recipient track`);
     assert.ok(await currentDeck.locator("audio").evaluateAll(elements=>elements.length===4&&
       elements.every(audio=>window.audioProbe.assetUrl(audio).includes("/a-"))));
@@ -3223,6 +3232,25 @@ try {
       throw error;
     }
 
+    // A stale/media-specific EOF must not advance a complete bank whose
+    // other real clocks are still near the beginning. Inject only the
+    // event's reported properties, not a seek or a changed audio buffer.
+    await page.evaluate(()=>{
+      const media=[...document.querySelectorAll('[data-role="current"] audio')];
+      const lane=media[0];if(!lane||media.length!==4||media.slice(1).some(a=>a.currentTime>=a.duration-.5))throw Error("EOF isolation fixture requires four early native lanes.");
+      const oldTime=Object.getOwnPropertyDescriptor(lane,"currentTime"),oldEnded=Object.getOwnPropertyDescriptor(lane,"ended");
+      try{
+        Object.defineProperty(lane,"currentTime",{configurable:true,get:()=>lane.duration});
+        Object.defineProperty(lane,"ended",{configurable:true,get:()=>true});
+        lane.dispatchEvent(new Event("ended",{bubbles:false}));
+      }finally{
+        if(oldTime)Object.defineProperty(lane,"currentTime",oldTime);else delete lane.currentTime;
+        if(oldEnded)Object.defineProperty(lane,"ended",oldEnded);else delete lane.ended;
+      }
+    });
+    await page.waitForTimeout(150);
+    assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the recipient`);
+    assert.ok(await currentDeck.locator("audio").evaluateAll(elements=>elements.length===4&&elements.every(audio=>window.audioProbe.assetUrl(audio).includes("/a-"))));
     await currentDeck.getByTestId("quick-isolate-vocals").click();
     try {
       await page.waitForFunction(() => {
@@ -4666,6 +4694,94 @@ try {
       assert.equal(await mashup.getByTestId("mashup-plan").count(),0,"changed composition invalidates the old plan");
       assert.equal(await mashup.getByRole("button",{name:"Save as project remix"}).count(),0,"the previous plan cannot be saved with new stem choices");
       console.log("PASS: Studio never substitutes a partial arrangement for unavailable Full Length; explicit selection, pending configuration locks and the saved strategy agree.");
+      // This is the actual Studio control with two distinct canonical PCM
+      // response fixtures, not a musical-quality or inference benchmark.
+      // A/B must retain the verified previous audio and save only the
+      // explicitly promoted plan, even when the next structural fit refuses.
+      const matchRoute=`**/api/waveyard/projects/${studioProjectId}/mashup`;
+      await page.unroute(matchRoute);
+      const nativeBankFingerprint="d".repeat(64),repeatFingerprint="b".repeat(64),onceFingerprint="c".repeat(64);
+      const nativeSaves=[],nativeRequests=[];
+      const fixtureFrames=4*44100,voiceFrames=2*44100;
+      const testNativeWav=(once)=>{
+        // Existing test-tone helper emits 22.05kHz: 8s of samples at 44.1kHz
+        // represents 4s of canonical stereo PCM16, independent of content.
+        const bytes=wav(8,once?330:220,.08,false,2);
+        bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(44100*4,28);return bytes;
+      };
+      const testNativePlan=(body)=>{
+        const once=!!body.nativeVocalPlayOnce,lead=body.instrumentalSourceId,vocal=body.vocalsSourceId;
+        const pass=(start,frames,tempoMap)=>({timelineStartFrame:start,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
+        const tempoMap={points:[{sourceMs:0,outputMs:0},{sourceMs:2000,outputMs:2000}],correctedFit:{matchedBeats:0,comparedBeats:0}};
+        const voice={role:"vocals",native:false,sourceId:vocal,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),
+          preparedSourceFrames:voiceFrames,preparedOutputFrames:voiceFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,
+          passes:once?[pass(0,voiceFrames,tempoMap)]:[pass(0,voiceFrames,tempoMap),pass(voiceFrames,voiceFrames,tempoMap)],...(once?{vocalPlayOnce:true}:{})};
+        const roles=[voice,...["bass","drums","other"].map((role,i)=>({role,native:true,sourceId:lead,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),
+          preparedSourceFrames:fixtureFrames,preparedOutputFrames:fixtureFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,fixtureFrames,null)]}))];
+        return {nativeBankFingerprint,nativePlanFingerprint:once?onceFingerprint:repeatFingerprint,
+          nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(once?{nativeVocalPlayOnce:true}:{})}};
+      };
+      await page.route(matchRoute,async route=>{
+        const body=route.request().postDataJSON();
+        if(body.action==="native-banks"){
+          const bank=id=>({sourceId:id,kind:"four",roles:["bass","drums","other","vocals"],fingerprint:"e".repeat(64)});
+          return route.fulfill({json:{vocal:bank(body.vocalsSourceId),bed:bank(body.instrumentalSourceId),nativeBankFingerprint}});
+        }
+        nativeRequests.push(body);
+        if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
+        const planned=testNativePlan(body);
+        if(body.action==="plan")return route.fulfill({json:planned});
+        if(body.nativePlanFingerprint!==planned.nativePlanFingerprint)return route.fulfill({status:409,json:{error:"Wrong arrangement fingerprint."}});
+        if(body.action==="render")return route.fulfill({contentType:"audio/wav",body:testNativeWav(!!body.nativeVocalPlayOnce),
+          headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(fixtureFrames)}});
+        if(body.action==="save"){nativeSaves.push(body);return route.fulfill({status:201,json:{ok:true,nativePlanFingerprint:planned.nativePlanFingerprint}});}
+        return route.fulfill({status:422,json:{error:"Unrequested native operation"}});
+      });
+      await page.reload({waitUntil:"domcontentloaded"});
+      await page.getByRole("heading",{name:"Mixer console"}).waitFor();
+      await page.getByRole("tab",{name:"Analyze",exact:true}).click();
+      const native=mashup.getByTestId("native-source-audition");
+      await native.locator("summary").click();
+      await native.getByLabel("Native audition roles").selectOption("bed-vocal");
+      const ending=native.getByLabel("Native vocal arrangement"),planButton=native.getByRole("button",{name:"Plan this blend",exact:true}),
+        renderButton=native.getByRole("button",{name:"Audition full blend",exact:true}),active=native.getByTestId("audio-native-source"),
+        reference=native.getByTestId("audio-native-vocal-reference");
+      assert.equal(await ending.inputValue(),"repeat");
+      await planButton.click();await renderButton.click();await active.waitFor();
+      const firstUrl=await active.getAttribute("src");assert.ok(firstUrl?.startsWith("blob:"));
+      await ending.selectOption("once");await reference.waitFor();
+      assert.equal(await reference.getAttribute("src"),firstUrl,"previous exact verified audio survives the new selection");
+      assert.equal(await active.count(),0);assert.equal(await native.getByRole("button",{name:"Keep in Studio"}).count(),0);
+      await planButton.click();await renderButton.click();await active.waitFor();
+      const secondUrl=await active.getAttribute("src");assert.notEqual(secondUrl,firstUrl);
+      await page.waitForFunction(()=>["audio-native-source","audio-native-vocal-reference"].every(id=>{
+        const a=document.querySelector(`[data-testid="${id}"]`);return a?.readyState>=1&&Math.abs(a.duration-4)<.02;
+      }));
+      await active.evaluate(a=>a.currentTime=1.25);
+      await native.getByRole("button",{name:"Hear previous at same position"}).click();
+      await page.waitForFunction(()=>{
+        const a=document.querySelector('[data-testid="audio-native-vocal-reference"]'),b=document.querySelector('[data-testid="audio-native-source"]');
+        return a&&!a.paused&&a.currentTime>=1.24&&a.currentTime<2.5&&b?.paused;
+      });
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();
+      assert.equal(await ending.inputValue(),"repeat");assert.equal(await active.getAttribute("src"),firstUrl);
+      assert.equal(await reference.getAttribute("src"),secondUrl);
+      const requestsBeforeSave=nativeRequests.length;
+      await native.getByRole("button",{name:"Keep in Studio"}).click();
+      await native.getByRole("button",{name:"Saved editable remix"}).waitFor();
+      assert.equal(nativeRequests.length,requestsBeforeSave+1,"promoting reference does not regenerate the mix");
+      assert.equal(nativeSaves.length,1);assert.equal(nativeSaves[0].nativePlanFingerprint,repeatFingerprint);
+      assert.equal(nativeSaves[0].nativeVocalPlayOnce,undefined);
+      await ending.selectOption("opening");await planButton.click();
+      await native.getByRole("alert").filter({hasText:"No verified opening for this control."}).waitFor();
+      assert.equal(await reference.getAttribute("src"),firstUrl,"a failed new arrangement cannot discard the last listenable one");
+      assert.equal(await native.getByRole("button",{name:"Keep in Studio"}).count(),0);
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();
+      assert.equal(await ending.inputValue(),"repeat");assert.equal(await active.getAttribute("src"),firstUrl);
+      await native.getByLabel("Native audition balance").selectOption("unity");
+      assert.equal(await reference.count(),0,"mix-setting change revokes the old reference");
+      assert.equal(await active.count(),0,"mix-setting change revokes the old active preview");
+      console.log("PASS: exact vocal-arrangement A/B uses the same timestamp, promotes the matching saved fingerprint, preserves a reference on refusal, and clears both on mix change.");
     }finally{
       releaseIntentCompare();
       studioProjectData=originalProject;

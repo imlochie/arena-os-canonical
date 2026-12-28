@@ -29,7 +29,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install Waveyard app and browser-runner dependencies
-        run: pnpm install --frozen-lockfile --filter "@workspace/arenaforge..." --filter "@workspace/api-server..."
+        run: pnpm install --frozen-lockfile --filter "@workspace/arenaforge..." --filter "@workspace/api-server..." --filter "@workspace/scripts..."
 
       - name: Install all required Playwright browsers and Linux libraries
         run: node artifacts/api-server/node_modules/playwright-core/cli.js install --with-deps chromium firefox webkit
@@ -102,6 +102,7 @@ jobs:
         run: |
           node --test scripts/waveyard-live-stem-timing-budget.test.mjs
           node --experimental-strip-types --test lib/arena/src/lib/waveyard/paused-channel-recovery.test.ts lib/arena/src/lib/waveyard/media-playback-settings.test.ts
+          scripts/node_modules/.bin/tsx --test artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts
 
       - name: Run cross-browser session and live-stem checks
         env:

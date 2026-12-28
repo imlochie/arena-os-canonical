@@ -5996,3 +5996,88 @@ control failure after the three latency suites passed; the existing
 successful donor buffer assertion and timeout remain unchanged, with
 new diagnostic state on failure to identify the active engine, gate,
 stopped source or recipient clock. A same-revision retry is in progress.
+
+### Measured backing-opening arrangement alternative (2026-12-29)
+
+Complete-vocal once now has a separately requested groove-opening option.
+A real recurring piece of Lochie's feedback was that bass and
+instruments enter after the drums, so a singer can land in a groove
+instead of merely starting at the beginning. Reuse the existing
+backing-role energy detector on the exact selected native stems:
+two sustained, independently active bass and Instruments rises after
+already-active drums, a unique opening, then a 50ms refinement and
+sustained vocal-stem activity in the actual prepared complete source.
+Move the entire vocal only by whole accepted refined-clock periods
+(within 16 seconds), keep the original native backing and whole singer
+without a repeat or crop. The requested option refuses absent,
+ambiguous, already-passed or incompatible openings and insufficient
+room. The source/role and actual rendered onset checks bind the proof,
+including after an independently selected pitch change. The save uses
+the same plan fingerprint as the audition; ordinary repeat and once
+remain unchanged. Controlled signal tests verify exact four-second
+placement, retained backing samples, complete vocal samples, refusal,
+wrong source, stale proof and actual render verification. The actual
+full-song suite attempts this alternative and either records truthful
+refusal or verifies render, keep, cold reopen and WAV equality. Do not
+claim actual musical improvement or lyric meaning from the acoustic cue.
+
+### Coherent session end verification
+
+The previous WebKit rerun had passed all three live latency checks but
+an intermittent session-control assertion observed recipient b after
+pausing recipient a. The precise triggering state was not captured.
+The media handler had accepted one full-length lane's EOF without
+checking the rest of the active bank or a staged node. Require current
+asset identity, an actual ended full-length lane, and every retained
+lane ended or within the small synchronized-clock end bound. A native
+shared-clock completion belongs to the same bank identity and measured
+endpoint; a stale count on handoff cannot advance the new track. The
+browser test now injects isolated EOF on one lane without seeking the
+others and asserts the recipient stays current. Failure diagnostics
+capture deck identities, clocks and state; no timeout or assertion
+was relaxed. Controlled logic tests pass. Hosted browser acceptance
+remains necessary, rather than asserting the change explains the prior
+intermittent behavior.
+
+### Same-position vocal-arrangement listening comparison
+
+The complete-vocal choices now retain one previous verified WAV while
+the user auditions another structural choice on the exact same songs,
+separation banks, backing roles and mix-balance setting. This lets the
+listener compare the opening, mid-song pocket or outro at the same
+timeline position, rather than re-rendering the last candidate or trying
+to remember how it sounded. Only one reference is retained: a different
+source/role/bank/mix invalidates it, promoting the reference swaps the
+verified URL and plan fingerprint, and no prior plan may be saved while
+a different unrendered candidate is selected. A refused new opening
+keeps the previous playable arrangement available. An out-of-range
+timestamp is refused rather than silently playing a different passage.
+The previous version can be made active and kept via the existing
+server fingerprint revalidation, without generating it again.
+
+Added focused scope/timestamp tests and an actual Studio browser
+regression using two distinct canonical test-tone WAV responses:
+retention, same-position playback with only one audio element playing,
+exact promotion and save request, refusal recovery and invalidation
+on mix change. This browser fixture deliberately tests interaction
+and identity, not the sound of real music. The host is required to run
+the complete browser regression; local frontend helpers and PCM
+geometry tests pass. The browser now imports the groove-opening
+geometry validator without the audio-preparation implementation.
+
+### Real varied-role audition coverage
+
+The three genre-contrast full-song pairs now also attempt distinct
+native-vocal-led arrangements: hip-hop/electronic with drums swapped,
+post-punk/electronic with Bass and Instruments swapped together, and
+hip-hop/post-punk with drums and bass swapped together. These reuse
+the exact already verified public CC0 banks, not generated isolated
+notes or a repeated separation pass. Every accepted alternative must
+keep the full native vocalist, original unswapped roles and exact
+selected stem checksums, reproduce the intended complete preview on
+save/cold reopen/export, and reject a stale fingerprint without
+writing a remix. A 422 is recorded as an unavailable role fit, not a
+successful musical result or permission to force a different option.
+The corpus summary reports these separate role admissions alongside
+the established five complete-song lifecycle gates. The additional
+real runs remain unverified until the hosted evidence is available.

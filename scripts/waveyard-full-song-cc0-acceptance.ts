@@ -199,7 +199,8 @@ async function main() {
     assert.equal(run(prefix+"full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
       analysisReportPath,"0","full",donor.path,pairBed.path]).status,0);
     const manifest=resolve(work,prefix+"real-fixture.json");
-    writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath}));
+    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass"} as Record<string,string>)[label];
+    writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath,...(roleComparison?{roleComparison}:{})}));
     const routeReportPath=resolve(evidence,prefix+"route-report.json");
     const route=run(prefix+"real-song-route",["--test","--test-reporter=tap","--test-force-exit",
       "scripts/waveyard-mashup-route-acceptance.test.ts"],{
@@ -217,6 +218,8 @@ async function main() {
     return {label,routeAccepted,nativeAccepted:routeEvidence?.nativeAdmission?.status===200,
       nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
       lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
+      roleComparison:routeEvidence?.roleComparison?{choice:routeEvidence.roleComparison.choice,status:routeEvidence.roleComparison.status,
+        reason:routeEvidence.roleComparison.reason??null,lifecycleAccepted:routeEvidence.roleComparison.lifecycleAccepted===true}:null,
       wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,
         coverage:pocket.coverage,entryFrame:pocket.entryFrame,proposedEntryFrame:pocket.proposedEntryFrame,finalEntryFrame:pocket.finalEntryFrame,
         independentWindowStatus:pocket.windowEvidence?.map((w:any)=>({

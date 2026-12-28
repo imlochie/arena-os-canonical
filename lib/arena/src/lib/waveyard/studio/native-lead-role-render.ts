@@ -1,3 +1,4 @@
+import {validateVocalGrooveOpening,verifyVocalGrooveOpeningSource,verifyVocalGrooveOpeningOutput} from "./native-vocal-groove-opening";
 import {validateNativeLocalVocalPlan} from "./native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,vocalIntensityClockEligible,validateNativeVocalIntensityPlan} from "./native-vocal-intensity-geometry";
 import {PROTECTED_SPECTRAL_CLOCK_MODE,protectedSpectralClockEligible,validateNativeProtectedSpectralPlan} from "./protected-spectral-clock-geometry";
@@ -124,6 +125,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if(plan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(plan))throw Error("Invalid measured vocal groove opening.");
  if((plan.nativeVocalPlayOnce!==undefined||plan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(plan))throw Error("Invalid complete vocal outro plan.");
  if((plan.nativeDrumQuietTail||plan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(plan))throw Error("Invalid verified drum quiet ending.");
  if((plan.nativeVocalEnding||plan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(plan))throw Error("Invalid verified vocal ending.");
@@ -168,6 +170,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
 export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleRenderResult{
  if(plan.deepVocalBalance?.status==="applied")throw Error("Deep vocal automation requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
+ if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
  const tracks={} as Record<NativePhysicalRole,Float32Array>;const sum=new Float32Array(plan.durationFrames*2);
  for(const role of roles){
   const p=plan.roles.find(x=>x.role===role)!;
@@ -176,7 +179,7 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
   if(matches.length!==1)throw Error("Selected stem is missing or ambiguous.");
   if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
   if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-  tracks[role]=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames);
+  tracks[role]=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");});
   const volume=plan.groupBalance?.volume[role]??1;
   if(!Number.isFinite(volume)||volume<0.5||volume>1)throw Error("Invalid group balance gain.");
   for(let i=0;i<sum.length;i++)sum[i]+=tracks[role][i]!*volume;
@@ -196,13 +199,14 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
   throw Error("Invalid Deep vocal gain envelope.");
  const evaluate=changed?nativeVolumeEvaluator(balance.points!,1):null;
  const sum=new Float32Array(plan.durationFrames*2);
+ if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
  for(const role of verifiedPhysicalRoles(plan)){
    const p=plan.roles.find(r=>r.role===role);
    const matches=stems.filter(s=>s.role===role&&s.sourceId===p?.sourceId);
    if(!p||matches.length!==1||p.native&&p.sourceId!==plan.leadSourceId)throw Error("Invalid selected role.");
    if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
    if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,onPrepared);
+   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");onPrepared?.(r,prepared);});
    const volume=plan.groupBalance?.volume[role]??1;
    if(!Number.isFinite(volume)||volume<0.5||volume>1)throw Error("Invalid group balance gain.");
    if(role==="vocals"&&evaluate){for(let i=0;i<sum.length;i+=2){const g=evaluate(i/2/44.1);sum[i]+=pcm[i]!*g;sum[i+1]+=pcm[i+1]!*g;}}

@@ -503,6 +503,8 @@
     "./lib/waveyard/studio/native-vocal-ending-risk": "./src/lib/waveyard/studio/native-vocal-ending-risk.ts",
     "./lib/waveyard/studio/native-vocal-ending-fit": "./src/lib/waveyard/studio/native-vocal-ending-fit.ts",
     "./lib/waveyard/studio/native-vocal-ending-geometry": "./src/lib/waveyard/studio/native-vocal-ending-geometry.ts",
+    "./lib/waveyard/studio/native-vocal-groove-opening": "./src/lib/waveyard/studio/native-vocal-groove-opening.ts",
+    "./lib/waveyard/studio/native-vocal-groove-opening-geometry": "./src/lib/waveyard/studio/native-vocal-groove-opening-geometry.ts",
     "./lib/waveyard/studio/native-local-vocal-phrase": "./src/lib/waveyard/studio/native-local-vocal-phrase.ts",
     "./lib/waveyard/studio/native-vocal-loop-timing": "./src/lib/waveyard/studio/native-vocal-loop-timing.ts",
     "./lib/waveyard/studio/native-vocal-loop-timing-geometry": "./src/lib/waveyard/studio/native-vocal-loop-timing-geometry.ts",

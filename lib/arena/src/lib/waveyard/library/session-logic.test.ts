@@ -1939,3 +1939,18 @@ test("accepted Fit gain is bounded numeric trim, not an inferred legacy value",(
   for(const valid of [.5,Math.pow(10,-4/20),.8,1,2])assert(validSavedFitGain(valid));
   for(const invalid of [undefined,null,0,.49,2.01,NaN,Infinity,".8"])assert(!validSavedFitGain(invalid));
 });
+
+import {sessionMediaBankReachedEnd} from "./session-logic";
+test("only a complete current bank at its endpoint may advance the session",()=>{
+ const ids=["v","d","b","o"],full=ids.map(assetId=>({assetId,ended:false,currentTime:59.92}));
+ const input={durationSeconds:60,endedAssetId:"v",activeAssetIds:ids,current:full.map(x=>x.assetId==="v"?{...x,ended:true}:x)};
+ assert.equal(sessionMediaBankReachedEnd(input),true);
+ assert.equal(sessionMediaBankReachedEnd({...input,endedAssetId:"staged"}),false);
+ assert.equal(sessionMediaBankReachedEnd({...input,current:input.current.map(x=>x.assetId==="d"?{...x,currentTime:2}:x)}),false);
+ assert.equal(sessionMediaBankReachedEnd({...input,current:input.current.filter(x=>x.assetId!=="b")}),false);
+ assert.equal(sessionMediaBankReachedEnd({...input,current:input.current.map(x=>x.assetId==="v"?{...x,currentTime:8}:x)}),false);
+ // A legitimately shorter retained lane can already be ended; the full
+ // source event still must be at the end and all others caught up.
+ assert.equal(sessionMediaBankReachedEnd({...input,current:input.current.map(x=>x.assetId==="d"?{...x,currentTime:8,ended:true}:x)}),true);
+ assert.equal(sessionMediaBankReachedEnd({...input,endedAssetId:"d",current:input.current.map(x=>x.assetId==="d"?{...x,currentTime:8,ended:true}:x)}),true);
+});

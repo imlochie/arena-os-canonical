@@ -74,6 +74,7 @@ type RealMashupSourceFixture = {
 };
 type RealMashupFixtureManifest = {
   acceptanceProfile?: "full-length-cc0";
+  roleComparison?: "drums"|"bass-other"|"drums-bass";
   vocals: RealMashupSourceFixture;
   bed: RealMashupSourceFixture;
   analysisReportPath: string;
@@ -1620,6 +1621,105 @@ test(
         assert.ok(onceDelta<=2);
         report.instrumentalOutro={status:200,completeVocalFrames:v.preparedOutputFrames,outroFrames:expectedFrames-v.entryFrame-v.preparedOutputFrames,
           nativeBackingUnchanged:true,previousFingerprintRejected:true,studioClips:4,previewFrames:oncePreview.frames,exportFrames:onceExport.frames,meanSampleLevelDelta:onceDelta,actualTailComparison,lifecycleAccepted:true};await checkpoint();
+        // An optional structural alternative is eligible only on actual
+        // separated bass + Instruments expansion, not a guessed intro.
+        const openingPayload={...oncePayload,nativeVocalGrooveOpening:true};
+        const openedReply=await call({action:"plan",...openingPayload}),opened=await openedReply.json();
+        report.grooveOpening={status:openedReply.status,body:opened};await checkpoint();
+        if(openedReply.status===422){
+          assert.match(opened.error,/groove opening|backing lead|complete vocal/i);
+        }else{
+          assert.equal(openedReply.status,200,JSON.stringify(opened));
+          const p=opened.nativeRolePlan,proof=p.nativeVocalGrooveOpening,ov=p.roles.find((r:any)=>r.role==="vocals");
+          assert.ok(proof&&p.nativeVocalPlayOnce);
+          assert.equal(p.durationFrames,expectedFrames);
+          assert.equal(ov.entryFrame,proof.entryFrame);assert.ok(ov.entryFrame>v.entryFrame);
+          assert.deepEqual({...ov.passes[0],timelineStartFrame:0},{...v.passes[0],timelineStartFrame:0});
+          assert.deepEqual(p.roles.filter((r:any)=>r.role!=="vocals"),once.nativeRolePlan.roles.filter((r:any)=>r.role!=="vocals"));
+          assert.notEqual(opened.nativePlanFingerprint,once.nativePlanFingerprint);
+          const staleOpening=await call({action:"save",...openingPayload,nativePlanFingerprint:once.nativePlanFingerprint});assert.equal(staleOpening.status,409);
+          const openingBound={...openingPayload,nativePlanFingerprint:opened.nativePlanFingerprint};
+          const render=await call({action:"render",...openingBound});assert.equal(render.status,200);
+          const openingPreview=decodeWav16(new Uint8Array(await render.arrayBuffer()));assert.ok(openingPreview);
+          assert.equal(openingPreview.frames,expectedFrames);
+          const keptReply=await call({action:"save",...openingBound}),kept=await keptReply.json();assert.equal(keptReply.status,201);
+          const stateReply=await studio.GET(new Request(`http://localhost/api/remixes/${kept.remix.id}`),{params:Promise.resolve({id:kept.remix.id})});
+          assert.equal(stateReply.status,200);const state=await stateReply.json();assert.equal(state.tracks.length,4);
+          assert.ok(state.tracks.every((r:any)=>r.clips.length===1&&r.clips[0].localTempoMap?.preparedRole));
+          const [job]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,requestedById:state.remix.ownerId??LOCAL_OWNER_ID,status:"queued",stage:"queued",idempotencyKey:`cc0-groove-opening-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+          await worker.handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,format:"wav"});
+          const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});
+          assert.equal(media.status,200);const openingExport=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(openingExport);
+          assert.equal(openingExport.frames,openingPreview.frames);let diff=0;
+          for(let i=0;i<openingPreview.samples.length;i++)diff+=Math.abs(openingPreview.samples[i]!-openingExport.samples[i]!);
+          const delta=diff/openingPreview.samples.length*32768;assert.ok(delta<=2);
+          report.grooveOpening={status:200,proof,previewFrames:openingPreview.frames,exportFrames:openingExport.frames,meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
+        }
+      }
+      // Exercise genuinely different stem swaps on the already-separated
+      // genre-contrast songs, not just a further vocal-only arrangement.
+      // An unavailable native fit is evidence of missing musical coverage,
+      // NOT a successful role audition. Do not force it through a fallback.
+      if(realFixture.roleComparison){
+        const choice=realFixture.roleComparison;
+        const fittedRoles=({drums:["drums"],"bass-other":["bass","other"],"drums-bass":["drums","bass"]} as const)[choice];
+        assert.ok(fittedRoles,"Unknown real role-comparison intent");
+        const expectedRoles=new Set<string>(fittedRoles);
+        const rolePayload={...nativePayload,nativeLeadSourceId:vocalsSource.id,
+          stemDecisions:Object.fromEntries(["drums","bass","other"].map(role=>[role,expectedRoles.has(role)?"retain":"replace"]))};
+        const planReply=await call({action:"plan",...rolePayload}),proposed=await planReply.json();
+        report.roleComparison={choice,status:planReply.status,body:proposed,reason:proposed.error??null,lifecycleAccepted:false};await checkpoint();
+        if(planReply.status===422){
+          assert.ok(typeof proposed.error==="string"&&proposed.error.length>0,"Unavailable role fit must explain its own refusal");
+        }else{
+          assert.equal(planReply.status,200,JSON.stringify(proposed));
+          assert.match(proposed.nativePlanFingerprint,/^[a-f0-9]{64}$/);
+          const p=proposed.nativeRolePlan;
+          assert.equal(p.leadSourceId,vocalsSource.id);assert.equal(p.roles.length,4);
+          const bankRows=await dbModule.db.select().from(schema.stemAssets).where(eq(schema.stemAssets.projectId,project.id));
+          const expectedAssetIds=new Set<string>();
+          for(const r of p.roles){
+            const fitted=expectedRoles.has(r.role),source=fitted?bedSource.id:vocalsSource.id,job=fitted?bedJob.id:vocalsJob.id;
+            const asset=bankRows.find((row:any)=>row.sourceAssetId===source&&row.stemType===r.role&&row.separationJobId===job);
+            assert.ok(asset,"The exact selected role must exist in the complete physical bank");
+            assert.equal(r.sourceId,source);assert.equal(r.stemChecksumSha256,asset.checksumSha256);
+            assert.equal(r.native,!fitted);expectedAssetIds.add(asset.id);
+            assert.equal(r.passes[0].sourceOffsetFrame,0);
+            assert.equal(r.passes[0].sourceDurationFrames,r.preparedSourceFrames);
+            assert.equal(r.passes[0].durationFrames,r.preparedOutputFrames,"Complete first role performance must survive the new role choice");
+            if(!fitted){assert.equal(r.pitchSemitones,0);assert.equal(r.durationRatio,1);assert.equal(r.entryFrame,0);assert.equal(r.preparedSourceFrames,decodedVocalStem.frames);}
+          }
+          assert.equal(expectedAssetIds.size,4);
+          const fingerprint=proposed.nativePlanFingerprint,bound={...rolePayload,nativePlanFingerprint:fingerprint};
+          const before=(await dbModule.db.select().from(schema.remixSessions)).length;
+          const stale=await call({action:"save",...rolePayload,nativePlanFingerprint:"0".repeat(64)});
+          assert.equal(stale.status,409);assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before);
+          const audition=await call({action:"render",...bound});assert.equal(audition.status,200,audition.status===200?"":await audition.text());
+          assert.equal(audition.headers.get("x-waveyard-native-plan"),fingerprint);
+          const auditionBytes=new Uint8Array(await audition.arrayBuffer()),wave=decodeWav16(auditionBytes);
+          assert.ok(wave&&wave.sampleRate===RATE&&wave.channels===2);assert.equal(wave.frames,p.durationFrames);
+          assert.ok(wave.samples.some(x=>Math.abs(x)>.001)&&wave.samples.every(x=>Number.isFinite(x)&&Math.abs(x)<=1));
+          const keptReply=await call({action:"save",...bound}),kept=await keptReply.json();
+          assert.equal(keptReply.status,201,JSON.stringify(kept));assert.equal(kept.nativePlanFingerprint,fingerprint);
+          const stateReply=await studio.GET(new Request(`http://localhost/api/remixes/${kept.remix.id}`),{params:Promise.resolve({id:kept.remix.id})});
+          assert.equal(stateReply.status,200);const state=await stateReply.json();
+          assert.equal(state.tracks.length,4);
+          const clips=state.tracks.flatMap((r:any)=>r.clips);
+          assert.ok(clips.every((c:any)=>c.localTempoMap?.preparedRole));
+          assert.deepEqual(new Set(clips.map((c:any)=>c.stemAssetId)),expectedAssetIds,"Cold reopen must keep each exact selected source stem");
+          const [job]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,
+            requestedById:state.remix.ownerId??LOCAL_OWNER_ID,status:"queued",stage:"queued",idempotencyKey:`cc0-role-${choice}-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+          await worker.handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,format:"wav"});
+          const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});
+          assert.equal(media.status,200);const bytes=new Uint8Array(await media.arrayBuffer()),rendered=decodeWav16(bytes);assert.ok(rendered);
+          assert.equal(rendered.frames,wave.frames);let diff=0;
+          for(let i=0;i<wave.samples.length;i++)diff+=Math.abs(wave.samples[i]!-rendered.samples[i]!);
+          const delta=diff/wave.samples.length*32768;assert.ok(delta<=2);
+          report.roleComparison={choice,status:200,nativeRoles:p.roles.filter((r:any)=>r.native).map((r:any)=>r.role),
+            selectedRoles:p.roles.map((r:any)=>({role:r.role,native:r.native,sourceId:r.sourceId,stemChecksumSha256:r.stemChecksumSha256,durationRatio:r.durationRatio,pitchSemitones:r.pitchSemitones,entryFrame:r.entryFrame})),
+            harmony:proposed.harmony??null,warnings:proposed.warnings??[],studioClips:clips.length,previewFrames:wave.frames,exportFrames:rendered.frames,
+            previewSha256:sha256(auditionBytes),exportSha256:sha256(bytes),meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
+        }
       }
       return;
     }

@@ -102,6 +102,7 @@ import {
   validSavedFitGain,
   selectLiveTempoAnalysis,
   nextSessionTrack,
+  sessionMediaBankReachedEnd,
   scaleCrossfadeStemVolumes,
   tempoCompatibility,
   validateStemSwap,
@@ -1663,12 +1664,17 @@ function SessionDeck({
     onProgress(deckIndex, transport.position);
   }, [deckIndex, transport.position, onProgress]);
 
-  const observedNativeEnds = useRef(transport.nativePcmEndCount);
+  const endBankIdentity = JSON.stringify([item?.id ?? null, assetIds]);
+  const observedNativeEnds = useRef({identity:endBankIdentity,count:transport.nativePcmEndCount});
   useEffect(() => {
-    if (observedNativeEnds.current === transport.nativePcmEndCount) return;
-    observedNativeEnds.current = transport.nativePcmEndCount;
-    if (item !== null) onEnded(deckIndex, item.id);
-  }, [transport.nativePcmEndCount, item, deckIndex, onEnded]);
+    const previous=observedNativeEnds.current;
+    observedNativeEnds.current={identity:endBankIdentity,count:transport.nativePcmEndCount};
+    // An asynchronous native completion belongs to the bank that produced
+    // it, not the new track after a handoff. Its position is the actual
+    // native sample-clock endpoint (track metadata may be rounded).
+    if(previous.identity!==endBankIdentity||previous.count===transport.nativePcmEndCount)return;
+    if(item!==null&&Number.isFinite(transport.position)&&transport.position>=Math.max(0,duration-.75))onEnded(deckIndex,item.id);
+  }, [transport.nativePcmEndCount,transport.position,endBankIdentity,item,deckIndex,onEnded,duration]);
 
   const startAtRef = useRef(startAt);
   startAtRef.current = startAt;
@@ -1779,8 +1785,15 @@ function SessionDeck({
               if (transport.nativePcmStatus !== "shared" && transport.nativePcmStatus !== "preparing") setMediaError("An audio asset could not load. Check the connection and try playback again.");
             }}
             onEnded={(event) => {
-              // A shorter donor stem must not finish the entire recipient song.
-              if (transport.nativePcmStatus !== "shared" && transport.nativePcmStatus !== "preparing" && item !== null && event.currentTarget.currentTime >= duration - 0.1) onEnded(deckIndex, item.id);
+              // A staged or stale node, or one channel's isolated EOF, is
+              // never authority to end the still-playing complete bank.
+              if(transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing"||
+                item===null||mediaElements.current[assetId]!==event.currentTarget||!assetIds.includes(assetId))return;
+              const current=assetIds.flatMap(id=>{
+                const element=mediaElements.current[id];
+                return element?[{assetId:id,ended:element.ended,currentTime:element.currentTime}]:[];
+              });
+              if(sessionMediaBankReachedEnd({durationSeconds:duration,endedAssetId:assetId,activeAssetIds:assetIds,current}))onEnded(deckIndex,item.id);
             }}
           />
         );

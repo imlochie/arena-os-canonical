@@ -121,6 +121,8 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-fit.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-vocal-groove-opening.test.ts \
+            ../lib/arena/src/lib/waveyard/library/session-logic.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-risk.test.ts \
             ../lib/arena/src/lib/waveyard/studio/independent-local-pulse.test.ts \
             ../lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family.test.ts \

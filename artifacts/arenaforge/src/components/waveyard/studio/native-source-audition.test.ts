@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,type NativeAuditionBanks} from "./native-source-audition";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
 const wav=(frames=2,rate=44100)=>encodeWav16(new Float32Array(frames*2),rate);
 const previewReply=(fingerprint:string,lead:string,frames=2,bytes=wav(frames))=>new Response(bytes as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-plan":fingerprint,"x-waveyard-native-lead":lead,"x-waveyard-native-frames":String(frames)}});
@@ -309,4 +309,34 @@ test("whole-song pocket notices surface actual coverage and first-pass limits wi
  assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut"]),[uncertain,limited]);
  assert.deepEqual(nativeWholePocketNotices(undefined),[]);
  assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
+});
+
+test("measured opening is opt-in and only available with a complete vocal once on the exact backing",()=>{
+ const request=(choice:any,once:boolean,opening:boolean)=>nativeSourceAuditionPayload("A","B",choice,"unity",undefined,"auto",{},once,opening);
+ assert.equal(request("bed-vocal",true,true).nativeVocalGrooveOpening,true);
+ assert.equal(request("bed-vocal",true,false).nativeVocalGrooveOpening,undefined);
+ assert.equal(request("bed-vocal",false,true).nativeVocalGrooveOpening,undefined);
+ assert.equal(request("bed-vocal-deep",true,true).nativeVocalGrooveOpening,undefined);
+});
+
+test("vocal arrangement comparison retains only same-bank and same-mix exact backing choices",()=>{
+ const fp="f".repeat(64),base=nativeSourceAuditionPayload("A","B","bed-vocal","vocal-space",fp);
+ const scope=nativeVocalComparisonScope(base);assert.ok(scope);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal","vocal-space",fp,"auto",{},true)),scope);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal","vocal-space",fp,"auto",{},true,true)),scope);
+ assert.notEqual(nativeVocalComparisonScope({...base,nativeBankFingerprint:"a".repeat(64)}),scope);
+ assert.notEqual(nativeVocalComparisonScope({...base,nativeVocalBankJobId:"another"}),scope);
+ assert.notEqual(nativeVocalComparisonScope({...base,nativeGroupBalance:false}),scope);
+ assert.notEqual(nativeVocalComparisonScope({...base,vocalsSourceId:"other"}),scope);
+ assert.equal(nativeVocalComparisonScope({...base,nativeBankFingerprint:undefined}),null);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal-drums","vocal-space",fp)),null);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal-deep","vocal-space",fp)),null);
+ assert.equal(nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","vocal-drums-bass","vocal-space",fp)),null);
+});
+test("A/B comparison uses the identical timestamp or refuses a different passage",()=>{
+ assert.equal(nativeVocalComparisonPosition(47.125,100),47.125);
+ assert.equal(nativeVocalComparisonPosition(0,100),0);
+ for(const time of [100,101,NaN,Infinity,-1])assert.equal(nativeVocalComparisonPosition(time,100),null);
+ assert.equal(nativeVocalComparisonPosition(0,NaN),null);
+ assert.equal(nativeVocalComparisonPosition(0,0),null);
 });

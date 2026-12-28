@@ -1,3 +1,4 @@
+import {proposeVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening";
 import {chooseNativeVocalPlayOnce,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
 /**
  * Mashup plan + render â€” song Ã— song (vision: "Waveyard's main goal will
@@ -262,6 +263,7 @@ type MashupBody = {
   nativeLeadSourceId?: unknown;
   nativeDeepBacking?: unknown;
   nativeVocalPlayOnce?: unknown;
+  nativeVocalGrooveOpening?: unknown;
   nativeDeepVocalBalance?: unknown;
   /** Experimental automatic group faders. Absent means unity. */
   nativeGroupBalance?: unknown;
@@ -1662,6 +1664,7 @@ const nativeRoleFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRole
 const nativeMasterGainCache=new NativeAnalysisCache<NativeMasterGainMetadata>(6);
 const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fitExtendedVocalEntry>>(4);
 const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
+const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof proposeVocalGrooveOpening>>(4);
 const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
@@ -1776,6 +1779,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       if(body.nativeVocalPlayOnce!==undefined&&(body.nativeVocalPlayOnce!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking!==undefined))
         return Response.json({error:"A complete-vocal instrumental outro requires the explicit four-lane backing lead."},{status:422});
+      if(body.nativeVocalGrooveOpening!==undefined&&(body.nativeVocalGrooveOpening!==true||body.nativeVocalPlayOnce!==true))
+        return Response.json({error:"A measured groove opening requires an explicit complete-vocal once arrangement."},{status:422});
       if(body.nativeDeepVocalBalance!==undefined&&(body.nativeDeepVocalBalance!==true||body.nativeDeepBacking!==true))
         return Response.json({error:"Deep vocal balance requires the explicit six-lane backing preset."},{status:422});
       if(body.nativeDeepBacking!==undefined&&(body.nativeDeepBacking!==true||body.nativeLeadSourceId===undefined))
@@ -2193,6 +2198,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const once=chooseNativeVocalPlayOnce(proposal.plan);
           if(!once)return Response.json({error:"This complete singer does not fit the original backing without changing its clock. Keep the original full-length option."},{status:422});
           proposal.plan=once;
+          if(body.nativeVocalGrooveOpening===true){
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-groove-opening-v1",once,selected.map(verifiedRoleMetadata)]);
+            const opening=nativeVocalGrooveOpeningCache.remember(key,()=>proposeVocalGrooveOpening(once,selected),()=>true);
+            if(!opening)return Response.json({error:"No verified later bass-and-instruments opening fits the complete vocal on this backing. Try the ordinary vocal-once arrangement; no source was changed."},{status:422});
+            proposal.plan=opening.plan;
+            // The prior pocket verdict was evaluated at another entry. Do
+            // not transfer that evidence to the structural alternative.
+            wholeVocalPocket=null;
+          }
         }
         const balanceMode=body.nativeGroupBalance==="vocal-space"?"vocal-space":body.nativeGroupBalance===true?"group":"none";
         const originals:NativeRolePcm[]=[];
@@ -2359,6 +2373,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
         }
         if(inspectSubdivision&&!subdivisionWarnings.length)subdivisionWarnings.push("Source groove context: insufficient independently corroborated overlapping subdivision evidence. No groove compatibility judgment was made.");
+        if(body.nativeVocalGrooveOpening===true&&(!validateVocalGrooveOpening(plan)||!verifyGrooveOpeningPreparedVoice(plan,selected)))
+          return Response.json({error:"The final vocal preparation no longer verifies its measured groove opening. Try the ordinary vocal-once arrangement."},{status:422});
         if(body.nativeVocalPlayOnce===true&&!validateNativeVocalPlayOnce(plan))
           return Response.json({error:"The requested full vocal and instrumental outro could not be preserved."},{status:422});
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");

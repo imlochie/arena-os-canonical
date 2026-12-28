@@ -1,3 +1,4 @@
+import {validateVocalGrooveOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening-geometry";
 import {validateNativeLocalVocalPlan} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,validateNativeVocalIntensityPlan} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-geometry";
 import {PROTECTED_SPECTRAL_CLOCK_MODE,validateNativeProtectedSpectralPlan} from "@workspace/arena/lib/waveyard/studio/protected-spectral-clock-geometry";
@@ -88,7 +89,7 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
@@ -100,10 +101,29 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   ...selection,
   ...(choice==="vocal-drums-bass"&&bassPreparation==="legacy"?{nativeBassRenderMode:"legacy" as const}:{}),
   stemDecisions:Object.fromEntries([...ROLE_NAMES.map(r=>[r,preset.fromBed.includes(r)?"retain":"replace"]),...(choice==="bed-vocal-deep"?[["guitar","retain"],["piano","retain"]]:[])]),
-  ...(choice==="bed-vocal"&&vocalPlayOnce?{nativeVocalPlayOnce:true as const}:{}),
+  ...(choice==="bed-vocal"&&vocalPlayOnce?{nativeVocalPlayOnce:true as const,...(grooveOpening?{nativeVocalGrooveOpening:true as const}:{})}:{}),
   ...(choice==="bed-vocal-deep"?{nativeDeepBacking:true,...(balance==="deep-vocal"?{nativeDeepVocalBalance:true}:{})}:{}),
   nativeGroupBalance:choice==="bed-vocal-deep"?false:balance==="vocal-space"?"vocal-space":balance==="source-level",
  };
+}
+
+export type NativeVocalArrangementChoice="repeat"|"once"|"opening";
+export const NATIVE_VOCAL_ARRANGEMENTS:Readonly<Record<NativeVocalArrangementChoice,string>>={
+ repeat:"Repeated vocal",once:"Complete vocal, instrumental outro",opening:"Vocal at measured backing opening",
+};
+/** A listening reference is only reusable across the three vocal arrangement
+ * choices on the same verified backing, source banks, levels and role routing.
+ * No generic cache: changing a bank or mix invalidates the old audio. */
+export function nativeVocalComparisonScope(payload:ReturnType<typeof nativeSourceAuditionPayload>):string|null{
+ if(!hash(payload.nativeBankFingerprint)||payload.nativeLeadSourceId!==payload.instrumentalSourceId||
+  payload.nativeDeepBacking||payload.nativeBassRenderMode||Object.keys(payload.stemDecisions).length!==3||
+  ROLE_NAMES.some(role=>payload.stemDecisions[role]!=="retain"))return null;
+ return JSON.stringify([payload.vocalsSourceId,payload.instrumentalSourceId,payload.nativeBankFingerprint,
+  payload.nativeVocalBankJobId??null,payload.nativeBedBankJobId??null,payload.nativeGroupBalance]);
+}
+export function nativeVocalComparisonPosition(time:number,duration:number):number|null{
+ // Refuse to jump to a different passage if the reference is shorter.
+ return Number.isFinite(time)&&time>=0&&Number.isFinite(duration)&&duration>0&&time<duration?time:null;
 }
 
 /** A plan fingerprint protects render/save identity, but it does not
@@ -134,6 +154,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(payload.nativeBankFingerprint&&body.nativeBankFingerprint!==payload.nativeBankFingerprint)throw Error("The plan returned a different separation bank.");
  if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce)||
   (body.nativeRolePlan.nativeVocalPlayOnce!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(body.nativeRolePlan))throw Error("The plan returned a different complete vocal ending.");
+ if(Boolean(body.nativeRolePlan.nativeVocalGrooveOpening)!==Boolean(payload.nativeVocalGrooveOpening)||
+  body.nativeRolePlan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(body.nativeRolePlan))throw Error("The plan returned a different measured groove opening.");
  if(body.nativeRolePlan.nativeExtendedVocalEntry&&!validateNativeExtendedVocalEntry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal entry.");
  if((body.nativeRolePlan.nativeDrumQuietTail||body.nativeRolePlan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified drum ending.");
  if((body.nativeRolePlan.nativeVocalEnding||body.nativeRolePlan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal ending.");

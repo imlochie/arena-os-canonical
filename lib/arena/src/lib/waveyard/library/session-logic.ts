@@ -2133,6 +2133,19 @@ export function nextSessionTrack(
   return { action: "play", sessionTrackId: next.id, trackId: next.trackId };
 }
 
+/** Natural advancement belongs to the complete current playback bank, not
+ * an ended callback from a short donor, staged asset or stale media element.
+ * Other retained lanes must have reached the real end or be within a
+ * small synchronized-clock boundary. A single false EOF cannot skip a song. */
+export function sessionMediaBankReachedEnd(input:{durationSeconds:number;endedAssetId:string;activeAssetIds:readonly string[];current:readonly {assetId:string;ended:boolean;currentTime:number}[]}):boolean{
+ const {durationSeconds:d,endedAssetId,activeAssetIds:ids,current}=input;
+ if(!Number.isFinite(d)||d<=0||!ids.length||new Set(ids).size!==ids.length||!ids.includes(endedAssetId)||
+  current.length!==ids.length||new Set(current.map(c=>c.assetId)).size!==ids.length||
+  current.some(c=>!ids.includes(c.assetId)||!Number.isFinite(c.currentTime)||c.currentTime<0))return false;
+ const event=current.find(c=>c.assetId===endedAssetId);
+ return !!event?.ended&&current.some(c=>c.ended&&c.currentTime>=d-.1)&&current.every(c=>c.ended||c.currentTime>=d-.2);
+}
+
 // --------------------------------------------------------------- stem swap
 
 export interface StemSwapCandidateStem {
