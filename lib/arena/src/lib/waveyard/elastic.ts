@@ -178,6 +178,102 @@ export function inspectTimeStretchChoices(
   return { pcm, choices };
 }
 
+/** A complete, compact, versioned WSOLA replay program. Stores signed
+ * sample offsets from the nominal output clock rather than duplicating a
+ * full object per 20 ms hop. No source audio is embedded. Replaying a program
+ * is a linear overlap-add, not another independent similarity search. */
+export const SHARED_STRETCH_VERSION = "shared-guide-wsola-v1" as const;
+export type SharedStretchSchedule = {
+  version: typeof SHARED_STRETCH_VERSION;
+  sourceFrames: number;
+  outputFrames: number;
+  sampleRate: number;
+  ratio: number;
+  offsets: string;
+  points?: TimeStretchMapPoint[];
+};
+function sharedStretchGeometry(sourceFrames:number,ratio:number,sampleRate:number) {
+  if (!Number.isSafeInteger(sourceFrames)||sourceFrames<=0||!Number.isSafeInteger(sampleRate)||sampleRate<8000||sampleRate>192000||sourceFrames>900*sampleRate||!Number.isFinite(ratio)||ratio<.75||ratio>1.33) return null;
+  const outputFrames=Math.round(sourceFrames*ratio);
+  const hop=Math.min(8192,Math.max(64,Math.floor(sampleRate*.04)&~1))/2;
+  const tol=Math.min(4096,Math.max(8,Math.floor(sampleRate*.02)));
+  return {outputFrames,hop,tol,count:Math.ceil(outputFrames/hop)};
+}
+function sharedNominal(outputFrame:number,ratio:number,points?:readonly TimeStretchMapPoint[]) {
+  if (!points) return Math.round(outputFrame/ratio);
+  let lo=0,hi=points.length-1;
+  while(lo+1<hi){const m=(lo+hi)>>>1;if(points[m]!.outputFrame<=outputFrame)lo=m;else hi=m;}
+  const a=points[lo]!,b=points[hi]!;
+  return Math.round(a.inputFrame+(outputFrame-a.outputFrame)*(b.inputFrame-a.inputFrame)/(b.outputFrame-a.outputFrame));
+}
+function bytesBase64(bytes:Uint8Array):string {
+  let raw="";for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(raw);
+}
+/** Strictly validate all geometry before a sample is read. The program is
+ * not a beat or musical proof; ownership and per-role fidelity are separate. */
+export function decodeSharedStretchSchedule(value:unknown,sourceFrames:number,ratio:number,sampleRate:number):Int32Array|null {
+  if(!value||typeof value!=="object"||Array.isArray(value))return null;
+  const p=value as Partial<SharedStretchSchedule>,g=sharedStretchGeometry(sourceFrames,ratio,sampleRate);
+  if(!g||p.version!==SHARED_STRETCH_VERSION||p.sourceFrames!==sourceFrames||p.outputFrames!==g.outputFrames||p.sampleRate!==sampleRate||p.ratio!==ratio||typeof p.offsets!=="string"||p.offsets.length!==4*Math.ceil(g.count*2/3)||!/^[A-Za-z0-9+/]+={0,2}$/.test(p.offsets))return null;
+  if(p.points!==undefined){
+    if(!Array.isArray(p.points))return null;
+    try{validateTimeMap(p.points,sourceFrames,g.outputFrames);}catch{return null;}
+    if(p.points.some((x,i)=>i>0&&Math.abs((x.outputFrame-p.points![i-1]!.outputFrame)/(x.inputFrame-p.points![i-1]!.inputFrame)/ratio-1)>.10))return null;
+  } else if(ratio===1)return null;
+  let raw:string;try{raw=atob(p.offsets);if(btoa(raw)!==p.offsets)return null;}catch{return null;}
+  if(raw.length!==g.count*2)return null;
+  const inputs=new Int32Array(g.count);
+  for(let i=0;i<inputs.length;i++){
+    let delta=raw.charCodeAt(i*2)+(raw.charCodeAt(i*2+1)<<8);if(delta>=32768)delta-=65536;
+    const pos=sharedNominal(i*g.hop,ratio,p.points)+delta;
+    if(Math.abs(delta)>g.tol||pos<0||pos>sourceFrames+g.tol||(!i&&pos!==0))return null;
+    inputs[i]=pos;
+  }
+  return inputs;
+}
+/** Build one candidate from a complete same-clock group (identity binding is
+ * the caller's responsibility). Reject silent/cancelled guide evidence, not
+ * just a convenient global clock. Does not change the input lanes. */
+export function makeSharedStretchSchedule(buffers:readonly StereoBuffer[],ratio:number,sampleRate:number,points?:readonly TimeStretchMapPoint[]):SharedStretchSchedule|null {
+  if(buffers.length<2||buffers.length>5)return null;
+  const frames=(buffers[0]?.length??0)/2,g=sharedStretchGeometry(frames,ratio,sampleRate);
+  if(!g||!points&&ratio===1||buffers.some(b=>b.length!==frames*2))return null;
+  if(points!==undefined){
+    try{validateTimeMap(points,frames,g.outputFrames);}catch{return null;}
+    if(points.some((p,i)=>i>0&&Math.abs((p.outputFrame-points[i-1]!.outputFrame)/(p.inputFrame-points[i-1]!.inputFrame)/ratio-1)>.10))return null;
+  }
+  const guide=new Float32Array(frames*2),energies=Array.from(buffers,()=>0);
+  let midEnergy=0,sumEnergy=0;
+  for(let i=0;i<guide.length;i+=2){
+    let l=0,r=0;for(let j=0;j<buffers.length;j++){
+      const x=buffers[j]![i]!,y=buffers[j]![i+1]!;if(!Number.isFinite(x)||!Number.isFinite(y))return null;
+      energies[j]!+=x*x+y*y;l+=x;r+=y;
+    }
+    guide[i]=l;guide[i+1]=r;midEnergy+=(l+r)*(l+r)/2;sumEnergy+=l*l+r*r;
+  }
+  const total=energies.reduce((a,b)=>a+b,0);
+  if(energies.some(e=>e/(frames*2)<1e-10)||sumEnergy<total*.08||midEnergy<sumEnergy*.0001)return null;
+  const choices:TimeStretchChoice[]=[];
+  timeStretchCore(guide,null,null,ratio,sampleRate,points,"quality",false,choices,false,false,false,false,undefined,true);
+  if(choices.length!==g.count)return null;
+  const bytes=new Uint8Array(g.count*2),view=new DataView(bytes.buffer);
+  for(let i=0;i<choices.length;i++){
+    const {outputFrame,inputFrame}=choices[i]!;if(outputFrame!==i*g.hop)return null;
+    const delta=inputFrame-sharedNominal(outputFrame,ratio,points);if(!Number.isSafeInteger(delta)||Math.abs(delta)>g.tol)return null;
+    view.setInt16(i*2,delta,true);
+  }
+  const schedule:SharedStretchSchedule={version:SHARED_STRETCH_VERSION,sourceFrames:frames,outputFrames:g.outputFrames,sampleRate,ratio,offsets:bytesBase64(bytes),...(points?{points:points.map(x=>({...x}))}:{})};
+  return decodeSharedStretchSchedule(schedule,frames,ratio,sampleRate)?schedule:null;
+}
+/** The exact existing renderer's Hann accumulation/normalization, with the
+ * verified shared source choices substituted before the overlap-add. */
+export function replaySharedStretch(buffer:StereoBuffer,schedule:SharedStretchSchedule):StereoBuffer {
+  const inputs=decodeSharedStretchSchedule(schedule,buffer.length/2,schedule.ratio,schedule.sampleRate);
+  if(!inputs)throw new RangeError("Invalid shared stretch program.");
+  return timeStretchCore(buffer,null,null,schedule.ratio,schedule.sampleRate,schedule.points,"quality",false,undefined,false,false,false,false,inputs) as StereoBuffer;
+}
+
 /** Optional versioned drum-only preparation. The default stretch, time maps,
  * fitted Bass and pitchShift retain the original rendering decisions. */
 export function timeStretchDrumAttacks(
@@ -226,6 +322,8 @@ function timeStretchCore(
   alignMappedAttacks = false,
   protectPhraseMap = false,
   sideGuideFallback = false,
+  replayInputs?: Int32Array,
+  scheduleOnly = false,
 ): StereoBuffer | readonly [Float32Array, Float32Array] {
   const frames = buffer ? buffer.length / 2 : planarLeft!.length;
   const leftAt = (frame: number) => buffer ? buffer[frame * 2]! : planarLeft![frame]!;
@@ -258,10 +356,10 @@ function timeStretchCore(
     window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / frame);
   }
 
-  const guide = new Float32Array(frames);
+  const guide = new Float32Array(replayInputs ? 0 : frames);
   let midEnergy = 0;
   let sideEnergy = 0;
-  for (let i = 0; i < frames; i += 1) {
+  for (let i = 0; !replayInputs && i < frames; i += 1) {
     const l = leftAt(i), r = rightAt(i);
     guide[i] = (l + r) * 0.5;
     if (sideGuideFallback) {
@@ -277,10 +375,10 @@ function timeStretchCore(
     for (let i = 0; i < frames; i += 1) guide[i] = (leftAt(i) - rightAt(i)) * 0.5;
   }
 
-  const out = planarOutput ? null : new Float32Array(outFrames * 2);
+  const out = planarOutput || scheduleOnly ? null : new Float32Array(outFrames * 2);
   const outLeft = planarOutput ? new Float32Array(outFrames) : null;
   const outRight = planarOutput ? new Float32Array(outFrames) : null;
-  const wsum = new Float32Array(outFrames);
+  const wsum = new Float32Array(scheduleOnly ? 0 : outFrames);
 
   /** Similarity of candidate start p with the natural continuation. */
   const score = (p: number, natural: number, sampleStride = 2): number => {
@@ -375,7 +473,9 @@ function timeStretchCore(
     const outPos = k * hop;
     if (outPos >= outFrames) break;
     let inPos: number;
-    if (k === 0) {
+    if (replayInputs) {
+      inPos = replayInputs[k]!;
+    } else if (k === 0) {
       inPos = 0;
     } else {
       const nominal = nominalInputFrameAt(outPos);
@@ -439,7 +539,7 @@ function timeStretchCore(
       }
     }
     choices?.push({ outputFrame: outPos, inputFrame: inPos });
-    const maxI = Math.min(frame, outFrames - outPos);
+    const maxI = scheduleOnly ? 0 : Math.min(frame, outFrames - outPos);
     for (let i = 0; i < maxI; i += 1) {
       const w = window[i]!;
       const src = inPos + i;
@@ -459,6 +559,7 @@ function timeStretchCore(
     k += 1;
   }
 
+  if(scheduleOnly)return new Float32Array(0);
   for (let i = 0; i < outFrames; i += 1) {
     const w = wsum[i]!;
     const norm = w > 1e-3 ? 1 / w : 0;

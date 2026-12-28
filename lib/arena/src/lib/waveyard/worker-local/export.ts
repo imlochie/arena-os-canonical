@@ -26,7 +26,7 @@ import {
   parseSavedClipTimingMaps,
   reconcileRoundedUniformSourceEnd,
   renderLocalTempoMapRange,
-  prepareWholeRoleSource,
+  prepareWholeRoleSource,preparedRoleModeMatchesStem,
   cropPreparedRole,
   type PersistedClipTempoMap,
 } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
@@ -604,7 +604,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       const p=map.preparedRole;
       if(decoded.sampleRate!==44100||job.sampleRate!==44100||decoded.frames!==p.sourceFrames||
         clip.sourceOffsetMs!==0||clip.pitchShiftSemitones!==p.pitchSemitones||!map.uniformStretchRatio)continue;
-      if(p.renderMode&&stem.stemType!==(p.renderMode==="drum-attack-aligned-v1"||p.renderMode==="drum-variable-clock-v1"?"drums":p.renderMode==="fused-vocal-v1"?"vocals":"bass"))continue;
+      if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType))continue;
       const key=stem.id+":"+stem.checksumSha256+":"+map.uniformStretchRatio+":"+p.pitchSemitones+":"+(p.renderMode??"legacy")+(p.warpPoints?":"+JSON.stringify(p.warpPoints):"");
       if(!preparedCache||preparedCache.key!==key)preparedCache={key,pcm:prepareWholeRoleSource(decoded.samples,map.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints)};
       const rendered=cropPreparedRole(preparedCache.pcm,p,0,p.clipFrames);

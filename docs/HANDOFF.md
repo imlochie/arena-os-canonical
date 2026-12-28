@@ -2,6 +2,13 @@
 
 > **2026-12-28 accepted integration:** Fetch `origin/waveyard/moses-archived-integration-20261228` as the common source for new isolated agent tasks. Read [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md) first. All older shared-handoff instructions and progress below are historical; do not restart from them or overwrite any shared or main ref.
 
+## Current candidate: phase-continuous coherent backing clock
+
+See [protected spectral clock](WAVEYARD-PROTECTED-SPECTRAL-CLOCK.md). The actual
+native Bass/Other fallback can verify a new whole-stem preparation when legacy
+WSOLA fails or independently measured whole-performance errors demonstrably
+improve. Previously saved renders remain unchanged; listening parity is open.
+
 ## Shared Waveyard checkpoint: arrange the blend before playback
 
 Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at

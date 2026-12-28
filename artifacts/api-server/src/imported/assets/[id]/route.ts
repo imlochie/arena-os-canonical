@@ -7,7 +7,7 @@ import { eq,desc } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import {preparedRangeBindingMatches} from "@workspace/arena/lib/waveyard/studio/prepared-range-binding";
 import { decodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
-import { clipTempoMapMatches,parseSavedClipTimingMaps,type PersistedClipTempoMap,prepareWholeRoleSource,taperPreparedRoleRange,preparedRoleSourceRange } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
+import { clipTempoMapMatches,parseSavedClipTimingMaps,type PersistedClipTempoMap,prepareWholeRoleSource,preparedRoleModeMatchesStem,taperPreparedRoleRange,preparedRoleSourceRange } from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 import { db } from "@workspace/db";
 import {
   sourceAssets,
@@ -49,7 +49,7 @@ async function preparedRoleRange(stem:typeof stemAssets.$inferSelect,search:URLS
     return Response.json({error:"Saved prepared role no longer matches its original stem and clip."},{status:422});
   if(!preparedRangeBindingMatches(map,search.get("preparedBinding"),search.get("expectedVersion"),row.remix.version))return Response.json({error:"This prepared preview is stale. Reopen or recheck the arrangement."},{status:409});
   const p=map.preparedRole,ratio=map.uniformStretchRatio!;
-  if(p.renderMode&&stem.stemType!==(p.renderMode==="drum-attack-aligned-v1"||p.renderMode==="drum-variable-clock-v1"?"drums":p.renderMode==="fused-vocal-v1"?"vocals":"bass"))return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
+  if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType))return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
   if(to>p.clipFrames||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)
     return Response.json({error:"Prepared role exceeds the server preview budget or clip range."},{status:422});
   const key=preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints);

@@ -7016,3 +7016,69 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
   assert.equal(futureLibrary!.stems.find(s=>s.stemType==="drums")!.id,newA.get("drums"));
   assert.equal((await handoff(clock,preserveSpecs)).status,400);
 });
+
+test("protected spectral native Bass and Instruments use the same audible clock in preview, cold Studio and WAV export",async()=>{
+ const owner=(await import("../local-context")).LOCAL_OWNER_ID;
+ const {encodeWav16,decodeWav16}=await import("../mixer/synth");
+ const {PROTECTED_SPECTRAL_CLOCK_MODE,validateNativeProtectedSpectralPlan}=await import("../studio/protected-spectral-clock-geometry");
+ const {preparedRangeSourceBinding}=await import("../studio/prepared-range-binding");
+ const {renderNativeRoleTrack}=await import("../studio/native-lead-role-render");
+ const sr=44100,donorFrames=sr*48,leadFrames=sr*96;
+ const [project]=await db.db.insert(schema.projects).values({ownerId:owner,title:"Protected spectral clock diagnostic",kind:"studio"}).returning();
+ const marks:number[]=[];let at=.5,index=0;while(at<47.5){marks.push(Math.round(at*sr));at+=[.43,.63,.51,.36,.48,.72,.53][index++%7]!;}
+ const types=["vocals","drums","bass","other"] as const;
+ const seed=async(label:string,n:number,isDonor:boolean)=>{
+  const raw=new Float32Array(n*2),pcm=new Map<string,Float32Array>();
+  const period=isDonor?.5:.565;
+  for(const role of types){
+   const lane=new Float32Array(n*2),frequency=role==="vocals"?(isDonor?440:220):role==="bass"?(isDonor?97:170):role==="other"?(isDonor?327:330):110;
+   for(let i=0;i<n;i++){
+    const time=i/sr,p=time%period,tone=role==="drums"?(p<.07?.22*Math.exp(-p*65)*Math.sin(2*Math.PI*frequency*p)+.08*Math.exp(-p*100)*Math.sin(2*Math.PI*1100*p):0):(isDonor&&(role==="bass"||role==="other")?.19:.07)*Math.sin(2*Math.PI*frequency*time);
+    lane[2*i+1]=tone;if(!isDonor||role==="vocals"||role==="drums")lane[2*i]=tone;
+   }
+   if(isDonor&&(role==="bass"||role==="other")){
+    let random=0x987654;for(const start of marks)for(let i=0;i<441;i++){random=(Math.imul(1664525,random)+1013904223)>>>0;lane[(start+i)*2]=.04*Math.sin(Math.PI*i/441)*(random/0x80000000-1);}
+   }
+   for(let i=0;i<raw.length;i++)raw[i]!+=lane[i]!;pcm.set(role,lane);
+  }
+  const stored=async(role:string,signal:Float32Array)=>{const bytes=encodeWav16(signal,sr),filePath=path.join(root!,label+"-"+role+".wav"),storageKey=`protected-spectral/${project.id}/${label}-${role}.wav`;writeFileSync(filePath,bytes);await getStorage().putFile(storageKey,filePath,"audio/wav");return {storageKey,checksumSha256:createHash("sha256").update(bytes).digest("hex"),fileSizeBytes:bytes.length};};
+  const [source]=await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:label+".wav",mimeType:"audio/wav",...await stored("source",raw),durationSeconds:n/sr,sampleRate:sr,channels:2,codec:"pcm_s16le"}).returning();
+  const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"protected-spectral:"+source.id,model:"standard",metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256}),requestedDevice:"cpu",completedAt:new Date()}).returning();
+  const stems=new Map<string,typeof schema.stemAssets.$inferSelect>();
+  for(const role of types){const [stem]=await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:role,engine:"demucs",model:"diagnostic",modelVersion:"fixture",...await stored(role,pcm.get(role)!),durationSeconds:n/sr,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"}).returning();stems.set(role,stem);}
+  return {source,stems};
+ };
+ const lead=await seed("spectral-lead",leadFrames,false),donor=await seed("spectral-donor",donorFrames,true);
+ const route=await import(new URL("../../../../../../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup/route.ts",import.meta.url).href);
+ const remixRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/route.ts",import.meta.url).href);
+ const versionsRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/versions/route.ts",import.meta.url).href);
+ const assetRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/assets/[id]/route.ts",import.meta.url).href);
+ const {handleExportJob}=await import("../worker-local/export");
+ const url="http://localhost/api/waveyard/projects/"+project.id+"/mashup",choices={drums:"replace",bass:"retain",other:"retain"};
+ const request=(action:string,fingerprint?:string)=>route.POST(new Request(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,vocalsSourceId:lead.source.id,instrumentalSourceId:donor.source.id,nativeLeadSourceId:lead.source.id,alignmentStrategy:"full-length",stemDecisions:choices,...(fingerprint?{nativePlanFingerprint:fingerprint}:{})})}),{params:Promise.resolve({id:project.id})});
+ const planned=await request("plan");assert.equal(planned.status,200,await planned.clone().text());
+ const {nativeRolePlan:plan,nativePlanFingerprint:fingerprint}=await planned.json() as {nativeRolePlan:import("../studio/native-lead-role-clock").NativeRoleClockPlan;nativePlanFingerprint:string};
+ console.log(JSON.stringify({ratio:plan.roles.find(r=>r.role==="bass")?.durationRatio,proof:plan.nativeMelodicGroupClock?.spectralClockRender?.version,paired:plan.nativeMelodicGroupClock?.actualPairedAttacks,roles:plan.roles.map(x=>[x.role,x.renderMode,x.entryFrame])}));
+ assert(validateNativeProtectedSpectralPlan(plan),"the actual native planner must bind both donor roles to the measured new renderer");
+ const preview=await request("render",fingerprint);assert.equal(preview.status,200,await preview.clone().text());const previewPcm=decodeWav16(new Uint8Array(await preview.arrayBuffer()))!;assert.equal(previewPcm.frames,plan.durationFrames);
+ const saved=await request("save",fingerprint);assert.equal(saved.status,201,await saved.clone().text());const {remix}=await saved.json();
+ const remixUrl="http://localhost/api/remixes/"+remix.id,params={params:Promise.resolve({id:remix.id})};
+ const reopened=await remixRoute.GET(new Request(remixUrl),params);assert.equal(reopened.status,200);const state=await reopened.json();
+ for(const role of ["bass","other"] as const){
+  const p=plan.roles.find(r=>r.role===role)!,stem=donor.stems.get(role)!,lane=state.tracks.find((t:{stemAssetId:string})=>t.stemAssetId===stem.id),clip=lane.clips[0];
+  assert.equal(clip.localTempoMap.preparedRole.renderMode,PROTECTED_SPECTRAL_CLOCK_MODE);
+  const binding=preparedRangeSourceBinding(clip.localTempoMap);assert(binding);
+  const from=sr*6,to=from+sr;const asset=await assetRoute.GET(new Request(`http://localhost/api/assets/${stem.id}?nativeClip=${clip.id}&fromFrame=${from}&toFrame=${to}&preparedBinding=${encodeURIComponent(binding)}&expectedVersion=${state.remix.version}`),{params:Promise.resolve({id:stem.id})});
+  assert.equal(asset.status,200,await asset.clone().text());const actual=new Float32Array(await asset.arrayBuffer());
+  const bytes=await getStorage().getBuffer(stem.storageKey,stem.fileSizeBytes+1024),decoded=decodeWav16(new Uint8Array(bytes))!;
+  const expected=renderNativeRoleTrack(p,{role,sourceId:donor.source.id,sourceChecksumSha256:donor.source.checksumSha256,stemChecksumSha256:stem.checksumSha256!,sampleRate:44100,pcm:decoded.samples},plan.durationFrames);
+  assert.deepEqual(actual,expected.slice((p.entryFrame+from)*2,(p.entryFrame+to)*2));
+ }
+ const put=await remixRoute.PUT(new Request(remixUrl,{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({...state.remix,tracks:state.tracks,automation:state.automation,expectedVersion:state.remix.version})}),params);assert.equal(put.status,200,await put.clone().text());
+ const versionResponse=await versionsRoute.POST(new Request(remixUrl+"/versions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Protected spectral cold version"})}),params);assert.equal(versionResponse.status,201,await versionResponse.clone().text());const {version}=await versionResponse.json();
+ const [job]=await db.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:remix.id,remixVersionId:version.id,requestedById:owner,idempotencyKey:"protected-spectral-export:"+randomUUID(),format:"wav",sampleRate:sr,channels:2}).returning();
+ await handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:remix.id,remixVersionId:version.id,format:"wav"});
+ const [done]=await db.db.select().from(schema.exportJobs).where(eq(schema.exportJobs.id,job.id));assert.equal(done.status,"complete",done.errorMessage??"export");const [asset]=await db.db.select().from(schema.exportAssets).where(eq(schema.exportAssets.exportJobId,job.id));const f=path.join(root!,"protected-spectral-export.wav");await getStorage().getToFile(asset.storageKey,f);const exported=decodeWav16(readFileSync(f))!;assert.equal(exported.frames,previewPcm.frames);
+ let squares=0;for(let i=0;i<exported.samples.length;i++)squares+=(exported.samples[i]!-previewPcm.samples[i]!)**2;
+ const rms=Math.sqrt(squares/exported.samples.length)*32768;assert(rms<=1,"prepared spectral preview/export RMS sample error "+rms);console.log(JSON.stringify({frames:exported.frames,rms}));
+});

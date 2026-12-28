@@ -5,13 +5,16 @@ import {validateNativeMelodicRestartPlan,nativeMelodicRestartGrid} from "./nativ
 import {prepareWholeRoleSource,bassSourceEnvelopeEligible} from "./local-tempo-map";
 import {measureVocalBackingPitchBank} from "./full-length-vocal-harmony";
 import {verifyPreparedMelodicGroupPitch} from "./native-melodic-group-harmony";
+import {protectedSpectralClockStretch} from "../elastic-spectral-clock";
+import {PROTECTED_SPECTRAL_CLOCK_MODE,protectedSpectralClockEligible,validateNativeProtectedSpectralPlan,type ProtectedSpectralGroupProof} from "./protected-spectral-clock-geometry";
+import {measureProtectedSpectralLane} from "./protected-spectral-clock-evidence";
 import {measureTransientBassLevels,type TransientBassLevelEvidence} from "./native-transient-bass-level";
 import {broadBandAttackEnvelope,pairedAttackQuarters,pairedAttackQuartersAccepted,measureFusedBassLevels,fusedBassLevelsAccepted} from "./native-fused-bass-evidence";
 import type {NativeRoleClockPlan,NativeRoleClock,NativeRolePlacement} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
 type Repeat={events:number;meanAbsoluteBeats:number;p90AbsoluteBeats:number;nearestBeat:number};
 type PhaseRole={first:PhaseTransferReport;repeats:Repeat[]};
-export type NativeMelodicGroupClock={bass:PhaseRole;other:PhaseRole;actualPairedAttacks:NonNullable<ReturnType<typeof pairedAttackQuarters>>;bassLevels:NonNullable<ReturnType<typeof measureFusedBassLevels>>;otherLevels:NonNullable<ReturnType<typeof measureFusedBassLevels>>;bassTransientLevels?:TransientBassLevelEvidence;bassRenderMode?:"bass-source-envelope-v1"|"bass-source-envelope-v2";pitchChecks:{bass:ReturnType<typeof verifyPreparedMelodicGroupPitch>;other:ReturnType<typeof verifyPreparedMelodicGroupPitch>}};
+export type NativeMelodicGroupClock={bass:PhaseRole;other:PhaseRole;actualPairedAttacks:NonNullable<ReturnType<typeof pairedAttackQuarters>>;bassLevels:NonNullable<ReturnType<typeof measureFusedBassLevels>>;otherLevels:NonNullable<ReturnType<typeof measureFusedBassLevels>>;bassTransientLevels?:TransientBassLevelEvidence;bassRenderMode?:"bass-source-envelope-v1"|"bass-source-envelope-v2";spectralClockRender?:ProtectedSpectralGroupProof;pitchChecks:{bass:ReturnType<typeof verifyPreparedMelodicGroupPitch>;other:ReturnType<typeof verifyPreparedMelodicGroupPitch>}};
 const ms=(f:number)=>f/44.1;
 const quantile=(x:number[],q:number)=>[...x].sort((a,b)=>a-b)[Math.ceil(q*x.length)-1]??Infinity;
 const phase=(g:readonly number[],t:number)=>{
@@ -79,21 +82,40 @@ export function melodicOtherLevelsAccepted(rows:ReturnType<typeof measureFusedBa
   q.quiet>0&&(q.quietSourceP90Db===null||q.quietPreparedP90Db===null||q.quietPreparedP90Db>-45||q.quiet>=3&&q.quietSourceP90Db>=-75&&q.quietPreparedP90Db-q.quietSourceP90Db>3)))return false;
  const offsets=rows.map(q=>q.activeMedianDb!);return Math.max(...offsets)-Math.min(...offsets)<=.45;
 }
+/** A fresh plan may improve an already admissible but meaningfully imperfect
+ * legacy pair. Existing persisted renders and specialized source-envelope
+ * preparations must not be displaced. Require every held-out quarter to be
+ * no worse, at least three to improve, and each isolated lane to independently
+ * demonstrate recovered attacks. */
+export function legacyMelodicClockCanImprove(legacy:NativeMelodicGroupClock){
+ return !legacy.bassRenderMode&&!legacy.bassTransientLevels&&legacy.actualPairedAttacks.filter(q=>q.coverage<.9||q.medianRelativeMs!>=10||q.p90RelativeMs!>=20).length>=2;
+}
+export function protectedSpectralImprovesLegacy(legacy:NativeMelodicGroupClock,candidate:NativeMelodicGroupClock){
+ const proof=candidate.spectralClockRender;if(!proof||!legacyMelodicClockCanImprove(legacy)||!pairedAttackQuartersAccepted(legacy.actualPairedAttacks)||!pairedAttackQuartersAccepted(candidate.actualPairedAttacks))return false;
+ let wins=0;
+ for(const [i,before] of legacy.actualPairedAttacks.entries()){
+  const after=candidate.actualPairedAttacks[i]!;
+  if(after.active!==before.active||after.coverage+.02<before.coverage||after.medianRelativeMs!>before.medianRelativeMs!+2.5||after.p90RelativeMs!>before.p90RelativeMs!+2.5||after.p90BassMs!>before.p90BassMs!+2.5||after.p90DrumsMs!>before.p90DrumsMs!+2.5)return false;
+  if(before.p90RelativeMs!-after.p90RelativeMs!>=10-1e-6||after.coverage-before.coverage>=.1)wins++;
+ }
+ return wins>=3&&[proof.bass,proof.other].every(lane=>lane.attacks.filter(q=>q.lostBefore>0||q.beforeTimingP90Ms-q.afterTimingP90Ms>=4).length>=3);
+}
 /** Inspect actual source-wide transformations with the existing paired-attack
  * and quiet/active level controls. Bass and Other retain their original
  * relative pocket; neither missing coverage nor matching grids alone suffices. */
 export function verifyPreparedMelodicGroupClock(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[],phaseProof:NonNullable<ReturnType<typeof verifyMelodicGroupPhase>>,allowSourceEnvelope=true):NativeMelodicGroupClock|null{
  const s=shape(plan,clocks,selected);if(!s)return null;
- const prepare=(r:NativeRolePlacement,p:NativeRolePcm)=>{
-  let actual=prepareWholeRoleSource(p.pcm,r.durationRatio,r.pitchSemitones),bassRenderMode:"bass-source-envelope-v1"|"bass-source-envelope-v2"|undefined;
+ const prepare=(r:NativeRolePlacement,p:NativeRolePcm,spectral=false)=>{
+  const protectedRender=spectral?protectedSpectralClockStretch(p.pcm,r.durationRatio,44100):null;
+  let actual=protectedRender?.pcm??prepareWholeRoleSource(p.pcm,r.durationRatio,r.pitchSemitones),bassRenderMode:"bass-source-envelope-v1"|"bass-source-envelope-v2"|undefined;
   if(actual.length!==r.preparedOutputFrames*2)return null;
   let levels=measureFusedBassLevels(p.pcm,actual,r.durationRatio);
   // An unchanged-pitch percussive Bass may fail only the 100ms active-window
   // level bound. Keep that measurement and require the independent actual
   // note/energy proof; never relax the ordinary Bass gate.
   let ordinaryBass=r.role==="bass"&&fusedBassLevelsAccepted(levels);
-  const transient=r.role==="bass"&&!ordinaryBass?measureTransientBassLevels(p.pcm,actual,r.durationRatio,levels,r.pitchSemitones):null;
-  if(r.role==="bass"&&!ordinaryBass&&!transient&&allowSourceEnvelope&&bassSourceEnvelopeEligible(r.durationRatio,r.pitchSemitones)){
+  const transient=!spectral&&r.role==="bass"&&!ordinaryBass?measureTransientBassLevels(p.pcm,actual,r.durationRatio,levels,r.pitchSemitones):null;
+  if(!spectral&&r.role==="bass"&&!ordinaryBass&&!transient&&allowSourceEnvelope&&bassSourceEnvelopeEligible(r.durationRatio,r.pitchSemitones)){
    actual=prepareWholeRoleSource(p.pcm,r.durationRatio,r.pitchSemitones,"bass-source-envelope-v1");
    if(actual.length!==r.preparedOutputFrames*2)return null;
    levels=measureFusedBassLevels(p.pcm,actual,r.durationRatio);
@@ -115,11 +137,29 @@ export function verifyPreparedMelodicGroupClock(plan:NativeRoleClockPlan,clocks:
   const bankRole=r.role==="bass"?"bass":"melody";
   const pitch=verifyPreparedMelodicGroupPitch(measureVocalBackingPitchBank(p.pcm,44100,bankRole),measureVocalBackingPitchBank(actual,44100,bankRole),r.durationRatio,r.pitchSemitones);
   if(!pitch.verified)return null;
-  return {levels:levels!,source:broadBandAttackEnvelope(p.pcm),prepared:broadBandAttackEnvelope(actual),pitch,transient,bassRenderMode};
+  const spectralProof=protectedRender?measureProtectedSpectralLane(p.pcm,prepareWholeRoleSource(p.pcm,r.durationRatio,r.pitchSemitones),protectedRender,r.durationRatio):null;
+  if(spectral&&!spectralProof)return null;
+  return {levels:levels!,source:broadBandAttackEnvelope(p.pcm),prepared:broadBandAttackEnvelope(actual),pitch,transient,bassRenderMode,spectralProof};
  };
- const b=prepare(s.bass,s.b),o=prepare(s.other,s.o);
- if(!b||!o)return null;
- const actualPairedAttacks=pairedAttackQuarters({sourceBass:b.source,sourceDrums:o.source,preparedBass:b.prepared,preparedDrums:o.prepared,durationMs:ms(s.bass.preparedOutputFrames),ratio:s.bass.durationRatio});
- if(!pairedAttackQuartersAccepted(actualPairedAttacks))return null;
- return {...phaseProof,actualPairedAttacks:actualPairedAttacks!,bassLevels:b.levels,otherLevels:o.levels,...(b.transient?{bassTransientLevels:b.transient}:{}),pitchChecks:{bass:b.pitch,other:o.pitch},...(b.bassRenderMode?{bassRenderMode:b.bassRenderMode}:{})};
+ const pair=(spectral=false):NativeMelodicGroupClock|null=>{
+  const b=prepare(s.bass,s.b,spectral),o=prepare(s.other,s.o,spectral);
+  if(!b||!o)return null;
+  const actualPairedAttacks=pairedAttackQuarters({sourceBass:b.source,sourceDrums:o.source,preparedBass:b.prepared,preparedDrums:o.prepared,durationMs:ms(s.bass.preparedOutputFrames),ratio:s.bass.durationRatio});
+  if(!pairedAttackQuartersAccepted(actualPairedAttacks))return null;
+  const spectralClockRender:ProtectedSpectralGroupProof|undefined=spectral&&b.spectralProof&&o.spectralProof?{version:PROTECTED_SPECTRAL_CLOCK_MODE,sourceId:s.bass.sourceId,sourceChecksumSha256:s.bass.sourceChecksumSha256,bassChecksumSha256:s.bass.stemChecksumSha256,otherChecksumSha256:s.other.stemChecksumSha256,sourceFrames:s.bass.preparedSourceFrames,preparedFrames:s.bass.preparedOutputFrames,ratio:s.bass.durationRatio,bass:b.spectralProof,other:o.spectralProof}:undefined;
+  if(spectral&&!spectralClockRender)return null;
+  const proof:NativeMelodicGroupClock={...phaseProof,actualPairedAttacks:actualPairedAttacks!,bassLevels:b.levels,otherLevels:o.levels,...(b.transient?{bassTransientLevels:b.transient}:{}),pitchChecks:{bass:b.pitch,other:o.pitch},...(b.bassRenderMode?{bassRenderMode:b.bassRenderMode}:{}),...(spectralClockRender?{spectralClockRender}:{})};
+  if(spectralClockRender&&!validateNativeProtectedSpectralPlan({...plan,nativeMelodicGroupClock:proof,roles:plan.roles.map(r=>r===s.bass||r===s.other?{...r,renderMode:PROTECTED_SPECTRAL_CLOCK_MODE}:r)}))return null;
+  return proof;
+ };
+ // Retain all persisted/strong/specialized legacy renders. A new analysis
+ // can improve an imperfect legacy pair only under every existing gate plus
+ // independent source-selected spectral and attack checks in each lane and
+ // objective improvement throughout the same source evidence.
+ const legacy=pair();if(legacy&&!legacyMelodicClockCanImprove(legacy))return legacy;
+ if(!allowSourceEnvelope||!protectedSpectralClockEligible(s.bass.durationRatio,s.bass.pitchSemitones)||s.bass.renderMode!==undefined||s.other.renderMode!==undefined||!Number.isSafeInteger(s.bass.preparedSourceFrames)||s.bass.preparedSourceFrames<44100*45||s.bass.preparedSourceFrames>44100*360||s.bass.stemChecksumSha256===s.other.stemChecksumSha256)return legacy;
+ let candidate:NativeMelodicGroupClock|null=null;
+ try{candidate=pair(true);}catch{return legacy;} // a resource/DSP failure must not replace an accepted fit
+ if(!candidate)return legacy;
+ return !legacy||protectedSpectralImprovesLegacy(legacy,candidate)?candidate:legacy;
 }

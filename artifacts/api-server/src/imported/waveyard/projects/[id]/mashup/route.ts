@@ -2281,6 +2281,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
         }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeMelodicGroupClock?.spectralClockRender)subdivisionWarnings.push("Bass and Instruments use a protected phase-continuous clock: measured full-source pitch, dynamics, spectral and paired-attack evidence passed. Audition for musical feel.");
         if(inspectSubdivision&&subdivisionEvidence.size===2){
           const pick=(id:string)=>["drums","other","vocals","bass","guitar","piano"].map(role=>plan.roles.find(r=>r.sourceId===id&&r.role===role)).find(Boolean);
           const a=subdivisionEvidence.get(vocalsId),b=subdivisionEvidence.get(bedId),ra=pick(vocalsId),rb=pick(bedId);

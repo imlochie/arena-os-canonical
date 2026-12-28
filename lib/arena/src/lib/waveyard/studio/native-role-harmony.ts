@@ -1,3 +1,4 @@
+import {PROTECTED_SPECTRAL_CLOCK_MODE,validateNativeProtectedSpectralPlan} from "./protected-spectral-clock-geometry";
 import {detectBassPitchSegments,detectHarmonyTimeline,detectVocalPitchFrames,detectSpectralAttacks} from "../worker-local/analysis-engine";
 import {downsampleToAnalysisPcm,measureVocalBackingPitchBank} from "./mashup";
 import {harmonyPitchClasses,HARMONY_TEMPLATE_MIN_MARGIN} from "../types/harmony-analysis";
@@ -68,7 +69,11 @@ export function fitNativeRoleHarmony(input:{plan:NativeRoleClockPlan;clocks:Nati
   const phase=verifyMelodicGroupPhase(plan,clocks,selected);
   if(!phase)return {...unchanged,harmony:{...unchanged.harmony,reason:"The complete melodic pair and its repeats do not independently verify their original rhythmic phase on the native lead."}};
   const fit=fitNativeMelodicGroupHarmony(plan,selected);
-  const withProof=(p:NativeRoleClockPlan,proof:NonNullable<ReturnType<typeof verifyPreparedMelodicGroupClock>>):NativeRoleClockPlan=>({...p,roles:proof.bassRenderMode?p.roles.map(r=>r.role==="bass"?{...r,renderMode:proof.bassRenderMode}:r):p.roles,nativeMelodicGroupClock:proof});
+  const withProof=(p:NativeRoleClockPlan,proof:NonNullable<ReturnType<typeof verifyPreparedMelodicGroupClock>>):NativeRoleClockPlan=>{
+   const result:NativeRoleClockPlan={...p,roles:proof.spectralClockRender?p.roles.map(r=>r.role==="bass"||r.role==="other"?{...r,renderMode:PROTECTED_SPECTRAL_CLOCK_MODE}:r):proof.bassRenderMode?p.roles.map(r=>r.role==="bass"?{...r,renderMode:proof.bassRenderMode}:r):p.roles,nativeMelodicGroupClock:proof};
+   if(proof.spectralClockRender&&!validateNativeProtectedSpectralPlan(result))throw Error("Protected spectral group evidence did not bind to the complete selected pair.");
+   return result;
+  };
   let proof=verifyPreparedMelodicGroupClock(fit.plan,clocks,selected,phase,input.allowSourceEnvelope!==false);
   if(!proof&&fit.harmony.pitchSemitones!==0){
    proof=verifyPreparedMelodicGroupClock(plan,clocks,selected,phase,input.allowSourceEnvelope!==false);

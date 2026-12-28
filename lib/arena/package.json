@@ -470,6 +470,7 @@
     "./lib/waveyard/studio/native-fused-bass-fit": "./src/lib/waveyard/studio/native-fused-bass-fit.ts",
     "./lib/waveyard/studio/native-fused-vocal-fit": "./src/lib/waveyard/studio/native-fused-vocal-fit.ts",
     "./lib/waveyard/studio/fused-vocal-geometry": "./src/lib/waveyard/studio/fused-vocal-geometry.ts",
+    "./lib/waveyard/studio/protected-spectral-clock-geometry": "./src/lib/waveyard/studio/protected-spectral-clock-geometry.ts",
     "./lib/waveyard/studio/native-meter-alias": "./src/lib/waveyard/studio/native-meter-alias.ts",
     "./lib/waveyard/studio/native-drum-physical-clock": "./src/lib/waveyard/studio/native-drum-physical-clock.ts",
     "./lib/waveyard/studio/native-melodic-restart": "./src/lib/waveyard/studio/native-melodic-restart.ts",
