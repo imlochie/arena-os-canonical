@@ -64,6 +64,7 @@ import { demixMdxInWorker, handleSeparationJob } from "./separation";
 import { getLocalJobBroker, resetLocalJobBrokerForTests } from "./broker";
 import {
   executionProviderAttempts,
+  disableOrtTelemetry,
   separationExecutionMode,
   separationInterOpThreads,
   separationInferenceThreads,
@@ -417,6 +418,7 @@ export function craftPassthroughOnnx(dimF: number, dimT: number): Buffer {
  *  The handler owns the session's lifetime (it calls release()); the test
  *  must not double-release. */
 async function realOrtEngine(f: SeparationFixture): Promise<{ engine: (spec: unknown) => Promise<OpenedEngine> }> {
+  disableOrtTelemetry();
   const ort = (await import("onnxruntime-node")) as unknown as {
     InferenceSession: {
       create(path: string, options?: { executionProviders?: string[] }): Promise<{

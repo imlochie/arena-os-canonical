@@ -61,6 +61,7 @@ import { deepModelSpec, isDeepSeparationMode } from "@workspace/arena/lib/waveya
 import { assertDeepOutputRoles, canonicalizeDeepOutputPcm } from "../separation/deep-output-pcm";
 import {
   createSessionWithProviderFallback,
+  disableOrtTelemetry,
   loadOrtModule,
   sessionInfer,
   SeparationUnavailableError,
@@ -197,6 +198,8 @@ export function demixMdxInWorker(
   const processRssSampler = createSeparationProcessRssSampler();
   let worker: Worker;
   try {
+    // Set the native process environment before a worker can load ORT.
+    disableOrtTelemetry();
     worker = new Worker(target.filename, {
       workerData: { spec, requestedDevice, left: left.buffer, right: right.buffer },
       transferList: [left.buffer, right.buffer],

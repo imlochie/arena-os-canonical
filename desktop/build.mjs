@@ -211,6 +211,8 @@ async function main() {
   );
   await pruneOnnxRuntimeForWindowsX64(onnxRuntimePackage);
   const stagedRequire = createRequire(path.join(stage, "server/index.mjs"));
+  // Disable optional 1DS telemetry before loading the local runtime.
+  process.env.ORT_DISABLE_TELEMETRY = "1";
   const onnxRuntime = stagedRequire("onnxruntime-node");
   if (typeof onnxRuntime.InferenceSession?.create !== "function") {
     throw new Error("The staged ONNX Runtime did not expose InferenceSession.create.");

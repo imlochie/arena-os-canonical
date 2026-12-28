@@ -1,0 +1,65 @@
+name: Waveyard full-song CC0 production acceptance
+
+# Targeted, expensive real-audio validation on standard public-repository
+# runners. Do not repeat the full demix on unrelated commits. No audio or
+# model binaries are uploaded; only reproducible checksums, logs and reports.
+on:
+  push:
+    paths:
+      - '.github/workflows/waveyard-full-song-cc0.yml'
+      - 'scripts/waveyard-full-song-cc0-acceptance.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full-song-standard:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install pinned application dependencies
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/api-server..." --filter "@workspace/desktop..."
+      - name: Require PostgreSQL and FFmpeg
+        run: |
+          set -euo pipefail
+          pgbin="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$pgbin" ] || ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql ffmpeg
+            pgbin="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)"
+          fi
+          test -x "$pgbin/initdb"
+          test -x "$pgbin/postgres"
+          test -x "$pgbin/pg_ctl"
+          echo "$pgbin" >> "$GITHUB_PATH"
+          echo "ARENA_FFMPEG_PATH=$(command -v ffmpeg)" >> "$GITHUB_ENV"
+          echo "ARENA_FFPROBE_PATH=$(command -v ffprobe)" >> "$GITHUB_ENV"
+      - name: Build actual production inference worker
+        run: |
+          pnpm --filter @workspace/api-server run build
+          test -s artifacts/api-server/dist/waveyard-separation-worker.mjs
+      - name: Run full CC0 songs through production separation and Studio
+        run: scripts/node_modules/.bin/tsx scripts/waveyard-full-song-cc0-acceptance.ts
+      - name: Retain technical evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: waveyard-full-song-cc0-evidence
+          path: |
+            generated-artifacts/waveyard-full-song-cc0/evidence/*.json
+            generated-artifacts/waveyard-full-song-cc0/evidence/*.log
+          if-no-files-found: warn
+          retention-days: 7

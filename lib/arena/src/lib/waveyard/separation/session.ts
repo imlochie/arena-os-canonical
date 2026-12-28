@@ -154,8 +154,18 @@ async function defaultOrtLoader(): Promise<OrtModuleLike | null> {
   }
 }
 
+/** Local separation must not initialize the optional 1DS telemetry uploader.
+ * ONNX Runtime reads this documented opt-out before native initialization;
+ * call in the owning process before spawning an inference worker, too.
+ * https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md
+ */
+export function disableOrtTelemetry(): void {
+  process.env.ORT_DISABLE_TELEMETRY = "1";
+}
+
 /** Load onnxruntime-node, or null when it is genuinely absent. */
 export function loadOrtModule(): Promise<OrtModuleLike | null> {
+  disableOrtTelemetry();
   return ortLoaderOverride ? ortLoaderOverride() : defaultOrtLoader();
 }
 

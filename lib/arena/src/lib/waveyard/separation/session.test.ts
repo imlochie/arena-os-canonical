@@ -20,6 +20,7 @@ import {
   SEPARATION_MEMORY_OPTIONS,
   SeparationUnavailableError,
   createMdxSession,
+  loadOrtModule,
   resolveModelsDir,
   sessionInfer,
   setOrtLoaderForTests,
@@ -45,6 +46,24 @@ function fakeOrt(session: MdxSessionLike): OrtModuleLike {
 }
 
 test.afterEach(() => setOrtLoaderForTests(null));
+
+test("local ONNX inference opts out before the runtime loader executes", async () => {
+  const previous = process.env.ORT_DISABLE_TELEMETRY;
+  try {
+    process.env.ORT_DISABLE_TELEMETRY = "0";
+    let loaded = false;
+    setOrtLoaderForTests(async () => {
+      assert.equal(process.env.ORT_DISABLE_TELEMETRY, "1");
+      loaded = true;
+      return null;
+    });
+    assert.equal(await loadOrtModule(), null);
+    assert.equal(loaded, true);
+  } finally {
+    if (previous === undefined) delete process.env.ORT_DISABLE_TELEMETRY;
+    else process.env.ORT_DISABLE_TELEMETRY = previous;
+  }
+});
 
 test("verifyModelFile: correct file passes, wrong content fails with the honest error", async () => {
   const dir = await mkdtemp(join(tmpdir(), "wy-models-"));
