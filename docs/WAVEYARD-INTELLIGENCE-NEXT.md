@@ -1,9 +1,18 @@
 # Waveyard: next musical intelligence milestone
 
-**Common source:** `origin/waveyard/moses-archived-integration-20261228`. Fetch
-the branch and record the exact starting SHA before creating an isolated task
-branch. The parent is the sanitized 477aea95 checkpoint. Do not merge, change
-shared/Main, or publish private media and machine-specific files.
+**Common source:** `origin/waveyard/moses-native-vocal-intensity-20261228`. Fetch
+the exact tip and record the starting SHA; temporary local task worktrees
+are welcome, but all reviewed publication advances the same development
+ref with a verified expected parent (no force, no new remote branches).
+Main, shared and the older cumulative checkpoints remain unchanged.
+
+Read [the completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md). Current
+priorities: repair executable CI and real-player acceptance, preserve
+the accepted non-affine source clock in Studio/export rather than
+substituting constant tempo, then validate the complete musical workflow
+on authorized full songs. Discovery and contextual next-track ranking
+must use the same musical intelligence, not an unrelated random shuffle.
+Do not acquire protected audio externally or publish private media.
 
 ## What success actually means
 
@@ -40,7 +49,7 @@ lead/rate, fast and sparse deliveries, missing evidence, and conflicts
 across the full span. Render through the production path using generated
 non-musical diagnostic controls for code verification if real authorized
 material is unavailable; clearly separate that from listening. Deliver one
-scoped branch, exact commands, measurements of what changed, withheld
+scoped local commit or patch, exact commands, measurements of what changed, withheld
 cases and next acceptance check.
 
 **Replit — independent rhythm-section and selection intelligence.**
@@ -51,7 +60,7 @@ rests across repeated motifs and unequal lengths. Find the first
 reproducible musical decision failure and fix it in the actual planner;
 do not merely add a report or elect a different clock implicitly. Require
 independent measured evidence for safe timing decisions and provide
-negative cases for false onset evidence. Work on an isolated branch;
+negative cases for false onset evidence. Work on an isolated local branch;
 do not change the vocal planner or reimplement existing export code.
 
 **Local integration and real music — gate for parity claims.**

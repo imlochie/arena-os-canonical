@@ -20,7 +20,8 @@ export function drumAttackProofAccepted(p:DrumAttackProof|null):p is DrumAttackP
 }
 /** A conservative whole-source screen for the explicitly selected drum
  * role. Does not decide placement, tempo, harmony or listener preference. */
-export function measureDrumAttackPreparation(source:Float32Array,ratio:number):DrumAttackProof|null{
+export type DrumPreparationBandGuard=(source:Float32Array,before:Float32Array,after:Float32Array,ratio:number)=>boolean;
+export function measureDrumAttackPreparation(source:Float32Array,ratio:number,bandGuard?:DrumPreparationBandGuard):DrumAttackProof|null{
  const sourceFrames=source.length/2;
  if(!drumAttackTransformEligible(ratio,0)||!Number.isSafeInteger(sourceFrames)||sourceFrames<SR*45||sourceFrames>SR*360||!source.every(Number.isFinite))return null;
  const env=peakEnvelope(source),events=sourceAttacks(env),quarterEvents=Array.from({length:4},(_,i)=>events.filter(x=>x.i*CELL>=sourceFrames*i/4&&x.i*CELL<sourceFrames*(i+1)/4));
@@ -31,7 +32,11 @@ export function measureDrumAttackPreparation(source:Float32Array,ratio:number):D
  const score=(quarter:Attack[],output:Float32Array)=>{let lost=0,over=0;const err:number[]=[],peak:number[]=[];for(const x of quarter){const target=Math.round(x.i*ratio),v=maxAt(output,target-13,target+13);err.push(Math.abs(v.i-target)*CELL*1000/SR);const p=db(v.v/x.v);peak.push(p);if(p<-6)lost++;if(p>4)over++;}return {time:quantile(err,.9),peak:quantile(peak,.1),lost,over};};
  const quarters=quarterEvents.map(q=>{const a=score(q,eb),b=score(q,ea);return {count:q.length,beforeTimingP90Ms:a.time,afterTimingP90Ms:b.time,beforePeakP10Db:a.peak,afterPeakP10Db:b.peak,beforeLost:a.lost,afterLost:b.lost,beforeOver:a.over,afterOver:b.over};});
  let quietWindows=0,quietViolations=0;const d:number[]=[],stereo:number[]=[];for(let i=4410;i+4410<sourceFrames-4410;i+=4410){const s=levels(source,i,i+4410),a=levels(before,Math.round(i*ratio),Math.round((i+4410)*ratio)),b=levels(after,Math.round(i*ratio),Math.round((i+4410)*ratio));if(s.rms<.005){quietWindows++;if(db(b.rms)>Math.max(-43,db(a.rms)+1.5))quietViolations++;}else if(s.rms>=.014&&a.rms>=.007){d.push(Math.abs(db(b.rms/a.rms)));stereo.push(Math.abs(b.stereo-a.stereo));}}
- return {version:DRUM_ATTACK_RENDER_MODE,sourceFrames,preparedFrames,ratio,quarters,activeWindows:d.length,quietWindows,activeLevelDeltaP90Db:quantile(d,.9),stereoDeltaP90:quantile(stereo,.9),quietViolations};
+ const proof:DrumAttackProof={version:DRUM_ATTACK_RENDER_MODE,sourceFrames,preparedFrames,ratio,quarters,activeWindows:d.length,quietWindows,activeLevelDeltaP90Db:quantile(d,.9),stereoDeltaP90:quantile(stereo,.9),quietViolations};
+ // Existing persisted v1 proof/renderer retain their original semantics.
+ // Fresh candidate selection now checks weaker independent stereo bands.
+ if(drumAttackProofAccepted(proof)&&bandGuard&&!bandGuard(source,before,after,ratio))return null;
+ return proof;
 }
 
 import type {NativeRoleClockPlan} from "./native-lead-role-clock";
@@ -49,10 +54,10 @@ export function validateNativeDrumAttackPlan(plan:NativeRoleClockPlan){
  const dr=plainSelectedDrum(plan),p=plan.nativeDrumAttackProof;
  return Boolean(dr&&p&&dr.renderMode===DRUM_ATTACK_RENDER_MODE&&drumAttackProofAccepted(p)&&p.sourceId===dr.sourceId&&p.sourceChecksumSha256===dr.sourceChecksumSha256&&p.stemChecksumSha256===dr.stemChecksumSha256&&p.sourceFrames===dr.preparedSourceFrames&&p.preparedFrames===dr.preparedOutputFrames&&p.ratio===dr.durationRatio);
 }
-export function fitNativeDrumAttackPreparation(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):NativeRoleClockPlan{
- const dr=plainSelectedDrum(plan);if(!dr||dr.renderMode!==undefined||plan.nativeDrumAttackProof)return plan;
+export function fitNativeDrumAttackPreparation(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[],bandGuard?:DrumPreparationBandGuard):NativeRoleClockPlan{
+ const dr=plainSelectedDrum(plan);if(!bandGuard||!dr||dr.renderMode!==undefined||plan.nativeDrumAttackProof)return plan;
  const s=selected.find(x=>x.role==="drums"&&x.sourceId===dr.sourceId);if(!s||s.sampleRate!==44100||s.sourceChecksumSha256!==dr.sourceChecksumSha256||s.stemChecksumSha256!==dr.stemChecksumSha256||s.pcm.length!==dr.preparedSourceFrames*2)return plan;
- const proof=measureDrumAttackPreparation(s.pcm,dr.durationRatio);if(!drumAttackProofAccepted(proof))return plan;
+ const proof=measureDrumAttackPreparation(s.pcm,dr.durationRatio,bandGuard);if(!drumAttackProofAccepted(proof))return plan;
  const next:NativeRoleClockPlan={...plan,nativeDrumAttackProof:{...proof,sourceId:s.sourceId,sourceChecksumSha256:s.sourceChecksumSha256,stemChecksumSha256:s.stemChecksumSha256},roles:plan.roles.map(r=>r===dr?{...r,renderMode:DRUM_ATTACK_RENDER_MODE}:r)};
  return validateNativeDrumAttackPlan(next)?next:plan;
 }

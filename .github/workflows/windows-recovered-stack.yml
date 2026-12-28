@@ -57,6 +57,14 @@ jobs:
       # digest check, same staging code -- and hand it to the resolver through
       # its explicit-override tier (ARENA_FFMPEG_PATH / ARENA_FFPROBE_PATH), so
       # the probe runs here with the binaries a Windows user actually gets.
+      # Cache only the pinned archive, not extracted executables. The staging
+      # function verifies its exact SHA-256 on every cache hit before use.
+      - name: Restore verified FFmpeg archive cache
+        uses: actions/cache@v4
+        with:
+          path: generated-artifacts/windows-tool-cache
+          key: ffmpeg-windows-x64-${{ hashFiles('desktop/ffmpeg-bundle.mjs') }}
+
       - name: Stage the pinned FFmpeg build the installer ships
         id: ffmpeg
         shell: pwsh

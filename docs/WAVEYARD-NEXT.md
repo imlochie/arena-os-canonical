@@ -1,11 +1,11 @@
 # Waveyard: resume here
 
-> **2026-12-28 accepted integration:** Fetch `origin/waveyard/moses-archived-integration-20261228` as the common source for new isolated agent tasks. Read [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md) first. All older shared-handoff instructions and progress below are historical; do not restart from them or overwrite any shared or main ref.
+> **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
 Track pass/fail/unverified release evidence in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
 See the [branch reuse notes](WAVEYARD-BRANCH-LESSONS.md) before changing the Studio bridge or rebuilding a benchmark.
 
-## Start here in either agent
+## Historical starting instructions (superseded by current notice above)
 
 Fetch **`origin/waveyard/shared-handoff`**. Bring it into a clean task branch or a fresh Replit import; if an existing workspace has uncommitted work, leave that workspace alone. Read [the repo agent instructions](../AGENTS.md). The old donor-integrity ref is for compatibility only, and the old Replit memory-ownership branch stays separate. Do not merge or rebase either into a fresh task. Commit or propose only the specific new work back to the shared branch and update this page with the exact test result.
 
@@ -15,7 +15,7 @@ For the parallel Mote / Codex / Replit lanes, see [the three-agent parity plan](
 
 Build the blend before playback: pick the track that carries the groove, fit independent stems to that backing, then audition and tweak. A remix can use new vocals or a new drum-and-bass bed, with the original before, between, or after remix sections. Live swapping is useful for auditioning, not a requirement for arranging. Studio is for added layers, sounds and effects. Preserve musical timing and groove before working on live latency.
 
-## Verified starting point (2026-12-21 AEST)
+## Historical verified starting point (2026-12-21 AEST)
 
 Use the current shared branch for all three agents. It includes the better drum passage from the review branch and the scheduled-vocal handoff fix. The review branch is now historical; don't use it as a base. Start at [the three-agent plan](WAVEYARD-PARITY-PLAN.md) for ownership and release gates.
 

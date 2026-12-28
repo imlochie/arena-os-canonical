@@ -2,8 +2,8 @@ name: Waveyard generated musical oracle sensitivity
 
 # Fast, deterministic generated controls, cross-song renders, and evidence-gate tests.
 # This job is deliberately not a review-ready signal: it exercises seeded
-# production planning/rendering and the synthetic oracle, not import/separation,
-# live-session routes, export, browser playback, or real-song quality.
+# generated production planning/rendering, route, export, and browser controls.
+# It does not exercise real-song separation or establish listening quality.
 
 on:
   push:
@@ -16,7 +16,7 @@ permissions:
 jobs:
   generated-musical-fixtures:
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +34,31 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install scripts and Waveyard dependencies
-        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..."
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/api-server..." --filter "@workspace/arenaforge..." --filter "@workspace/desktop..."
+
+      # The lab invokes the production route acceptance (including desktop
+      # database migrations and real FFmpeg render/export), then the actual
+      # Vite player with Playwright Chromium. A scripts-only install cannot
+      # exercise those paths. Fail if the required binaries are absent.
+      - name: Provide PostgreSQL server and FFmpeg binaries
+        run: |
+          set -euo pipefail
+          pgbin="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$pgbin" ] || ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql ffmpeg
+            pgbin="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)"
+          fi
+          test -x "$pgbin/initdb"
+          test -x "$pgbin/postgres"
+          test -x "$pgbin/pg_ctl"
+          echo "$pgbin" >> "$GITHUB_PATH"
+          "$pgbin/postgres" --version
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
+
+      - name: Install Chromium and Linux libraries
+        run: node artifacts/api-server/node_modules/playwright-core/cli.js install --with-deps chromium
 
       - name: Verify musical fixture sensitivity and review-gate behavior
         run: pnpm --filter @workspace/scripts run waveyard-quality-fast

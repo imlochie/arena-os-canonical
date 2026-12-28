@@ -1,5 +1,28 @@
 # Waveyard: repeatable Stem.fm benchmark
 
+## Standard vs Deep production inference benchmark
+
+Generate one original exact-truth corpus once, then run the two production engines
+independently against that same corpus (existing verified model weights required):
+
+```sh
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- generate --out generated-artifacts/waveyard-standard-deep-corpus
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run-standard --corpus generated-artifacts/waveyard-standard-deep-corpus --out-bank generated-artifacts/waveyard-standard-bank
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- run-deep --corpus generated-artifacts/waveyard-standard-deep-corpus --out-bank generated-artifacts/waveyard-deep-bank --device cpu
+pnpm --filter @workspace/scripts waveyard-separation-benchmark -- compare --corpus generated-artifacts/waveyard-standard-deep-corpus --standard generated-artifacts/waveyard-standard-bank --deep generated-artifacts/waveyard-deep-bank --report generated-artifacts/waveyard-standard-deep-report.json
+```
+
+`--device auto|cpu|cuda` applies to Deep (`run-deep` or combined `run`);
+`auto` remains the default. The complete Deep bank records both requested and
+resolved device alongside exact checkpoint/model identity. The bank cannot mix
+device or checkpoint identity across passages. Explicit CPU avoids a device probe
+timeout; explicit CUDA does not authorize a synthetic substitute. The existing
+corpus/stem identity, hashes, alignment, and fresh output checks remain unchanged.
+
+Run `pnpm --filter @workspace/scripts waveyard-separation-benchmark-test`
+for model-independent controls. This is not a substitute for executing both real
+separator families or for matched listening. Keep private source material out of Git.
+
 ## What this is for
 
 Waveyard should replace the way Lochie uses Stem.fm: find a musical match, swap an individual stem during playback, keep the other stems moving, then audition, restore or save. Studio is optional for adding layers, sounds and effects. This is a comparison of observable product behavior, not a reconstruction of Stem.fm's internals. The controlled demo is a regression check, not the target.

@@ -493,6 +493,7 @@
     "./lib/waveyard/studio/native-deep-vocal-balance": "./src/lib/waveyard/studio/native-deep-vocal-balance.ts",
     "./lib/waveyard/studio/native-lead-role-render": "./src/lib/waveyard/studio/native-lead-role-render.ts",
     "./lib/waveyard/studio/drum-texture-context": "./src/lib/waveyard/studio/drum-texture-context.ts",
+    "./lib/waveyard/studio/drum-band-clock-evidence": "./src/lib/waveyard/studio/drum-band-clock-evidence.ts",
     "./lib/waveyard/studio/groove-subdivision-context": "./src/lib/waveyard/studio/groove-subdivision-context.ts",
     "./lib/waveyard/studio/native-drum-quiet-tail": "./src/lib/waveyard/studio/native-drum-quiet-tail.ts",
     "./lib/waveyard/studio/native-drum-quiet-tail-geometry": "./src/lib/waveyard/studio/native-drum-quiet-tail-geometry.ts",

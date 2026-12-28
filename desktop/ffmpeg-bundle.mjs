@@ -16,12 +16,14 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-// Immutable dated release; BtbN's moving "latest" tag changes under a fixed hash.
+// Verified dated release; never trust the moving "latest" tag under a fixed hash.
+// Auto-build releases may later expire. CI caches the exact digest-checked archive;
+// if neither is available, fail closed and deliberately renew the pin.
 export const FFMPEG_RELEASE = {
-  archiveName: "ffmpeg-n9.0.2-47-gb204e94e90-win64-lgpl-shared-9.0.zip",
-  directoryName: "ffmpeg-n9.0.2-47-gb204e94e90-win64-lgpl-shared-9.0",
-  url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-06-12-50/ffmpeg-n9.0.2-47-gb204e94e90-win64-lgpl-shared-9.0.zip",
-  sha256: "8e83cbb02c058677319058cdbd05dfb1871bf263af4f9e8fb104199378fe78ee",
+  archiveName: "ffmpeg-n9.1-63-g97bfcd7fe3-win64-lgpl-shared-9.1.zip",
+  directoryName: "ffmpeg-n9.1-63-g97bfcd7fe3-win64-lgpl-shared-9.1",
+  url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-27-12-42/ffmpeg-n9.1-63-g97bfcd7fe3-win64-lgpl-shared-9.1.zip",
+  sha256: "261d78eceeebc076cac86ef2fb519b5780b1c7b2a8fbece34b502bed10e1529c",
 };
 
 async function sha256File(filePath) {

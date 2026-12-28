@@ -5,6 +5,8 @@ export type DrumTextureEvent={
  timestampMs:number;strength:number;
  bands:DrumTextureBand[];
  energyShares:Bands;
+ /** Absolute per-band energy in the measured event window, before normalization. */
+ bandEnergyDb?:Bands;
  highDecayDb100ms:number|null;
  texture:"low-impact"|"broad-impact"|"high-attack"|"mixed";
 };
@@ -65,7 +67,7 @@ export function analyseDrumTexture(pcm:Float32Array){
   if(sum<=1e-10)continue;
   const energyShares=power.map(p=>p/sum) as Bands;
   const after=Math.round(100/frameMs),highDecayDb100ms=bands.includes("high")&&f+after<length?db(powers[3]![f+after]!)-db(power[3]!):null;
-  events.push({timestampMs:Math.round(f*frameMs+center/sr*1000),strength:strongest.strength,bands,energyShares,highDecayDb100ms,texture:drumTextureLabel(bands,energyShares)});
+  events.push({timestampMs:Math.round(f*frameMs+center/sr*1000),strength:strongest.strength,bands,energyShares,bandEnergyDb:power.map(db) as Bands,highDecayDb100ms,texture:drumTextureLabel(bands,energyShares)});
  }
  const windows:DrumTextureWindow[]=[];
  for(let start=0;start<pcm.length;start+=sr){

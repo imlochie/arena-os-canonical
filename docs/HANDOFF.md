@@ -1,15 +1,15 @@
 # Arena handoff — read this first
 
-> **2026-12-28 accepted integration:** Fetch `origin/waveyard/moses-archived-integration-20261228` as the common source for new isolated agent tasks. Read [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md) first. All older shared-handoff instructions and progress below are historical; do not restart from them or overwrite any shared or main ref.
+> **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
-## Current candidate: phase-continuous coherent backing clock
+## Historical candidate: phase-continuous coherent backing clock
 
 See [protected spectral clock](WAVEYARD-PROTECTED-SPECTRAL-CLOCK.md). The actual
 native Bass/Other fallback can verify a new whole-stem preparation when legacy
 WSOLA fails or independently measured whole-performance errors demonstrably
 improve. Previously saved renders remain unchanged; listening parity is open.
 
-## Shared Waveyard checkpoint: arrange the blend before playback
+## Historical shared Waveyard checkpoint: arrange the blend before playback
 
 Use the `waveyard/shared-handoff` branch in either Codex or Replit. Start at
 [the verified checkpoint](WAVEYARD-NEXT.md) and [the three-agent parity plan](WAVEYARD-PARITY-PLAN.md).

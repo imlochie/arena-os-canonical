@@ -46,6 +46,7 @@ import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
 import { planNativeRoleClock, fusedNativeBassPlan, NATIVE_ROLES, NATIVE_DEEP_ROLES, type NativePhysicalRole, type NativeRoleClock, type NativeRole } from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
 import {fitNativeDrumAttackPreparation} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {measureDrumBandClock,drumBandClockPreserved} from "@workspace/arena/lib/waveyard/studio/drum-band-clock-evidence";
 import {fitNativeVariableDrum,type VerifiedClockOriginal} from "@workspace/arena/lib/waveyard/studio/native-variable-drum-fit";
 import {fitNativeDrumEntry} from "@workspace/arena/lib/waveyard/studio/native-drum-entry";
 import {fitNativeFusedBass} from "@workspace/arena/lib/waveyard/studio/native-fused-bass-fit";
@@ -2261,8 +2262,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             return Response.json({error:"Fused bass could not independently verify complete pitch, paired attacks and quiet source intervals."},{status:422});
         }
         if(physicalDrumRequested&&donorDrums&&!plan.groupBalance){
-          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-attack-aligned-v1",base,verifiedRoleMetadata(donorDrums)]);
-          try{plan=nativeDrumAttackCache.remember(key,()=>fitNativeDrumAttackPreparation(base,selected),()=>true);}catch{plan=base;}
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-attack-aligned-v1-band-guard-v2",base,verifiedRoleMetadata(donorDrums)]);
+          try{plan=nativeDrumAttackCache.remember(key,()=>fitNativeDrumAttackPreparation(base,selected,(source,before,after,ratio)=>drumBandClockPreserved(measureDrumBandClock(source,before,after,ratio))),()=>true);}catch{plan=base;}
         }
         if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-variable-clock-v1",base,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
