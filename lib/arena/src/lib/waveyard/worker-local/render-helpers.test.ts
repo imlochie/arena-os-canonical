@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -75,16 +76,19 @@ test("automation expression interpolates linear segments by time", () => {
 
 test("automatedTrackBusFilters builds the asplit/pan/join bus", () => {
   const filters = automatedTrackBusFilters(["[clip0]", "[clip1]"], "track0", [], [], 1, 0);
-  assert.equal(filters.length, 5); // mixSum(1) + asplit + 2 pan-volume + join
-  assert.ok(filters[0].startsWith("[clip0][clip1]amerge=inputs=2"));
-  assert.ok(filters[1].includes("asplit=2"));
-  assert.ok(filters[2].includes("pan=mono|c0=c0"));
-  assert.ok(filters[4].includes("join=inputs=2:channel_layout=stereo"));
+  assert.equal(filters.length, 7); // two normalizers + mixSum + asplit + 2 pan-volume + join
+  assert.ok(filters[0].startsWith("[clip0]aformat=channel_layouts=stereo:sample_fmts=fltp"));
+  assert.ok(filters[2].includes("amerge=inputs=2"));
+  assert.ok(filters[3].includes("asplit=2"));
+  assert.ok(filters[4].includes("pan=mono|c0=c0"));
+  assert.ok(filters[6].includes("join=inputs=2:channel_layout=stereo"));
 });
 
 test("mixSumFilters chunks large label sets and sums unnormalized", () => {
   const labels = Array.from({ length: 40 }, (_, i) => `[c${i}]`);
-  const filters = mixSumFilters(labels, "mix");
+  const all = mixSumFilters(labels, "mix");
+  const filters = all.filter(filter => filter.includes("amerge="));
+  assert.equal(all.filter(filter => filter.includes("aformat=channel_layouts=stereo:sample_fmts=fltp")).length, 42);
   // 40 labels → stage 0: chunks of 32 and 8; stage 1: their 2 sums → [mix]
   assert.equal(filters.length, 3);
   assert.ok(filters[0].includes("amerge=inputs=32"));
@@ -145,7 +149,8 @@ test("mixSumFilters inputs must carry an explicit sample format for amerge", () 
   // The export graph must pin sample_fmts on every clip label it merges.
   const label = "[clip0]";
   const merge = mixSumFilters([label, "[clip1]"], "mix");
-  assert.ok(merge[0].includes("amerge=inputs=2"), merge[0]);
+  assert.match(merge[0], /aformat=channel_layouts=stereo:sample_fmts=fltp/);
+  assert.ok(merge.at(-1)!.includes("amerge=inputs=2"));
 
   // Every pre-merge aformat in the export graph names a sample format.
   const graph = readExportSource();
@@ -182,4 +187,28 @@ test("odd-millisecond timeline uses the same nearest-frame rounding as preview",
  const length=timelineSampleCount([{timelineStartMs:3104,durationMs:270019}],44100);
  assert.equal(length,12044724);
  assert.equal(padToTimeline(44100,length,273123),"apad=whole_len=12044724");
+});
+
+test("native clip and automated buses sum exact stereo samples through actual FFmpeg", () => {
+  // Seven exact role clips, including three shorter backing repeats; test
+  // independent left/right and sample-delayed repeats, not a musical fixture.
+  const n=4410, split=3001;
+  const args:string[]=["-hide_banner","-loglevel","error"];
+  const filters:string[]=[];
+  const expected=new Float32Array(n*2);
+  for(let i=0;i<7;i++){
+    const start=i>=4?split:0, frames=i===0?n:i<4?split:n-split;
+    const left=(i+1)/100, right=-(i+1)/200;
+    args.push("-f","lavfi","-i",`aevalsrc=${left}|${right}:s=44100:d=0.1`);
+    filters.push(`[${i}:a]atrim=end_sample=${frames},asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,pan=stereo|c0=c0|c1=c1,volume=1,adelay=${start}S|${start}S,apad=whole_len=${n},atrim=end_sample=${n},aformat=sample_fmts=fltp[c${i}]`);
+    const gain=i===1||i===4?0.5:1;
+    for(let f=start;f<start+frames;f++){expected[f*2]+=left*gain;expected[f*2+1]+=right*gain;}
+  }
+  args.push("-f","lavfi","-i","aevalsrc=0.5|0.5:s=44100:d=0.1");
+  filters.push(...mixSumFilters(["[c1]","[c4]"],"raw"),"[7:a]aformat=sample_fmts=fltp:channel_layouts=stereo[gain]","[raw][gain]amultiply[bus]");
+  filters.push(...mixSumFilters(["[c0]","[bus]","[c2]","[c3]","[c5]","[c6]"],"out"));
+  const result=spawnSync(process.env.ARENA_FFMPEG_PATH||"ffmpeg",[...args,"-filter_complex",filters.join(";"),"-map","[out]","-f","f32le","-c:a","pcm_f32le","pipe:1"],{maxBuffer:1024*1024});
+  assert.equal(result.status,0,result.stderr?.toString()||String(result.error));
+  assert.equal(result.stdout.length,n*2*4);
+  for(let i=0;i<expected.length;i++)assert.ok(Math.abs(result.stdout.readFloatLE(i*4)-expected[i])<1e-6,`sample ${i}`);
 });

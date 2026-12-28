@@ -45,7 +45,8 @@ describe("authoritative FFmpeg automation construction", () => {
       ["[clip0]", "[clip1]"], "track0", [point(0, 0.5), point(1_000, 1)], [point(0, -1), point(1_000, 1)], 0.8, 0,
     ).join(";");
     // Desktop ffmpeg 4.1 has no amix normalize=0, so clips are summed with amerge+pan (see render-helpers.ts mixSumFilters).
-    expect(filters).toContain("[clip0][clip1]amerge=inputs=2");
+    expect(filters).toContain("[clip0]aformat=channel_layouts=stereo:sample_fmts=fltp");
+    expect(filters).toContain("amerge=inputs=2");
     expect(filters).toContain("volume='");
     expect(filters).toContain("eval=frame");
     expect(filters).toContain("cos");

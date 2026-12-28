@@ -733,7 +733,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
         if(clip.fadeInMs||clip.fadeOutMs||clip.track.id&&automationByTrackId.has(`${clip.track.id}:pan`))
           throw new ExportFailure("native_role_clock_unavailable","Native role export cannot yet preserve extra clip fades or pan automation.");
         const volume=((automated?1:clip.track.volume)*clip.gain).toFixed(6);
-        return "["+mapped.inputIndex+":a]atrim=end_sample="+exact.clipFrames+",asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,pan=stereo|c0="+gains.left+"*c0|c1="+gains.right+"*c1,volume="+volume+",adelay="+exact.timelineStartFrame+"S|"+exact.timelineStartFrame+"S,apad=whole_len="+timelineSamples+",atrim=end_sample="+timelineSamples+",aformat=sample_fmts=fltp[clip"+index+"]";
+        return "["+mapped.inputIndex+":a]atrim=end_sample="+exact.clipFrames+",asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,pan=stereo|c0="+gains.left+"*c0|c1="+gains.right+"*c1,volume="+volume+",adelay="+exact.timelineStartFrame+"S|"+exact.timelineStartFrame+"S,apad=whole_len="+timelineSamples+",atrim=end_sample="+timelineSamples+",aformat=sample_rates=44100:channel_layouts=stereo:sample_fmts=fltp[clip"+index+"]";
       }
       const delay = ffmpegClipDelay(clip.timelineStartMs,job.sampleRate,Boolean(snapshot.instantMix));
       const tempo = tempoByClip.get(index);

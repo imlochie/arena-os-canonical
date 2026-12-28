@@ -196,8 +196,16 @@ export function mixSumFilters(labels: string[], outputLabel: string): string[] {
         next.push(chunk[0]);
         continue;
       }
-      const label = current.length <= MERGE_CHUNK ? outputLabel : `sum${stage}_${next.length}`;
-      filters.push(`${chunk.join("")}amerge=inputs=${chunk.length},${panSumLabel(chunk.length)}[${label}]`);
+      const label = current.length <= MERGE_CHUNK ? outputLabel : `${outputLabel}sum${stage}_${next.length}`;
+      // FFmpeg 4.x amerge requires a known channel layout on every input.
+      // Floating PCM, adelay, and amultiply/join buses may lose that metadata.
+      // Normalize at the actual merge boundary, not only at the source.
+      const normalized = chunk.map((input, inputIndex) => {
+        const name = `${label}stereo${inputIndex}`;
+        filters.push(`${input}aformat=channel_layouts=stereo:sample_fmts=fltp[${name}]`);
+        return `[${name}]`;
+      });
+      filters.push(`${normalized.join("")}amerge=inputs=${chunk.length},${panSumLabel(chunk.length)}[${label}]`);
       next.push(`[${label}]`);
     }
     current = next;
