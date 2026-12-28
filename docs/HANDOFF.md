@@ -27,6 +27,30 @@ source identities and the actual render recipe before save; stale receipts
 must refuse without creating any remix. Whole-song hosted and browser
 acceptance are required for this candidate, not assumed from local tests.
 
+## Next musical candidate (local until preceding production matrix resolves)
+
+The global pitch-collection fallback abstained on all three genre contrasts
+at b4dfb8d. Preserve those conservative decisions but distinguish sparse
+active backing, close-collection ambiguity and genuine independent
+bass/melody disagreement in the actual route report. The recurring-chord
+fallback can now evaluate the exact retained native backing repeat as
+well as a single native pass. All native lanes must have identical source
+identity and pass geometry, and each vocal pass must separately satisfy
+the existing pitch/held-out named-core gates; the actual prepared vocal
+pitch proof remains mandatory. Join windows are not evidence.
+On a controlled complete 90-second source over a 60-second backing,
+the repeat-aware placed score supported a one-semitone move across all
+quarters and rejected a changed late delivery. This is diagnostic
+evidence only, not a real-song quality verdict.
+
+For physical pulse evidence, a separate alternating-accent report compares
+even/odd peak activity in independent mix and drum bands, including
+silent slots. It freezes first-half parity and checks two held-out
+quarters; conflicting or nondistinct spectral bands abstain. A
+corroborated 2-pulse accent family is not a semantic beat or bar origin
+and is not yet used to modify the planner. The actual genre corpus must
+verify whether it is useful on the measured post-punk physical pulse.
+
 ## Historical candidate: phase-continuous coherent backing clock
 
 See [protected spectral clock](WAVEYARD-PROTECTED-SPECTRAL-CLOCK.md). The actual

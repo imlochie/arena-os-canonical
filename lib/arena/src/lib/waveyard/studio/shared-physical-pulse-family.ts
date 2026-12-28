@@ -1,4 +1,5 @@
 import {measureCoherentPulse,type PulseSpectralGroup} from "./native-coherent-pulse";
+import {inspectAlternatingAccentFamily,type AlternatingAccentFamily} from "./phrase-continuity/alternating-accent-family";
 import {buildSteadySourceClock,type View,type ClockResult} from "./phrase-continuity/steady-source-clock";
 type Envelope={envelope:Float32Array;frameMs:number};
 type EnvelopeSet=Record<PulseSpectralGroup,Envelope>;
@@ -25,6 +26,7 @@ export type PhysicalPulseFamilyReport={
   drums:Record<PulseSpectralGroup,Measurement|null>;
   sharedBands:string[];
   phase:Omit<ClockResult,"gridMs">&{gridCount:number}|null;
+  alternatingAccentFamily?:AlternatingAccentFamily;
 };
 function agreement(a:Measurement|null,b:Measurement|null):boolean{
   return !!a&&!!b&&a.stable&&b.stable&&Math.abs(a.bpm-b.bpm)<=.16;
@@ -87,6 +89,7 @@ export function inspectSharedPhysicalPulseFamilies(input:{
    result.phase={...summary,gridCount:gridMs.length};
    if(phase.status==="stable-beat-phase"){
     result.status="phase-corroborated";result.reason="Independent recurrence and held-out phase supported; meter and bar origin still unverified.";
+    result.alternatingAccentFamily=inspectAlternatingAccentFamily(phase,mixView,drumView);
    }
    return result;
  });

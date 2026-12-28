@@ -141,3 +141,18 @@ test("a verified backing restart gap measures the actual prefix without inventin
  const fit=fitFullLengthVocalHarmony(trial);assert.equal(fit.status,"measured");assert.equal(fit.semitones,-1);
  assert.equal(fitFullLengthVocalHarmony({...trial,backingRestartGapMs:401}).status,"unavailable");assert.equal(fitFullLengthVocalHarmony({...trial,backingLoopMs:undefined}).status,"unavailable");
 });
+
+test("global key abstention exposes independent role coverage and ambiguity without changing pitch",()=>{
+ const conflict=fitFullLengthVocalHarmony({...input(1),melody:makeBank(4)});
+ assert.equal(conflict.status,"unavailable");
+ assert.equal(conflict.semitones,0);
+ const [bass,melody]=conflict.collectionEvidence!;
+ assert.equal(bass!.role,"bass");assert.equal(melody!.role,"melody");
+ assert.notEqual(bass!.leadingCollection,melody!.leadingCollection);
+ const sparse=fitFullLengthVocalHarmony({...input(1),bass:{...makeBank(0),windows:[]}});
+ assert.equal(sparse.status,"unavailable");
+ assert.equal(sparse.collectionEvidence?.[0]?.activeWindows,0);
+ assert.equal(sparse.collectionEvidence?.[0]?.leadingCollection,null);
+ assert.equal(sparse.collectionEvidence?.[1]?.activeWindows,128);
+ assert.equal(sparse.semitones,0);
+});

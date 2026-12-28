@@ -58,7 +58,8 @@ export function measureVocalBackingPitchBank(stereo: Float32Array, sampleRate: n
 
 type Candidate = {semitones:number;scaleShare:number;scaleHalves:number[];bassSupport:number[];melodySupport:number[];localSupport:number};
 export type JointPlacementEvidence={originalEntryMs:number;selectedEntryMs:number;baselineSupport:number;selectedSupport:number;runnerUpSupport:number;quarterBassGains:number[];quarterMelodyGains:number[]};
-export type FullLengthVocalHarmonyFit = {status:"measured"|"unavailable";semitones:number;reason:string;collectionRoot?:number;stableFrames?:number;matchedFrames?:number;scores:Candidate[];jointPlacement?:JointPlacementEvidence};
+export type BackingCollectionEvidence={role:"bass"|"melody";activeWindows:number;expectedWindows:number;leadingCollection:number|null;leadingShare:number;runnerUpShare:number;margin:number;halfWindows:number[];halfShares:number[]};
+export type FullLengthVocalHarmonyFit = {status:"measured"|"unavailable";semitones:number;reason:string;collectionRoot?:number;collectionEvidence?:BackingCollectionEvidence[];stableFrames?:number;matchedFrames?:number;scores:Candidate[];jointPlacement?:JointPlacementEvidence};
 function scaleScores(windows:readonly PitchWindow[]){
   const total=Array<number>(12).fill(0);
   for(const w of windows)for(let p=0;p<12;p++)total[p]!+=w.chroma[p]!;
@@ -112,13 +113,23 @@ export function fitFullLengthVocalHarmony(input:{
   if(segment.vocalsFromMs!==0||Math.abs(segment.vocalsToMs-sourceDurationMs)>2)return unavailable("Complete uncut vocal source is required.");
   const banks=[bass,melody];
   const scales=banks.map(b=>scaleScores(b.windows));
+  // Report the distinct failure modes without treating absent bass activity,
+  // an ambiguous collection or an actual bass/melody disagreement as a vote
+  // for transposition. These are aggregate observations, not notes/lyrics.
+  const collectionEvidence:BackingCollectionEvidence[]=banks.map((bank,i)=>{
+    const best=scales[i]![0]!,runner=scales[i]![1]!;
+    const halves=[0,1].map(h=>bank.windows.filter(w=>(w.atMs<bank.durationMs/2?0:1)===h));
+    return {role:i===0?"bass":"melody",activeWindows:bank.windows.length,expectedWindows:Number.isFinite(bank.hopMs)&&bank.hopMs>0?Math.max(0,Math.round(bank.durationMs/bank.hopMs)):0,leadingCollection:bank.windows.length?best.root:null,leadingShare:best.share,runnerUpShare:runner.share,margin:best.share-runner.share,
+      halfWindows:halves.map(w=>w.length),halfShares:halves.map(w=>scaleScores(w).find(x=>x.root===best.root)!.share)};
+  });
+  const unverifiedCollection=(reason:string)=>({...unavailable(reason),collectionEvidence});
   if(banks.some(b=>b.windows.length<80)||scales.some(s=>s[0]!.share<.78||s[0]!.share-s[1]!.share<.025)
-    ||scales[0]![0]!.root!==scales[1]![0]!.root)return unavailable("Bass and melody do not independently identify one clear pitch collection.");
+    ||scales[0]![0]!.root!==scales[1]![0]!.root)return unverifiedCollection("Bass and melody do not independently identify one clear pitch collection.");
   const root=scales[0]![0]!.root;
   for(const bank of banks)for(let half=0;half<2;half++){
     const subset=bank.windows.filter(w=>(w.atMs<bank.durationMs/2?0:1)===half);
     const collection=scaleScores(subset).find(s=>s.root===root);
-    if(subset.length<30||!collection||collection.share<.73)return unavailable("Retained pitch collection is not supported across both halves.");
+    if(subset.length<30||!collection||collection.share<.73)return unverifiedCollection("Retained pitch collection is not supported across both halves.");
   }
   const eligible=frames.filter(f=>f.voiced&&f.confidence>=.75&&f.confidence<=1&&f.nearestMidiNote!==null&&Number.isInteger(f.nearestMidiNote));
   const stable=eligible.filter((f,i)=>i>=2&&i<eligible.length-2&&eligible[i-2]!.nearestMidiNote===f.nearestMidiNote&&eligible[i+2]!.nearestMidiNote===f.nearestMidiNote
@@ -135,7 +146,7 @@ export function fitFullLengthVocalHarmony(input:{
   });
   if(stable.length<120||placed.length<stable.length*.65||
     [0,1].some(h=>placed.filter(n=>n.half===h).length<40)||
-    new Set(placed.map(n=>pc(n.note))).size<4)return unavailable("Too little stable, time-aligned vocal pitch evidence across the complete performance.");
+    new Set(placed.map(n=>pc(n.note))).size<4)return {...unavailable("Too little stable, time-aligned vocal pitch evidence across the complete performance."),collectionEvidence,stableFrames:stable.length,matchedFrames:placed.length};
   const collection=new Set(MAJOR.map(p=>pc(p+root)));
   const scores:Candidate[]=[];
   for(let semitones=-4;semitones<=4;semitones++){
@@ -150,7 +161,7 @@ export function fitFullLengthVocalHarmony(input:{
   const base=scores.find(s=>s.semitones===0)!;
   const ranked=[...scores].sort((a,b)=>b.scaleShare-a.scaleShare);
   const best=ranked[0]!,runner=ranked[1]!;
-  const result={collectionRoot:root,stableFrames:stable.length,matchedFrames:placed.length,scores};
+  const result={collectionRoot:root,collectionEvidence,stableFrames:stable.length,matchedFrames:placed.length,scores};
   if(!best.semitones||best.scaleShare<.75||best.scaleShare-base.scaleShare<.15||best.scaleShare-runner.scaleShare<.035||
     [0,1].some(h=>best.scaleHalves[h]!-base.scaleHalves[h]!<.10||best.bassSupport[h]!-base.bassSupport[h]!<.01||best.melodySupport[h]!-base.melodySupport[h]!<.01)||
     best.localSupport-base.localSupport<.035||best.localSupport<Math.max(...scores.map(s=>s.localSupport))-.025)

@@ -117,10 +117,10 @@ export function fitNativeRoleHarmony(input:{plan:NativeRoleClockPlan;clocks:Nati
   const candidate=fit.status==="measured"?fit.semitones:recurring?.status==="measured"?recurring.semitones:0,source=selected.find(r=>r.role==="vocals");
   const proof=candidate&&source?prepareNativeVocalPitchProof(fittedVoice,source,pitchFrames,candidate):null;
   const semitones=proof?candidate:0;
-  if(candidate&&!proof)return {plan:fittedPlan,harmony:{...fit,status:"unavailable",pitchSemitones:0,reason:"The exact prepared vocal does not independently reproduce the proposed pitch in every quarter; retain the original singer.",...(recurring?{recurringCore:recurring.summary}: {})}};
+  if(candidate&&!proof)return {plan:fittedPlan,harmony:{...fit,status:"unavailable",pitchSemitones:0,reason:"The exact prepared vocal does not independently reproduce the proposed pitch in every quarter; retain the original singer.",...(recurring?{recurringCore:recurring.summary,recurringPassFits:recurring.passFits}: {})}};
   return {plan:{...fittedPlan,...(proof?{nativeVocalPitchProof:proof}:{}),roles:fittedPlan.roles.map(r=>r.role==="vocals"?{...r,pitchSemitones:semitones}:r)},
-   harmony:{status:recurring?.status==="measured"?"measured":fit.status,reason:recurring?.status==="measured"?"Every actual singer pass agrees with independently verified recurring backing cores. Audition for musical feel.":recurring?"A recurring backing chord core is verified, but complete placed vocal evidence remains inconclusive; retain original pitch.":fit.reason,pitchSemitones:semitones,scores:fit.scores,...(proof?{renderCheck:proof}:{}),...(recurring?{recurringCore:recurring.summary}:{}),
-    ...("passFits" in fit?{passFits:fit.passFits}:{stableFrames:fit.stableFrames,matchedFrames:fit.matchedFrames})}};
+   harmony:{status:recurring?.status==="measured"?"measured":fit.status,reason:recurring?.status==="measured"?"Every actual singer pass agrees with independently verified recurring backing cores. Audition for musical feel.":recurring?"A recurring backing chord core is verified, but complete placed vocal evidence remains inconclusive; retain original pitch.":fit.reason,pitchSemitones:semitones,scores:fit.scores,...(proof?{renderCheck:proof}:{}),...(recurring?{recurringCore:recurring.summary,recurringPassFits:recurring.passFits}:{}),
+    ...("passFits" in fit?{passFits:fit.passFits}:{stableFrames:fit.stableFrames,matchedFrames:fit.matchedFrames,collectionEvidence:fit.collectionEvidence})}};
  }
  const pitched=donor.filter(r=>r.role==="bass"||r.role==="other");
  if(pitched.length!==1||donor.some(r=>r.role!==pitched[0]!.role&&r.role!=="drums"))return unchanged;
