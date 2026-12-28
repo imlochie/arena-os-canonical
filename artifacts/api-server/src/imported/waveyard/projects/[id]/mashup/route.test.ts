@@ -1435,11 +1435,14 @@ test(
         assert.equal(vocal.passes[0].sourceOffsetFrame,0);
         assert.equal(vocal.passes[0].durationFrames,vocal.preparedOutputFrames,
           "The first vocal pass must retain the entire prepared performance");
-        if(!p.clockRefinement&&vocal.preparedSourceFrames>=45*44100&&vocal.preparedSourceFrames<=300*44100){
+        if(vocal.preparedSourceFrames>=45*44100&&vocal.preparedSourceFrames<=300*44100){
           assert.ok(nativePlan.wholeVocalPocket,"A whole-performance entry decision must expose the actual evidence or abstention");
           const g=nativePlan.wholeVocalPocket;
           assert.ok(["unverified","unchanged","improved"].includes(g.status));
           assert.ok(g.coverage>=0&&g.coverage<=1&&g.verifiedWindows<=g.attemptedWindows);
+          if(vocal.passes.length>1)assert.equal(g.scope,"first-complete-vocal-pass","the final repeated prefix is not silently included in the first performance verdict");
+          if(p.clockRefinement||vocal.passes.length>1)assert.notEqual(g.status,"improved","report-only evidence cannot imply an accepted clock change");
+
           if(g.status==="improved"){
             assert.ok(g.coverage>=.75&&Number.isSafeInteger(g.proposedEntryFrame));
             assert.equal(g.candidate.length,4);assert.equal(g.candidateHeldOutBeats.length,4);
@@ -1481,11 +1484,21 @@ test(
       const previewPath=process.env.WAVEYARD_MASHUP_REAL_OUTPUT_PATH?.trim();
       if(previewPath)await writeFile(realFixturePath(previewPath),previewBytes);
       report.preview={frames:preview.frames,sha256:sha256(previewBytes),native};await checkpoint();
+      if(!native){
+        const receipt=previewResponse.headers.get("x-waveyard-ordinary-preview");
+        assert.match(receipt??"",/^[a-f0-9]{64}$/,"the ordinary complete audition binds its exact save");
+        const before=(await dbModule.db.select().from(schema.remixSessions)).length;
+        const stale=await call({action:"save",...payload,expectedOrdinaryPreviewFingerprint:"0".repeat(64)});
+        assert.equal(stale.status,409,await stale.text());
+        assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before,"a stale audition writes no remix");
+        payload={...payload,expectedOrdinaryPreviewFingerprint:receipt};
+      }
       const savedResponse=await call({action:"save",...payload});
       const saved=await savedResponse.json();
       assert.equal(savedResponse.status,201,JSON.stringify(saved));
       assert.ok(saved.remix.id&&saved.version.id);
       if(native)assert.equal(saved.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+      else assert.equal(saved.ordinaryPreviewFingerprint,previewResponse.headers.get("x-waveyard-ordinary-preview"));
       const remixParams={params:Promise.resolve({id:saved.remix.id})};
       const studio=await import("../../../../remixes/[id]/route");
       const versions=await import("../../../../remixes/[id]/versions/route");

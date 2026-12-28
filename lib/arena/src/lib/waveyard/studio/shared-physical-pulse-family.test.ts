@@ -38,3 +38,16 @@ test("missing provenance, mismatched geometry and copied spectral views cannot q
  assert.deepEqual(inspectSharedPhysicalPulseFamilies({...base,drumView:{...base.drumView,durationMs:durationMs+20}}),[]);
  assert.deepEqual(inspectSharedPhysicalPulseFamilies({...base,mixView:{...base.mixView,evidenceId:""}}),[]);
 });
+
+test("a measured common cycle may reconcile 3:2 estimates without declaring the beat",()=>{
+ const base={mix:env(1000),drums:env(1000,1),mixSeeds:[180],drumSeeds:[120],mixView:view("a"),drumView:view("b",1),durationMs};
+ const result=inspectSharedPhysicalPulseFamilies(base);
+ assert.equal(result.length,1);
+ assert.equal(result[0]!.seedBpm,60);
+ assert.equal(result[0]!.seedRelation,"three-to-two-common-cycle");
+ assert.notEqual(result[0]!.status,"unsupported-frequency");
+ assert.equal(result[0]!.phase?.eligibleForBarPlacement,false);
+ const wrong=inspectSharedPhysicalPulseFamilies({...base,drums:env(480)});
+ assert.equal(wrong[0]!.status,"unsupported-frequency");
+ assert.deepEqual(inspectSharedPhysicalPulseFamilies({...base,drumSeeds:[127]}),[]);
+});

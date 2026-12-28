@@ -2,6 +2,31 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-29 AEST: five complete production lifecycles, musical decisions open
+
+On verified public b4dfb8d, all seven hosted workflows passed. The pinned
+CC0 production matrix passed all five full source separations/arrangements
+through actual database-backed save, Studio edit, restore and WAV export.
+The three genre contrasts are exact-length native renders: hiphop/beat
+9,952,654 frames, postpunk/beat 8,796,254 frames, hiphop/postpunk 8,734,464
+frames (44.1 kHz); mean PCM16 deviations were 0.342, 0.344, and 0.342
+levels respectively. Baseline and acoustic fallback passed again.
+These are **not** listening parity. The three genre routes reported no
+whole-performance vocal pocket assessment; harmony abstained in all
+three, and two partial vocal repeats reported audible ending cuts.
+
+The next candidate exposes independently measured local evidence on
+refined clocks and the first complete vocal pass even when a shorter
+vocal repeats, without editing those clocks or claiming the repeated
+prefix passed. The quiet-ending fitter can test exact unchanged unity
+balance candidates while continuing to reject non-unity gain changes.
+Test the independently suggested 3:2 common cycle/subdivision using the
+existing held-out original/drum physical pulse verifier, never as meter
+or a downbeat. Ordinary Full Length separated previews now bind editable
+source identities and the actual render recipe before save; stale receipts
+must refuse without creating any remix. Whole-song hosted and browser
+acceptance are required for this candidate, not assumed from local tests.
+
 ## Historical candidate: phase-continuous coherent backing clock
 
 See [protected spectral clock](WAVEYARD-PROTECTED-SPECTRAL-CLOCK.md). The actual

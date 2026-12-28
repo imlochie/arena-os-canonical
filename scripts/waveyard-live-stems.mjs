@@ -4541,7 +4541,13 @@ try {
     const fixtureSecondSource={...studioProjectData.sources[0],id:"fixture-mashup-bed",originalFilename:"Fixture backing.wav",sectionAnalysis:undefined,sections:undefined,linkedFromLibrary:true};
     const intentSources=[...studioProjectData.sources,fixtureSecondSource];
     studioProjectData={...studioProjectData,sources:intentSources,studioSources:intentSources};
-    let intentCompareRequests=0,intentSaveRequests=[];
+    let intentCompareRequests=0,intentSaveRequests=[],intentRenders=0;
+    const exactReceipt="a".repeat(64);
+    const auditionWav=Buffer.alloc(46);
+    auditionWav.write("RIFF");auditionWav.writeUInt32LE(38,4);auditionWav.write("WAVEfmt ",8);
+    auditionWav.writeUInt32LE(16,16);auditionWav.writeUInt16LE(1,20);auditionWav.writeUInt16LE(1,22);
+    auditionWav.writeUInt32LE(44100,24);auditionWav.writeUInt32LE(88200,28);auditionWav.writeUInt16LE(2,32);
+    auditionWav.writeUInt16LE(16,34);auditionWav.write("data",36);auditionWav.writeUInt32LE(2,40);
     let releaseIntentCompare,signalIntentCompare;
     const intentCompareGate=new Promise(resolve=>{releaseIntentCompare=resolve;});
     const intentCompareStarted=new Promise(resolve=>{signalIntentCompare=resolve;});
@@ -4561,7 +4567,16 @@ try {
           {id:"phrase-aware",title:"Ranked passage",available:true,plan:intentPlan},
         ],evidence:null,bed:null}});
       }
-      if(body.action==="save"){intentSaveRequests.push(body);return route.fulfill({status:201,json:{ok:true}});}
+      if(body.action==="render"){
+        intentRenders++;
+        return route.fulfill({status:200,contentType:"audio/wav",body:auditionWav,
+          headers:intentRenders>1?{"x-waveyard-ordinary-preview":exactReceipt}:{}});
+      }
+      if(body.action==="save"){
+        intentSaveRequests.push(body);
+        if(intentSaveRequests.length===2)return route.fulfill({status:409,json:{code:"ordinary-preview-changed",error:"Render Full Length again before saving."}});
+        return route.fulfill({status:201,json:{ok:true,ordinaryPreviewFingerprint:body.expectedOrdinaryPreviewFingerprint}});
+      }
       return route.fulfill({status:422,json:{error:"Unrequested arrangement operation"}});
     });
     try{
@@ -4600,6 +4615,25 @@ try {
       assert.equal(intentSaveRequests.length,1);
       assert.equal(intentSaveRequests[0].alignmentStrategy,"full-length");
       assert.deepEqual(intentSaveRequests[0].stemDecisions,{drums:"retain",bass:"retain"});
+      assert.equal(intentSaveRequests[0].expectedOrdinaryPreviewFingerprint,undefined,"an unrendered plan is not an audition");
+      const render=mashup.getByTestId("render-candidate-full-length");
+      const save=mashup.getByRole("button",{name:"Save as project remix"});
+      await render.click();
+      await mashup.getByTestId("audio-candidate-full-length").waitFor();
+      assert.equal(await save.isDisabled(),true,"unbound audition cannot silently save a replanned version");
+      await render.click();
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll("small")).some(s=>s.textContent.includes("Save the exact auditioned Full Length arrangement")));
+      assert.equal(await save.isEnabled(),true);
+      await save.click();
+      await mashup.getByRole("alert").filter({hasText:"Render Full Length again before saving."}).waitFor();
+      assert.equal(intentSaveRequests[1].expectedOrdinaryPreviewFingerprint,exactReceipt);
+      assert.equal(await save.isDisabled(),true,"stale receipt requires new audition");
+      await render.click();
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll("small")).some(s=>s.textContent.includes("Save the exact auditioned Full Length arrangement")));
+      await save.click();
+      await mashup.getByRole("status").filter({hasText:"Full Length plan was saved"}).waitFor();
+      assert.equal(intentSaveRequests[2].expectedOrdinaryPreviewFingerprint,exactReceipt);
+
       await mashup.getByTestId("select-donor-bass-action").selectOption("replace");
       assert.equal(await mashup.getByTestId("mashup-plan").count(),0,"changed composition invalidates the old plan");
       assert.equal(await mashup.getByRole("button",{name:"Save as project remix"}).count(),0,"the previous plan cannot be saved with new stem choices");

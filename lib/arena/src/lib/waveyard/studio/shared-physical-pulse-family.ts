@@ -17,6 +17,7 @@ function hasFullGeometry(set:EnvelopeSet,durationMs:number){
 
 export type PhysicalPulseFamilyReport={
   seedBpm:number;
+  seedRelation:"direct"|"three-to-two-common-cycle"|"three-to-two-common-subdivision";
   status:"unsupported-frequency"|"frequency-corroborated"|"phase-corroborated";
   reason:string;
   measuredBpm:number|null;
@@ -51,13 +52,24 @@ export function inspectSharedPhysicalPulseFamilies(input:{
   mixView.evidenceId===drumView.evidenceId||Math.abs(mixView.durationMs-durationMs)>.01||
   Math.abs(drumView.durationMs-durationMs)>.01||!hasFullGeometry(mix,durationMs)||!hasFullGeometry(drums,durationMs)||
   groups.some(group=>groups.some(other=>mix[group].envelope===drums[other].envelope)))return [];
- const seeds=mixSeeds.filter(validBpm).slice(0,8).flatMap(a=>drumSeeds.filter(validBpm).slice(0,8)
-   .filter(b=>Math.abs(a/b-1)<=.035).map(b=>(a+b)/2)).sort((a,b)=>a-b);
- const unique:number[]=[];
- for(const seed of seeds)if(!unique.some(a=>Math.abs(a/seed-1)<=.015))unique.push(seed);
- return unique.slice(0,6).map(seedBpm=>{
+ const pairs=mixSeeds.filter(validBpm).slice(0,8).flatMap(a=>drumSeeds.filter(validBpm).slice(0,8).map(b=>[a,b] as const));
+ type Seed={bpm:number;relation:PhysicalPulseFamilyReport["seedRelation"]};
+ const direct:Seed[]=pairs.filter(([a,b])=>Math.abs(a/b-1)<=.035).map(([a,b])=>({bpm:(a+b)/2,relation:"direct"}));
+ // A three-against-two estimate is neither a beat nor a meter decision.
+ // Only test the common physical cycle and common subdivision, separately,
+ // when the independently suggested seeds themselves support that relation.
+ const related:Seed[]=pairs.flatMap(([a,b])=>{
+   const high=Math.max(a,b),low=Math.min(a,b);
+   if(Math.abs(high/low-1.5)>.015)return [];
+   return [{bpm:(high/3+low/2)/2,relation:"three-to-two-common-cycle" as const},
+     {bpm:(high*2+low*3)/2,relation:"three-to-two-common-subdivision" as const}];
+ });
+ const unique:Seed[]=[];
+ for(const seed of [...direct.sort((a,b)=>a.bpm-b.bpm),...related.sort((a,b)=>a.bpm-b.bpm)])
+   if(validBpm(seed.bpm)&&!unique.some(a=>Math.abs(a.bpm/seed.bpm-1)<=.015))unique.push(seed);
+ return unique.slice(0,6).map(({bpm:seedBpm,relation:seedRelation})=>{
    const m=measurements(mix,seedBpm),d=measurements(drums,seedBpm);
-   const result:PhysicalPulseFamilyReport={seedBpm,status:"unsupported-frequency",reason:"Independent broadband recurrence not corroborated.",measuredBpm:null,
+   const result:PhysicalPulseFamilyReport={seedBpm,seedRelation,status:"unsupported-frequency",reason:"Independent broadband recurrence not corroborated.",measuredBpm:null,
      mix:m,drums:d,sharedBands:[],phase:null};
    if(!agreement(m.all,d.all))return result;
    const bpm=(m.all!.bpm+d.all!.bpm)/2;

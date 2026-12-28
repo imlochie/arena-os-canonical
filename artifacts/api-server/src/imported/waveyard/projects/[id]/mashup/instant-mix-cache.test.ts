@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {instantMixRecipeKey,InstantMixRecipeCache,type InstantMixRecipe} from "./instant-mix-cache";
+import {instantMixRecipeKey,ordinaryPreviewFingerprint,InstantMixRecipeCache,type InstantMixRecipe} from "./instant-mix-cache";
 import type {MashupPlan} from "@workspace/arena/lib/waveyard/studio/mashup";
 
 const plan={alignmentStrategy:"full-length",durationMs:3000,vocalsPitchSemitones:0,segments:[],vocalsStretchRatio:1} as unknown as MashupPlan;
@@ -38,4 +38,17 @@ test("recipe cache is bounded, time-limited and copies the depth without retaini
  cache.set("b",value);cache.get("a");cache.set("c",value);
  assert.equal(cache.get("b"),undefined);assert.ok(cache.get("a"));assert.ok(cache.get("c"));
  now=110;assert.equal(cache.get("a"),undefined);assert.equal(cache.get("c"),undefined);
+});
+
+test("ordinary audition receipt binds exact editable assets independently of identical PCM",()=>{
+ const key=instantMixRecipeKey(args);
+ const assets=[{id:"vocal",stemType:"vocals",checksumSha256:"v"},{id:"bass",stemType:"bass",checksumSha256:"b"}];
+ const receipt=ordinaryPreviewFingerprint(key,assets);
+ assert.match(receipt!,/^[a-f0-9]{64}$/);
+ assert.equal(receipt,ordinaryPreviewFingerprint(key,[...assets].reverse()));
+ assert.notEqual(receipt,ordinaryPreviewFingerprint(key,[{...assets[0]!,id:"new-bank"},assets[1]!]));
+ assert.notEqual(receipt,ordinaryPreviewFingerprint(key,[{...assets[0]!,checksumSha256:"new"},assets[1]!]));
+ assert.notEqual(receipt,ordinaryPreviewFingerprint(instantMixRecipeKey({...args,ownerId:"other"}),assets));
+ assert.equal(ordinaryPreviewFingerprint(null,assets),null);
+ assert.equal(ordinaryPreviewFingerprint(key,[{...assets[0]!,checksumSha256:null}]),null);
 });

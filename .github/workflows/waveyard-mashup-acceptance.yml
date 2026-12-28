@@ -115,6 +115,8 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/donor-stem-integrity.test.ts \
             ../lib/arena/src/lib/waveyard/worker-local/render-helpers.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-fit.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-risk.test.ts \
             ../lib/arena/src/lib/waveyard/studio/independent-local-pulse.test.ts \
             ../lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family.test.ts \
             ../lib/arena/src/lib/waveyard/library/camelot-wheel.test.ts \
@@ -173,6 +175,7 @@ jobs:
           # success.
           tsx="$PWD/scripts/node_modules/.bin/tsx"
           cd "artifacts/api-server/src/imported/waveyard/projects/[id]/mashup"
+          "$tsx" --test instant-mix-cache.test.ts || exit 1
           # --test-force-exit keeps the runner from waiting on sockets the
           # suite's disposable cluster leaves behind.
           "$tsx" --test --test-force-exit route.test.ts 2>&1 | tee "$evidence/route.txt" || true

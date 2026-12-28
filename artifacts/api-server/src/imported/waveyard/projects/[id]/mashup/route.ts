@@ -121,7 +121,7 @@ import {
 } from "@workspace/arena/lib/waveyard/studio/mashup";
 import { measureFullLengthDeliveryFit } from "@workspace/arena/lib/waveyard/studio/delivery-fit";
 import { makeInstantMixContract } from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
-import {InstantMixRecipeCache,instantMixRecipeKey,type InstantMixRecipe} from "./instant-mix-cache";
+import {InstantMixRecipeCache,instantMixRecipeKey,ordinaryPreviewFingerprint,type InstantMixRecipe} from "./instant-mix-cache";
 import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,type NativeMasterGainMetadata} from "./native-analysis-cache";
 import {analyseNativeSourceClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
 import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch} from "./native-bank-identity";
@@ -266,6 +266,7 @@ type MashupBody = {
   nativeSourceSubdivisionContext?: unknown;
   /** Bind render/save to the exact previously previewed native plan. */
   nativePlanFingerprint?: unknown;
+  expectedOrdinaryPreviewFingerprint?: unknown;
   /** Auto only after actual render proof. Explicit legacy remains available for comparison. */
   nativeBassRenderMode?: unknown;
   nativeBankFingerprint?: unknown;
@@ -1696,6 +1697,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
     const body = (await request.json().catch(() => ({}))) as MashupBody;
     const action = typeof body.action === "string" ? body.action : "plan";
+    if(body.expectedOrdinaryPreviewFingerprint!==undefined &&
+      (typeof body.expectedOrdinaryPreviewFingerprint!=="string"||
+        !/^[a-f0-9]{64}$/.test(body.expectedOrdinaryPreviewFingerprint)||
+        action!=="save"||body.alignmentStrategy!=="full-length"||body.nativeLeadSourceId!==undefined))
+      return Response.json({error:"A valid ordinary Full Length preview fingerprint is required."},{status:422});
+
 
     const explicitBank = body.nativeVocalBankJobId!==undefined || body.nativeBedBankJobId!==undefined;
     if(explicitBank && ([body.nativeVocalBankJobId,body.nativeBedBankJobId].some(id=>id!==undefined&&(typeof id!=="string"||!isUuid(id))) ||
@@ -2170,9 +2177,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{proposal.plan=nativeExtendedVocalEntryCache.remember(key,()=>fitExtendedVocalEntry(base,clocks,selected),()=>true);}catch{proposal.plan=base;}
         }
         let wholeVocalPocket:WholeVocalPocketReport|null=null;
-        if(localVocalRequested&&localVocalWitnesses.length===2&&!proposal.plan.clockRefinement){
+        if(localVocalRequested&&localVocalWitnesses.length===2){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
-            ["whole-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+            ["whole-vocal-pocket-v2",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
@@ -2303,7 +2310,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }catch{plan=base;}
         }
         if(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))){
-          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v1",base,selected.map(verifiedRoleMetadata)]);
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v2",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
         }
         if(!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
@@ -2316,6 +2323,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
         const subdivisionWarnings:string[]=[];
         if(wholeVocalPocket){
+          if(wholeVocalPocket.scope==="first-complete-vocal-pass")subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
           const finalVoice=plan.roles.find(r=>r.role==="vocals");
           const entryKept=wholeVocalPocket.proposedEntryFrame!==null&&finalVoice?.entryFrame===wholeVocalPocket.proposedEntryFrame;
           const samePreparation=entryKept&&finalVoice?.pitchSemitones===0&&!finalVoice.renderMode&&!finalVoice.warpPoints&&!finalVoice.quietPhraseRotation;
@@ -3092,6 +3100,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           ? instantMixRecipeKey({ownerId:user.id,projectId,vocalsSourceId:vocalsId,bedSourceId:bedId,
             plan:planned.plan,sampleRate:RENDER_SAMPLE_RATE,layeredRoles:composition.layeredStemTypes,
             vocals:verifiedVocalsPcm,bed:verifiedBed.pcm,retainedParts:verifiedBed.analysisStemPcms,donors:donorStemsForPlan}) : null;
+        const previewFingerprint=ordinaryPreviewFingerprint(instantMixKey,[
+          vocalsStem,...sessionBedStems,...donorContributedStems.values(),
+        ]);
+        if(body.expectedOrdinaryPreviewFingerprint!==undefined&&body.expectedOrdinaryPreviewFingerprint!==previewFingerprint)
+          return Response.json({code:"ordinary-preview-changed",
+            error:"The exact auditioned arrangement is no longer available. Render Full Length again before saving."},{status:409});
         let instantMix:InstantMixRecipe|null=instantMixKey?instantMixRecipes.get(instantMixKey)??null:null;
         const instantMixCacheHit=instantMix!==null;
         if(instantMixKey&&!instantMix){
@@ -3422,6 +3436,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             mashupPlan: {
               engine: planned.plan.engine,
               alignmentStrategy: planned.plan.alignmentStrategy,
+              ...(body.expectedOrdinaryPreviewFingerprint!==undefined?{ordinaryPreviewFingerprint:previewFingerprint}:{}),
+
               /**
                * The composition that was actually saved, recorded next to the
                * plan so a reopened session can be checked against the render
@@ -3512,6 +3528,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             version: result.version,
             warnings: result.warnings,
             ...(instantMixKey?{instantMixRecipeCache:instantMixCacheHit?"hit":"miss"}:{}),
+            ...(body.expectedOrdinaryPreviewFingerprint!==undefined?{ordinaryPreviewFingerprint:previewFingerprint}:{}),
+
             // Which analysis the persisted plan was built from. A reopened
             // session must reproduce this, not a pre-swap arrangement.
             plannedAgainst: plannedAgainstComposition ? "composition" : "original-bed",
@@ -3626,7 +3644,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         `Render measured after limiting: ${rendered.mix.postLimit.lufsIntegrated === null ? "loudness not measurable" : `${rendered.mix.postLimit.lufsIntegrated.toFixed(1)} LUFS`}, sample peak ${rendered.mix.postLimit.samplePeakDb.toFixed(2)} dBFS, ${rendered.mix.postTruePeakMeasured ? `true peak ${rendered.mix.postLimit.truePeakDb.toFixed(2)} dBTP` : "true peak not re-measured on a render this long"}, ${rendered.mix.postLimit.clippedRegions} clipped region(s), static gain ${rendered.mix.staticGainDb.toFixed(2)} dB, limiter ${rendered.mix.limiter.applied ? "active" : "not required"}. These are measurements, not a quality claim.`,
       ];
       warnings.push(...mixWarnings);
-      const renderHeaders = {
+      const renderHeaders:Record<string,string> = {
         "x-waveyard-mix-balance-db": rendered.mix.balance.vocalGainDb.toFixed(2),
         "x-waveyard-mix-balance-clamped": String(rendered.mix.balance.correctionClamped),
         "x-waveyard-mix-static-gain-db": rendered.mix.staticGainDb.toFixed(2),
@@ -3660,6 +3678,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const key=instantMixRecipeKey({ownerId:user.id,projectId,vocalsSourceId:vocalsId,bedSourceId:bedId,
           plan:planned.plan,sampleRate:RENDER_SAMPLE_RATE,layeredRoles:composition.composition.layeredStemTypes,
           vocals:decodedVocals,bed:bedResult.pcm,retainedParts:bedResult.analysisStemPcms,donors:composition.donorStems});
+        const previewFingerprint=ordinaryPreviewFingerprint(key,[
+          ...(vocalsStem?[vocalsStem]:[]),
+          ...resolvedBedSource.stems.filter(stem=>stem.stemType!=="vocals"&&
+            INSTRUMENTAL_BED_STEM_TYPES.includes(stem.stemType as (typeof INSTRUMENTAL_BED_STEM_TYPES)[number])&&
+            !composition.composition.replacedBedStemTypes.includes(stem.stemType)),
+          ...donorStemAssetsForPlan.values(),
+        ]);
+        if(previewFingerprint&&vocalsStem)renderHeaders["x-waveyard-ordinary-preview"]=previewFingerprint;
         instantMixRecipes.set(key,{recipe:rendered.gainRecipe,bedGain:previewBedGain,
           masterGain:10**(rendered.mix.staticGainDb/20),limiterApplied:rendered.mix.limiter.applied});
       }

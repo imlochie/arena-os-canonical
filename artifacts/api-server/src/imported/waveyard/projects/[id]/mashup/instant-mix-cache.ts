@@ -32,6 +32,18 @@ export function instantMixRecipeKey(input: {
   return hash.digest("hex");
 }
 
+/** The audition binds the exact editable role identities as well as the
+ * PCM/plan recipe. Identical decoded samples from a different separation
+ * bank are not interchangeable source assets in a saved project. */
+export function ordinaryPreviewFingerprint(
+  recipeKey:string|null,
+  assets:readonly {id:string;stemType:string;checksumSha256:string|null}[],
+):string|null {
+  if(!recipeKey||!assets.length||assets.some(a=>!a.id||!a.checksumSha256))return null;
+  const identities=assets.map(a=>JSON.stringify([a.stemType,a.id,a.checksumSha256])).sort();
+  return createHash("sha256").update(JSON.stringify(["ordinary-preview-v1",recipeKey,identities])).digest("hex");
+}
+
 export class InstantMixRecipeCache {
   private readonly entries=new Map<string,{value:InstantMixRecipe;createdAt:number}>();
   private readonly maxEntries:number;

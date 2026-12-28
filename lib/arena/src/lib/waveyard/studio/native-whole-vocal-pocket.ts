@@ -24,6 +24,7 @@ export type WholeVocalPocketReport={
  status:"improved"|"unchanged"|"unverified";
  reason:string;verifiedWindows:number;attemptedWindows:number;coverage:number;
  entryFrame:number;proposedEntryFrame:number|null;windowEvidence?:WindowEvidence[];
+ scope?:"first-complete-vocal-pass";
  baseline:Row[];candidate:Row[]|null;heldOutBeats:Row[];candidateHeldOutBeats:Row[]|null;
 };
 const quantile=(v:number[],q:number)=>v.length?[...v].sort((a,b)=>a-b)[Math.floor((v.length-1)*q)]!:null;
@@ -106,7 +107,25 @@ export function shiftWholeVocalEntry(plan:NativeRoleClockPlan,entryFrame:number)
 }
 export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[],witnesses:readonly LocalVocalClockWitness[]):{plan:NativeRoleClockPlan;report:WholeVocalPocketReport|null}{
  const v=plan.roles.find(r=>r.role==="vocals"),b=plan.roles.find(r=>r.role==="drums");
- if(!v||!b||v.native||!b.native||plan.clockRefinement||!shiftWholeVocalEntry(plan,v.entryFrame)||v.preparedSourceFrames<44100*45||v.preparedSourceFrames>44100*300)return {plan,report:null};
+ if(!v||!b||v.native||!b.native||v.preparedSourceFrames<44100*45||v.preparedSourceFrames>44100*300)return {plan,report:null};
+ // A repeated vocal prefix must never be mistaken for part of the first
+ // complete performance. Inspect that complete pass separately while
+ // keeping the repeat, entry, native backing, and approved timing intact.
+ const first=v.passes[0],repeat=v.passes[1];
+ const repeated=plan.roles.length===4&&v.passes.length===2&&!!first&&!!repeat&&
+  v.pitchSemitones===0&&!v.renderMode&&!v.warpPoints&&!v.quietPhraseRotation&&!v.restartGapFrames&&
+  first.timelineStartFrame===v.entryFrame&&first.sourceOffsetFrame===0&&first.sourceDurationFrames===v.preparedSourceFrames&&
+  first.durationFrames===v.preparedOutputFrames&&repeat.timelineStartFrame===first.timelineStartFrame+first.durationFrames&&
+  repeat.sourceOffsetFrame===0&&repeat.durationFrames>0&&repeat.durationFrames<v.preparedOutputFrames&&
+  repeat.sourceDurationFrames===Math.ceil(repeat.durationFrames/v.durationRatio)&&repeat.timelineStartFrame+repeat.durationFrames===plan.durationFrames&&
+  plan.roles.filter(r=>r!==v).every(r=>r.native&&r.sourceId===plan.leadSourceId&&r.durationRatio===1&&r.pitchSemitones===0&&
+    r.entryFrame===0&&r.passes.length===1&&r.passes[0]!.timelineStartFrame===0&&r.passes[0]!.sourceOffsetFrame===0&&
+    r.passes[0]!.durationFrames===plan.durationFrames&&r.passes[0]!.sourceDurationFrames===plan.durationFrames);
+ // The refined clock is also an accepted decision, not a permission to
+ // change entry based on the separate coarse-clock fit.
+ const reportOnly=!!plan.clockRefinement||repeated;
+ if(!repeated&&!shiftWholeVocalEntry(plan,v.entryFrame))return {plan,report:null};
+ const scope=repeated?{scope:"first-complete-vocal-pass" as const}:{};
  const d=clocks.find(c=>c.sourceId===v.sourceId&&c.sourceChecksumSha256===v.sourceChecksumSha256),l=clocks.find(c=>c.sourceId===b.sourceId&&c.sourceChecksumSha256===b.sourceChecksumSha256);
  const dw=witnesses.find(w=>w.sourceId===d?.sourceId&&w.sourceChecksumSha256===d.sourceChecksumSha256),lw=witnesses.find(w=>w.sourceId===l?.sourceId&&w.sourceChecksumSha256===l.sourceChecksumSha256&&w.drumChecksumSha256===b.stemChecksumSha256);
  const voice=selected.find(s=>s.role==="vocals"&&s.sourceId===v.sourceId&&s.sourceChecksumSha256===v.sourceChecksumSha256&&s.stemChecksumSha256===v.stemChecksumSha256&&s.sampleRate===44100&&s.pcm.length===v.preparedSourceFrames*2);
@@ -147,12 +166,14 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
   }
  }
  const covered=windows.reduce((sum,w)=>sum+w.to-w.from,0)/sourceMs;
- if(covered<.75)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence}};
+ if(covered<.75)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence,...scope}};
  const prepared=prepareWholeRoleSource(voice.pcm,ratio,0);
  if(prepared.length!==v.preparedOutputFrames*2)return {plan,report:null};
  const observed=measurePreparedVocalTiming(voice.pcm,prepared,44100,[{sourceFrame:0,outputFrame:0},{sourceFrame:d.frames,outputFrame:v.preparedOutputFrames}]);
  const attacks=(observed?.rows??[]).filter(r=>r.kind==="attack").map(r=>({sourceMs:ms(r.sourceFrame),preparedMs:r.status==="matched"&&r.lagMs!==null?ms(r.expectedOutputFrame)+r.lagMs:null}));
- const report={...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks,seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence};
+ const report={...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks,seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence,...scope};
+ if(reportOnly)return {plan,report:report.status==="improved"?
+   {...report,status:"unchanged",proposedEntryFrame:null,reason:"A local offset merits investigation, but the accepted refined or repeated arrangement remains unchanged pending independent verification."}:report};
  const fitted=report.proposedEntryFrame===null?null:shiftWholeVocalEntry(plan,report.proposedEntryFrame);
  if(report.status==="improved"&&!fitted)return {plan,report:{...report,status:"unchanged",proposedEntryFrame:null,reason:"The offset would change the backing repeat count or source geometry."}};
  return {plan:fitted??plan,report};

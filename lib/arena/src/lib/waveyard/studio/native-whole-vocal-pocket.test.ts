@@ -47,6 +47,7 @@ test("offset preserves complete source preparation, first native pass and repeat
 });
 
 import {fitWholeVocalPocket} from "./native-whole-vocal-pocket";
+import {refineVerifiedNativeClock} from "./native-clock-refinement";
 import {makeLocalVocalDiagnostic} from "./native-local-vocal-fixture";
 import {detectSpectralAttacks} from "../worker-local/analysis-engine";
 import {downsampleToAnalysisPcm} from "./mashup";
@@ -80,6 +81,27 @@ test("actual independent acoustic windows can move a complete vocal without chan
  assert.equal(weak.report?.status,"unverified");
  assert.deepEqual(weak.plan,base);
  assert.ok(weak.report.windowEvidence?.some(w=>w.donor.existingRaw?.verified&&w.lead.existingDrums?.verified));
+
+ const lead=refineVerifiedNativeClock({...a,durationMs:72000}),donor=refineVerifiedNativeClock({...b,durationMs:96000});
+ assert.ok(lead&&donor);
+ const refined={...base,clockRefinement:{durationRatio:1,lead,donor,estimatedDriftMs:0}};
+ const assessed=fitWholeVocalPocket(refined,[a,b],selected,witnesses);
+ assert.equal(assessed.report?.status,"unchanged","a refined accepted clock may be inspected but not independently shifted");
+ assert.ok(assessed.report?.windowEvidence?.every(w=>w.donor.qualified&&w.lead.qualified));
+ assert.equal(assessed.report?.proposedEntryFrame,null);
+ assert.deepEqual(assessed.plan,refined);
+
+ // The opposite geometry has a complete shorter vocal and a partial
+ // repeat. Measure the first complete performance without touching the
+ // accepted repeat or reporting the prefix as separately verified.
+ const repeated=planNativeRoleClock({leadSourceId:"b",roleSourceIds:{vocals:"a",drums:"b",bass:"b",other:"b"},clocks:[a,b],extendForCompleteDonor:true});
+ assert.ok(repeated.ok);
+ const repeatedSources:NativeRolePcm[]=repeated.plan.roles.map(r=>({sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemChecksumSha256:r.stemChecksumSha256,role:r.role,sampleRate:44100,
+  pcm:r.role==="vocals"?leadDiag.vocal:r.role==="drums"?diag.donorDrum:new Float32Array(n*2)}));
+ const repeatedReport=fitWholeVocalPocket(repeated.plan,[a,b],repeatedSources,witnesses);
+ assert.equal(repeatedReport.report?.scope,"first-complete-vocal-pass");
+ assert.deepEqual(repeatedReport.plan,repeated.plan);
+ assert.notEqual(repeatedReport.report?.status,"improved");
 
  const entry=fitted.plan.roles[0]!.entryFrame;
  assert.ok(Math.abs(entry/44.1-50)<12,JSON.stringify(fitted.report));

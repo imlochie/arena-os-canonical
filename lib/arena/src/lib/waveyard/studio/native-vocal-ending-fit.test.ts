@@ -19,3 +19,15 @@ test("only shorten the partial repeat at a corroborated quiet boundary, preservi
 test("continuous vocal, wrong source and unproved geometry abstain",()=>{
  assert.equal(fitNativeVocalEnding(plan,[bank(false)]),plan);assert.equal(fitNativeVocalEnding(plan,[{...bank(true),stemChecksumSha256:"wrong"}]),plan);
 });
+
+test("unchanged unity balance analysis may coexist with a checked quiet ending, never an applied gain",()=>{
+ const groupBalance={status:"unchanged" as const,anchorSourceId:"lead",fittedRoles:[],volume:{vocals:1,bass:1,drums:1,other:1},appliedDifferenceDb:0,reason:"No gain change."};
+ const base={...plan,groupBalance};
+ const result=fitNativeVocalEnding(base,[bank(true)]);
+ assert.ok(result.nativeVocalEnding);
+ assert.deepEqual(result.groupBalance,groupBalance);
+ assert.ok(validateNativeVocalEndingGeometry(result));
+ const changed={...base,groupBalance:{...groupBalance,volume:{...groupBalance.volume,vocals:.9}}};
+ assert.equal(fitNativeVocalEnding(changed,[bank(true)]),changed);
+ assert.equal(validateNativeVocalEndingGeometry({...result,groupBalance:changed.groupBalance}),false);
+});

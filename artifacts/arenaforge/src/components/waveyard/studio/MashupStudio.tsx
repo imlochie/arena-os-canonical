@@ -283,6 +283,7 @@ export function MashupStudio({
     renderUrlRef.current = null;
     for (const url of candidateRenderUrlsRef.current.values()) URL.revokeObjectURL(url);
     candidateRenderUrlsRef.current.clear();
+    ordinaryPreviewRef.current=undefined;
     candidateRenderOrderRef.current = [];
     setRenderUrl(null);
     setRenderKind(null);
@@ -316,6 +317,8 @@ export function MashupStudio({
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const renderUrlRef = useRef<string | null>(null);
   const candidateRenderUrlsRef = useRef(new Map<CandidateAlignmentId, string>());
+  // undefined = unrendered draft, null = audition cannot be bound, string = exact receipt.
+  const ordinaryPreviewRef = useRef<string | null | undefined>(undefined);
   const candidateRenderOrderRef = useRef<CandidateAlignmentId[]>([]);
   const sourceGenerationRef = useRef(0);
   const pendingDirectionRef = useRef<SourceDirectionComparison | null>(null);
@@ -355,6 +358,7 @@ export function MashupStudio({
     sourceGenerationRef.current += 1;
     for (const url of candidateRenderUrlsRef.current.values()) URL.revokeObjectURL(url);
     candidateRenderUrlsRef.current.clear();
+    ordinaryPreviewRef.current=undefined;
     candidateRenderOrderRef.current = [];
     if (renderUrlRef.current !== null) URL.revokeObjectURL(renderUrlRef.current);
     renderUrlRef.current = null;
@@ -452,6 +456,7 @@ export function MashupStudio({
     setSaveSuccess(null);
     for (const url of candidateRenderUrlsRef.current.values()) URL.revokeObjectURL(url);
     candidateRenderUrlsRef.current.clear();
+    ordinaryPreviewRef.current=undefined;
     candidateRenderOrderRef.current = [];
     setRenderedCandidateUrls({});
     try {
@@ -510,6 +515,7 @@ export function MashupStudio({
     renderUrlRef.current = null;
     for (const url of candidateRenderUrlsRef.current.values()) URL.revokeObjectURL(url);
     candidateRenderUrlsRef.current.clear();
+    ordinaryPreviewRef.current=undefined;
     candidateRenderOrderRef.current = [];
     setRenderUrl(null);
     setRenderKind(null);
@@ -640,6 +646,10 @@ export function MashupStudio({
           urls.delete(oldestId);
         }
       }
+      if(id==="full-length"){
+        const receipt=response.headers.get("x-waveyard-ordinary-preview");
+        ordinaryPreviewRef.current=receipt&&/^[a-f0-9]{64}$/.test(receipt)?receipt:null;
+      }
       urls.set(id, url);
       candidateRenderOrderRef.current = candidateRenderOrderRef.current.filter((candidateId) => candidateId !== id);
       candidateRenderOrderRef.current.push(id);
@@ -659,7 +669,8 @@ export function MashupStudio({
 
   const saveMashupAsRemix = async () => {
     if (arrangementBusy || plan === null || selectedAlignment === null || selectedAlignment!==arrangementMode
-      || resolveArrangementIntent(arrangementMode,alignmentCandidates).selected?.plan!==plan) return;
+      || resolveArrangementIntent(arrangementMode,alignmentCandidates).selected?.plan!==plan
+      || (selectedAlignment==="full-length"&&ordinaryPreviewRef.current===null)) return;
     const sourceGeneration=sourceGenerationRef.current;
     setSavingRemix(true);
     setError(null);
@@ -674,11 +685,14 @@ export function MashupStudio({
           instrumentalSourceId: bedId,
           alignmentStrategy: selectedAlignment,
           ...compositionPayload,
+          ...(selectedAlignment==="full-length"&&ordinaryPreviewRef.current?
+            {expectedOrdinaryPreviewFingerprint:ordinaryPreviewRef.current}:{}),
         }),
       });
       const data = await response.json();
       if(sourceGeneration!==sourceGenerationRef.current)return;
       if (!response.ok) {
+        if(data.code==="ordinary-preview-changed"&&selectedAlignment==="full-length")ordinaryPreviewRef.current=null;
         setError(data.error ?? "Could not save mashup as remix.");
       } else {
           setSaveSuccess(`The ${alignmentCandidates.find((candidate) => candidate.id === selectedAlignment)?.title ?? "selected"} plan was saved to the project arrangement timeline as an editable remix.`);
@@ -1076,10 +1090,14 @@ export function MashupStudio({
           )}
           {canEdit && (
             <div className="remix-actions">
-              <button className="button secondary" disabled={arrangementBusy || selectedAlignment === null || selectedAlignment!==arrangementMode} onClick={() => void saveMashupAsRemix()}>
+              <button className="button secondary" disabled={arrangementBusy || selectedAlignment === null || selectedAlignment!==arrangementMode || (selectedAlignment==="full-length"&&ordinaryPreviewRef.current===null)} onClick={() => void saveMashupAsRemix()}>
                 {savingRemix ? "Saving…" : "Save as project remix"}
               </button>
-              <small>Save the selected alignment as an editable project remix. Rendering a candidate above creates a separate WAV to audition.</small>
+              <small>{selectedAlignment==="full-length"&&ordinaryPreviewRef.current===null
+                ? "This audition cannot be verified as the editable arrangement. Render Full Length again before saving."
+                : selectedAlignment==="full-length"&&ordinaryPreviewRef.current
+                ? "Save the exact auditioned Full Length arrangement. If the sources or plan changed, Waveyard will ask you to render again."
+                : "Save the selected alignment as an editable project remix. Rendering a candidate above creates a separate WAV to audition."}</small>
             </div>
           )}
           {saveSuccess && <p className="success" role="status" style={{ color: "var(--playback)", fontSize: 13, marginTop: 8 }}>✓ {saveSuccess}</p>}

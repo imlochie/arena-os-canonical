@@ -9,9 +9,16 @@ export function validVocalEndingPlacement(v:NativeRolePlacement,frames:number){
   last.durationFrames+gap<v.preparedOutputFrames&&last.timelineStartFrame+last.durationFrames+gap===frames&&
   last.sourceDurationFrames===Math.ceil(last.durationFrames/v.durationRatio)&&last.sourceDurationFrames<v.preparedSourceFrames&&!!last.tempoMap;
 }
+/** An analysis-only group balance at exact unity does not alter the
+ * source or prepared samples that the quiet-boundary proof measures. */
+export function compatibleVocalEndingBalance(plan:NativeRoleClockPlan){
+ const b=plan.groupBalance;
+ return !b||(b.status==="unchanged"&&b.appliedDifferenceDb===0&&
+  plan.roles.every(r=>b.volume[r.role]===1));
+}
 export function validateNativeVocalEndingGeometry(plan:NativeRoleClockPlan){
  const p=plan.nativeVocalEnding,v=plan.roles.find(r=>r.role==="vocals"),last=v?.passes.at(-1);
- if(!p||!v||!last||plan.roles.length!==4||plan.nativeDeepBacking||plan.nativeVocalPitchProof||plan.nativeFusedVocal||plan.vocalRestartTiming||plan.nativeExtendedVocalEntry||plan.groupBalance||
+ if(!p||!v||!last||plan.roles.length!==4||plan.nativeDeepBacking||plan.nativeVocalPitchProof||plan.nativeFusedVocal||plan.vocalRestartTiming||plan.nativeExtendedVocalEntry||!compatibleVocalEndingBalance(plan)||
   !validVocalEndingPlacement(v,plan.durationFrames)||plan.roles.some(r=>r!==v&&(!r.native||r.sourceId!==plan.leadSourceId||r.vocalEndingGapFrames!==undefined)))return false;
  return p.gapFrames===v.vocalEndingGapFrames&&p.oldOutputCutFrame===last.durationFrames+p.gapFrames&&p.sourceCutFrame===last.sourceDurationFrames&&p.preparedCutFrame===last.durationFrames&&
   [p.sourceRmsDb,p.preparedRmsDb].every(x=>Number.isFinite(x)&&x<=-38)&&[p.sourcePeakDb,p.preparedPeakDb].every(x=>Number.isFinite(x)&&x<=-25);

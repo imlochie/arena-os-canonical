@@ -4,7 +4,7 @@ import {donorClipTempoMap,prepareWholeRoleSource} from "./local-tempo-map";
 import {downsampleToAnalysisPcm} from "./mashup";
 import {detectSpectralAttacks,detectVocalPitchFrames} from "../worker-local/analysis-engine";
 import {measureNativeVocalEndingRisk} from "./native-vocal-ending-risk";
-import {validVocalEndingPlacement,validateNativeVocalEndingGeometry} from "./native-vocal-ending-geometry";
+import {validVocalEndingPlacement,validateNativeVocalEndingGeometry,compatibleVocalEndingBalance} from "./native-vocal-ending-geometry";
 const rmsPeak=(x:Float32Array,center:number,half:number)=>{
  if(!Number.isSafeInteger(center)||center<half||center+half>x.length/2)return null;
  let sum=0,peak=0;for(let i=(center-half)*2;i<(center+half)*2;i++){const s=x[i]!;if(!Number.isFinite(s))return null;sum+=s*s;peak=Math.max(peak,Math.abs(s));}
@@ -31,7 +31,7 @@ export function verifyVocalEndingAudio(placement:NativeRolePlacement,frames:numb
  * tiny cut. The complete first performance, backing and timeline stay put. */
 export function fitNativeVocalEnding(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):NativeRoleClockPlan{
  const v=plan.roles.find(r=>r.role==="vocals"&&!r.native),last=v?.passes.at(-1),source=selected.find(s=>s.role==="vocals"&&s.sourceId===v?.sourceId);
- if(!v||!last||!source||plan.roles.length!==4||plan.nativeVocalEnding||plan.nativeDeepBacking||plan.nativeVocalPitchProof||plan.nativeFusedVocal||plan.vocalRestartTiming||plan.nativeExtendedVocalEntry||plan.groupBalance||
+ if(!v||!last||!source||plan.roles.length!==4||plan.nativeVocalEnding||plan.nativeDeepBacking||plan.nativeVocalPitchProof||plan.nativeFusedVocal||plan.vocalRestartTiming||plan.nativeExtendedVocalEntry||!compatibleVocalEndingBalance(plan)||
   v.pitchSemitones!==0||v.renderMode||v.warpPoints||v.restartGapFrames||v.passes.length!==2||
   plan.roles.some(r=>r!==v&&(!r.native||r.sourceId!==plan.leadSourceId))||!measureNativeVocalEndingRisk(plan,source))return plan;
  const choices:{duration:number;sourceCut:number;gap:number;level:{rms:number;peak:number}}[]=[];
