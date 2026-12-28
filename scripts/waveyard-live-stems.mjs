@@ -857,14 +857,28 @@ try {
         return String(dataUrl).slice(String(dataUrl).indexOf(",") + 1);
       };
     }
+    window.audioProbe.channelFaderGain = source => {
+      // Follow every recorded native gain branch to the one channel fader,
+      // identified by its connection to the stereo panner. The native media
+      // gate and bus are not the fader; neither is the silent monitoring tap.
+      const queue = [...(source?.probeConnections ?? [])], visited = new Set();
+      const faders = [];
+      while (queue.length) {
+        const node = queue.shift();
+        if (!(node instanceof GainNode) || visited.has(node)) continue;
+        visited.add(node);
+        const connections = node.probeConnections ?? [];
+        if (connections.some(target => target instanceof StereoPannerNode)) faders.push(node);
+        queue.push(...connections);
+      }
+      return faders.length === 1 ? faders[0].gain.value : null;
+    };
     window.audioProbe.currentStemGain = stemType => {
       const deck = document.querySelector('[data-role="current"]');
       const audio = [...(deck?.querySelectorAll("audio") ?? [])]
         .find(element => window.audioProbe.assetUrl(element).endsWith(`/a-${stemType}`));
       const source = window.audioProbe.sources.find(entry => entry.mediaElement === audio);
-      const inputGain = source?.probeConnections?.find(node => node instanceof GainNode);
-      const stemGain = inputGain?.nextNode instanceof GainNode ? inputGain.nextNode : inputGain;
-      return stemGain?.gain?.value ?? null;
+      return window.audioProbe.channelFaderGain(source);
     };
     window.audioProbe.currentMasterGain = () => {
       const deckIndex = document.querySelector('[data-role="current"]')?.getAttribute("data-testid") === "session-deck-b" ? 1 : 0;
@@ -973,6 +987,7 @@ try {
         const node = super.createGain(), connect = node.connect.bind(node);
         node.connect = (target, ...args) => {
           node.nextNode = target;
+          (node.probeConnections ??= []).push(target);
           if (target instanceof AnalyserNode) {
             (node.probeAnalysers ??= []).push(target);
           }
@@ -3154,10 +3169,22 @@ try {
     }
 
     await currentDeck.getByTestId("quick-isolate-vocals").click();
-    await page.waitForFunction(() => {
-      const gain = type => window.audioProbe.currentStemGain(type);
-      return gain("vocals") > 0.9 && ["drums", "bass", "other"].every(type => gain(type) < 0.01);
-    }, null, { timeout: 5_000, polling: 100 });
+    try {
+      await page.waitForFunction(() => {
+        const gain = type => window.audioProbe.currentStemGain(type);
+        return gain("vocals") > 0.9 && ["drums", "bass", "other"].every(type => {
+          const value = gain(type);
+          return typeof value === "number" && value < 0.01;
+        });
+      }, null, { timeout: 5_000, polling: 100 });
+    } catch (error) {
+      console.error(`SESSION_CONTROLS_ISOLATE_STATE ${engineName} ${JSON.stringify(await page.evaluate(() => ({
+        pressed: document.querySelector('[data-testid="quick-isolate-vocals"]')?.getAttribute("aria-pressed"),
+        faders: Object.fromEntries(["vocals", "drums", "bass", "other"].map(type => [type, window.audioProbe.currentStemGain(type)])),
+        status: document.querySelector('[data-testid="session-status"]')?.textContent,
+      })))}`);
+      throw error;
+    }
     await currentDeck.getByTestId("quick-restore-mix").click();
     await page.waitForFunction(() =>
       ["vocals", "drums", "bass", "other"].every(type => window.audioProbe.currentStemGain(type) > 0.9),
@@ -3627,10 +3654,8 @@ try {
           const sources = window.audioProbe.sources
             .filter(item => window.audioProbe.assetUrl(item.mediaElement).endsWith("/a-vocals"))
             .map(item => {
-              const inputGain = item.probeConnections?.find(node => node instanceof GainNode);
-              const stemGain = inputGain?.nextNode instanceof GainNode ? inputGain.nextNode : inputGain;
               return {
-                gain: stemGain?.gain?.value ?? null,
+                gain: window.audioProbe.channelFaderGain(item),
                 paused: item.mediaElement.paused,
                 currentTime: Number(item.mediaElement.currentTime.toFixed(2)),
                 readyState: item.mediaElement.readyState,
