@@ -22,6 +22,8 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
+      - 'lib/arena/src/lib/waveyard/studio/local-band-phase.ts'
+      - 'lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts'
       - 'lib/arena/src/lib/waveyard/studio/independent-local-pulse.ts'
       - 'lib/arena/src/lib/waveyard/studio/independent-local-pulse.test.ts'
   workflow_dispatch:

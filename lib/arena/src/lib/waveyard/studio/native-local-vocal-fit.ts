@@ -1,5 +1,6 @@
 import type {NativeRoleClockPlan,NativeRoleClock} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
+import type {DrumTextureEvent} from "./drum-texture-context";
 import type {SelectedAttack} from "./native-grid-phase";
 import {prepareWholeRoleSource} from "./local-tempo-map";
 import {downsampleToAnalysisPcm} from "./mashup";
@@ -9,7 +10,7 @@ import {qualifyLocalVocalPhraseClock,proposeQuietLocalVocalPhase} from "./native
 import {reconstructQuietPhraseRotation,type QuietPhraseRotation} from "./native-quiet-phrase-rotation";
 import {matchPreparedVocalAttacks} from "./native-vocal-loop-timing";
 import {localVocalPlacement,validateNativeLocalVocalPlan,type NativeLocalVocalProof,type LocalVocalScore} from "./native-local-vocal-geometry";
-export type LocalVocalClockWitness={sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;rawAttacks:SelectedAttack[];drumAttacks:SelectedAttack[]};
+export type LocalVocalClockWitness={sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;rawAttacks:SelectedAttack[];drumAttacks:SelectedAttack[];rawTexture?:readonly DrumTextureEvent[];drumTexture?:readonly DrumTextureEvent[]};
 const SR=44100,ms=(f:number)=>f/44.1,frame=(m:number)=>Math.round(m*44.1);
 const wrap=(v:number,p:number)=>((v+p/2)%p+p)%p-p/2;
 const q=(xs:number[],p:number)=>[...xs].sort((a,b)=>a-b)[Math.floor((xs.length-1)*p)]??Infinity;

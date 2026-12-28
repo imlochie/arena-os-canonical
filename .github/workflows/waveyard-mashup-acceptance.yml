@@ -115,6 +115,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/donor-stem-integrity.test.ts \
             ../lib/arena/src/lib/waveyard/worker-local/render-helpers.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony.test.ts \

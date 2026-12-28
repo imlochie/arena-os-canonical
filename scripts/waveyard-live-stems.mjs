@@ -3253,6 +3253,7 @@ try {
     null, { timeout: 5_000, polling: 100 });
 
     const buffersBeforeSwap = await page.evaluate(() => window.audioProbe.buffers.length);
+    const timingsBeforeSwap = await page.evaluate(() => window.liveStemTimings.length);
     const clocksBeforeSwap = await currentDeck.locator("audio").evaluateAll(elements =>
       elements.map(audio => ({ source: window.audioProbe.assetUrl(audio), time: audio.currentTime, paused: audio.paused })),
     );
@@ -3301,9 +3302,36 @@ try {
     await manualApply.click();
     assert.ok((await swapSaved).ok(), `${engineName}: saving the live donor succeeds`);
     await currentDeck.getByTestId("restore-live-swap-vocals").waitFor({ timeout: 15_000 });
-    await page.waitForFunction(baseline => window.audioProbe.buffers.slice(baseline)
-      .some(source => source.buffer?.duration > 0 && source.inputNode?.gain?.value > 0.03
-        && (source.stopCount ?? 0) === 0), buffersBeforeSwap, { timeout: 15_000 });
+    try {
+      await page.waitForFunction(baseline => window.audioProbe.buffers.slice(baseline)
+        .some(source => source.buffer?.duration > 0 && source.inputNode?.gain?.value > 0.03
+          && (source.stopCount ?? 0) === 0), buffersBeforeSwap, { timeout: 15_000 });
+    } catch (error) {
+      // A saved donor is not proof of audible playback. Keep the assertion
+      // and bound intact, but distinguish absent preparation, a stale
+      // activation, stopped source, closed gate, and paused recipient.
+      const state=await page.evaluate(({bufferCount,timingCount})=>({
+        timings:window.liveStemTimings.slice(timingCount),
+        buffers:window.audioProbe.buffers.slice(bufferCount).slice(-8).map(node=>({
+          duration:node.buffer?.duration??null,gain:node.inputNode?.gain?.value??null,
+          contextState:node.context?.state??null,contextTime:node.context?.currentTime??null,
+          startedContextTime:node.startedContextTime??null,startedOffset:node.startedOffset??null,
+          stopCount:node.stopCount??0,loop:node.loop
+        })),
+        decoded:window.audioProbe.decodedAudio.slice(-8).map(node=>node.duration),
+        worklets:window.audioProbe.workletLoads.slice(-8).map(node=>({duration:node.duration,at:node.at,pcmBytes:node.pcmBytes})),
+        contexts:window.audioProbe.contexts.map(node=>({state:node.state,currentTime:node.currentTime})),
+        recipient:[...document.querySelectorAll('[data-role="current"] audio')].map(audio=>({
+          asset:window.audioProbe.assetUrl(audio),paused:audio.paused,ended:audio.ended,time:audio.currentTime,readyState:audio.readyState
+        })),
+        status:document.querySelector('[data-testid="session-status"]')?.textContent,
+        alerts:[...document.querySelectorAll('[role="alert"]')].map(node=>node.textContent),
+        playRejections:window.audioProbe.playRejections.slice(-6),
+        pageErrors:window.audioProbe.pageErrors.slice(-6)
+      }),{bufferCount:buffersBeforeSwap,timingCount:timingsBeforeSwap}).catch(e=>({captureFailed:String(e)}));
+      console.error("SESSION_CONTROLS_DONOR_FAILURE "+engineName+" "+JSON.stringify(state));
+      throw error;
+    }
     assert.equal(session.currentSessionTrackId, "a", `${engineName}: the live swap keeps the intended session track current`);
     assert.equal(session.swaps.find(swap => swap.sessionTrackId === "a" && swap.stemType === "vocals")?.toTrackId,
       "b", `${engineName}: the selected donor is saved against the vocal layer`);

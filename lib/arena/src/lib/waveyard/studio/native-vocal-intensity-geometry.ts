@@ -34,7 +34,7 @@ export function vocalIntensityPlacement(plan:NativeRoleClockPlan){
  const v=plan.roles.find(r=>r.role==="vocals");
  if(!v||v.native||v.sourceId===plan.leadSourceId||plan.roles.length!==(plan.nativeDeepBacking?6:4)||plan.roles.map(r=>r.role).sort().join(",")!==(plan.nativeDeepBacking?"bass,drums,guitar,other,piano,vocals":"bass,drums,other,vocals")||
  plan.roles.some(r=>r!==v&&(!r.native||r.sourceId!==plan.leadSourceId||r.pitchSemitones!==0||r.durationRatio!==1||r.renderMode!==undefined||r.nativeBackingRestartGapFrames!==undefined))||
- plan.groupBalance||plan.deepVocalBalance||plan.nativeFusedVocal||plan.nativeVocalPitchProof||plan.nativeExtendedVocalEntry||plan.nativeVocalEnding||plan.nativeVocalBackingTiming||plan.nativeBackingRestart||plan.crossPulse||plan.nativeMeterAlias||
+ plan.nativeVocalPlayOnce||plan.groupBalance||plan.deepVocalBalance||plan.nativeFusedVocal||plan.nativeVocalPitchProof||plan.nativeExtendedVocalEntry||plan.nativeVocalEnding||plan.nativeVocalBackingTiming||plan.nativeBackingRestart||plan.crossPulse||plan.nativeMeterAlias||
  v.restartGapFrames!==undefined||v.vocalEndingGapFrames!==undefined||v.warpPoints!==undefined||v.preparedSourceFrames<44100*45||v.preparedSourceFrames>44100*300||v.passes.length!==1||!vocalIntensityClockEligible(v.durationRatio,v.pitchSemitones)||
  v.passes[0]!.sourceOffsetFrame!==0||v.passes[0]!.sourceDurationFrames!==v.preparedSourceFrames||v.passes[0]!.durationFrames!==v.preparedOutputFrames||v.passes[0]!.timelineStartFrame!==v.entryFrame||v.entryFrame+v.preparedOutputFrames!==plan.durationFrames)return null;
  return v;

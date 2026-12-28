@@ -5958,3 +5958,41 @@ additionally requires a second plan, stale-save refusal, exact preview,
 save, cold reopen and export for eligible real partial-repeat cases.
 This is user-directed arrangement control, not a claim of listening
 parity or a change to previous automatic repeat behavior.
+
+### Local band phase evidence on accepted refined clocks (2026-12-29)
+
+The 38afee8 complete-song corpus still returned zero independently
+qualified paired vocal-pocket windows. Broadband onset phase was often
+ambiguous because strong offbeat events share the same scalar stream.
+Do not reduce the existing acceptance thresholds. The new measurement
+retains low, middle and high transient bands from each exact original
+and its own checksum-current separated drums. The accepted refined clock
+supplies a candidate period, not phase. Learn band phases only in
+quarters one and three of each local window; freeze the common cluster
+and require the same independent bands to corroborate it in quarters
+two and four. Distinct occupied pulse slots, not repeated detections,
+must support it. Competing phases, drift, sparse events and inconsistent
+mix/drum timing abstain. Only paired band-qualified windows can enter
+the existing whole-performance articulation measurement. The accepted
+refined plan remains unchanged, including native backing and tempo.
+Controlled regressions exercise syncopated offbeats, conflicts,
+drift, sparse/duplicated events and report-only route behavior. Actual
+full-song results are required before any musical decision is activated.
+
+### Explicit ending consistency and whole-pocket presentation (2026-12-29)
+
+An explicit complete-vocal once arrangement must not subsequently acquire
+a competing nonlinear vocal preparation, including the edge case where
+the singer ends exactly with the bed. Geometry refuses both intensity
+and local rotation on that marker; ordinary non-once eligibility is
+unchanged. Do not warn about an unplayed repeated prefix. The audition
+now surfaces the final whole-performance pocket warnings, including
+coverage, withheld correction and scope, not just the affine map notice.
+The actual full-song outro acceptance records audible tail A/B RMS
+difference on the rendered previews before testing persistence and
+export, instead of relying only on different plan metadata. It does not
+claim musical quality from RMS. Browser timing had one WebKit session
+control failure after the three latency suites passed; the existing
+successful donor buffer assertion and timeout remain unchanged, with
+new diagnostic state on failure to identify the active engine, gate,
+stopped source or recipient clock. A same-revision retry is in progress.

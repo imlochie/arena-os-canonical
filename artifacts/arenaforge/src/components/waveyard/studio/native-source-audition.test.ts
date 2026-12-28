@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,type NativeAuditionBanks} from "./native-source-audition";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
 const wav=(frames=2,rate=44100)=>encodeWav16(new Float32Array(frames*2),rate);
 const previewReply=(fingerprint:string,lead:string,frames=2,bytes=wav(frames))=>new Response(bytes as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-plan":fingerprint,"x-waveyard-native-lead":lead,"x-waveyard-native-frames":String(frames)}});
@@ -301,4 +301,12 @@ test("instrumental outro is an explicit backing-only audition choice and a stale
  assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal-drums","unity",undefined,"auto",{},true).nativeVocalPlayOnce,undefined);
  const response={nativePlanFingerprint:"a".repeat(64),nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"other",sourceId:"B"},{role:"drums",sourceId:"B"}]}};
  assert.throws(()=>verifyNativeAuditionPlan(response as any,p),/different complete vocal ending/);
+});
+
+test("whole-song pocket notices surface actual coverage and first-pass limits without claiming verification",()=>{
+ const uncertain="Whole-song vocal pocket: independent local rhythmic evidence covers only 0% of the performance or lacks sufficient articulation matches. Treat the automatic entry as unverified.";
+ const limited="Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.";
+ assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut"]),[uncertain,limited]);
+ assert.deepEqual(nativeWholePocketNotices(undefined),[]);
+ assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
 });

@@ -216,6 +216,13 @@ export function nativeVocalTimingNotice(roles:readonly {
  const count=vocal.passes.length?unverified:1;
  return {title:"Vocal phrase timing unconfirmed",message:`${count===1?"One vocal pass lacks":count+" vocal passes lack"} measured local beat alignment. The tempo fit is playable, but check phrase entrances, rests and the pocket before keeping it.`};
 }
+/** These are the planner's final whole-performance observations, not the
+ * generic affine tempo-map notice. Never infer a verified groove from an
+ * absent diagnostic, and retain the explicit first-pass-only qualification. */
+export function nativeWholePocketNotices(warnings:readonly unknown[]|undefined){
+ const prefixes=["Whole-song vocal pocket:","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers"];
+ return [...new Set((warnings??[]).filter((w):w is string=>typeof w==="string"&&prefixes.some(p=>w.startsWith(p))))];
+}
 export function nativeHarmonyNotice(roles:readonly {role:string;native:boolean;pitchSemitones:number}[],harmony?:NativeHarmonyEvidence){
  const fitted=roles.filter(r=>!r.native&&r.role!=="drums");
  if(!fitted.length)return null;

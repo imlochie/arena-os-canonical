@@ -2015,9 +2015,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
           if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
-            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v1",clockKey]);
+            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v2",clockKey]);
               localVocalWitnesses.push(nativeLocalWitnessCache.remember(key,()=>({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,
-                rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(verified.pcm)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(drumPcm))}),()=>true));
+                rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(verified.pcm)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(drumPcm)),
+                rawTexture:analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm)).events,drumTexture:analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)).events}),()=>true));
             }catch{/* Advisory local clock evidence cannot block the base plan. */}
           }
           if(inspectSubdivision){try{
@@ -2183,7 +2184,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let wholeVocalPocket:WholeVocalPocketReport|null=null;
         if(localVocalRequested&&localVocalWitnesses.length===2){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
-            ["whole-vocal-pocket-v2",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+            ["whole-vocal-pocket-v3",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
@@ -2323,17 +2324,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v3-phrase-rest",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
         }
-        if(!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
+        if(!plan.nativeVocalPlayOnce&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-intensity-clock-v1",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalIntensityCache.remember(key,()=>fitNativeVocalIntensity(base,selected),()=>true);}catch{plan=base;}
         }
-        if(localVocalRequested&&localVocalWitnesses.length===2&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity){
+        if(localVocalRequested&&localVocalWitnesses.length===2&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity&&!plan.nativeVocalPlayOnce){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-local-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
         const subdivisionWarnings:string[]=[];
         if(wholeVocalPocket){
-          if(wholeVocalPocket.scope==="first-complete-vocal-pass")subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
+          if(wholeVocalPocket.scope==="first-complete-vocal-pass"&&!plan.nativeVocalPlayOnce)subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
           const finalVoice=plan.roles.find(r=>r.role==="vocals");
           const entryKept=wholeVocalPocket.proposedEntryFrame!==null&&finalVoice?.entryFrame===wholeVocalPocket.proposedEntryFrame;
           const samePreparation=entryKept&&finalVoice?.pitchSemitones===0&&!finalVoice.renderMode&&!finalVoice.warpPoints&&!finalVoice.quietPhraseRotation;
@@ -2343,6 +2344,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             subdivisionWarnings.push("The leading vocal position was supported by the untransposed preparation; a subsequent preparation changed. Final musical timing needs audition.");
           else if(wholeVocalPocket.status==="unverified")
             subdivisionWarnings.push("Whole-song vocal pocket: independent local rhythmic evidence covers only "+Math.round(wholeVocalPocket.coverage*100)+"% of the performance or lacks sufficient articulation matches. Treat the automatic entry as unverified.");
+          else if(wholeVocalPocket.status==="unchanged")
+            subdivisionWarnings.push("Whole-song vocal pocket: measured local evidence covers "+Math.round(wholeVocalPocket.coverage*100)+"% of the inspected performance; no new reliable placement was applied. Audition for musical feel.");
         }
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");
         if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");

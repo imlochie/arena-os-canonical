@@ -1573,6 +1573,7 @@ test(
         const once=await onceReply.json();
         report.instrumentalOutro={status:onceReply.status,plan:once};await checkpoint();
         assert.equal(onceReply.status,200,JSON.stringify(once));assert.ok(once.nativeRolePlan.nativeVocalPlayOnce);
+        assert.ok(!once.warnings.some((warning:string)=>warning.includes("final repeated prefix")),"Once-only arrangement cannot claim an unplayed repeat needs verification");
         assert.notEqual(once.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
         const v=once.nativeRolePlan.roles.find((r:any)=>r.role==="vocals");
         const prev=nativePlan.nativeRolePlan.roles.find((r:any)=>r.role==="vocals");
@@ -1587,6 +1588,20 @@ test(
         const onceRender=await call({action:"render",...bound});assert.equal(onceRender.status,200);
         const oncePreview=decodeWav16(new Uint8Array(await onceRender.arrayBuffer()));assert.ok(oncePreview);
         assert.equal(oncePreview.frames,expectedFrames);
+        // The arrangement choice must change the audible repeat region,
+        // not merely its saving metadata. Retain a measured A/B summary of
+        // the actual preview samples; full-pass mix gain may legitimately
+        // be recomputed, so do not invent sample identity for that region.
+        const outroStart=(v.entryFrame+v.preparedOutputFrames)*2;
+        let oldTailEnergy=0,newTailEnergy=0,tailDifference=0,tailSamples=0;
+        for(let i=outroStart;i<oncePreview.samples.length;i++){
+          const a=preview.samples[i]!,b=oncePreview.samples[i]!;
+          oldTailEnergy+=a*a;newTailEnergy+=b*b;tailDifference+=(a-b)**2;tailSamples++;
+        }
+        assert.ok(tailSamples>0);
+        const db=(energy:number)=>10*Math.log10(Math.max(1e-12,energy/tailSamples));
+        const actualTailComparison={samples:tailSamples,repeatRmsDb:db(oldTailEnergy),onceRmsDb:db(newTailEnergy),differenceRmsDb:db(tailDifference)};
+        if(nativePlan.warnings.some((warning:string)=>warning.startsWith("Vocal ending:")))assert.ok(actualTailComparison.differenceRmsDb>-60,"An audible repeated vocal cannot be removed only in metadata");
         const onceSavedReply=await call({action:"save",...bound}),onceSaved=await onceSavedReply.json();assert.equal(onceSavedReply.status,201);
         assert.equal(onceSaved.nativePlanFingerprint,once.nativePlanFingerprint);
         const onceStateReply=await studio.GET(new Request(`http://localhost/api/remixes/${onceSaved.remix.id}`),{params:Promise.resolve({id:onceSaved.remix.id})});
@@ -1604,7 +1619,7 @@ test(
         const onceDelta=onceMean/oncePreview.samples.length*32768;
         assert.ok(onceDelta<=2);
         report.instrumentalOutro={status:200,completeVocalFrames:v.preparedOutputFrames,outroFrames:expectedFrames-v.entryFrame-v.preparedOutputFrames,
-          nativeBackingUnchanged:true,previousFingerprintRejected:true,studioClips:4,previewFrames:oncePreview.frames,exportFrames:onceExport.frames,meanSampleLevelDelta:onceDelta,lifecycleAccepted:true};await checkpoint();
+          nativeBackingUnchanged:true,previousFingerprintRejected:true,studioClips:4,previewFrames:oncePreview.frames,exportFrames:onceExport.frames,meanSampleLevelDelta:onceDelta,actualTailComparison,lifecycleAccepted:true};await checkpoint();
       }
       return;
     }

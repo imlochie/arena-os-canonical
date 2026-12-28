@@ -66,3 +66,16 @@ test("explicit instrumental outro preserves complete first vocal and every nativ
  assert.equal(chooseNativeVocalPlayOnce({...base,roles:[base.roles[0]!,{...nativeRoles[0]!,native:false},...nativeRoles.slice(1)]}),null);
  assert.equal(validateNativeVocalPlayOnce({...once,nativeVocalPlayOnce:undefined}),false);
 });
+
+import {localVocalPlacement} from "./native-local-vocal-geometry";
+import {vocalIntensityPlacement} from "./native-vocal-intensity-geometry";
+test("explicit once-only selection cannot silently acquire a conflicting nonlinear preparation even with no tail",()=>{
+ const S=sr*60,F=sr*66,ratio=1.1;
+ const voice={...plan.roles[0]!,preparedSourceFrames:S,preparedOutputFrames:F,durationRatio:ratio,
+  passes:[{timelineStartFrame:0,durationFrames:F,sourceOffsetFrame:0,sourceDurationFrames:S,tempoMap:donorClipTempoMap(S/44.1,F/44.1,ratio)}]};
+ const nativeRoles=(["drums","bass","other"] as const).map(role=>({role,native:true,sourceId:"lead",sourceChecksumSha256:"l",stemChecksumSha256:role,preparedSourceFrames:F,preparedOutputFrames:F,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[{timelineStartFrame:0,durationFrames:F,sourceOffsetFrame:0,sourceDurationFrames:F,tempoMap:null}]}));
+ const base={...plan,durationFrames:F,roles:[voice,...nativeRoles]};
+ assert.ok(localVocalPlacement(base));assert.ok(vocalIntensityPlacement(base));
+ const once=chooseNativeVocalPlayOnce(base);assert.ok(once);assert.ok(validateNativeVocalPlayOnce(once));
+ assert.equal(localVocalPlacement(once),null);assert.equal(vocalIntensityPlacement(once),null);
+});

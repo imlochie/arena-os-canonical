@@ -6,6 +6,7 @@ import {prepareWholeRoleSource} from "./local-tempo-map";
 import {measurePreparedVocalTiming} from "./native-vocal-source-timing";
 import {measureDraftLocalClockSupport,type DraftLocalClockSupport} from "./draft-local-clock-support";
 import {inspectIndependentLocalPulse,type IndependentLocalPulseReport} from "./independent-local-pulse";
+import {inspectLocalBandPhase,type LocalBandPhaseReport} from "./local-band-phase";
 import type {SelectedAttack} from "./native-grid-phase";
 
 const ms=(frames:number)=>frames/44.1;
@@ -18,6 +19,7 @@ type WindowClockEvidence={
  confidence:number; bpm:number; qualified:boolean;
  existingRaw:DraftLocalClockSupport|null;existingDrums:DraftLocalClockSupport|null;
  independent:Omit<IndependentLocalPulseReport,"grid">|null;
+ spectral?:Omit<LocalBandPhaseReport,"grid">;
 };
 type WindowEvidence={from:number;to:number;passIndex:number;donor:WindowClockEvidence;lead:WindowClockEvidence};
 export type WholeVocalPocketReport={
@@ -160,9 +162,18 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
    if(z-a<17000)continue;attemptedWindows++;
    const da=qualifyLocalVocalPhraseClock({sourceChecksumSha256:d.sourceChecksumSha256,drumChecksumSha256:dw.drumChecksumSha256,frames:d.frames,grid:d.beatGridMs,confidence:d.confidence,rawAttacks:rawD,drumAttacks:drumD,startMs:a,endMs:z});
    const la=qualifyLocalVocalPhraseClock({sourceChecksumSha256:l.sourceChecksumSha256,drumChecksumSha256:lw.drumChecksumSha256,frames:l.frames,grid:l.beatGridMs,confidence:l.confidence,rawAttacks:rawL,drumAttacks:drumL,startMs:offset+a*ratio-150,endMs:offset+z*ratio+150});
-   windowEvidence.push({from:a,to:z,passIndex,donor:inspect(d,rawD,drumD,a,z,!!da),
-    lead:inspect(l,rawL,drumL,offset+a*ratio-150,offset+z*ratio+150,!!la)});
+   const donor=inspect(d,rawD,drumD,a,z,!!da),lead=inspect(l,rawL,drumL,offset+a*ratio-150,offset+z*ratio+150,!!la);
    if(da&&la)windows.push({from:a,to:z,donorGrid:da.grid,leadGrid:la.grid.map(t=>t-offset+entry),passIndex});
+   else if(plan.clockRefinement&&dw.rawTexture&&dw.drumTexture&&lw.rawTexture&&lw.drumTexture){
+    // The accepted clock supplies a candidate period, not phase. Both
+    // sources must independently witness a common band phase at that same
+    // period. This route remains report-only for refined arrangements.
+    const {grid:dg,...ds}=inspectLocalBandPhase({mix:dw.rawTexture,drums:dw.drumTexture,periodMs:plan.clockRefinement.donor.periodMs,startMs:a,endMs:z,durationMs:ms(d.frames)});
+    const {grid:lg,...ls}=inspectLocalBandPhase({mix:lw.rawTexture,drums:lw.drumTexture,periodMs:plan.clockRefinement.lead.periodMs,startMs:offset+a*ratio-150,endMs:offset+z*ratio+150,durationMs:ms(l.frames)});
+    donor.spectral=ds;lead.spectral=ls;
+    if(dg&&lg)windows.push({from:a,to:z,donorGrid:dg,leadGrid:lg.map(t=>t-offset+entry),passIndex});
+   }
+   windowEvidence.push({from:a,to:z,passIndex,donor,lead});
   }
  }
  const covered=windows.reduce((sum,w)=>sum+w.to-w.from,0)/sourceMs;

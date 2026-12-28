@@ -91,6 +91,19 @@ test("actual independent acoustic windows can move a complete vocal without chan
  assert.equal(assessed.report?.proposedEntryFrame,null);
  assert.deepEqual(assessed.plan,refined);
 
+ // Controlled spectral event witnesses verify the fallback plumbing.
+ // The actual production corpus (not these calibration events) establishes
+ // whether the independent band detector can observe real musical phase.
+ const textures=(grid:readonly number[],duration:number)=>grid.filter(t=>t>=0&&t<duration).map(t=>({
+  timestampMs:t,strength:.9,bands:["low","mid"] as ("low"|"mid")[],energyShares:[.5,.1,.35,.05] as [number,number,number,number],highDecayDb100ms:null,texture:"mixed" as const}));
+ const bandWitnesses=witnesses.map(w=>({...w,rawAttacks:[],drumAttacks:[],
+  rawTexture:textures(w.sourceId==="a"?a.beatGridMs:b.beatGridMs,w.sourceId==="a"?72000:96000),
+  drumTexture:textures(w.sourceId==="a"?a.beatGridMs:b.beatGridMs,w.sourceId==="a"?72000:96000)}));
+ const spectral=fitWholeVocalPocket(refined,[a,b],selected,bandWitnesses);
+ assert.ok(spectral.report?.windowEvidence?.some(w=>w.donor.spectral?.status==="verified"&&w.lead.spectral?.status==="verified"));
+ assert.equal(spectral.report?.proposedEntryFrame,null);
+ assert.deepEqual(spectral.plan,refined);
+
  // The opposite geometry has a complete shorter vocal and a partial
  // repeat. Measure the first complete performance without touching the
  // accepted repeat or reporting the prefix as separately verified.
