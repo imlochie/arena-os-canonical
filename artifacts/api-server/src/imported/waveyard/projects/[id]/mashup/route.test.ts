@@ -1440,7 +1440,7 @@ test(
       const selectedFrequencyPayload={...nativePayload,nativeGroupBalance:false,nativeSelectedVocalFrequencyAudition:true};
       const frequencySave=await call({action:"save",...selectedFrequencyPayload,nativePlanFingerprint:"a".repeat(64)});
       assert.equal(frequencySave.status,422);
-      assert.match((await frequencySave.json()).error,/preview only/);
+      assert.match((await frequencySave.json()).error,/Selected-vocal frequency alone is preview-only; the exact quiet arrangement may be kept explicitly after render\./);
       const frequencyWithoutReceipt=await call({action:"render",...selectedFrequencyPayload});
       assert.equal(frequencyWithoutReceipt.status,422);
       const frequencyWithCue=await call({action:"plan",...selectedFrequencyPayload,nativeManualVocalEntryMs:100});
