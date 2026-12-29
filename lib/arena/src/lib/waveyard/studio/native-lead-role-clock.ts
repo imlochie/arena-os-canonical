@@ -79,6 +79,7 @@ import type {ExtendedVocalEntryEvidence} from "./native-extended-vocal-entry-geo
 export type NativeRoleClockPlan={
  nativeExtendedVocalEntry?:ExtendedVocalEntryEvidence;
  nativeVocalPlayOnce?:true;
+ nativeManualVocalCue?:{entryMs:number;entryFrame:number};
  nativeVocalGrooveOpening?:import("./native-vocal-groove-opening-geometry").VocalGrooveOpeningProof;
  nativeVocalEnding?:import("./native-vocal-ending-geometry").NativeVocalEndingProof;
  nativeDrumQuietTail?:import("./native-drum-quiet-tail-geometry").NativeDrumQuietTailProof;

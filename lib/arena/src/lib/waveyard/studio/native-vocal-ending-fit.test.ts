@@ -102,3 +102,49 @@ test("Deep instrumental outro retains all five complete original lanes and refus
  assert.equal(chooseNativeVocalPlayOnce({...base,roles:base.roles.filter(r=>r.role!=="piano")}),null);
  assert.equal(chooseNativeVocalPlayOnce({...base,roles:base.roles.map(r=>r.role==="guitar"?{...r,entryFrame:1}:r)}),null);
 });
+
+import {chooseNativeManualVocalCue,manualVocalCueFrames,validateNativeManualVocalCue} from "./native-manual-vocal-cue";
+import {renderNativeRoleMix} from "./native-lead-role-render";
+test("manual cue preserves a complete vocal and exact retained backing, including its repeat",()=>{
+ const n=sr*4,voiceFrames=sr*6;
+ const voice={...v,sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"1".repeat(64),preparedSourceFrames:voiceFrames,preparedOutputFrames:voiceFrames,passes:[pass(0,voiceFrames,voiceFrames)]};
+ const backing=(["drums","bass","other"] as const).map((role,i)=>({role,native:true,sourceId:"lead",sourceChecksumSha256:"b".repeat(64),stemChecksumSha256:String(i+2).repeat(64),
+  preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,
+  passes:[{timelineStartFrame:0,durationFrames:n,sourceOffsetFrame:0,sourceDurationFrames:n,tempoMap:null},{timelineStartFrame:n,durationFrames:voiceFrames-n,sourceOffsetFrame:0,sourceDurationFrames:voiceFrames-n,tempoMap:null}]}));
+ const base={leadSourceId:"lead",durationFrames:voiceFrames,masterBpm:90,roles:[voice,...backing]} as NativeRoleClockPlan;
+ const next=chooseNativeManualVocalCue(base,125);assert(next);assert(validateNativeManualVocalCue(next));const delta=manualVocalCueFrames(125)!;
+ assert.equal(next.durationFrames,voiceFrames+delta);
+ assert.equal(next.roles[0]!.entryFrame,delta);assert.equal(next.roles[0]!.passes[0]!.sourceDurationFrames,voiceFrames);
+ for(let i=1;i<4;i++){assert.deepEqual(next.roles[i]!.passes[0],base.roles[i]!.passes[0]);assert.equal(next.roles[i]!.passes[1]!.timelineStartFrame,n);assert.equal(next.roles[i]!.passes[1]!.durationFrames,voiceFrames+delta-n);}
+ const s:NativeRolePcm={...bank(false),sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"1".repeat(64)};
+ const a=renderNativeRoleTrack(base.roles[0]!,s,base.durationFrames),b=renderNativeRoleTrack(next.roles[0]!,s,next.durationFrames);
+ assert.ok(b.slice(0,delta*2).every(x=>x===0));assert.deepEqual(b.slice(delta*2),a);
+ for(const role of backing){
+   const pcm=new Float32Array(n*2);for(let i=0;i<pcm.length;i++)pcm[i]=((i%113)-56)/1000;
+   const s:NativeRolePcm={role:role.role,sourceId:role.sourceId,sourceChecksumSha256:role.sourceChecksumSha256,stemChecksumSha256:role.stemChecksumSha256,sampleRate:44100,pcm};
+   const old=renderNativeRoleTrack(base.roles.find(r=>r.role===role.role)!,s,base.durationFrames);
+   const moved=renderNativeRoleTrack(next.roles.find(r=>r.role===role.role)!,s,next.durationFrames);
+   assert.deepEqual(moved.slice(0,n*2),old.slice(0,n*2));
+   // A terminal prefix may grow, but the unchanged source loop begins at the same frame.
+   assert.deepEqual(moved.slice(n*2,(voiceFrames-441)*2),old.slice(n*2,(voiceFrames-441)*2));
+ }
+ assert.equal(chooseNativeManualVocalCue(base,3000),null,"no new backing repeat may be introduced");
+ assert.equal(chooseNativeManualVocalCue(base,-1),null);assert.equal(chooseNativeManualVocalCue(base,15001),null);
+ assert.equal(validateNativeManualVocalCue({...next,nativeManualVocalCue:{entryMs:126,entryFrame:delta}}),false);
+ assert.throws(()=>renderNativeRoleMix({...next,nativeManualVocalCue:{entryMs:126,entryFrame:delta}},[]),/Invalid manual vocal cue geometry/);
+});
+
+test("a manual cue on complete-vocal once preserves the original backing and refuses a cropped singer",()=>{
+ const nativeRoles=(["drums","bass","other"] as const).map((role,i)=>({role,native:true,sourceId:"lead",sourceChecksumSha256:"b".repeat(64),stemChecksumSha256:String(i+2).repeat(64),
+ preparedSourceFrames:lead,preparedOutputFrames:lead,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[{timelineStartFrame:0,durationFrames:lead,sourceOffsetFrame:0,sourceDurationFrames:lead,tempoMap:null}]}));
+ const base={...plan,roles:[plan.roles[0]!,...nativeRoles]};
+ assert.equal(chooseNativeManualVocalCue(base,125),null,"a partial vocal repeat needs an explicitly selected once arrangement");
+ const once=chooseNativeVocalPlayOnce(base)!;
+ const moved=chooseNativeManualVocalCue(once,250);assert(moved);assert(validateNativeManualVocalCue(moved));
+ assert.deepEqual(moved.roles.slice(1),once.roles.slice(1));assert.equal(moved.durationFrames,lead);
+ assert.equal(moved.roles[0]!.passes[0]!.sourceDurationFrames,frames);
+ assert.equal(chooseNativeManualVocalCue(once,3000),null);
+ assert.equal(validateNativeManualVocalCue({...moved,roles:moved.roles.map(r=>r.role==="vocals"?{...r,entryFrame:r.entryFrame+1}:r)}),false);
+ assert.equal(validateNativeManualVocalCue({...moved,nativeManualVocalCue:{entryMs:-1,entryFrame:null}} as unknown as NativeRoleClockPlan),false);
+ assert.equal(validateNativeManualVocalCue({...moved,roles:moved.roles.map(r=>r.role==="bass"?{...r,sourceChecksumSha256:"other-source"}:r)}),false);
+});

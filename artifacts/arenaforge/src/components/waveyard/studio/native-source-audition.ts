@@ -1,3 +1,4 @@
+import {manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {verifyNativeDeepPhysicalRatePlan} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate-geometry";
 import {compareNativeRhythmBanks,type NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {validateVocalGrooveOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening-geometry";
@@ -91,16 +92,18 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
  if(!preset)throw Error("Choose a supported role preset.");
+ if(manualVocalEntryMs!==null&&(choice!=="bed-vocal"||grooveOpening||!hash(nativeBankFingerprint)||manualVocalCueFrames(manualVocalEntryMs)===null))throw Error("Manual vocal cue requires a verified Standard original backing and a cue between 0 and 15000 ms.");
  return {
   vocalsSourceId,instrumentalSourceId,nativeLeadSourceId:preset.lead==="vocal"?vocalsSourceId:instrumentalSourceId,
   alignmentStrategy:"full-length" as const,
   ...(nativeBankFingerprint?{nativeBankFingerprint}:{}),
   ...selection,
+  ...(manualVocalEntryMs!==null?{nativeManualVocalEntryMs:manualVocalEntryMs}:{}),
   ...(choice==="vocal-drums-bass"&&bassPreparation==="legacy"?{nativeBassRenderMode:"legacy" as const}:{}),
   stemDecisions:Object.fromEntries([...ROLE_NAMES.map(r=>[r,preset.fromBed.includes(r)?"retain":"replace"]),...(choice==="bed-vocal-deep"?[["guitar","retain"],["piano","retain"]]:[])]),
   ...((choice==="bed-vocal"||choice==="bed-vocal-deep"&&balance!=="deep-vocal"&&!grooveOpening)&&vocalPlayOnce?{nativeVocalPlayOnce:true as const,...(choice==="bed-vocal"&&grooveOpening?{nativeVocalGrooveOpening:true as const}:{})}:{}),
@@ -113,7 +116,7 @@ export type NativeVocalArrangementChoice="repeat"|"once"|"opening";
 export const NATIVE_VOCAL_ARRANGEMENTS:Readonly<Record<NativeVocalArrangementChoice,string>>={
  repeat:"Repeated vocal",once:"Complete vocal, instrumental outro",opening:"Vocal at measured backing opening",
 };
-/** A listening reference is only reusable across the three vocal arrangement
+/** A listening reference is only reusable across the explicit vocal arrangement
  * choices on the same verified backing, source banks, levels and role routing.
  * No generic cache: changing a bank or mix invalidates the old audio. */
 export function nativeVocalComparisonScope(payload:ReturnType<typeof nativeSourceAuditionPayload>):string|null{
@@ -163,6 +166,9 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
   throw Error("The native plan response was incomplete.");
  if(payload.nativeBankFingerprint&&body.nativeBankFingerprint!==payload.nativeBankFingerprint)throw Error("The plan returned a different separation bank.");
  if(!verifyNativeDeepPhysicalRatePlan(body.nativeRolePlan))throw Error("The measured Deep vocal rate no longer matches the returned arrangement.");
+ if((body.nativeRolePlan.nativeManualVocalCue!==undefined)!==(payload.nativeManualVocalEntryMs!==undefined)||
+  body.nativeRolePlan.nativeManualVocalCue!==undefined&&(!validateNativeManualVocalCue(body.nativeRolePlan)||body.nativeRolePlan.nativeManualVocalCue.entryMs!==payload.nativeManualVocalEntryMs))
+  throw Error("The plan returned a different manual vocal cue.");
  if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce)||
   (body.nativeRolePlan.nativeVocalPlayOnce!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(body.nativeRolePlan))throw Error("The plan returned a different complete vocal ending.");
  if(Boolean(body.nativeRolePlan.nativeVocalGrooveOpening)!==Boolean(payload.nativeVocalGrooveOpening)||

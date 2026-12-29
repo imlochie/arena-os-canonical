@@ -1577,6 +1577,64 @@ test(
       assert.equal(exported.frames,preview.frames,"The saved full arrangement must retain exact rendered duration");
       assert.ok(mean/compared*32768<=2,"Saved preview/export must agree within two 16-bit sample levels on average");
       report.lifecycleAccepted=true;await checkpoint();
+      // The two explicit genre-control cases cover both possible complete
+      // vocalist geometries: shorter backing repeats, or shorter singer
+      // plays once. Use the real production bank, not a generated cue score.
+      if(native&&(realFixture.roleComparison==="drums"||realFixture.roleComparison==="drums-bass")){
+        const oldPlan=nativePlan.nativeRolePlan,oldVoice=oldPlan.roles.find((r:any)=>r.role==="vocals");
+        const cueMs=375,cueFrame=Math.round(cueMs*44.1),once=oldVoice.passes.length>1;
+        const manualPayload={...nativePayload,nativeManualVocalEntryMs:cueMs,...(once?{nativeVocalPlayOnce:true}:{})};
+        const refused=await call({action:"plan",...manualPayload,nativeManualVocalEntryMs:-1});
+        assert.equal(refused.status,422);
+        const manualReply=await call({action:"plan",...manualPayload}),manual=await manualReply.json();
+        report.manualVocalCue={status:manualReply.status,body:manual};await checkpoint();
+        assert.equal(manualReply.status,200,JSON.stringify(manual));
+        const p=manual.nativeRolePlan,v=p.roles.find((r:any)=>r.role==="vocals");
+        assert.deepEqual(p.nativeManualVocalCue,{entryMs:cueMs,entryFrame:cueFrame});
+        assert.equal(v.entryFrame,cueFrame);assert.equal(v.passes.length,1);assert.equal(v.passes[0].timelineStartFrame,cueFrame);
+        assert.equal(v.passes[0].sourceOffsetFrame,0);assert.equal(v.passes[0].sourceDurationFrames,decodedVocalStem.frames);
+        assert.equal(v.preparedOutputFrames,oldVoice.preparedOutputFrames);
+        assert.equal(v.durationRatio,oldVoice.durationRatio);
+        assert.equal(manual.wholeVocalPocket,undefined,"A manual placement must not inherit automatic pocket evidence.");
+        assert.ok(manual.warnings.some((w:string)=>w.startsWith("Manual vocal cue:")));
+        assert.notEqual(manual.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+        for(const r of p.roles.filter((r:any)=>r.native)){
+          const before=oldPlan.roles.find((x:any)=>x.role===r.role);
+          assert.equal(r.sourceId,before.sourceId);assert.equal(r.stemChecksumSha256,before.stemChecksumSha256);
+          assert.equal(r.durationRatio,1);assert.equal(r.pitchSemitones,0);
+          assert.equal(r.passes.length,before.passes.length);
+          assert.deepEqual(r.passes[0],before.passes[0]);
+          for(let i=0;i<r.passes.length;i++)assert.equal(r.passes[i].timelineStartFrame,before.passes[i].timelineStartFrame);
+        }
+        const before=(await dbModule.db.select().from(schema.remixSessions)).length;
+        assert.equal((await call({action:"save",...manualPayload})).status,422,"Manual save requires the explicit planned receipt.");
+        const stale=await call({action:"save",...manualPayload,nativePlanFingerprint:nativePlan.nativePlanFingerprint});
+        assert.equal(stale.status,409);assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before);
+        const manualBound={...manualPayload,nativePlanFingerprint:manual.nativePlanFingerprint};
+        const manualRender=await call({action:"render",...manualBound});assert.equal(manualRender.status,200);
+        const manualPreview=decodeWav16(new Uint8Array(await manualRender.arrayBuffer()));assert.ok(manualPreview);
+        assert.equal(manualPreview.frames,p.durationFrames);
+        const manualSavedReply=await call({action:"save",...manualBound}),manualSaved=await manualSavedReply.json();assert.equal(manualSavedReply.status,201,JSON.stringify(manualSaved));
+        assert.equal(manualSaved.nativePlanFingerprint,manual.nativePlanFingerprint);
+        const manualRead=await studio.GET(new Request(`http://localhost/api/remixes/${manualSaved.remix.id}`),{params:Promise.resolve({id:manualSaved.remix.id})});
+        assert.equal(manualRead.status,200);const manualState=await manualRead.json();
+        const voiceTrack=manualState.tracks.find((r:any)=>r.name.startsWith("vocals "));
+        assert.equal(voiceTrack.clips.length,1);assert.equal(voiceTrack.clips[0].timelineStartMs,cueMs);
+        assert.equal(voiceTrack.clips[0].localTempoMap.preparedRole.timelineStartFrame,cueFrame);
+        assert.equal(voiceTrack.clips[0].localTempoMap.preparedRole.sourceFrames,decodedVocalStem.frames);
+        assert.equal(voiceTrack.clips[0].localTempoMap.preparedRole.clipFrames,v.preparedOutputFrames);
+        const [manualJob]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,
+          remixSessionId:manualSaved.remix.id,remixVersionId:manualSaved.version.id,requestedById:manualState.remix.ownerId??LOCAL_OWNER_ID,
+          status:"queued",stage:"queued",idempotencyKey:`cc0-manual-vocal-cue-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+        await worker.handleExportJob({exportJobId:manualJob.id,projectId:project.id,remixSessionId:manualSaved.remix.id,remixVersionId:manualSaved.version.id,format:"wav"});
+        const manualMedia=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${manualJob.id}/media`),{params:Promise.resolve({id:manualJob.id})});
+        assert.equal(manualMedia.status,200);const manualExport=decodeWav16(new Uint8Array(await manualMedia.arrayBuffer()));assert.ok(manualExport);
+        assert.equal(manualExport.frames,manualPreview.frames);
+        let manualMean=0;for(let i=0;i<manualPreview.samples.length;i++)manualMean+=Math.abs(manualExport.samples[i]!-manualPreview.samples[i]!);
+        const manualDelta=manualMean/manualPreview.samples.length*32768;
+        assert.ok(manualDelta<=2);
+        report.manualVocalCue={status:200,cueMs,cueFrame,once,completeSourceFrames:v.preparedSourceFrames,completeVocalFrames:v.preparedOutputFrames,previewFrames:manualPreview.frames,exportFrames:manualExport.frames,meanSampleLevelDelta:manualDelta,staleFingerprintRejected:true,lifecycleAccepted:true};await checkpoint();
+      }
       // The user may prefer not to repeat a shorter singer at all. Verify an
       // independently auditionable, editable complete-vocal alternative on
       // actual full production banks (not a shorter preview or silent trim).

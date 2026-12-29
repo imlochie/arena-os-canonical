@@ -1,3 +1,5 @@
+import {shiftWholeVocalEntry} from "./native-manual-vocal-cue";
+export {shiftWholeVocalEntry} from "./native-manual-vocal-cue";
 import type {NativeRoleClock,NativeRoleClockPlan} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
 import {dominantLocalClockAttacks,type LocalVocalClockWitness} from "./native-local-vocal-fit";
@@ -109,23 +111,6 @@ export function assessWholeVocalPocket(input:{sourceMs:number;ratio:number;entry
  const next={...report,candidate,candidateHeldOutBeats};
  if(JSON.stringify(actualBase.matchedIds)!==JSON.stringify(actualNext.matchedIds)||JSON.stringify(heldOutBase.matchedIds)!==JSON.stringify(heldOutNext.matchedIds)||!improves(baseline,candidate,32,55)||!improves(heldOutBeats,candidateHeldOutBeats,28,55))return {...next,status:"unchanged",reason:"Withheld beats and actual vocal articulations did not all improve."};
  return {...next,status:"improved",reason:"One offset improved separately observed articulations and withheld beats in all four quarters.",proposedEntryFrame:entryFrame+deltaFrame};
-}
-/** Preserve the complete vocal and every native backing source, clock,
- * first pass and repeat boundary. Only the last backing prefix may grow or
- * shrink; do not create a new repeat or trim the full original backing. */
-export function shiftWholeVocalEntry(plan:NativeRoleClockPlan,entryFrame:number):NativeRoleClockPlan|null{
- const v=plan.roles.find(r=>r.role==="vocals"),backing=plan.roles.filter(r=>r.native);
- if(Object.keys(plan).some(k=>!["leadSourceId","durationFrames","masterBpm","clockRefinement","octaveSnapCorrection","roles"].includes(k))||!v||v.native||plan.roles.length!==4||backing.length!==3||v.passes.length!==1||v.warpPoints||v.renderMode||v.quietPhraseRotation||
- v.pitchSemitones!==0||v.passes[0]!.timelineStartFrame!==v.entryFrame||v.passes[0]!.durationFrames!==v.preparedOutputFrames||
- v.passes[0]!.sourceOffsetFrame!==0||v.passes[0]!.sourceDurationFrames!==v.preparedSourceFrames||
- !Number.isSafeInteger(entryFrame)||entryFrame<0||Math.abs(entryFrame-v.entryFrame)>5292)return null;
- const n=backing[0]!.preparedSourceFrames,total=Math.max(n,entryFrame+v.preparedOutputFrames);
- if(!Number.isSafeInteger(n)||n<=0||!Number.isSafeInteger(total)||total>44100*900||plan.durationFrames!==Math.max(n,v.entryFrame+v.preparedOutputFrames))return null;
- const count=Math.ceil(total/n);
- if(backing.some(r=>r.sourceId!==plan.leadSourceId||r.durationRatio!==1||r.pitchSemitones!==0||r.preparedSourceFrames!==n||r.preparedOutputFrames!==n||r.entryFrame!==0||
- r.passes.length!==count||r.passes.some((p,i)=>p.timelineStartFrame!==i*n||p.durationFrames!==Math.min(n,plan.durationFrames-i*n)||p.sourceOffsetFrame!==0||p.sourceDurationFrames!==p.durationFrames||p.tempoMap!==null)))return null;
- return {...plan,durationFrames:total,roles:plan.roles.map(r=>r===v?{...r,entryFrame,passes:[{...r.passes[0]!,timelineStartFrame:entryFrame}]}:
-  {...r,passes:r.passes.map((p,i)=>i===count-1?{...p,durationFrames:total-i*n,sourceDurationFrames:total-i*n}:p)})};
 }
 export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[],witnesses:readonly LocalVocalClockWitness[]):{plan:NativeRoleClockPlan;report:WholeVocalPocketReport|null}{
  const v=plan.roles.find(r=>r.role==="vocals"),b=plan.roles.find(r=>r.role==="drums");

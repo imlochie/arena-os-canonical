@@ -219,6 +219,9 @@ async function main() {
       nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
       lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
       recommendedVocalOutro:routeEvidence?.nativeAdmission?.body?.recommendedVocalOutro??null,
+      manualVocalCue:routeEvidence?.manualVocalCue?{status:routeEvidence.manualVocalCue.status,lifecycleAccepted:routeEvidence.manualVocalCue.lifecycleAccepted===true,
+        cueFrame:routeEvidence.manualVocalCue.cueFrame??null,previewFrames:routeEvidence.manualVocalCue.previewFrames??null,exportFrames:routeEvidence.manualVocalCue.exportFrames??null,
+        meanSampleLevelDelta:routeEvidence.manualVocalCue.meanSampleLevelDelta??null}:null,
       instrumentalOutro:routeEvidence?.instrumentalOutro?{status:routeEvidence.instrumentalOutro.status,lifecycleAccepted:routeEvidence.instrumentalOutro.lifecycleAccepted===true,
         outroFrames:routeEvidence.instrumentalOutro.outroFrames??null}:null,
       grooveOpening:routeEvidence?.grooveOpening?{status:routeEvidence.grooveOpening.status,lifecycleAccepted:routeEvidence.grooveOpening.lifecycleAccepted===true,
@@ -240,6 +243,9 @@ async function main() {
       ...(profile==="baseline"?{...results[0],additionalPair:results[1]??null}:{}),
       pairs:results,listeningParity:"not evaluated",scope:"complete CC0 recordings, actual Standard banks and DB-backed routes, no Stem.fm reference"});
   }
+  if(profile==="genre-contrast")assert(results.filter(p=>p.label==="hiphop-beat"||p.label==="hiphop-postpunk").length===2&&
+    results.filter(p=>p.label==="hiphop-beat"||p.label==="hiphop-postpunk").every(p=>p.manualVocalCue?.lifecycleAccepted===true),
+    "Both whole-vocal manual cue lifecycle controls must pass; see retained evidence.");
   assert(separationAccepted&&results.length===pairs.length&&results.every(p=>p.routeAccepted),
     "Full real-song acceptance is not green across all complete pairings; see retained evidence.");
 }

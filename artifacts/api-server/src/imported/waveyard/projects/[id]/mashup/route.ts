@@ -1,3 +1,4 @@
+import {chooseNativeManualVocalCue,manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {inspectVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening";
 import {chooseNativeVocalPlayOnce,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
 /**
@@ -267,6 +268,7 @@ type MashupBody = {
   nativeLeadSourceId?: unknown;
   nativeDeepBacking?: unknown;
   nativeVocalPlayOnce?: unknown;
+  nativeManualVocalEntryMs?: unknown;
   nativeVocalGrooveOpening?: unknown;
   nativeDeepVocalBalance?: unknown;
   /** Experimental automatic group faders. Absent means unity. */
@@ -1855,6 +1857,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       }
       if(body.nativeVocalPlayOnce!==undefined&&(body.nativeVocalPlayOnce!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepVocalBalance===true))
         return Response.json({error:"A complete-vocal instrumental outro requires the explicit four-lane backing lead."},{status:422});
+      if(body.nativeManualVocalEntryMs!==undefined&&(manualVocalCueFrames(body.nativeManualVocalEntryMs)===null||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking===true||body.nativeVocalGrooveOpening!==undefined||typeof body.nativeBankFingerprint!=="string"||
+        (action!=="plan"&&typeof body.nativePlanFingerprint!=="string")))
+        return Response.json({error:"Manual vocal entry requires a verified Standard backing bank, a complete vocalist, and a start cue between 0 and 15000 ms."},{status:422});
       if(body.nativeVocalGrooveOpening!==undefined&&(body.nativeVocalGrooveOpening!==true||body.nativeVocalPlayOnce!==true||body.nativeDeepBacking===true))
         return Response.json({error:"A measured groove opening requires an explicit complete-vocal once arrangement."},{status:422});
       if(body.nativeDeepVocalBalance!==undefined&&(body.nativeDeepVocalBalance!==true||body.nativeDeepBacking!==true))
@@ -2277,12 +2282,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           proposal.plan=nativeDrumEntryCache.remember(key,()=>fitNativeDrumEntry({plan:proposal.plan,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass}),()=>true);
         }
 
-        if(!deepBacking&&proposal.plan.roles.length===4&&proposal.plan.roles.filter(r=>r.native).length===3&&!proposal.plan.roles.find(r=>r.role==="vocals")?.native&&proposal.plan.clockRefinement&&proposal.plan.durationFrames>nativeClock.frames){
+        if(body.nativeManualVocalEntryMs===undefined&&!deepBacking&&proposal.plan.roles.length===4&&proposal.plan.roles.filter(r=>r.native).length===3&&!proposal.plan.roles.find(r=>r.role==="vocals")?.native&&proposal.plan.clockRefinement&&proposal.plan.durationFrames>nativeClock.frames){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-extended-vocal-entry-v1",base,clocks,selected.map(verifiedRoleMetadata)]);
           try{proposal.plan=nativeExtendedVocalEntryCache.remember(key,()=>fitExtendedVocalEntry(base,clocks,selected),()=>true);}catch{proposal.plan=base;}
         }
         let wholeVocalPocket:WholeVocalPocketReport|null=null;
-        if(localVocalRequested&&localVocalWitnesses.length===2){
+        if(body.nativeManualVocalEntryMs===undefined&&localVocalRequested&&localVocalWitnesses.length===2){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
             ["whole-vocal-pocket-v5",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
@@ -2302,6 +2307,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             // not transfer that evidence to the structural alternative.
             wholeVocalPocket=null;
           }
+        }
+        if(body.nativeManualVocalEntryMs!==undefined){
+          if(!localVocalRequested||deepBacking)return Response.json({error:"Manual entry needs the complete Standard backing with all three native instrumental roles."},{status:422});
+          const moved=chooseNativeManualVocalCue(proposal.plan,body.nativeManualVocalEntryMs);
+          if(!moved)return Response.json({error:"This cue would cut the complete vocalist, change the backing repeat count, or conflict with another timing decision. Try a smaller cue or the complete-vocal once arrangement."},{status:422});
+          proposal.plan=moved;wholeVocalPocket=null;
         }
         const balanceMode=body.nativeGroupBalance==="vocal-space"?"vocal-space":body.nativeGroupBalance===true?"group":"none";
         const originals:NativeRolePcm[]=[];
@@ -2414,7 +2425,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           variableOriginals.length=0;
         }
         if(nativeRhythmSourceBudget)plan={...plan,nativeRhythmSourceBudget};
-        if(!deepBacking&&balanceMode==="none"&&harmony.status==="unavailable"&&plan.clockRefinement&&plan.roles.filter(r=>r.native).length===3&&!plan.roles.find(r=>r.role==="vocals")?.native){
+        if(body.nativeManualVocalEntryMs===undefined&&!deepBacking&&balanceMode==="none"&&harmony.status==="unavailable"&&plan.clockRefinement&&plan.roles.filter(r=>r.native).length===3&&!plan.roles.find(r=>r.role==="vocals")?.native){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-native-loop-timing-v1",base,clocks,selected.map(verifiedRoleMetadata)]);
           try{
             const candidate=nativeVocalLoopCache.remember(key,()=>{
@@ -2429,15 +2440,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             plan=candidate.plan;if(candidate.harmony)harmony=candidate.harmony;
           }catch{plan=base;}
         }
-        if(measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))){
+        if(body.nativeManualVocalEntryMs===undefined&&measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v3-phrase-rest",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
         }
-        if(!plan.nativeVocalPlayOnce&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
+        if(body.nativeManualVocalEntryMs===undefined&&!plan.nativeVocalPlayOnce&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-intensity-clock-v1",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalIntensityCache.remember(key,()=>fitNativeVocalIntensity(base,selected),()=>true);}catch{plan=base;}
         }
-        if(localVocalRequested&&localVocalWitnesses.length===2&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity&&!plan.nativeVocalPlayOnce){
+        if(body.nativeManualVocalEntryMs===undefined&&localVocalRequested&&localVocalWitnesses.length===2&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity&&!plan.nativeVocalPlayOnce){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-local-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
@@ -2485,6 +2496,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
         }
         if(inspectSubdivision&&!subdivisionWarnings.length)subdivisionWarnings.push("Source groove context: insufficient independently corroborated overlapping subdivision evidence. No groove compatibility judgment was made.");
+        if(body.nativeManualVocalEntryMs!==undefined&&(!validateNativeManualVocalCue(plan)||plan.nativeManualVocalCue?.entryMs!==body.nativeManualVocalEntryMs))
+          return Response.json({error:"The final arrangement could not preserve the exact manual vocal cue."},{status:422});
+        if(plan.nativeManualVocalCue)subdivisionWarnings.push("Manual vocal cue: the complete vocal file starts at "+(plan.nativeManualVocalCue.entryMs/1000).toFixed(3)+"s. This is your arrangement choice, not verified musical timing; harmony and levels are checked at that placement.");
         if(body.nativeVocalGrooveOpening===true&&(!validateVocalGrooveOpening(plan)||!verifyGrooveOpeningPreparedVoice(plan,selected)))
           return Response.json({error:"The final vocal preparation no longer verifies its measured groove opening. Try the ordinary vocal-once arrangement."},{status:422});
         if(body.nativeVocalPlayOnce===true&&!validateNativeVocalPlayOnce(plan))

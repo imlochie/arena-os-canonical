@@ -5075,26 +5075,26 @@ try {
       // explicitly promoted plan, even when the next structural fit refuses.
       const matchRoute=`**/api/waveyard/projects/${studioProjectId}/mashup`;
       await page.unroute(matchRoute);
-      const nativeBankFingerprint="d".repeat(64),repeatFingerprint="b".repeat(64),onceFingerprint="c".repeat(64);
+      const nativeBankFingerprint="d".repeat(64),repeatFingerprint="b".repeat(64),onceFingerprint="c".repeat(64),manualFingerprint="6".repeat(64);
       const nativeSaves=[],nativeRequests=[];
       const fixtureFrames=4*44100,voiceFrames=3*44100;
-      const testNativeWav=(once)=>{
+      const testNativeWav=(once,manual)=>{
         // Existing test-tone helper emits 22.05kHz: 8s of samples at 44.1kHz
         // represents 4s of canonical stereo PCM16, independent of content.
-        const bytes=wav(8,once?330:220,.08,false,2);
+        const bytes=wav(8,manual?440:once?330:220,.08,false,2);
         bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(44100*4,28);return bytes;
       };
       const testNativePlan=(body)=>{
-        const once=!!body.nativeVocalPlayOnce,lead=body.instrumentalSourceId,vocal=body.vocalsSourceId;
+        const once=!!body.nativeVocalPlayOnce,lead=body.instrumentalSourceId,vocal=body.vocalsSourceId,manual=body.nativeManualVocalEntryMs,entry=manual===undefined?0:Math.round(manual*44.1);
         const pass=(start,frames,tempoMap)=>({timelineStartFrame:start,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
         const tempoMap=frames=>({points:[{sourceMs:0,outputMs:0},{sourceMs:frames/44.1,outputMs:frames/44.1}],correctedFit:{matchedBeats:0,comparedBeats:0}});
         const voice={role:"vocals",native:false,sourceId:vocal,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),
-          preparedSourceFrames:voiceFrames,preparedOutputFrames:voiceFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,
-          passes:once?[pass(0,voiceFrames,tempoMap(voiceFrames))]:[pass(0,voiceFrames,tempoMap(voiceFrames)),pass(voiceFrames,fixtureFrames-voiceFrames,tempoMap(fixtureFrames-voiceFrames))],...(once?{vocalPlayOnce:true}:{})};
+          preparedSourceFrames:voiceFrames,preparedOutputFrames:voiceFrames,durationRatio:1,pitchSemitones:0,entryFrame:entry,
+          passes:once?[pass(entry,voiceFrames,tempoMap(voiceFrames))]:[pass(0,voiceFrames,tempoMap(voiceFrames)),pass(voiceFrames,fixtureFrames-voiceFrames,tempoMap(fixtureFrames-voiceFrames))],...(once?{vocalPlayOnce:true}:{})};
         const roles=[voice,...["bass","drums","other",...(body.nativeDeepBacking?["guitar","piano"]:[])].map((role,i)=>({role,native:true,sourceId:lead,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),
           preparedSourceFrames:fixtureFrames,preparedOutputFrames:fixtureFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,fixtureFrames,null)]}))];
-        return {nativeBankFingerprint:body.nativeDeepBacking?"9".repeat(64):nativeBankFingerprint,nativePlanFingerprint:body.nativeDeepBacking?(once?"8".repeat(64):"7".repeat(64)):(once?onceFingerprint:repeatFingerprint),
-          nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(body.nativeDeepBacking?{nativeDeepBacking:true}:{}),...(once?{nativeVocalPlayOnce:true}:{})},
+        return {nativeBankFingerprint:body.nativeDeepBacking?"9".repeat(64):nativeBankFingerprint,nativePlanFingerprint:body.nativeDeepBacking?(once?"8".repeat(64):"7".repeat(64)):(manual!==undefined?manualFingerprint:once?onceFingerprint:repeatFingerprint),
+          nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(body.nativeDeepBacking?{nativeDeepBacking:true}:{}),...(once?{nativeVocalPlayOnce:true}:{}),...(manual!==undefined?{nativeManualVocalCue:{entryMs:manual,entryFrame:entry}}:{})},
           ...(!once?{recommendedVocalOutro:{kind:"audible-cut-in-partial-repeat",sourceCutFrame:fixtureFrames-voiceFrames,outroFrames:fixtureFrames-voiceFrames}}:{})};
       };
       const standardBankJob="11111111-1111-4111-8111-111111111111",deepBankJob="22222222-2222-4222-8222-222222222222";
@@ -5118,10 +5118,11 @@ try {
         }
         nativeRequests.push(body);
         if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
+        if(body.nativeManualVocalEntryMs!==undefined&&(!body.nativeVocalPlayOnce||body.nativeManualVocalEntryMs>1000))return route.fulfill({status:422,json:{error:"Manual cue would cut vocalist."}});
         const planned=testNativePlan(body);
         if(body.action==="plan")return route.fulfill({json:planned});
         if(body.nativePlanFingerprint!==planned.nativePlanFingerprint)return route.fulfill({status:409,json:{error:"Wrong arrangement fingerprint."}});
-        if(body.action==="render")return route.fulfill({contentType:"audio/wav",body:testNativeWav(!!body.nativeVocalPlayOnce),
+        if(body.action==="render")return route.fulfill({contentType:"audio/wav",body:testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined),
           headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(fixtureFrames)}});
         if(body.action==="save"){nativeSaves.push(body);return route.fulfill({status:201,json:{ok:true,nativePlanFingerprint:planned.nativePlanFingerprint}});}
         return route.fulfill({status:422,json:{error:"Unrequested native operation"}});
@@ -5169,6 +5170,28 @@ try {
       assert.equal(await native.getByRole("button",{name:"Keep in Studio"}).count(),0);
       await native.getByRole("button",{name:"Use previous arrangement"}).click();
       assert.equal(await ending.inputValue(),"repeat");assert.equal(await active.getAttribute("src"),firstUrl);
+      // Manual timing is a distinct reversible audition on the same complete
+      // backing. Keep must send its exact explicit cue and rendered receipt.
+      await ending.selectOption("once");await planButton.click();await renderButton.click();await active.waitFor();
+      const autoCueUrl=await active.getAttribute("src"),cueInput=native.getByLabel("Manual whole-vocal start cue in milliseconds");
+      await cueInput.fill("375");await reference.waitFor();
+      assert.equal(await reference.getAttribute("src"),autoCueUrl);assert.equal(await active.count(),0);
+      const manualRequests=nativeRequests.length;await planButton.click();await renderButton.click();await active.waitFor();
+      assert.deepEqual(nativeRequests.slice(manualRequests).map(p=>[p.action,p.nativeManualVocalEntryMs]),[["plan",375],["render",375]]);
+      assert.match(await native.getByTestId("native-manual-vocal-cue-result").innerText(),/0.375s/);
+      const manualUrl=await active.getAttribute("src");
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();
+      assert.equal(await cueInput.inputValue(),"");assert.equal(await active.getAttribute("src"),autoCueUrl);
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();
+      assert.equal(await cueInput.inputValue(),"375");assert.equal(await active.getAttribute("src"),manualUrl);
+      await native.getByRole("button",{name:"Keep in Studio"}).click();await native.getByRole("button",{name:"Saved editable remix"}).waitFor();
+      assert.equal(nativeSaves.length,2);assert.equal(nativeSaves[1].nativeManualVocalEntryMs,375);assert.equal(nativeSaves[1].nativePlanFingerprint,manualFingerprint);
+      await cueInput.fill("1500");await planButton.click();await native.getByRole("alert").filter({hasText:"Manual cue would cut vocalist."}).waitFor();
+      assert.equal(await reference.getAttribute("src"),manualUrl,"a refused cue keeps its exact last successful reference");
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();assert.equal(await cueInput.inputValue(),"375");
+      await ending.selectOption("repeat");
+      assert.equal(await cueInput.inputValue(),"");
+      console.log("PASS: explicit complete-vocal cue keeps exact A/B audio and saves only its chosen cue/fingerprint; unsafe cue preserves reference.");
       await native.getByLabel("Native audition balance").selectOption("unity");
       assert.equal(await reference.count(),0,"mix-setting change revokes the old reference");
       assert.equal(await active.count(),0,"mix-setting change revokes the old active preview");
@@ -5185,7 +5208,7 @@ try {
       assert.equal(await mashup.getByLabel("Backing source separation bank").inputValue(),deepBankJob);
       await native.getByLabel("Native audition roles").locator('option[value="bed-vocal-deep"]').waitFor({state:"attached"});
       assert.equal(await active.count(),0,"explicit alternate selection discards stale preview, not a saved remix");
-      assert.equal(nativeRequests.length,beforeAudit);assert.equal(nativeSaves.length,1);
+      assert.equal(nativeRequests.length,beforeAudit);assert.equal(nativeSaves.length,2);
       console.log("PASS: exact alternate backing bank comparison preserves preview until explicitly switched and never saves automatically.");
       await native.getByLabel("Native audition roles").selectOption("bed-vocal-deep");
       await planButton.click();await renderButton.click();await active.waitFor();
@@ -5201,7 +5224,7 @@ try {
       await native.getByRole("button",{name:"Hear previous at same position"}).click();
       await page.waitForFunction(()=>{const a=document.querySelector('[data-testid="audio-native-vocal-reference"]'),b=document.querySelector('[data-testid="audio-native-source"]');return a&&!a.paused&&a.currentTime>=2.09&&a.currentTime<3.2&&b?.paused;});
       await native.getByRole("button",{name:"Keep in Studio"}).click();await native.getByRole("button",{name:"Saved editable remix"}).waitFor();
-      assert.equal(nativeSaves.length,2);assert.equal(nativeSaves[1].nativePlanFingerprint,"8".repeat(64));assert.equal(nativeSaves[1].nativeVocalPlayOnce,true);
+      assert.equal(nativeSaves.length,3);assert.equal(nativeSaves[2].nativePlanFingerprint,"8".repeat(64));assert.equal(nativeSaves[2].nativeVocalPlayOnce,true);
       console.log("PASS: six-lane Deep once-only audible alternate preserves the prior exact bank, same-position A/B and explicit save.");
     }finally{
       releaseIntentCompare();

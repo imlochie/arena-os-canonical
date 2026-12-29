@@ -1,3 +1,4 @@
+import {validateNativeManualVocalCue} from "./native-manual-vocal-cue";
 import {verifyNativeDeepPhysicalRatePlan} from "./native-deep-physical-rate-geometry";
 import {validateVocalGrooveOpening,verifyVocalGrooveOpeningSource,verifyVocalGrooveOpeningOutput} from "./native-vocal-groove-opening";
 import {validateNativeLocalVocalPlan} from "./native-local-vocal-geometry";
@@ -126,6 +127,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if(plan.nativeManualVocalCue!==undefined&&!validateNativeManualVocalCue(plan))throw Error("Invalid manual vocal cue geometry.");
  if(!verifyNativeDeepPhysicalRatePlan(plan))throw Error("The measured rate-only Deep source binding no longer matches this arrangement.");
  if(plan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(plan))throw Error("Invalid measured vocal groove opening.");
  if((plan.nativeVocalPlayOnce!==undefined||plan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(plan))throw Error("Invalid complete vocal outro plan.");

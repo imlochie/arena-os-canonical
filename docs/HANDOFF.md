@@ -2,6 +2,33 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-29 AEST: reversible manual whole-vocal entry before Keep
+
+The source-clock audition now offers a millisecond start cue for a complete
+incoming vocalist over a checksum-current Standard backing. Leave it blank
+for automatic placement, or choose a new exact start and compare the two
+renders at the same playback position. A shorter singer with repetitions can
+first be selected to play once. No source is cut, no original backing clock
+changes, and no new repeat is introduced; only the existing final backing
+prefix may change length. Harmony and balance are evaluated independently at
+the explicit placement. Unsupported geometry is refused without discarding
+the previous audible reference. Promoting the reference restores both the
+cue and its exact preview receipt; Keep saves only that chosen arrangement.
+
+The explicit cue is validated by the planner, renderer and frontend rather
+than accepted on the strength of its fingerprint alone. It is a creative
+choice, not automatic timing evidence. Tests cover complete voice, intact
+native tracks and repeat boundaries, malformed cues, exact saved geometry,
+stale fingerprints, and full preview/export agreement. The actual NativeSourceAudition component passed local WebKit playback with
+matching plan/receipt fixtures, including same-position comparison, explicit
+promotion, Keep, refusal recovery and Auto reset. Full application and DB
+acceptance remain separate gates. Two full CC0 production profiles target
+longer and shorter singers with a 375 ms cue.
+Independent local real-model vocal and drum PCM checks retained every tested
+sample under exactly the intended cue shift (over 32 million vocal stereo
+sample values across two pairings); the complete bank lifecycle and listening
+quality still require acceptance. Automatic placement remains unchanged.
+
 ## 2026-12-29 AEST: discovery follows the active key-matching mode
 
 The automatic shortlist previously filtered known non-neighbor original

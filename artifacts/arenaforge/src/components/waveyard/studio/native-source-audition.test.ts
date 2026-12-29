@@ -382,3 +382,18 @@ test("Deep audition refuses a forged rate-only marker without matching selected 
  const plan={nativeDeepBacking:true,leadSourceId:"B",durationFrames:44100,roles:[{role:"vocals",sourceId:"A"},...["bass","drums","other","guitar","piano"].map(role=>({role,sourceId:"B"}))],nativeDeepPhysicalRate:{version:"deep-physical-rate-v1",phase:"unverified",durationRatio:.8,previousRatio:1.083}};
  assert.throws(()=>verifyNativeAuditionPlan({nativeRolePlan:plan,nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:"f".repeat(64)},payload),/measured Deep vocal rate/);
 });
+
+test("manual whole-vocal cue is explicit, bank-bound and rejected if returned entry differs",()=>{
+ const fp="f".repeat(64),p=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},true,false,125);
+ assert.equal(p.nativeManualVocalEntryMs,125);
+ assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp).nativeManualVocalEntryMs,undefined);
+ assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},true,false,0).nativeManualVocalEntryMs,0);
+ assert.equal(nativeVocalComparisonScope(p),nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},true)));
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",undefined,"auto",{},true,false,125),/verified Standard/);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal-deep","unity",fp,"auto",{},true,false,125),/verified Standard/);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},true,true,125),/verified Standard/);
+ for(const value of [-1,15001,1.5,NaN])assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},true,false,value));
+ const reply={nativeBankFingerprint:fp,nativePlanFingerprint:"a".repeat(64),nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"other",sourceId:"B"},{role:"drums",sourceId:"B"}]}};
+ assert.throws(()=>verifyNativeAuditionPlan(reply as any,p),/different manual vocal cue/);
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,nativeRolePlan:{...reply.nativeRolePlan,nativeManualVocalCue:{entryMs:125,entryFrame:0}}} as any,p),/different manual vocal cue/);
+});
