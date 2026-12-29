@@ -508,6 +508,8 @@
     "./lib/waveyard/studio/native-vocal-ending-fit": "./src/lib/waveyard/studio/native-vocal-ending-fit.ts",
     "./lib/waveyard/studio/native-vocal-ending-geometry": "./src/lib/waveyard/studio/native-vocal-ending-geometry.ts",
     "./lib/waveyard/studio/native-manual-vocal-cue": "./src/lib/waveyard/studio/native-manual-vocal-cue.ts",
+    "./lib/waveyard/studio/native-automatic-vocal-outro-geometry": "./src/lib/waveyard/studio/native-automatic-vocal-outro-geometry.ts",
+    "./lib/waveyard/studio/native-automatic-vocal-outro": "./src/lib/waveyard/studio/native-automatic-vocal-outro.ts",
     "./lib/waveyard/studio/native-backing-repeat-cue-geometry": "./src/lib/waveyard/studio/native-backing-repeat-cue-geometry.ts",
     "./lib/waveyard/studio/native-backing-repeat-cue": "./src/lib/waveyard/studio/native-backing-repeat-cue.ts",
     "./lib/waveyard/studio/native-vocal-groove-opening": "./src/lib/waveyard/studio/native-vocal-groove-opening.ts",

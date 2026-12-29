@@ -225,6 +225,7 @@ async function main() {
       manualVocalCue:routeEvidence?.manualVocalCue?{status:routeEvidence.manualVocalCue.status,lifecycleAccepted:routeEvidence.manualVocalCue.lifecycleAccepted===true,
         cueFrame:routeEvidence.manualVocalCue.cueFrame??null,previewFrames:routeEvidence.manualVocalCue.previewFrames??null,exportFrames:routeEvidence.manualVocalCue.exportFrames??null,
         meanSampleLevelDelta:routeEvidence.manualVocalCue.meanSampleLevelDelta??null}:null,
+      automaticVocalOutro:routeEvidence?.automaticVocalOutro?{status:routeEvidence.automaticVocalOutro.status,selected:routeEvidence.automaticVocalOutro.selected,lifecycleAccepted:routeEvidence.automaticVocalOutro.lifecycleAccepted===true,proof:routeEvidence.automaticVocalOutro.proof??null,differenceRmsDb:routeEvidence.automaticVocalOutro.differenceRmsDb??null}:null,
       instrumentalOutro:routeEvidence?.instrumentalOutro?{status:routeEvidence.instrumentalOutro.status,lifecycleAccepted:routeEvidence.instrumentalOutro.lifecycleAccepted===true,
         outroFrames:routeEvidence.instrumentalOutro.outroFrames??null}:null,
       grooveOpening:routeEvidence?.grooveOpening?{status:routeEvidence.grooveOpening.status,lifecycleAccepted:routeEvidence.grooveOpening.lifecycleAccepted===true,
@@ -250,6 +251,7 @@ async function main() {
     results.filter(p=>p.label==="hiphop-beat"||p.label==="hiphop-postpunk").every(p=>p.manualVocalCue?.lifecycleAccepted===true),
     "Both whole-vocal manual cue lifecycle controls must pass; see retained evidence.");
   if(profile==="genre-contrast")assert(results.find(p=>p.label==="hiphop-beat")?.backingRepeatCue?.lifecycleAccepted===true,"Alternate backing repeat source-range/Studio/export acceptance must pass.");
+  if(profile==="genre-contrast")assert(results.some(p=>p.automaticVocalOutro?.selected===true&&p.automaticVocalOutro.lifecycleAccepted===true),"At least one actual genre-contrast arrangement must demonstrate the automatic ending through full render, save, cold reopen and export.");
   assert(separationAccepted&&results.length===pairs.length&&results.every(p=>p.routeAccepted),
     "Full real-song acceptance is not green across all complete pairings; see retained evidence.");
 }

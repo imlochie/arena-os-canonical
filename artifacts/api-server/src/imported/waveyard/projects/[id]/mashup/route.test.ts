@@ -1684,6 +1684,35 @@ test(
         const suggested=nativePlan.recommendedVocalOutro??null;
         const expectsSuggestion=nativePlan.warnings.some((w:string)=>w.startsWith("Vocal ending:"))?nativeVocalOutroGeometry(nativePlan.nativeRolePlan):null;
         assert.deepEqual(suggested,expectsSuggestion,"A real audible partial cut with exact outro geometry should offer the complete-vocal alternative");
+        const {automaticVocalOutroProofMatches}=await import("@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro-geometry");
+        const autoPayload={...nativePayload,nativeAutoVocalEnding:true};
+        assert.equal((await call({action:"plan",...autoPayload,nativeVocalPlayOnce:true})).status,422);
+        const autoReply=await call({action:"plan",...autoPayload}),automatic=await autoReply.json();assert.equal(autoReply.status,200,JSON.stringify(automatic));
+        if(!automatic.automaticVocalOutro){
+          assert.equal(automatic.nativePlanFingerprint,nativePlan.nativePlanFingerprint,"An unproved automatic ending must leave the current arrangement unchanged.");
+          report.automaticVocalOutro={status:200,selected:false,lifecycleAccepted:false};await checkpoint();
+        }else{
+          const p=automatic.nativeRolePlan,proof=automatic.automaticVocalOutro,prior=nativePlan.nativeRolePlan;
+          assert.ok(automaticVocalOutroProofMatches(p,proof));assert.deepEqual(p.roles.filter((r:any)=>r.role!=="vocals"),prior.roles.filter((r:any)=>r.role!=="vocals"));
+          const v=p.roles.find((r:any)=>r.role==="vocals"),old=prior.roles.find((r:any)=>r.role==="vocals");assert.deepEqual(v.passes,[old.passes[0]]);
+          assert.deepEqual({...v,passes:undefined,vocalPlayOnce:undefined},{...old,passes:undefined,vocalPlayOnce:undefined},"Automatic arrangement must not re-pitch, re-time or change the chosen source.");
+          assert.deepEqual(p.groupBalance,prior.groupBalance);assert.notEqual(automatic.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+          const before=(await dbModule.db.select().from(schema.remixSessions)).length;
+          assert.equal((await call({action:"save",...autoPayload,nativePlanFingerprint:nativePlan.nativePlanFingerprint})).status,409);
+          assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before);
+          const bound={...autoPayload,nativePlanFingerprint:automatic.nativePlanFingerprint};
+          const rendered=await call({action:"render",...bound});assert.equal(rendered.status,200);const autoPreview=decodeWav16(new Uint8Array(await rendered.arrayBuffer()));assert.ok(autoPreview);assert.equal(autoPreview.frames,preview.frames);
+          let tailDifference=0;for(let i=proof.vocalEndFrame*2;i<autoPreview.samples.length;i++)tailDifference+=(autoPreview.samples[i]!-preview.samples[i]!)**2;
+          const differenceRmsDb=10*Math.log10(Math.max(1e-20,tailDifference/(autoPreview.samples.length-proof.vocalEndFrame*2)));assert.ok(differenceRmsDb>-60,"The automatic choice has an actual audible arrangement difference.");
+          const savedReply=await call({action:"save",...bound}),saved=await savedReply.json();assert.equal(savedReply.status,201,JSON.stringify(saved));assert.equal(saved.nativePlanFingerprint,automatic.nativePlanFingerprint);
+          const coldReply=await studio.GET(new Request(`http://localhost/api/remixes/${saved.remix.id}`),{params:Promise.resolve({id:saved.remix.id})});assert.equal(coldReply.status,200);const state=await coldReply.json();
+          assert.equal(state.tracks.length,4);assert.ok(state.tracks.every((r:any)=>r.clips.length===1&&r.clips[0].localTempoMap?.preparedRole));
+          const [job]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:saved.remix.id,remixVersionId:saved.version.id,requestedById:state.remix.ownerId??LOCAL_OWNER_ID,status:"queued",stage:"queued",idempotencyKey:`cc0-auto-vocal-outro-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+          await worker.handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:saved.remix.id,remixVersionId:saved.version.id,format:"wav"});
+          const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});assert.equal(media.status,200);const audio=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(audio);assert.equal(audio.frames,autoPreview.frames);
+          let err=0;for(let i=0;i<audio.samples.length;i++)err+=Math.abs(audio.samples[i]!-autoPreview.samples[i]!);const delta=err/audio.samples.length*32768;assert.ok(delta<=2);
+          report.automaticVocalOutro={status:200,selected:true,proof,differenceRmsDb,previewFrames:autoPreview.frames,exportFrames:audio.frames,meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
+        }
         const oncePayload={...nativePayload,nativeVocalPlayOnce:true};
         const onceReply=await call({action:"plan",...oncePayload});
         const once=await onceReply.json();

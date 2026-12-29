@@ -422,3 +422,24 @@ test("backing repeat cue is explicit and uses the same source comparison scope; 
  assert.equal(verifiedBackingRepeatCueRecommendation({...original,recommendedBackingRepeatCue:{...suggestion,sourceStartFrame:1}}),null);
  assert.equal(verifiedBackingRepeatCueRecommendation({...original,recommendedBackingRepeatCue:{...suggestion,activity:{...activity,candidateBassDrumVocalSeconds:2}}}),null);
 });
+
+test("automatic ending is a bank-bound creative choice, not permission to drop an unverified vocal",()=>{
+ const fp="a".repeat(64),sr=44100,n=32*sr,tail=10*sr,total=n+tail;
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true);
+ assert.equal(payload.nativeAutoVocalEnding,true);assert.equal(payload.nativeVocalPlayOnce,undefined);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,1,null,true));
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal-deep","unity",fp,"auto",{},false,false,null,null,true));
+ const p=(frames:number,at=0,tempoMap:any=null)=>({timelineStartFrame:at,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
+ const vt={points:[{sourceMs:0,outputMs:0},{sourceMs:n/44.1,outputMs:n/44.1}]};
+ const voice={role:"vocals",sourceId:"A",native:false,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,vocalPlayOnce:true,passes:[p(n,0,vt)]};
+ const roles=[voice,...["drums","bass","other"].map((role,i)=>({role,sourceId:"B",native:true,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),preparedSourceFrames:total,preparedOutputFrames:total,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[p(total)]}))];
+ const plan={leadSourceId:"B",masterBpm:120,durationFrames:total,nativeVocalPlayOnce:true,roles};
+ const q={rmsDb:-60,peakDb:-48},a={rmsDb:-15,peakDb:-10};
+ const proof={version:"automatic-vocal-outro-v1",vocalEndFrame:n,outroFrames:tail,sourceCutFrame:tail,preparedCutFrame:tail,sourceEnd:q,preparedEnd:q,preparedCutBefore:a,preparedCutAfter:a,inspectedFrames:tail,activeBackingFrames:tail};
+ const reply={nativeRolePlan:plan,nativePlanFingerprint:fp,nativeBankFingerprint:fp,automaticVocalOutro:proof};
+ assert.doesNotThrow(()=>verifyNativeAuditionPlan(reply as any,payload));
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,automaticVocalOutro:undefined} as any,payload),/different complete vocal ending/);
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,automaticVocalOutro:{...proof,activeBackingFrames:1}} as any,payload),/unverified automatic vocal outro/);
+ const repeat=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp);
+ assert.throws(()=>verifyNativeAuditionPlan(reply as any,repeat),/unverified automatic vocal outro/);
+});

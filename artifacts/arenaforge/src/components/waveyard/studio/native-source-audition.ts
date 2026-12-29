@@ -1,3 +1,4 @@
+import {automaticVocalOutroProofMatches,type AutomaticVocalOutroProof} from "@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro-geometry";
 import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNativeBackingRepeatCue} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
 import type {NativeBackingRepeatActivity,NativeBackingRepeatCueRecommendation} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue";
 import {manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
@@ -94,11 +95,12 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
  if(!preset)throw Error("Choose a supported role preset.");
+ if(autoVocalEnding&&(choice!=="bed-vocal"||vocalPlayOnce||grooveOpening||manualVocalEntryMs!==null||backingRepeatStartMs!==null||!hash(nativeBankFingerprint)))throw Error("Automatic vocal ending requires a verified complete Standard backing and no explicit cue or ending.");
  if(manualVocalEntryMs!==null&&(choice!=="bed-vocal"||grooveOpening||!hash(nativeBankFingerprint)||manualVocalCueFrames(manualVocalEntryMs)===null))throw Error("Manual vocal cue requires a verified Standard original backing and a cue between 0 and 15000 ms.");
  if(backingRepeatStartMs!==null&&(choice!=="bed-vocal"||vocalPlayOnce||grooveOpening||manualVocalEntryMs!==null||!hash(nativeBankFingerprint)||manualBackingRepeatCueFrames(backingRepeatStartMs)===null))throw Error("Backing repeat source cue needs the complete Standard backing and separate vocal timing.");
  return {
@@ -106,6 +108,7 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   alignmentStrategy:"full-length" as const,
   ...(nativeBankFingerprint?{nativeBankFingerprint}:{}),
   ...selection,
+  ...(autoVocalEnding?{nativeAutoVocalEnding:true as const}:{}),
   ...(manualVocalEntryMs!==null?{nativeManualVocalEntryMs:manualVocalEntryMs}:{}),
   ...(backingRepeatStartMs!==null?{nativeBackingRepeatStartMs:backingRepeatStartMs}:{}),
   ...(choice==="vocal-drums-bass"&&bassPreparation==="legacy"?{nativeBassRenderMode:"legacy" as const}:{}),
@@ -116,9 +119,9 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
  };
 }
 
-export type NativeVocalArrangementChoice="repeat"|"once"|"opening";
+export type NativeVocalArrangementChoice="auto"|"repeat"|"once"|"opening";
 export const NATIVE_VOCAL_ARRANGEMENTS:Readonly<Record<NativeVocalArrangementChoice,string>>={
- repeat:"Repeated vocal",once:"Complete vocal, instrumental outro",opening:"Vocal at measured backing opening",
+ auto:"Automatic arrangement",repeat:"Repeated vocal",once:"Complete vocal, instrumental outro",opening:"Vocal at measured backing opening",
 };
 /** A listening reference is only reusable across the explicit vocal arrangement
  * choices on the same verified backing, source banks, levels and role routing.
@@ -148,7 +151,7 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];harmony?:NativeHarmonyEvidence;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];harmony?:NativeHarmonyEvidence;automaticVocalOutro?:AutomaticVocalOutroProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
 export function verifiedVocalOutroRecommendation(body:NativeAuditionPlanReply|null){
@@ -184,7 +187,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if((body.nativeRolePlan.nativeManualVocalCue!==undefined)!==(payload.nativeManualVocalEntryMs!==undefined)||
   body.nativeRolePlan.nativeManualVocalCue!==undefined&&(!validateNativeManualVocalCue(body.nativeRolePlan)||body.nativeRolePlan.nativeManualVocalCue.entryMs!==payload.nativeManualVocalEntryMs))
   throw Error("The plan returned a different manual vocal cue.");
- if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce)||
+ if(body.automaticVocalOutro!==undefined&&(!payload.nativeAutoVocalEnding||!automaticVocalOutroProofMatches(body.nativeRolePlan,body.automaticVocalOutro)))throw Error("The plan returned an unverified automatic vocal outro.");
+ if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce||payload.nativeAutoVocalEnding&&body.automaticVocalOutro)||
   (body.nativeRolePlan.nativeVocalPlayOnce!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(body.nativeRolePlan))throw Error("The plan returned a different complete vocal ending.");
  if(Boolean(body.nativeRolePlan.nativeVocalGrooveOpening)!==Boolean(payload.nativeVocalGrooveOpening)||
   body.nativeRolePlan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(body.nativeRolePlan))throw Error("The plan returned a different measured groove opening.");
