@@ -1,3 +1,4 @@
+import {validateNativeTripletDrumClock} from "@workspace/arena/lib/waveyard/studio/native-triplet-drum-geometry";
 import {validateSelectedVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro-geometry";
 import type {SelectedVocalOutroWitness} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro";
 import {validateSelectedVocalQuietArrangement} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-arrangement-geometry";
@@ -227,7 +228,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(!verifyNativeDeepPhysicalRatePlan(body.nativeRolePlan))throw Error("The measured Deep vocal rate no longer matches the returned arrangement.");
  if((body.nativeRolePlan.nativeBackingRepeatCue!==undefined)!==(payload.nativeBackingRepeatStartMs!==undefined)||
   body.nativeRolePlan.nativeBackingRepeatCue!==undefined&&(!validateNativeBackingRepeatCue(body.nativeRolePlan)||body.nativeRolePlan.nativeBackingRepeatCue.sourceStartMs!==payload.nativeBackingRepeatStartMs)||
-  body.nativeRolePlan.nativeBackingRepeatCue===undefined&&body.nativeRolePlan.roles.some(r=>r.nativeRepeatStartFrame!==undefined))throw Error("The plan returned a different backing repeat cue.");
+  body.nativeRolePlan.nativeBackingRepeatCue===undefined&&!body.nativeRolePlan.nativeTripletDrumClock&&body.nativeRolePlan.roles.some(r=>r.nativeRepeatStartFrame!==undefined))throw Error("The plan returned a different backing repeat cue.");
+ if((body.nativeRolePlan.nativeTripletDrumClock||body.nativeRolePlan.roles.some(r=>r.renderMode==="triplet-drum-level-anchored-v1"))&&!validateNativeTripletDrumClock(body.nativeRolePlan))throw Error("The plan returned an unverified triplet drum clock.");
  if((body.nativeRolePlan.nativeManualVocalCue!==undefined)!==(payload.nativeManualVocalEntryMs!==undefined)||
   body.nativeRolePlan.nativeManualVocalCue!==undefined&&(!validateNativeManualVocalCue(body.nativeRolePlan)||body.nativeRolePlan.nativeManualVocalCue.entryMs!==payload.nativeManualVocalEntryMs))
   throw Error("The plan returned a different manual vocal cue.");
@@ -249,7 +251,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if((body.nativeRolePlan.nativeVocalIntensity||body.nativeRolePlan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(body.nativeRolePlan))throw Error("The plan returned an unverified vocal intensity clock.");
  if((body.nativeRolePlan.nativeFusedVocal||body.nativeRolePlan.roles.some(r=>r.renderMode==="fused-vocal-v1"))&&!validateFusedVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified fused vocal preparation.");
  if((body.nativeRolePlan.nativeMelodicGroupClock?.spectralClockRender||body.nativeRolePlan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(payload.nativeBassRenderMode==="legacy"||!validateNativeProtectedSpectralPlan(body.nativeRolePlan)))throw Error("The plan returned an unverified protected spectral group.");
- const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="drum-attack-aligned-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1"&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
+ const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="triplet-drum-level-anchored-v1"&&r.renderMode!=="drum-attack-aligned-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1"&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  const fused=prepared[0];
  if(fused&&(prepared.length!==1||payload.nativeBassRenderMode==="legacy"||fused.role!=="bass"||(fused.renderMode==="fused-bass-v1"?body.nativeRolePlan.nativeFusedBass?.version!==fused.renderMode:(fused.renderMode!=="bass-source-envelope-v1"&&fused.renderMode!=="bass-source-envelope-v2")||body.nativeRolePlan.nativeMelodicGroupClock?.bassRenderMode!==fused.renderMode)))
   throw Error("The plan returned an unverified or unexpected bass preparation.");

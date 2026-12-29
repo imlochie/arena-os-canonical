@@ -483,6 +483,8 @@
     "./lib/waveyard/studio/protected-spectral-clock-geometry": "./src/lib/waveyard/studio/protected-spectral-clock-geometry.ts",
     "./lib/waveyard/studio/native-meter-alias": "./src/lib/waveyard/studio/native-meter-alias.ts",
     "./lib/waveyard/studio/native-drum-physical-clock": "./src/lib/waveyard/studio/native-drum-physical-clock.ts",
+    "./lib/waveyard/studio/native-triplet-drum-geometry": "./src/lib/waveyard/studio/native-triplet-drum-geometry.ts",
+    "./lib/waveyard/studio/native-triplet-drum-clock": "./src/lib/waveyard/studio/native-triplet-drum-clock.ts",
     "./lib/waveyard/studio/native-melodic-restart": "./src/lib/waveyard/studio/native-melodic-restart.ts",
     "./lib/waveyard/studio/vocal-form-context": "./src/lib/waveyard/studio/vocal-form-context.ts",
     "./lib/waveyard/studio/local-subtitle-context": "./src/lib/waveyard/studio/local-subtitle-context.ts",

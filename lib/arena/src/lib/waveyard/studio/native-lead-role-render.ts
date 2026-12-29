@@ -1,3 +1,5 @@
+import {TRIPLET_DRUM_LEVEL_MODE} from "./native-triplet-drum-prepare";
+import {validateNativeTripletDrumClock,verifyNativeTripletRepeatEdges} from "./native-triplet-drum-geometry";
 import {validateSelectedVocalFrequencyPlan} from "./native-selected-vocal-rate-geometry";
 import {verifyNativeVocalBreakdownOpening} from "./native-vocal-breakdown-opening-geometry";
 import {validateNativeBackingRepeatCue} from "./native-backing-repeat-cue-geometry";
@@ -135,7 +137,8 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if(plan.nativeSelectedVocalFrequency!==undefined&&!validateSelectedVocalFrequencyPlan(plan))throw Error("Invalid selected-vocal frequency audition geometry.");
  if(plan.nativeVocalBreakdownOpening!==undefined&&!verifyNativeVocalBreakdownOpening(plan))throw Error("Invalid backing breakdown opening geometry.");
- if((plan.nativeBackingRepeatCue!==undefined||plan.roles.some(r=>r.nativeRepeatStartFrame!==undefined))&&!validateNativeBackingRepeatCue(plan))throw Error("Invalid coherent native backing repeat cue.");
+ if((plan.nativeTripletDrumClock!==undefined||plan.roles.some(r=>r.renderMode===TRIPLET_DRUM_LEVEL_MODE))&&!validateNativeTripletDrumClock(plan))throw Error("Invalid verified triplet drum clock.");
+ if(!plan.nativeTripletDrumClock&&(plan.nativeBackingRepeatCue!==undefined||plan.roles.some(r=>r.nativeRepeatStartFrame!==undefined))&&!validateNativeBackingRepeatCue(plan))throw Error("Invalid coherent native backing repeat cue.");
  if(plan.nativeManualVocalCue!==undefined&&!validateNativeManualVocalCue(plan))throw Error("Invalid manual vocal cue geometry.");
  if(!verifyNativeDeepPhysicalRatePlan(plan))throw Error("The measured rate-only Deep source binding no longer matches this arrangement.");
  if(plan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(plan))throw Error("Invalid measured vocal groove opening.");
@@ -150,7 +153,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if((plan.nativeVocalIntensity||plan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(plan))throw Error("Invalid verified vocal intensity clock.");
  if((plan.nativeFusedVocal||plan.roles.some(r=>r.renderMode===FUSED_VOCAL_RENDER_MODE))&&!validateFusedVocalPlan(plan))throw Error("Invalid verified fused vocal preparation.");
  if((plan.nativeMelodicGroupClock?.spectralClockRender||plan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(!validateNativeProtectedSpectralPlan(plan)||!fusedBassLevelsAccepted(plan.nativeMelodicGroupClock!.bassLevels)||!pairedAttackQuartersAccepted(plan.nativeMelodicGroupClock!.actualPairedAttacks)))throw Error("Invalid verified protected spectral group preparation.");
- const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==DRUM_ATTACK_RENDER_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
+ const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==TRIPLET_DRUM_LEVEL_MODE&&r.renderMode!==DRUM_ATTACK_RENDER_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  if(modes.some(r=>r.renderMode==="fused-bass-v1")&&!fusedNativeBassPlan(plan))throw Error("Fused bass requires a coherent selected rhythm pair.");
  if(modes.some(r=>r.renderMode==="bass-source-envelope-v1"||r.renderMode==="bass-source-envelope-v2")||plan.nativeMelodicGroupClock?.bassRenderMode){
   const b=modes[0],o=plan.roles.find(r=>r.role==="other"),v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),proof=plan.nativeMelodicGroupClock;
@@ -181,6 +184,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  return roles;
 }
 function verifyTripletRestartSource(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]){
+ if(!verifyNativeTripletRepeatEdges(plan,stems))throw Error("The verified triplet backing edges no longer match their original sources.");
  const e=plan.nativeMelodicRestart;if(e?.kind!=="measured-triplet-grid-v1")return;
  const drum=stems.find(s=>s.role==="drums"&&s.sourceId===e.sourceId&&s.sourceChecksumSha256===e.sourceChecksumSha256&&s.stemChecksumSha256===e.drumChecksumSha256&&s.sampleRate===44100&&s.pcm.length===e.sourceFrames*2);
  if(!drum||JSON.stringify(measurePhysicalDrumRestartEdge(drum.pcm))!==JSON.stringify(e.edge))throw Error("The verified triplet drum seam no longer matches its source.");

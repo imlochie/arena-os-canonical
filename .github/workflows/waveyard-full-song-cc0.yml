@@ -17,6 +17,7 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-melodic-cross-meter*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-melodic-triplet-restart*.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-triplet-drum-*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-melodic-restart*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-melodic-group-clock.ts'
       - 'lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family*.ts'

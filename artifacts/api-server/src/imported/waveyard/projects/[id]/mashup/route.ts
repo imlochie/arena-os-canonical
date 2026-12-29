@@ -1,3 +1,4 @@
+import {fitNativeTripletDrumClock} from "@workspace/arena/lib/waveyard/studio/native-triplet-drum-clock";
 import {measureNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import {measureNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
 import {chooseNativeVocalBreakdownOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening";
@@ -2451,6 +2452,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["physical-drum-clock-v1",proposal.plan,clocks,selected.map(verifiedRoleMetadata),verifiedRoleMetadata(nativeOriginalDrums),physicalOriginals]);
           const base=proposal.plan;
           proposal.plan=nativePhysicalDrumCache.remember(key,()=>fitNativeDrumPhysicalClock({plan:base,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass,nativeOther,originals:physicalOriginals}),()=>true);
+          // A strongly measured third subdivision is a distinct source-clock
+          // hypothesis. Never replace the existing verified straight clock.
+          if(!proposal.plan.nativeDrumPhysicalClock&&variableOriginals.length===2){
+            const base=proposal.plan,tripletKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+              ["native-triplet-drum-swap-v1",base,clocks,selected.map(verifiedRoleMetadata),verifiedRoleMetadata(nativeOriginalDrums),variableOriginals.map(o=>[o.sourceId,o.checksum,o.pcm.length])]);
+            try{proposal.plan=nativePhysicalDrumCache.remember(tripletKey,()=>fitNativeTripletDrumClock({plan:base,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass,nativeOther,originals:variableOriginals}),()=>true);}catch{proposal.plan=base;}
+          }
+
         }
         if(melodicGroupRequested&&proposal.plan.durationFrames>nativeClock.frames&&nativeMelodicOriginal){
           const retained=selected.find(s=>s.sourceId===nativeLeadId&&s.role==="drums");
@@ -2483,7 +2492,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!recovered)return Response.json({error:"The shared source pulse is measured, but this complete role arrangement lacks independent pocket and restart proof."},{status:422});
           proposal.plan=recovered;
         }
-        if(nativeOriginalDrums&&donorDrums&&nativeBass&&!proposal.plan.nativeDrumPhysicalClock&&!proposal.plan.nativeSharedClockDrumRestart){
+        if(nativeOriginalDrums&&donorDrums&&nativeBass&&!proposal.plan.nativeDrumPhysicalClock&&!proposal.plan.nativeSharedClockDrumRestart&&!proposal.plan.nativeTripletDrumClock){
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-entry-v1",proposal.plan,clocks,[nativeOriginalDrums,donorDrums,nativeBass].map(verifiedRoleMetadata)]);
           proposal.plan=nativeDrumEntryCache.remember(key,()=>fitNativeDrumEntry({plan:proposal.plan,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass}),()=>true);
         }
@@ -2617,11 +2626,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           else if(body.nativeBassRenderMode==="fused-bass-v1")
             return Response.json({error:"Fused bass could not independently verify complete pitch, paired attacks and quiet source intervals."},{status:422});
         }
-        if(physicalDrumRequested&&donorDrums&&!plan.groupBalance){
+        if(physicalDrumRequested&&donorDrums&&!plan.groupBalance&&!plan.nativeTripletDrumClock){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-attack-aligned-v1-band-guard-v2",base,verifiedRoleMetadata(donorDrums)]);
           try{plan=nativeDrumAttackCache.remember(key,()=>fitNativeDrumAttackPreparation(base,selected,(source,before,after,ratio)=>drumBandClockPreserved(measureDrumBandClock(source,before,after,ratio))),()=>true);}catch{plan=base;}
         }
-        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2){
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2&&!plan.nativeTripletDrumClock){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-variable-clock-v1",base,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
           try{plan=nativeVariableDrumCache.remember(key,()=>fitNativeVariableDrum(base,clocks,variableOriginals,nativeOriginalDrums!,selected),()=>true);}catch{plan=base;}
         if(physicalDrumRequested&&nativeOriginalDrums){const original=variableOriginals.find(o=>o.sourceId===nativeLeadId),drum=plan.roles.find(r=>r.role==="drums"&&!r.native),last=drum?.passes.at(-1);
@@ -2742,6 +2751,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
         }
         if(inspectSubdivision&&!subdivisionWarnings.length)subdivisionWarnings.push("Source groove context: insufficient independently corroborated overlapping subdivision evidence. No groove compatibility judgment was made.");
+        if(plan.nativeTripletDrumClock){const t=plan.nativeTripletDrumClock;subdivisionWarnings.push(`Measured triplet drum clock: ${plan.masterBpm.toFixed(2)} BPM; independently corroborated original and drum pulses, complete native singer and backing, verified quiet repeat entry at ${(t.repeatOffsetFrame/44100).toFixed(3)}s of original backing. Listening quality remains unverified.`);}
         if(plan.nativeBackingRepeatCue){
           subdivisionWarnings.push(`Explicit backing repeat from ${(plan.nativeBackingRepeatCue.sourceStartMs/1000).toFixed(3)}s of the same original source. The complete first backing and vocalist, repeat start and length, and comparison faders are preserved. This is not a verified rhythmic match.`);
           if(repeatActivity)subdivisionWarnings.push(`Source context: the alternate restores bass and drum activity in ${repeatActivity.candidateBassDrumVocalSeconds.toFixed(1)}s of ${repeatActivity.originalBasslessVocalDrumSeconds.toFixed(1)}s of previously bassless vocal/drum overlap. Audition before keeping.`);

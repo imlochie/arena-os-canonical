@@ -117,6 +117,7 @@ export type NativeRoleClockPlan={
  nativeFusedBass?:NativeFusedBassEvidence;
  nativeMeterAlias?:NativeMeterAliasEvidence;
  nativeDrumPhysicalClock?:NativeDrumPhysicalClockEvidence;
+ nativeTripletDrumClock?:import("./native-triplet-drum-geometry").NativeTripletDrumClockProof;
  nativeSharedClockDrumRestart?:SharedClockDrumRestart;
  nativeMelodicGroupClock?:NativeMelodicGroupClock;
  nativeMelodicRestart?:NativeMelodicRestart;

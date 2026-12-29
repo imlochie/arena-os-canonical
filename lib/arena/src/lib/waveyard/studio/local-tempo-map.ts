@@ -1,3 +1,4 @@
+import {TRIPLET_DRUM_LEVEL_MODE,tripletDrumLevelEligible,prepareTripletDrumLevel} from "./native-triplet-drum-prepare";
 import {parseKeptLeadReplayReceipt,replayKeptLeadClip,type KeptLeadReplayReceipt} from "../library/kept-lead-replay";
 import {parseSelectedVocalQuietReplayReceipt,type SelectedVocalQuietReplayReceipt} from "./native-selected-vocal-quiet-replay-geometry";
 import {replaySelectedVocalQuietClip} from "./native-selected-vocal-quiet-replay";
@@ -15,7 +16,7 @@ import {VOCAL_INTENSITY_CLOCK_MODE,vocalIntensityClockEligible} from "./native-v
 import {restoreVocalIntensityEnvelope} from "./native-vocal-intensity-envelope";
 import {protectedSpectralClockStretch} from "../elastic-spectral-clock";
 import {PROTECTED_SPECTRAL_CLOCK_MODE,protectedSpectralClockEligible} from "./protected-spectral-clock-geometry";
-export type PreparedRoleRenderMode = typeof VOCAL_INTENSITY_CLOCK_MODE | typeof PROTECTED_SPECTRAL_CLOCK_MODE | typeof FUSED_VOCAL_RENDER_MODE | "fused-bass-v1" | "bass-source-envelope-v1" | "bass-source-envelope-v2" | typeof DRUM_ATTACK_RENDER_MODE | typeof VARIABLE_DRUM_RENDER_MODE;
+export type PreparedRoleRenderMode = typeof TRIPLET_DRUM_LEVEL_MODE | typeof VOCAL_INTENSITY_CLOCK_MODE | typeof PROTECTED_SPECTRAL_CLOCK_MODE | typeof FUSED_VOCAL_RENDER_MODE | "fused-bass-v1" | "bass-source-envelope-v1" | "bass-source-envelope-v2" | typeof DRUM_ATTACK_RENDER_MODE | typeof VARIABLE_DRUM_RENDER_MODE;
 /** Limited to the independently tested near-unity combined stretch domain.
  * Absent mode is the original legacy transform, including older saves. */
 export function bassSourceEnvelopeEligible(ratio:number,pitch:number):boolean{return Number.isFinite(ratio)&&ratio>=.75&&ratio<=1.33&&ratio!==1&&pitch===0;}
@@ -372,10 +373,10 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
     if(p.quietPhraseRotation!==undefined&&(!quietPhraseRotation||p.renderMode!==undefined||p.warpPoints!==undefined||!p.taper||pitchSemitones!==0||(draftSlice?draftSlice.parentClipFrames!==preparedFrames:clipFrames!==preparedFrames)||sourceFrames<44100*45||sourceFrames>44100*300))return null;
     const warpPoints=p.warpPoints as TimeStretchMapPoint[]|undefined;
     if(p.renderMode===VARIABLE_DRUM_RENDER_MODE?(!p.taper||pitchSemitones!==0||!warpPoints||!validVariableClockPoints(warpPoints,sourceFrames,preparedFrames)):warpPoints!==undefined)return null;
-    if(p.renderMode!==undefined&&p.renderMode!==VARIABLE_DRUM_RENDER_MODE&&(!p.taper||!(p.renderMode==="fused-bass-v1"?fusedBassTransformEligible(uniformStretchRatio,pitchSemitones):(p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2")?bassSourceEnvelopeEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_VOCAL_RENDER_MODE?fusedVocalTransformEligible(uniformStretchRatio,pitchSemitones):p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?vocalIntensityClockEligible(uniformStretchRatio,pitchSemitones)&&sourceFrames>=44100*45&&sourceFrames<=44100*300:p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?protectedSpectralClockEligible(uniformStretchRatio,pitchSemitones):p.renderMode===DRUM_ATTACK_RENDER_MODE&&drumAttackTransformEligible(uniformStretchRatio,pitchSemitones))))return null;
+    if(p.renderMode!==undefined&&p.renderMode!==VARIABLE_DRUM_RENDER_MODE&&(!p.taper||!(p.renderMode==="fused-bass-v1"?fusedBassTransformEligible(uniformStretchRatio,pitchSemitones):(p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2")?bassSourceEnvelopeEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_VOCAL_RENDER_MODE?fusedVocalTransformEligible(uniformStretchRatio,pitchSemitones):p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?vocalIntensityClockEligible(uniformStretchRatio,pitchSemitones)&&sourceFrames>=44100*45&&sourceFrames<=44100*300:p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?protectedSpectralClockEligible(uniformStretchRatio,pitchSemitones):(p.renderMode===TRIPLET_DRUM_LEVEL_MODE&&tripletDrumLevelEligible(uniformStretchRatio,pitchSemitones)||p.renderMode===DRUM_ATTACK_RENDER_MODE&&drumAttackTransformEligible(uniformStretchRatio,pitchSemitones)))))return null;
     preparedRole={sourceFrames,preparedFrames,timelineStartFrame,clipFrames,pitchSemitones,taper:p.taper,
       ...(typeof repeatStart==="number"?{nativeRepeatStartFrame:repeatStart}:{}),...(draftSlice?{draftSlice}:{}),...(quietPhraseRotation?{quietPhraseRotation}:{}),
-      ...(p.renderMode==="fused-bass-v1"||p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2"||p.renderMode===FUSED_VOCAL_RENDER_MODE||p.renderMode===DRUM_ATTACK_RENDER_MODE||p.renderMode===VARIABLE_DRUM_RENDER_MODE||p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE||p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?{renderMode:p.renderMode}:{}),...(warpPoints?{warpPoints:warpPoints.map(x=>({inputFrame:x.inputFrame,outputFrame:x.outputFrame}))}:{})};
+      ...(p.renderMode==="fused-bass-v1"||p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2"||p.renderMode===FUSED_VOCAL_RENDER_MODE||p.renderMode===TRIPLET_DRUM_LEVEL_MODE||p.renderMode===DRUM_ATTACK_RENDER_MODE||p.renderMode===VARIABLE_DRUM_RENDER_MODE||p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE||p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?{renderMode:p.renderMode}:{}),...(warpPoints?{warpPoints:warpPoints.map(x=>({inputFrame:x.inputFrame,outputFrame:x.outputFrame}))}:{})};
   }
   const baselineFit = fit(value.baselineFit);
   const correctedFit = fit(value.correctedFit);
@@ -745,6 +746,7 @@ export function prepareWholeRoleSource(source:Float32Array,ratio:number,pitch:nu
   if(mode===PROTECTED_SPECTRAL_CLOCK_MODE){if(warpPoints!==undefined||!protectedSpectralClockEligible(ratio,pitch))throw Error("Invalid protected spectral role transform.");return protectedSpectralClockStretch(source,ratio,44100).pcm;}
   if(mode===VARIABLE_DRUM_RENDER_MODE){if(pitch!==0||!warpPoints||!validVariableClockPoints(warpPoints,source.length/2,Math.round(source.length/2*ratio)))throw Error("Invalid verified variable drum map.");return timeStretchMappedDrumAttacks(source,ratio,44100,warpPoints);}
   if(warpPoints!==undefined)throw Error("Unexpected variable drum map.");
+  if(mode===TRIPLET_DRUM_LEVEL_MODE){if(!tripletDrumLevelEligible(ratio,pitch))throw Error("Invalid triplet drum level preparation.");return prepareTripletDrumLevel(source,ratio).pcm;}
   if(mode===DRUM_ATTACK_RENDER_MODE){if(!drumAttackTransformEligible(ratio,pitch))throw Error("Invalid drum attack transform.");return timeStretchDrumAttacks(source,ratio,44100);}
   if(mode===FUSED_VOCAL_RENDER_MODE){if(!fusedVocalTransformEligible(ratio,pitch)||source.length<2||source.length%2)throw Error("Invalid fused vocal transform.");const frames=Math.round(source.length/2*ratio),expanded=timeStretch(source,ratio*2**(pitch/12),44100);return resampleBuffer(expanded,expanded.length/2,frames);}
   if(mode==="bass-source-envelope-v1"||mode==="bass-source-envelope-v2"){if(!bassSourceEnvelopeEligible(ratio,pitch))throw Error("Invalid bass source-envelope transform.");return restoreBassSourceEnvelope(source,timeStretch(source,ratio,44100,undefined,"bass"),ratio,mode==="bass-source-envelope-v2"?"v2":"v1");}
@@ -797,7 +799,7 @@ export function taperPreparedRoleRange(out:Float32Array,p:PreparedRoleExtent,sta
 export function preparedRoleModeMatchesStem(mode:PreparedRoleRenderMode|undefined,role:string):boolean{
   if(mode===undefined)return true;
   if(mode===PROTECTED_SPECTRAL_CLOCK_MODE)return role==="bass"||role==="other";
-  if(mode===DRUM_ATTACK_RENDER_MODE||mode===VARIABLE_DRUM_RENDER_MODE)return role==="drums";
+  if(mode===TRIPLET_DRUM_LEVEL_MODE||mode===DRUM_ATTACK_RENDER_MODE||mode===VARIABLE_DRUM_RENDER_MODE)return role==="drums";
   if(mode===FUSED_VOCAL_RENDER_MODE||mode===VOCAL_INTENSITY_CLOCK_MODE)return role==="vocals";
   return (mode==="fused-bass-v1"||mode==="bass-source-envelope-v1"||mode==="bass-source-envelope-v2")&&role==="bass";
 }
