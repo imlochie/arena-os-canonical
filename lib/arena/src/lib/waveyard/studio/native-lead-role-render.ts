@@ -1,3 +1,4 @@
+import {verifyNativeVocalBreakdownOpening} from "./native-vocal-breakdown-opening-geometry";
 import {validateNativeBackingRepeatCue} from "./native-backing-repeat-cue-geometry";
 import {validateNativeManualVocalCue} from "./native-manual-vocal-cue";
 import {verifyNativeDeepPhysicalRatePlan} from "./native-deep-physical-rate-geometry";
@@ -130,6 +131,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if(plan.nativeVocalBreakdownOpening!==undefined&&!verifyNativeVocalBreakdownOpening(plan))throw Error("Invalid backing breakdown opening geometry.");
  if((plan.nativeBackingRepeatCue!==undefined||plan.roles.some(r=>r.nativeRepeatStartFrame!==undefined))&&!validateNativeBackingRepeatCue(plan))throw Error("Invalid coherent native backing repeat cue.");
  if(plan.nativeManualVocalCue!==undefined&&!validateNativeManualVocalCue(plan))throw Error("Invalid manual vocal cue geometry.");
  if(!verifyNativeDeepPhysicalRatePlan(plan))throw Error("The measured rate-only Deep source binding no longer matches this arrangement.");

@@ -443,3 +443,30 @@ test("automatic ending is a bank-bound creative choice, not permission to drop a
  const repeat=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp);
  assert.throws(()=>verifyNativeAuditionPlan(reply as any,repeat),/unverified automatic vocal outro/);
 });
+
+test("breakdown audition is bound to the automatic arrangement and exact measured whole-vocal shift",async()=>{
+ const {verifiedBreakdownOpeningRecommendation}=await import("./native-source-audition");
+ const {breakdownOpeningCandidateFromProof}=await import("@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry");
+ const fp="a".repeat(64),sr=44100,n=60*sr,tail=20*sr,total=n+tail;
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true,true);
+ assert.equal(payload.nativeVocalBreakdownOpening,true);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,false,true));
+ const p=(frames:number,at=0,tempoMap:any=null)=>({timelineStartFrame:at,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
+ const vt={points:[{sourceMs:0,outputMs:0},{sourceMs:n/44.1,outputMs:n/44.1}]};
+ const voice={role:"vocals",sourceId:"A",native:false,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,vocalPlayOnce:true,passes:[p(n,0,vt)]};
+ const roles=[voice,...["drums","bass","other"].map((role,i)=>({role,sourceId:"B",native:true,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),preparedSourceFrames:total,preparedOutputFrames:total,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[p(total)]}))];
+ const clock={periodMs:500,bpm:120,rawBpm:120,coverage:1,interceptMs:0,residualRmsMs:0,quarterBpms:[120,120,120,120]};
+ const base={leadSourceId:"B",masterBpm:120,durationFrames:total,nativeVocalPlayOnce:true,roles,clockRefinement:{durationRatio:1,lead:clock,donor:clock,estimatedDriftMs:0}};
+ const a=Array.from({length:4},()=>({active:60,full:12,rhythm:24,sparse:6})),b=a.map(x=>({...x,full:20,rhythm:34,sparse:3}));
+ const proof={version:"native-vocal-breakdown-opening-v1" as const,sourceId:"A",stemChecksumSha256:"2".repeat(64),leadSourceId:"B",backingStemChecksums:["4","5","6"].map(x=>x.repeat(64)),priorEntryFrame:0,entryFrame:10*sr,activityOnsetFrame:5*sr,openingFrame:15*sr,baseline:a,candidate:b};
+ const quiet={rmsDb:-60,peakDb:-48},active={rmsDb:-15,peakDb:-10};
+ const ending={version:"automatic-vocal-outro-v1",vocalEndFrame:n,outroFrames:tail,sourceCutFrame:tail,preparedCutFrame:tail,sourceEnd:quiet,preparedEnd:quiet,preparedCutBefore:active,preparedCutAfter:active,inspectedFrames:tail,activeBackingFrames:tail};
+ const suggested={nativeRolePlan:base,nativePlanFingerprint:fp,nativeBankFingerprint:fp,automaticVocalOutro:ending,recommendedBreakdownOpening:proof};
+ assert.deepEqual(verifiedBreakdownOpeningRecommendation(suggested as any),proof);
+ assert.equal(verifiedBreakdownOpeningRecommendation({...suggested,recommendedBreakdownOpening:{...proof,entryFrame:11*sr}} as any),null);
+ const next=breakdownOpeningCandidateFromProof(base as any,proof);assert(next);
+ const bound={nativeRolePlan:next,nativePlanFingerprint:fp,nativeBankFingerprint:fp};
+ assert.doesNotThrow(()=>verifyNativeAuditionPlan(bound,payload));
+ assert.throws(()=>verifyNativeAuditionPlan({...bound,nativeRolePlan:base} as any,payload),/different measured backing breakdown/);
+ assert.throws(()=>verifyNativeAuditionPlan(bound,nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true)),/different measured backing breakdown/);
+});

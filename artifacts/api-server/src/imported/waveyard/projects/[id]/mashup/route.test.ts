@@ -1712,6 +1712,34 @@ test(
           const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});assert.equal(media.status,200);const audio=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(audio);assert.equal(audio.frames,autoPreview.frames);
           let err=0;for(let i=0;i<audio.samples.length;i++)err+=Math.abs(audio.samples[i]!-autoPreview.samples[i]!);const delta=err/audio.samples.length*32768;assert.ok(delta<=2);
           report.automaticVocalOutro={status:200,selected:true,proof,differenceRmsDb,previewFrames:autoPreview.frames,exportFrames:audio.frames,meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
+          const breakdownPayload={...autoPayload,nativeVocalBreakdownOpening:true};
+          const breakdownReply=await call({action:"plan",...breakdownPayload}),breakdown=await breakdownReply.json();
+          if(!automatic.recommendedBreakdownOpening){
+            assert.equal(breakdownReply.status,422);report.breakdownOpening={selected:false,lifecycleAccepted:false};
+          }else{
+            assert.equal(breakdownReply.status,200,JSON.stringify(breakdown));
+            const {verifyNativeVocalBreakdownOpening,breakdownOpeningCandidateFromProof}=await import("@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry");
+            const next=breakdown.nativeRolePlan,expected=breakdownOpeningCandidateFromProof(p,automatic.recommendedBreakdownOpening);
+            assert.ok(verifyNativeVocalBreakdownOpening(next));assert.deepEqual(next,expected);assert.deepEqual(next.groupBalance,p.groupBalance);
+            assert.equal(breakdown.automaticVocalOutro,undefined);assert.notEqual(breakdown.nativePlanFingerprint,automatic.nativePlanFingerprint);
+            const before=(await dbModule.db.select().from(schema.remixSessions)).length;
+            assert.equal((await call({action:"save",...breakdownPayload,nativePlanFingerprint:automatic.nativePlanFingerprint})).status,409);
+            assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before);
+            const bound={...breakdownPayload,nativePlanFingerprint:breakdown.nativePlanFingerprint};
+            const rendered=await call({action:"render",...bound});assert.equal(rendered.status,200);
+            const nextPreview=decodeWav16(new Uint8Array(await rendered.arrayBuffer()));assert.ok(nextPreview);assert.equal(nextPreview.frames,autoPreview.frames);
+            let diff=0;for(let i=0;i<nextPreview.samples.length;i++)diff+=(nextPreview.samples[i]!-autoPreview.samples[i]!)**2;
+            const differenceRmsDb=10*Math.log10(Math.max(1e-20,diff/nextPreview.samples.length));assert.ok(differenceRmsDb>-60);
+            const savedReply=await call({action:"save",...bound}),saved=await savedReply.json();assert.equal(savedReply.status,201,JSON.stringify(saved));assert.equal(saved.nativePlanFingerprint,breakdown.nativePlanFingerprint);
+            const coldReply=await studio.GET(new Request(`http://localhost/api/remixes/${saved.remix.id}`),{params:Promise.resolve({id:saved.remix.id})});assert.equal(coldReply.status,200);const state=await coldReply.json();
+            assert.equal(state.tracks.length,4);assert.ok(state.tracks.every((r:any)=>r.clips.length===1&&r.clips[0].localTempoMap?.preparedRole));
+            const [job]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:saved.remix.id,remixVersionId:saved.version.id,requestedById:state.remix.ownerId??LOCAL_OWNER_ID,status:"queued",stage:"queued",idempotencyKey:`cc0-vocal-breakdown-opening-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+            await worker.handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:saved.remix.id,remixVersionId:saved.version.id,format:"wav"});
+            const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});assert.equal(media.status,200);const audio=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(audio);assert.equal(audio.frames,nextPreview.frames);
+            let err=0;for(let i=0;i<audio.samples.length;i++)err+=Math.abs(audio.samples[i]!-nextPreview.samples[i]!);const delta=err/audio.samples.length*32768;assert.ok(delta<=2);
+            report.breakdownOpening={selected:true,proof:next.nativeVocalBreakdownOpening,differenceRmsDb,previewFrames:nextPreview.frames,exportFrames:audio.frames,meanSampleLevelDelta:delta,lifecycleAccepted:true};
+          }
+          await checkpoint();
         }
         const oncePayload={...nativePayload,nativeVocalPlayOnce:true};
         const onceReply=await call({action:"plan",...oncePayload});

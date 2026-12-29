@@ -225,6 +225,7 @@ async function main() {
       manualVocalCue:routeEvidence?.manualVocalCue?{status:routeEvidence.manualVocalCue.status,lifecycleAccepted:routeEvidence.manualVocalCue.lifecycleAccepted===true,
         cueFrame:routeEvidence.manualVocalCue.cueFrame??null,previewFrames:routeEvidence.manualVocalCue.previewFrames??null,exportFrames:routeEvidence.manualVocalCue.exportFrames??null,
         meanSampleLevelDelta:routeEvidence.manualVocalCue.meanSampleLevelDelta??null}:null,
+      breakdownOpening:routeEvidence?.breakdownOpening??null,
       automaticVocalOutro:routeEvidence?.automaticVocalOutro?{status:routeEvidence.automaticVocalOutro.status,selected:routeEvidence.automaticVocalOutro.selected,lifecycleAccepted:routeEvidence.automaticVocalOutro.lifecycleAccepted===true,proof:routeEvidence.automaticVocalOutro.proof??null,differenceRmsDb:routeEvidence.automaticVocalOutro.differenceRmsDb??null}:null,
       instrumentalOutro:routeEvidence?.instrumentalOutro?{status:routeEvidence.instrumentalOutro.status,lifecycleAccepted:routeEvidence.instrumentalOutro.lifecycleAccepted===true,
         outroFrames:routeEvidence.instrumentalOutro.outroFrames??null}:null,

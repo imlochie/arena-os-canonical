@@ -1,3 +1,5 @@
+import {chooseNativeVocalBreakdownOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening";
+import {verifyNativeVocalBreakdownOpening,type NativeVocalBreakdownOpeningProof} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry";
 import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNativeBackingRepeatCue} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
 import {recommendNativeBackingRepeatCue,measureNativeBackingRepeatActivity,inspectNativeBackingRepeatHarmony} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue";
 import {chooseNativeManualVocalCue,manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
@@ -272,6 +274,7 @@ type MashupBody = {
   nativeDeepBacking?: unknown;
   nativeVocalPlayOnce?: unknown;
   nativeAutoVocalEnding?: unknown;
+  nativeVocalBreakdownOpening?: unknown;
   nativeManualVocalEntryMs?: unknown;
   nativeBackingRepeatStartMs?: unknown;
   nativeVocalGrooveOpening?: unknown;
@@ -1675,6 +1678,7 @@ const nativeRoleFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRole
 const nativeMasterGainCache=new NativeAnalysisCache<NativeMasterGainMetadata>(6);
 const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fitExtendedVocalEntry>>(4);
 const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
+const nativeVocalBreakdownOpeningCache=new NativeAnalysisCache<ReturnType<typeof chooseNativeVocalBreakdownOpening>>(4);
 const automaticVocalOutroCache=new NativeAnalysisCache<ReturnType<typeof chooseAutomaticVocalOutro>>(4);
 const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof inspectVocalGrooveOpening>>(4);
 const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
@@ -1861,6 +1865,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         || body.stemDecisions === undefined || body.layerStemTypes !== undefined || body.stemLayerMode !== undefined)) {
         return Response.json({error:"Native-source-clock requires an explicit full-length native source and independent role selections."},{status:422});
       }
+      if(body.nativeVocalBreakdownOpening!==undefined&&(body.nativeVocalBreakdownOpening!==true||body.nativeAutoVocalEnding!==true))
+        return Response.json({error:"A breakdown opening requires the verified automatic complete-vocal arrangement."},{status:422});
       if(body.nativeAutoVocalEnding!==undefined&&(body.nativeAutoVocalEnding!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking===true||body.nativeVocalPlayOnce!==undefined||body.nativeVocalGrooveOpening!==undefined||body.nativeManualVocalEntryMs!==undefined||body.nativeBackingRepeatStartMs!==undefined||typeof body.nativeBankFingerprint!=="string"||(action!=="plan"&&typeof body.nativePlanFingerprint!=="string")))
         return Response.json({error:"Automatic vocal ending requires verified Standard backing and its own complete-vocal arrangement choice."},{status:422});
       if(body.nativeVocalPlayOnce!==undefined&&(body.nativeVocalPlayOnce!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepVocalBalance===true))
@@ -2474,6 +2480,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["automatic-vocal-outro-v1",base,selected.map(verifiedRoleMetadata)]);
           try{const measured=automaticVocalOutroCache.remember(key,()=>chooseAutomaticVocalOutro(base,selected),()=>true);if(measured){plan=measured.plan;automaticVocalOutro=measured.proof;}}catch{ /* Keep the existing arrangement on unavailable evidence. */ }
         }
+        let recommendedBreakdownOpening:NativeVocalBreakdownOpeningProof|null=null;
+        if(automaticVocalOutro&&(action==="plan"||body.nativeVocalBreakdownOpening===true)){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-vocal-breakdown-opening-v1",base,selected.map(verifiedRoleMetadata)]);
+          try{
+            const measured=nativeVocalBreakdownOpeningCache.remember(key,()=>chooseNativeVocalBreakdownOpening(base,selected),()=>true);
+            if(measured&&body.nativeVocalBreakdownOpening===true){
+              plan=measured.plan;automaticVocalOutro=null;wholeVocalPocket=null;
+              harmony={status:"unavailable",pitchSemitones:0,reason:"The complete original vocalist pitch is preserved; harmony at this alternate placement remains unconfirmed."};
+            }else if(measured)recommendedBreakdownOpening=measured.proof;
+          }catch{ /* No new decision when the actual source evidence is unavailable. */ }
+        }
+        if(body.nativeVocalBreakdownOpening===true&&!verifyNativeVocalBreakdownOpening(plan))
+          return Response.json({error:"The original backing does not verify a complete-vocal breakdown opening. Audition the automatic ending instead."},{status:422});
         // An alternate repeat is explicitly requested after the ordinary
         // plan has finished. Retain the accepted voice, first backing pass,
         // repeat timeline, source clocks and comparison fader settings.
@@ -2489,6 +2508,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(action==="plan"){try{repeatActivity=measureNativeBackingRepeatActivity(plan,selected);repeatHarmony=inspectNativeBackingRepeatHarmony(plan,selected);}catch{ /* An unavailable analysis must not change an explicit, valid source cue. */ }}
         }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeVocalBreakdownOpening)subdivisionWarnings.push("The full prepared vocal enters after the measured backing breakdown. Full backing and rhythm support improve in all four quarters; the original singer, backing and comparison faders are retained. Local rhythm phase and harmonic fit remain unverified.");
         if(automaticVocalOutro)subdivisionWarnings.push("Automatic ending keeps the complete vocalist once: the repeated prefix cut active vocal material, while the complete prepared vocal ends quietly and the original backing can carry the outro. Compare the repeated version if preferred.");
         if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
           if(plan.roles.some(r=>r.native&&r.passes.length>1))subdivisionWarnings.push("The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.");}
@@ -2560,6 +2580,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
           ...(recommendedOutro?{recommendedVocalOutro:recommendedOutro}:{}),
           ...(automaticVocalOutro?{automaticVocalOutro}:{}),
+          ...(recommendedBreakdownOpening?{recommendedBreakdownOpening}:{}),
           ...(recommendedRepeat?{recommendedBackingRepeatCue:recommendedRepeat}:{}),...(repeatActivity?{backingRepeatActivity:repeatActivity}:{}),
           warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,vocalSource)?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
         }

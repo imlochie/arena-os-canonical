@@ -514,6 +514,8 @@
     "./lib/waveyard/studio/native-backing-repeat-cue": "./src/lib/waveyard/studio/native-backing-repeat-cue.ts",
     "./lib/waveyard/studio/native-vocal-groove-opening": "./src/lib/waveyard/studio/native-vocal-groove-opening.ts",
     "./lib/waveyard/studio/native-vocal-groove-opening-geometry": "./src/lib/waveyard/studio/native-vocal-groove-opening-geometry.ts",
+    "./lib/waveyard/studio/native-vocal-breakdown-opening": "./src/lib/waveyard/studio/native-vocal-breakdown-opening.ts",
+    "./lib/waveyard/studio/native-vocal-breakdown-opening-geometry": "./src/lib/waveyard/studio/native-vocal-breakdown-opening-geometry.ts",
     "./lib/waveyard/studio/native-local-vocal-phrase": "./src/lib/waveyard/studio/native-local-vocal-phrase.ts",
     "./lib/waveyard/studio/native-vocal-loop-timing": "./src/lib/waveyard/studio/native-vocal-loop-timing.ts",
     "./lib/waveyard/studio/native-vocal-loop-timing-geometry": "./src/lib/waveyard/studio/native-vocal-loop-timing-geometry.ts",

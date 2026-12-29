@@ -84,6 +84,7 @@ export type NativeRoleClockPlan={
  nativeManualVocalCue?:{entryMs:number;entryFrame:number};
  nativeBackingRepeatCue?:import("./native-backing-repeat-cue-geometry").NativeBackingRepeatCue;
  nativeVocalGrooveOpening?:import("./native-vocal-groove-opening-geometry").VocalGrooveOpeningProof;
+ nativeVocalBreakdownOpening?:import("./native-vocal-breakdown-opening-geometry").NativeVocalBreakdownOpeningProof;
  nativeVocalEnding?:import("./native-vocal-ending-geometry").NativeVocalEndingProof;
  nativeDrumQuietTail?:import("./native-drum-quiet-tail-geometry").NativeDrumQuietTailProof;
  nativeVocalBackingTiming?:import("./native-vocal-loop-timing-geometry").NativeVocalBackingTiming;
