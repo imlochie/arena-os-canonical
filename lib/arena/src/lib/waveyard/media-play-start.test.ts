@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { awaitStemPreroll, canStartPreparedLayers, MEDIA_START_TIMEOUT_MS, startMediaWithin, StemPlayReadiness } from "./media-play-start";
+import { awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, MEDIA_START_TIMEOUT_MS, startMediaWithin, StemPlayReadiness } from "./media-play-start";
 
 test("preroll waits for the last seek, releases on timeout and never stalls active media", async () => {
   const stem = (seeking: boolean) => Object.assign(new EventTarget(), {
@@ -191,4 +191,12 @@ test("cancelled and stuck preparations do not launch a partial blend", async () 
   await assert.rejects(gate.wait(10), /still preparing/);
   finish();
   await gate.wait(1000);
+});
+
+test("native start preserves an already positioned decoder but executes a real cue",()=>{
+ let clock=0,writes=0;const element={seeking:false,get currentTime(){return clock;},set currentTime(v){writes++;clock=v;}};
+ assert.equal(seekMediaForStart(element,0),false);assert.equal(writes,0);
+ assert.equal(seekMediaForStart(element,12.3),true);assert.equal(writes,1);
+ assert.equal(seekMediaForStart(element,12.3),false);assert.equal(writes,1);
+ assert.equal(seekMediaForStart(element,NaN),false);
 });

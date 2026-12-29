@@ -9,8 +9,8 @@ import {RecoveredPcmLaneClock} from "./recovered-pcm-lane-clock";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
-import { awaitStemPreroll, canStartPreparedLayers, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
-import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, needsRunningChannelResync, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor, selectRecoveryPeerAnchor, selectRetainedPeerClock, RecoveredPeerClockGuard } from "./paused-channel-recovery";
+import { awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
+import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor, selectRecoveryPeerAnchor, selectRetainedPeerClock, RecoveredPeerClockGuard, RunningChannelDriftGuard } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
@@ -358,7 +358,7 @@ export function useStemTransport(
   const stopRecoveredLanes=useCallback(()=>{
     for(const lane of recoveredLanes.current.values()){
       lane.clock.stop();lane.element.pause();lane.graph.mediaGate.gain.value=lane.gate;
-      delete lane.element.dataset.waveyardRecovery;delete lane.element.dataset.waveyardRecoveryFrame;delete lane.element.dataset.waveyardRecoveryRate;
+      delete lane.element.dataset.waveyardRecovery;delete lane.element.dataset.waveyardRecoveryFrame;delete lane.element.dataset.waveyardRecoveryRate;delete lane.element.dataset.waveyardRecoveryContextStart;
     }
     recoveredLanes.current.clear();
   },[]);
@@ -401,6 +401,13 @@ export function useStemTransport(
   const lastUiUpdate = useRef(0);
   const playRequest = useRef(0);
   const laneRecoveryGeneration=useRef(0);
+  // React can restart the animation effect on a position update. Keep
+  // evidence and recovery budgets for the actual play/seek epoch, not the
+  // lifetime of an individual render's callback.
+  const runningRecoveryGuards=useRef<{
+    request:number;generation:number;bank:readonly string[];
+    channel:PausedChannelRecovery;peer:RecoveredPeerClockGuard;drift:RunningChannelDriftGuard;
+  }|null>(null);
   const [playReadiness] = useState(() => new StemPlayReadiness());
   const wantsPlayback = useRef(false);
   const recoveryInFlight = useRef(false);
@@ -1218,7 +1225,7 @@ export function useStemTransport(
       } else { setNativePcmStatus("idle"); setNativePcmNotice(null); }
       for (const element of elements) {
         if (sessionOutput.current && elements.length > 1 && element.paused) element.preload = "auto";
-        element.currentTime = start;
+        seekMediaForStart(element,start);
       }
       if (sessionOutput.current && elements.length > 1) {
         await awaitStemPreroll(elements);
@@ -1329,33 +1336,34 @@ export function useStemTransport(
 
   useEffect(() => {
     if (!playing) return;
-    let channelRecovery=new PausedChannelRecovery();
-    let peerClockGuard=new RecoveredPeerClockGuard();
-    let channelRecoveryRequest=playRequest.current;
-    let generation=laneRecoveryGeneration.current;
     let closed=false;
     const resetGuard=()=>{
-      if(channelRecoveryRequest!==playRequest.current||generation!==laneRecoveryGeneration.current){
-        channelRecoveryRequest=playRequest.current;generation=laneRecoveryGeneration.current;channelRecovery=new PausedChannelRecovery();peerClockGuard=new RecoveredPeerClockGuard();
+      let state=runningRecoveryGuards.current;
+      if(!state||state.request!==playRequest.current||state.generation!==laneRecoveryGeneration.current||state.bank!==playbackIds){
+        state={request:playRequest.current,generation:laneRecoveryGeneration.current,bank:playbackIds,channel:new PausedChannelRecovery(),peer:new RecoveredPeerClockGuard(),drift:new RunningChannelDriftGuard()};
+        runningRecoveryGuards.current=state;
       }
+      return state;
     };
-    const recoverEof=(id:string)=>{
+    const recoverNativeLane=(id:string,reason:"eof"|"drift")=>{
       if(closed||recoveredLanes.current.has(id)||!wantsPlayback.current||nativePcm.current?.clock.active||recoveryInFlight.current
         ||context.current?.state!=="running"||document.visibilityState!=="visible"||playbackIds!==currentPlaybackIds.current)return;
-      resetGuard();
+      const {channel:channelRecovery}=resetGuard();
       const element=media.current[id],graph=graphs.current[id];
       // Never open the deliberately disabled hidden source-correction
       // lane through a separate recovery route.
       if(!element||!graph||graph.correctionNativeIds!==null||graph.mediaGate.gain.value===0)return;
       const duration=element.duration;
-      if(!selectPrematureEndRecoveryAnchor(element,playbackIds.map(peer=>media.current[peer])))return;
+      const peerIds=playbackIds.filter(peer=>graphs.current[peer]?.correctionNativeIds===null);
+      const bank=peerIds.map(peer=>media.current[peer]);
+      if(reason==="eof"?!selectPrematureEndRecoveryAnchor(element,bank):!selectRecoveryPeerAnchor(element,bank,duration))return;
       const guard=channelRecovery,decision=guard.beginPrematureEnd(id);
       if(decision==="none")return;
       if(decision==="fail"){setError("A stem repeatedly stopped during playback. Activate Play stems to retry.");pause();return;}
       const request=playRequest.current,epoch=laneRecoveryGeneration.current;
       const isCurrent=()=>request===playRequest.current&&epoch===laneRecoveryGeneration.current&&media.current[id]===element
         &&wantsPlayback.current&&playbackIds===currentPlaybackIds.current&&!nativePcm.current?.clock.active;
-      const peerTime=()=>selectRecoveryPeerAnchor(element,playbackIds.map(peer=>media.current[peer]),duration)?.currentTime;
+      const peerTime=()=>selectRecoveryPeerAnchor(element,peerIds.map(peer=>media.current[peer]),duration)?.currentTime;
       if(Math.abs(playbackRate.current-1)>1e-6){
         setError("A stem stopped at a non-native playback rate. Activate Play stems to retry.");pause();return;
       }
@@ -1363,6 +1371,9 @@ export function useStemTransport(
       const oldGate=graph.mediaGate.gain.value;
       poisonedMedia.current.add(element);
       graph.mediaGate.gain.value=0;
+      // Stop only the divergent decoder; the peer clocks and faders remain
+      // live. The exact source frames reopen on the shared context.
+      if(reason==="drift")element.pause();
       element.dataset.waveyardRecovery="native-eof";
       const clock=new RecoveredPcmLaneClock(graph.nativeBus.context as AudioContext,graph.nativeBus,
         ()=>{if(isCurrent()){setError("A recovered stem could not keep its verified PCM clock. Activate Play stems to retry.");pause();}},
@@ -1374,6 +1385,7 @@ export function useStemTransport(
         element.dataset.waveyardRecovery="pcm";
         element.dataset.waveyardRecoveryFrame=String(origin.frame);
         element.dataset.waveyardRecoveryRate=String(origin.rate);
+        element.dataset.waveyardRecoveryContextStart=String(origin.at);
         liveLayers.current?.sync([id]);
       }).catch(cause=>{
         guard.settled(id);
@@ -1383,7 +1395,7 @@ export function useStemTransport(
     };
     const endedListeners=playbackIds.flatMap(id=>{
       const element=media.current[id];if(!element)return [];
-      const listener=()=>recoverEof(id);
+      const listener=()=>recoverNativeLane(id,"eof");
       element.addEventListener("ended",listener);return [{element,listener}];
     });
     const tick = (now: number) => {
@@ -1406,7 +1418,7 @@ export function useStemTransport(
         return;
       }
       const recovering=recoveredLanes.current.size>0;
-      const retained=playbackIds.filter(id=>!recoveredLanes.current.has(id)).map(id=>media.current[id]);
+      const retained=playbackIds.filter(id=>!recoveredLanes.current.has(id)&&graphs.current[id]?.correctionNativeIds===null).map(id=>media.current[id]);
       const runningPeer=recovering?selectRetainedPeerClock(retained):selectRunningChannelAnchor(retained);
       const recoveredClock=[...recoveredLanes.current.values()].find(lane=>lane.clock.active)?.clock;
       const anchor=runningPeer??(recovering?undefined:media.current[playbackIds[0]]);
@@ -1415,7 +1427,7 @@ export function useStemTransport(
         return;
       }
       let current = recoveredClock?.positionSeconds()??anchor?.currentTime??positionRef.current;
-      resetGuard();
+      const {channel:channelRecovery,peer:peerClockGuard}=resetGuard();
       if(recoveredClock&&current<duration-.5&&peerClockGuard.observe(now,current,retained.map(e=>e&&!e.paused&&!e.ended&&!e.seeking?e.currentTime:undefined))==="fail"){
         setError("The retained stem clocks no longer agree with the recovered source. Activate Play stems to retry.");pause();return;
       }
@@ -1430,8 +1442,6 @@ export function useStemTransport(
         pause();
         return;
       }
-      const resyncedIds: string[] = [];
-      resetGuard();
       for (const id of playbackIds) {
         if(recoveredLanes.current.has(id))continue;
         const element = media.current[id];
@@ -1441,7 +1451,7 @@ export function useStemTransport(
           // An isolated browser EOF is not an ended bank. Only recover a
           // full-length ended lane when a corroborated peer clock is still
           // within its real playable duration; ordinary endings stay ended.
-          if(element.ended){recoverEof(id);continue;}
+          if(element.ended){recoverNativeLane(id,"eof");continue;}
           if(guard.isPending(id))continue;
           const decision=guard.observe(id,now,element);
           if(decision==="fail"){
@@ -1472,21 +1482,7 @@ export function useStemTransport(
             });
           }
         }
-        // This is a browser-level drift correction, not a sample-perfect DAW claim.
-        if (
-          // While recovery owns one lane, do not rewind/reseek any healthy
-          // peer on a stale HTML report. A sustained clock split fails visibly
-          // instead of spreading the faulty clock to the entire backing.
-          !recoveredLanes.current.size && element && anchor &&
-          element !== anchor &&
-          !channelRecovery.isPending(id) &&
-          needsRunningChannelResync(element,current)
-        ) {
-          element.currentTime = current;
-          resyncedIds.push(id);
-        }
       }
-      if (resyncedIds.length > 0) liveLayers.current?.sync(resyncedIds);
       liveLayers.current?.updateRecipientDrumRests();
       if (now - lastUiUpdate.current > 100) {
         lastUiUpdate.current = now;
@@ -1494,8 +1490,35 @@ export function useStemTransport(
       }
       clockId.current = requestAnimationFrame(tick);
     };
+    // Rendering cadence is not an audio clock. Under WebKit a busy frame
+    // can be delayed for hundreds of milliseconds even while media and
+    // ordinary timers advance. Observe native decoder agreement separately
+    // from the visual playhead, with the same bounded recovery budget.
+    const driftTimer=setInterval(()=>{
+      if(closed||playbackIds!==currentPlaybackIds.current||!wantsPlayback.current||
+        nativePcm.current?.clock.active||recoveredLanes.current.size||recoveryInFlight.current||
+        document.visibilityState!=="visible"||context.current?.state!=="running")return;
+      const ids=playbackIds.filter(id=>graphs.current[id]?.correctionNativeIds===null);
+      const anchor=selectRetainedPeerClock(ids.map(id=>media.current[id]));
+      const {channel,drift}=resetGuard();
+      const now=performance.now(),resyncedIds:string[]=[];
+      for(const id of ids){
+        const element=media.current[id];
+        const delta=element&&anchor&&!channel.isPending(id)&&!element.paused&&!element.seeking&&!element.ended
+          ?element.currentTime-anchor.currentTime:null;
+        const action=drift.observe(id,now,delta);
+        if(action==="recover"){
+          if(Math.abs(playbackRate.current-1)<=1e-6){recoverNativeLane(id,"drift");return;}
+          setError("A retained stem clock diverged at a non-native playback rate. Activate Play stems to retry.");pause();return;
+        }
+        if(action==="seek"&&element&&anchor){
+          element.currentTime=anchor.currentTime;resyncedIds.push(id);
+        }
+      }
+      if(resyncedIds.length)liveLayers.current?.sync(resyncedIds);
+    },50);
     clockId.current = requestAnimationFrame(tick);
-    return ()=>{closed=true;for(const {element,listener} of endedListeners)element.removeEventListener("ended",listener);stopClock();};
+    return ()=>{closed=true;clearInterval(driftTimer);for(const {element,listener} of endedListeners)element.removeEventListener("ended",listener);stopClock();};
   }, [playbackIds, loop, pause, play, playing, seek, stopClock,duration]);
 
   useEffect(

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor,selectRetainedPeerClock,RecoveredPeerClockGuard} from "./paused-channel-recovery.ts";
+import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor,selectRetainedPeerClock,RecoveredPeerClockGuard,RunningChannelDriftGuard} from "./paused-channel-recovery.ts";
 const paused={paused:true,ended:false,seeking:false};
 const running={...paused,paused:false};
 test("one unexpected paused channel recovers without restarting healthy or ended channels",()=>{
@@ -107,4 +107,32 @@ test("transient split clears, retained peer disagreement never remains silently 
  assert.equal(g.observe(100,1.35968,[1.40,1.42,2.6]),"pending");
  assert.equal(g.observe(299,1.55968,[1.59,1.62,2.8]),"pending");
  assert.equal(g.observe(300,1.55968,[1.59,1.62,2.8]),"fail");
+});
+
+test("one decoder clock quantum cannot trigger a seek cascade; confirmed single-lane split is recovered",()=>{
+ const g=new RunningChannelDriftGuard();
+ assert.equal(g.observe("other",0,.09288),"none");assert.equal(g.observe("other",35,0),"none");
+ assert.equal(g.observe("other",100,-.09288),"none");assert.equal(g.observe("other",130,.09288),"none");
+ // Measured baseline WebKit 7.3375 vs retained 6.3158 sec.
+ assert.equal(g.observe("other",200,1.021678),"none");assert.equal(g.observe("other",250,1.021678),"none");
+ // First positive observation was 130, sustained since then.
+ assert.equal(g.observe("other",310,1.021678),"recover");
+ assert.equal(g.observe("other",315,null),"none");
+});
+test("small persistent drift gets a bounded correction, not one seek per RAF",()=>{
+ const g=new RunningChannelDriftGuard();
+ assert.equal(g.observe("bass",0,.10),"none");assert.equal(g.observe("bass",90,.10),"none");assert.equal(g.observe("bass",155,.10),"seek");
+ for(let t=160;t<500;t+=16)assert.equal(g.observe("bass",t,.10),"none");
+ assert.equal(g.observe("bass",510,.18),"recover");
+});
+
+test("missing quorum briefly preserves measured drift, agreement and stale observations reset it",()=>{
+ const g=new RunningChannelDriftGuard();
+ assert.equal(g.observe("other",0,1),"none");
+ assert.equal(g.observe("other",40,1),"none");
+ assert.equal(g.observe("other",100,null),"none");
+ assert.equal(g.observe("other",160,1),"recover");
+ assert.equal(g.observe("other",170,0),"none");
+ assert.equal(g.observe("other",180,1),"none");
+ assert.equal(g.observe("other",400,1),"none");
 });

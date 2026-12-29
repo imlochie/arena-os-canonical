@@ -83,6 +83,35 @@ export class RecoveredPeerClockGuard {
   return now-this.disagreementSince>=200?"fail":"pending";
  }
 }
+/** HTML time reports advance in decoder-sized steps. Never propagate one
+ * snapshot into a seek on every RAF. Require a persistent signed discrepancy
+ * against a strict peer quorum. A large confirmed split can use the exact PCM
+ * fallback without repeatedly disturbing the decoder. */
+export class RunningChannelDriftGuard {
+ private observed=new Map<string,{since:number;last:number;sign:number;count:number}>();
+ private correctedAt=new Map<string,number>();
+ observe(id:string,now:number,deltaSeconds:number|null):"none"|"seek"|"recover"{
+  const previous=this.observed.get(id);
+  // Decoder currentTime updates arrive in blocks. A brief missing quorum
+  // doesn't disprove a measured split, but stale evidence never acts.
+  if(deltaSeconds===null||!Number.isFinite(deltaSeconds)){
+    if(previous&&now-previous.last>200)this.observed.delete(id);
+    return "none";
+  }
+  if(Math.abs(deltaSeconds)<=.075){this.observed.delete(id);return "none";}
+  const sign=Math.sign(deltaSeconds);
+  if(!previous||previous.sign!==sign||now-previous.last>200){this.observed.set(id,{since:now,last:now,sign,count:1});return "none";}
+  previous.count++;previous.last=now;
+  if(now-previous.since<150||previous.count<3)return "none";
+  const last=this.correctedAt.get(id);
+  if(last!==undefined&&now-last<350)return "none";
+  if(Math.abs(deltaSeconds)>=.25||last!==undefined&&Math.abs(deltaSeconds)>=.15)return "recover";
+  // One bounded correction per second for a small, corroborated drift. A
+  // transient decoder report or missing quorum never touches any lane.
+  if(last!==undefined&&now-last<1000)return "none";
+  this.correctedAt.set(id,now);this.observed.delete(id);return "seek";
+ }
+}
 export class PausedChannelRecovery {
   private observed=new Map<string,number>();
   private attempted=new Set<string>();

@@ -34,6 +34,7 @@ import {
 } from "../types/stem-groove";
 import { normalizePerformance, type PerformanceSettings } from "./performance";
 import { readLeadClockWitness, type LeadClockWitness } from "./lead-clock-witness";
+import { hasReliableSessionBeatEvidence, hasReliableSessionDownbeatEvidence } from "../session-dj-controls";
 
 // ------------------------------------------------------------- transitions
 
@@ -2023,6 +2024,52 @@ export function automaticTransitionCue(
     return { ...aligned, ok: false, startInCurrentMs: null, reason: "No verified cue leaves enough time for the automatic fade." };
   }
   return { ...aligned, startInCurrentMs: cue };
+}
+
+/** Transition cues must use the actual retained rhythm clock, never the
+ * original source grid after an independent drum placement or kept lead.
+ * A measured beat is not automatically the first beat of a bar. The two
+ * grids can come from different verified analyses of the same source; bind
+ * actual downbeats to nearby selected-clock beats before permitting Bar. */
+export type SessionTransitionClock={beats:number[]|null;downbeats:number[]|null;reason:string|null};
+export function resolveSessionTransitionClock(input:{beatGridMs:unknown;beatConfidence:unknown;downbeatGridMs:unknown;downbeatConfidence:unknown;independentRhythm?:boolean;keptClock?:boolean}):SessionTransitionClock{
+ if(input.independentRhythm||input.keptClock)return {beats:null,downbeats:null,reason:"The selected drum placement or kept lead needs its own measured transition clock."};
+ const beats=usableBeatGrid(input.beatGridMs);
+ if(!beats||beats.length<2||!hasReliableSessionBeatEvidence(input.beatConfidence)||beats.some((b,i)=>i>0&&b<=beats[i-1]!))return {beats:null,downbeats:null,reason:"The current rhythm does not have a reliable measured beat grid."};
+ const rawDown=usableBeatGrid(input.downbeatGridMs);
+ const downbeats=hasReliableSessionDownbeatEvidence(input.downbeatConfidence,input.downbeatGridMs)&&rawDown
+  ? rawDown.map(b=>nearestBeat(b,beats)).filter((b):b is number=>b!==null):null;
+ const bound=downbeats&&rawDown&&downbeats.length===rawDown.length&&downbeats.length>=2&&downbeats.every((b,i)=>Math.abs(b-rawDown[i]!)<=35&&(!i||b>downbeats[i-1]!))?downbeats:null;
+ return {beats,downbeats:bound,reason:null};
+}
+function transitionBoundaryClock(clock:SessionTransitionClock,mode:"beat"|"bar"){return mode==="bar"?clock.downbeats:clock.beats;}
+const unavailableTransition=(reason:string):BeatAlignedStart=>({ok:false,startInCurrentMs:null,incomingOffsetMs:null,approximate:true,reason});
+/** Production session entry: explicit measured downbeats, not index 0 mod 4.
+ * Source coordinates stay fixed under a constant playback-rate change. */
+export function authoritativeTransitionStart(current:SessionTransitionClock,incoming:SessionTransitionClock,positionMs:number,mode:"beat"|"bar"):BeatAlignedStart{
+ const a=transitionBoundaryClock(current,mode),b=transitionBoundaryClock(incoming,mode);
+ if(!a||!b)return unavailableTransition(current.reason??incoming.reason??(mode==="bar"?"Measured downbeats are not available for both active tracks — use beat or manual transition.":"Measured beat grids are not available — use a manual transition."));
+ if(!Number.isFinite(positionMs))return unavailableTransition("The current transport position is unavailable.");
+ const next=a.find(t=>t>=Math.max(0,positionMs));
+ if(next===undefined)return unavailableTransition("There is no measured boundary remaining in the active track.");
+ return {ok:true,startInCurrentMs:next,incomingOffsetMs:b[0]!,approximate:true,reason:`${mode==="bar"?"Measured downbeat":"Measured beat"}-aligned start (start-time alignment only, not ongoing phase sync).`};
+}
+/** Crossfade duration is WALL time. Source media runs at its effective rate.
+ * At 1.25x a 4-second fade consumes five source seconds, not four. A variable
+ * or unknown clock must not be flattened into a nominal constant rate. */
+export function authoritativeAutomaticTransitionCue(cfg:TransitionConfig,durationSeconds:number,sourceRate:number|null,current:SessionTransitionClock,incoming:SessionTransitionClock):BeatAlignedStart{
+ if(sourceRate===null||!Number.isFinite(sourceRate)||sourceRate<=0||!Number.isFinite(durationSeconds)||durationSeconds<=0)return unavailableTransition("The active variable or unavailable transport clock cannot guarantee this automatic fade. Use a manual transition.");
+ const latest=durationSeconds*1000-cfg.crossfadeSeconds*1000*sourceRate;
+ if(latest<0)return unavailableTransition("No complete automatic fade fits the active playback rate.");
+ if(cfg.mode==="manual")return {ok:true,startInCurrentMs:latest,incomingOffsetMs:0,approximate:true,reason:"Automatic crossfade at the actual playback rate."};
+ const aligned=authoritativeTransitionStart(current,incoming,0,cfg.mode);
+ if(!aligned.ok)return aligned;
+ const cue=transitionBoundaryClock(current,cfg.mode)!.filter(t=>t<=latest).at(-1);
+ return cue===undefined?unavailableTransition("No measured cue leaves enough time for the automatic fade at the active playback rate."):{...aligned,startInCurrentMs:cue};
+}
+export function remainingTransitionWallSeconds(durationSeconds:number,sourcePosition:number,sourceRate:number|null):number|null{
+ if(sourceRate===null||!Number.isFinite(sourceRate)||sourceRate<=0||!Number.isFinite(durationSeconds)||!Number.isFinite(sourcePosition))return null;
+ return Math.max(0,durationSeconds-sourcePosition)/sourceRate;
 }
 
 /** A delayed/backgrounded clock must not turn a verified cue into an off-beat fade.

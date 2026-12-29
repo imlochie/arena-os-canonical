@@ -88,6 +88,15 @@ export function canStartPreparedLayers(elements: HTMLMediaElement[]): boolean {
     isAudiblyRunning(element) && !element.seeking && !element.ended && element.readyState >= 3);
 }
 
+/** Do not ask an already positioned HTML decoder to seek to its own clock.
+ * WebKit may discard its buffered chunk even for currentTime = currentTime;
+ * a real user cue still seeks when its source position materially differs. */
+export function seekMediaForStart(element:Pick<HTMLMediaElement,"currentTime"|"seeking">,positionSeconds:number):boolean{
+ if(!Number.isFinite(positionSeconds)||positionSeconds<0)return false;
+ if(Number.isFinite(element.currentTime)&&Math.abs(element.currentTime-positionSeconds)<=.015)return false;
+ element.currentTime=positionSeconds;return true;
+}
+
 // Starting five paused HTML media elements before their independent seeks
 // complete can leave a permanent offset. Wait once at startup, never on swap.
 // Some mobile browsers won't buffer before play(), so retain a bounded fallback.

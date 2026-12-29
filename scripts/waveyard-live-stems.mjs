@@ -15,6 +15,8 @@ import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mj
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
+const injectStartupDrift=process.argv.includes("--inject-startup-drift");
+const transitionClockOnly=process.argv.includes("--transition-clock-only");
 const outputProtectionOnly = process.argv.includes("--session-output-recovery-only");
 const mashupEvaluationOnly = process.argv.includes("--mashup-evaluation-only");
 const mashupManifestPath = process.env.WAVEYARD_MASHUP_MANIFEST?.trim();
@@ -40,10 +42,13 @@ if (appBase.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(appBase
 if (process.argv.includes("--session-controls-matrix")) {
   const { spawnSync } = await import("node:child_process");
   const skippedEngines = [];
-  for (const [engine,injectPeerClock] of [["firefox",false],["webkit",false],["webkit",true]]) {
-    console.log(`SESSION_CONTROLS_ENGINE ${engine}${injectPeerClock?" (controlled peer-clock report)":""}`);
+  for (const [engine,control] of [
+    ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
+    ["webkit","--inject-startup-drift"],["webkit","--transition-clock-only"],
+  ]) {
+    console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
     const args = [process.argv[1], "--session-controls-only", `--engine=${engine}`];
-    if(injectPeerClock)args.push("--inject-recovery-peer-clock-jump");
+    if(control)args.push(control);
     if (requireBrowserEngines) args.push("--require-browser-engines");
     const result = spawnSync(process.execPath, args, {
       stdio: ["inherit", "pipe", "pipe"],
@@ -77,7 +82,7 @@ if (process.argv.includes("--session-controls-matrix")) {
     console.log(`INCOMPLETE: session playback, live-swap, and Studio handoff coverage unavailable for ${skippedEngines.join(", ")}; this is not a pass.`);
     process.exit(3);
   }
-  console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock fault control, queue, live-swap, and Studio handoff checks completed.");
+  console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock and real drift controls, measured transition cues, queue, live-swap, and Studio handoff checks completed.");
   process.exit(0);
 }
 if (process.argv.includes("--live-stem-timing-matrix")) {
@@ -3125,6 +3130,41 @@ try {
       );
     }, null, { timeout: 15_000 });
     const currentDeck = page.locator('[data-role="current"]');
+    if(transitionClockOnly){
+      // Both source decks have measured beats, but only one has actual
+      // downbeats. The production session must not invent incoming bar zero.
+      for(const [i,item] of session.tracks.entries()){
+        item.stems=[];item.sourceAssetId=i===0?"a-source":"b-source";item.playback={kind:"source",assetIds:[i===0?"a-source":"b-source"]};
+        item.analysis={...item.analysis,bpm:120,bpmConfidence:.9,beatConfidence:.9,beatGridMs:Array.from({length:i===0?119:15},(_,j)=>(i===0?120:80)+j*500),
+          downbeatConfidence:i===0?.9:0,downbeatGridMs:i===0?Array.from({length:29},(_,j)=>1120+j*2000):null};
+      }
+      session.tracks[0].transition={mode:"bar",crossfadeSeconds:2,keepStems:[]};
+      await page.goto(appBaseUrl+"/waveyard/session/"+sessionId,{waitUntil:"domcontentloaded"});
+      const compat=page.getByTestId("session-compat");
+      await compat.waitFor();
+      assert.match(await compat.innerText(),/Measured downbeats are not available/);
+      const before=await page.evaluate(()=>window.audioProbe.playStarts.length);
+      await page.getByTestId("session-transition").click();
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-status"]')?.textContent.includes("Measured downbeats are not available"));
+      assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),before,"refused Bar never starts either decoder");
+      assert.equal(session.currentSessionTrackId,"a");
+      await page.locator("#sess-mode").selectOption("beat");
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-compat"]')?.textContent.includes("Measured beat-aligned start"));
+      await page.locator("#sess-mode").selectOption("manual");
+      await page.locator("#sess-fade").fill("5");
+      await setSessionRateInPage(page,1.2);
+      await page.locator('[data-role="current"]').getByTestId("seek-deck-0").fill("53.5");
+      await page.getByTestId("session-auto-crossfade").check();
+      await page.getByTestId("session-play").click();
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-status"]')?.textContent.includes("Automatic crossfade from 0:54"),null,{timeout:8000});
+      const cue=await page.evaluate(()=>({status:document.querySelector('[data-testid="session-status"]')?.textContent,outgoing:[...document.querySelectorAll('[data-role="current"] audio')].map(a=>({time:a.currentTime,rate:a.playbackRate}))}));
+      assert.equal(cue.outgoing.length,1);assert.equal(cue.outgoing[0].rate,1.2);
+      await page.waitForFunction(()=>document.querySelector('[data-role="current"]')?.textContent.includes("Test b"),null,{timeout:8000});
+      assert.equal(session.currentSessionTrackId,"b");
+      console.log("SESSION_TRANSITION_AUTHORITY "+engineName+" "+JSON.stringify(cue));
+      console.log("PASS: missing actual downbeats refuse Bar without starting media; Beat remains measured and 1.20x Auto advances at the rate-aware cue.");
+      await context.close();await browser.close();process.exit(0);
+    }
     const discovery = page.getByTestId("session-camelot-wheel");
     await discovery.waitFor();
     assert.match(await discovery.innerText(), /Current key is unconfirmed: tempo-first discovery/);
@@ -3149,6 +3189,12 @@ try {
     assert.equal(session.tracks[2].track.id, "d", `${engineName}: the added song is saved at the queue end`);
 
     const play = page.getByTestId("session-play");
+    await page.evaluate(()=>{
+      const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");
+      const elements=[...document.querySelectorAll('[data-role="current"] audio')],writes=[];
+      for(const a of elements)Object.defineProperty(a,"currentTime",{configurable:true,get(){return descriptor.get.call(this);},set(value){writes.push({src:window.audioProbe.assetUrl(this),at:performance.now(),prior:descriptor.get.call(this),requested:value,paused:this.paused,seeking:this.seeking,ready:this.readyState});descriptor.set.call(this,value);}});
+      window.__startupClockProbe={writes,finish(){for(const a of elements)delete a.currentTime;return writes;}};
+    });
     await play.click();
     try {
       await page.waitForFunction(() =>
@@ -3180,10 +3226,64 @@ try {
     // reaches EOF while the other real media elements remain in the song.
     // The normal pause/resume below resets the bounded recovery allowance
     // before the existing independent live-swap continuity test.
-    await page.waitForFunction(()=>{
-      const peers=[...document.querySelectorAll('[data-role="current"] audio')].filter(a=>!window.audioProbe.assetUrl(a).endsWith("/a-drums"));
-      return peers.length===3&&peers.every(a=>!a.paused&&!a.seeking&&!a.ended)&&Math.max(...peers.map(a=>a.currentTime))-Math.min(...peers.map(a=>a.currentTime))<=.075;
-    },null,{timeout:5000});
+    try {
+      await page.waitForFunction(()=>{
+        const peers=[...document.querySelectorAll('[data-role="current"] audio')].filter(a=>!window.audioProbe.assetUrl(a).endsWith("/a-drums"));
+        return peers.length===3&&peers.every(a=>!a.paused&&!a.seeking&&!a.ended)&&Math.max(...peers.map(a=>a.currentTime))-Math.min(...peers.map(a=>a.currentTime))<=.075;
+      },null,{timeout:5000});
+    } catch(error) {
+      console.error(`SESSION_START_CLOCK_SPLIT ${engineName} ${JSON.stringify(await page.evaluate(()=>({
+        audio:[...document.querySelectorAll('[data-role="current"] audio')].map(a=>({src:window.audioProbe.assetUrl(a),at:a.currentTime,paused:a.paused,seeking:a.seeking,ended:a.ended,ready:a.readyState,error:a.error?.code??null})),
+        contexts:window.audioProbe.contexts.map(c=>({at:c.currentTime,state:c.state})),
+        status:document.querySelector('[data-testid="session-status"]')?.textContent,
+        alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent),
+        seekWrites:window.__startupClockProbe.finish(),
+      })))}`);throw error;
+    }
+    const startupSeeks=await page.evaluate(()=>window.__startupClockProbe.finish());
+    console.log(`SESSION_START_CLOCK_SEEKS ${engineName} ${JSON.stringify(startupSeeks)}`);
+    assert.ok(startupSeeks.every(w=>!w.paused||Math.abs(w.requested-w.prior)>.015),`${engineName}: already positioned paused channels must not be reseeked during Play`);
+    if(injectStartupDrift){
+      // Actual wrong source coordinate, not a fake currentTime getter. A
+      // large persistent split must rejoin using the exact source frames
+      // while the other three native decoder clocks and outputs continue.
+      const fault=await page.evaluate(()=>{
+        const all=[...document.querySelectorAll('[data-role="current"] audio')],target=all.find(a=>window.audioProbe.assetUrl(a).endsWith("/a-other"));
+        const peers=all.filter(a=>a!==target).map(a=>({a,initial:a.currentTime,writes:[],interrupted:false}));
+        const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");
+        for(const p of peers)Object.defineProperty(p.a,"currentTime",{configurable:true,get(){return descriptor.get.call(this);},set(v){p.writes.push(v);descriptor.set.call(this,v);}});
+        const source=window.audioProbe.sources.find(s=>s.probeMediaElement===target&&s.probeConnections?.length),gate=source.probeConnections.find(n=>n instanceof GainNode),bus=gate.probeConnections.find(n=>n instanceof GainNode);
+        const meter=source.context.createAnalyser(),silence=source.context.createGain();meter.fftSize=1024;silence.gain.value=0;bus.connect(meter);meter.connect(silence);silence.connect(source.context.destination);
+        const pcm=new Float32Array(1024),began=performance.now(),prior=target.currentTime;const observed={result:null};let silentSince=null,maxSilentMs=0,settledDivergenceAt=null;
+        const sample=()=>{
+          for(const p of peers)p.interrupted ||= p.a.paused||p.a.ended||p.a.currentTime<p.initial-.075;
+          meter.getFloatTimeDomainData(pcm);const rms=Math.sqrt(pcm.reduce((s,v)=>s+v*v,0)/pcm.length),at=performance.now();
+          if(rms<.003){if(silentSince===null)silentSince=at;maxSilentMs=Math.max(maxSilentMs,at-silentSince);}else silentSince=null;
+          if(settledDivergenceAt===null&&!target.seeking&&!target.paused){
+            const times=peers.map(p=>p.a.currentTime);
+            if(Math.max(...times)-Math.min(...times)<=.075&&times.every(t=>Math.abs(target.currentTime-t)>=.25))settledDivergenceAt=at;
+          }
+          if(target.dataset.waveyardRecovery!=="pcm"||gate.gain.value!==0)return;
+          const origin=Number(target.dataset.waveyardRecoveryContextStart),rate=Number(target.dataset.waveyardRecoveryRate),frame=Number(target.dataset.waveyardRecoveryFrame),now=source.context.currentTime;
+          const node=window.audioProbe.buffers.find(n=>n.inputNode===bus&&n.scheduledWhen>=origin-1e-6&&!n.stopCount&&now>=n.scheduledWhen+.01&&now<n.scheduledWhen+n.buffer.duration-(n.startedOffset??0));
+          if(!node||!Number.isFinite(origin)||rate!==22050)return;
+          if(rms<.003)return;
+          const offset=Math.round((node.startedOffset??0)*rate),start=frame+Math.round((node.scheduledWhen-origin)*rate),plane=node.buffer.getChannelData(0);
+          const exact=Array.from({length:16},(_,i)=>{const v=Math.round(2000*Math.sin((start+i)*250*Math.PI*2/rate));return Math.abs(plane[offset+i]-(v<0?v/32768:v/32767))<1e-6;}).every(Boolean);
+          if(!observed.result)observed.result={elapsed:performance.now()-began,confirmedDivergenceMs:settledDivergenceAt===null?null:performance.now()-settledDivergenceAt,time:frame/rate+now-origin,peerTimes:peers.map(p=>p.a.currentTime),rms,exact};
+        };
+        const interval=setInterval(sample,10);window.__startupDriftProbe={observed,finish(){sample();clearInterval(interval);bus.disconnect(meter);meter.disconnect();silence.disconnect();const p=peers.map(x=>({initial:x.initial,current:x.a.currentTime,writes:x.writes,interrupted:x.interrupted}));for(const x of peers)delete x.a.currentTime;return {result:observed.result,peers:p,maxSilentMs,decoder:{paused:target.paused,time:target.currentTime,recovery:target.dataset.waveyardRecovery}};}};
+        target.currentTime=prior+1.05;return {prior,requested:prior+1.05};
+      });
+      try{await page.waitForFunction(()=>window.__startupDriftProbe.observed.result!==null,null,{timeout:2500,polling:20});}catch(error){console.error("SESSION_STARTUP_DRIFT_FAILURE "+JSON.stringify(await page.evaluate(()=>window.__startupDriftProbe.finish())));throw error;}
+      const result=await page.evaluate(()=>window.__startupDriftProbe.finish());
+      console.log("SESSION_STARTUP_DRIFT_RECOVERY "+engineName+" "+JSON.stringify({fault,result}));
+      assert.ok(result.result.exact&&result.result.rms>=.003&&result.result.confirmedDivergenceMs!==null&&result.result.confirmedDivergenceMs<=650&&result.result.elapsed<=2000&&result.maxSilentMs<=400,"persistent real drift must recover bounded exact source PCM without an unbounded audible gap");
+      assert.ok(result.result.peerTimes.filter(t=>Math.abs(t-result.result.time)<=.15).length>=2);
+      assert.ok(result.peers.every(p=>!p.interrupted&&p.writes.length===0&&p.current>p.initial));
+      assert.equal(session.currentSessionTrackId,"a");
+      await context.close();await browser.close();console.log("PASS: actual single-lane seek divergence rejoined exact PCM without peer seeks.");process.exit(0);
+    }
     await page.evaluate(injectClockJump=>{
       const audio=[...document.querySelectorAll('[data-role="current"] audio')],target=audio.find(a=>window.audioProbe.assetUrl(a).endsWith("/a-drums"));
       if(!target||!Number.isFinite(target.duration)||target.duration<5)throw Error("Expected a complete retained drums lane");
@@ -3417,10 +3517,45 @@ try {
       ["vocals", "drums", "bass", "other"].every(type => window.audioProbe.currentStemGain(type) > 0.9),
     null, { timeout: 5_000, polling: 100 });
 
+    // A retained lane may have recovered using exact PCM after a decoder
+    // split. Measure actual lane output and advancing exact sample windows,
+    // not merely the old muted HTML element's paused bit. Native media
+    // retains the original clock assertion; the PCM alternative must prove
+    // source identity, timing, audible output and the same interruption bound.
+    await page.evaluate(()=>{
+      const map=new Map();
+      for(const audio of document.querySelectorAll('[data-role="current"] audio')){
+        const source=window.audioProbe.sources.find(s=>s.probeMediaElement===audio&&s.probeConnections?.length);
+        const gate=source?.probeConnections.find(n=>n instanceof GainNode);
+        const bus=gate?.probeConnections.find(n=>n instanceof GainNode);
+        if(!source||!bus)throw Error("Missing retained native source bus");
+        const meter=source.context.createAnalyser(),silent=source.context.createGain();meter.fftSize=1024;silent.gain.value=0;
+        bus.connect(meter);meter.connect(silent);silent.connect(source.context.destination);
+        map.set(audio,{source,gate,bus,meter,silent,samples:new Float32Array(1024)});
+      }
+      const read=audio=>{
+        const x=map.get(audio),sourceId=window.audioProbe.assetUrl(audio);if(!x)return {source:sourceId,time:audio.currentTime,paused:true,exact:false,rms:0};
+        x.meter.getFloatTimeDomainData(x.samples);const rms=Math.sqrt(x.samples.reduce((s,v)=>s+v*v,0)/x.samples.length);
+        if(audio.dataset.waveyardRecovery!=="pcm")return {source:sourceId,time:audio.currentTime,paused:audio.paused||audio.ended||rms<.003,exact:!audio.dataset.waveyardRecovery,rms,recovered:false};
+        const origin=Number(audio.dataset.waveyardRecoveryContextStart),frame=Number(audio.dataset.waveyardRecoveryFrame),rate=Number(audio.dataset.waveyardRecoveryRate),now=x.source.context.currentTime;
+        const nodes=window.audioProbe.buffers.filter(n=>n.inputNode===x.bus&&n.scheduledWhen>=origin-1e-6&&!(n.stopCount??0)&&n.buffer&&now>=n.scheduledWhen&&now<n.scheduledWhen+n.buffer.duration-(n.startedOffset??0));
+        const node=nodes.at(-1),time=frame/rate+now-origin;
+        const hz=130+40*["vocals","drums","bass","other"].indexOf(sourceId.split("-").at(-1));
+        let exact=false;
+        if(node&&x.gate.gain.value===0&&rate===22050&&Number.isFinite(frame)&&Number.isFinite(origin)&&Number.isFinite(time)){
+          const offset=Math.round((node.startedOffset??0)*rate),start=frame+Math.round((node.scheduledWhen-origin)*rate),plane=node.buffer.getChannelData(0);
+          exact=offset+16<=plane.length&&Array.from({length:16},(_,i)=>{
+            const v=Math.round(2000*Math.sin((start+i)*hz*Math.PI*2/rate));return Math.abs(plane[offset+i]-(v<0?v/32768:v/32767))<1e-6;
+          }).every(Boolean);
+        }
+        return {source:sourceId,time,paused:!exact||rms<.003,exact,rms,recovered:true};
+      };
+      window.__retainedLaneProof={read,nativeBuses:[...map.values()].map(x=>x.bus),close(){for(const x of map.values()){x.bus.disconnect(x.meter);x.meter.disconnect();x.silent.disconnect();}}};
+    });
     const buffersBeforeSwap = await page.evaluate(() => window.audioProbe.buffers.length);
     const timingsBeforeSwap = await page.evaluate(() => window.liveStemTimings.length);
     const clocksBeforeSwap = await currentDeck.locator("audio").evaluateAll(elements =>
-      elements.map(audio => ({ source: window.audioProbe.assetUrl(audio), time: audio.currentTime, paused: audio.paused })),
+      elements.map(audio => window.__retainedLaneProof.read(audio)),
     );
     await currentDeck.getByTestId("open-live-swap-vocals").click();
     const donorChoice = currentDeck.getByTestId("live-swap-candidate-vocals-b");
@@ -3436,12 +3571,13 @@ try {
       const sample=()=>{
         const now=performance.now();
         for(const item of watched){
-          const state=JSON.stringify({paused:item.audio.paused,seeking:item.audio.seeking,ended:item.audio.ended,readyState:item.audio.readyState});
+          const proof=window.__retainedLaneProof.read(item.audio);
+          const state=JSON.stringify({paused:proof.paused,seeking:item.audio.seeking,ended:item.audio.ended,readyState:item.audio.readyState,recovered:proof.recovered,exact:proof.exact});
           if(state!==item.last){
             item.last=state;
-            if(item.events.length<40)item.events.push({atMs:Math.round(now),time:item.audio.currentTime,...JSON.parse(state)});
+            if(item.events.length<40)item.events.push({atMs:Math.round(now),time:proof.time,rms:proof.rms,...JSON.parse(state)});
           }
-          if(item.audio.paused){
+          if(proof.paused){
             if(!item.since)item.since=now;
             item.maxPausedMs=Math.max(item.maxPausedMs,now-item.since);
           }else if(item.since){
@@ -3470,6 +3606,7 @@ try {
     try {
       await page.waitForFunction(baseline => window.audioProbe.buffers.slice(baseline)
         .some(source => source.buffer?.duration > 0 && source.inputNode?.gain?.value > 0.03
+          && !window.__retainedLaneProof.nativeBuses.includes(source.inputNode)
           && (source.stopCount ?? 0) === 0), buffersBeforeSwap, { timeout: 15_000 });
     } catch (error) {
       // A saved donor is not proof of audible playback. Keep the assertion
@@ -3505,7 +3642,7 @@ try {
         const originals=before.filter(item=>!item.source.endsWith("/a-vocals"));
         const current=[...document.querySelectorAll('[data-role="current"] audio')];
         return originals.length===3&&originals.every(item=>current.some(audio=>
-          window.audioProbe.assetUrl(audio)===item.source&&!audio.paused&&audio.currentTime>item.time));
+          window.audioProbe.assetUrl(audio)===item.source&&(()=>{const p=window.__retainedLaneProof.read(audio);return !p.paused&&p.exact&&p.time>item.time;})()));
       },clocksBeforeSwap,{timeout:500,polling:25});
     }catch(error){
       console.error("SESSION_RETAINED_CHANNEL_FAILURE "+engineName+" "+JSON.stringify(await page.evaluate(()=>({
@@ -3527,16 +3664,17 @@ try {
     assert.ok(continuity.every(item=>item.maxPausedMs<=400),
       `${engineName}: a retained channel was interrupted longer than the bounded recovery window: ${JSON.stringify(continuity)}`);
     const swapAudioState = await currentDeck.locator("audio").evaluateAll(elements =>
-      elements.map(audio => ({ source: window.audioProbe.assetUrl(audio), time: audio.currentTime, paused: audio.paused })),
+      elements.map(audio => window.__retainedLaneProof.read(audio)),
     );
     const continuingOriginals = clocksBeforeSwap
       .filter(item => !item.source.endsWith("/a-vocals"))
       .map(before => ({ before, after: swapAudioState.find(item => item.source === before.source) }))
       .filter(item => item.after);
     assert.ok(continuingOriginals.length === 3 && continuingOriginals.every(({ before, after }) =>
-      after && !after.paused && after.time > before.time),
+      after && !after.paused && after.exact && after.time > before.time),
     `${engineName}: the other three current stems remain audible and advance through the swap: ${JSON.stringify(continuingOriginals)}`);
 
+    await page.evaluate(()=>window.__retainedLaneProof.close());
     await page.getByRole("button", { name: "Current only" }).click();
     const handoffResponse = page.waitForResponse(response =>
       response.url().endsWith(`/api/library/sessions/${sessionId}/studio-handoff`)

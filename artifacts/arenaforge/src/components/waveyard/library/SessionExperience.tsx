@@ -61,8 +61,10 @@ import LocalSessionPairing from "./LocalSessionPairing";
 import type { LocalRemoteCommand } from "./local-session-crypto";
 import {
   automaticCueTiming,
-  automaticTransitionCue,
-  beatAlignedTransitionStart,
+  authoritativeAutomaticTransitionCue,
+  authoritativeTransitionStart,
+  resolveSessionTransitionClock,
+  remainingTransitionWallSeconds,
   bindIsolatedDrumTempoToStem,
   compatibilityEvidence,
   crossfadeCancel,
@@ -2569,6 +2571,7 @@ export default function SessionExperience({
     trackId: string;
     nextTrackId: string;
     toDeck: 0 | 1;
+    authority:string;
   } | null>(null);
   const activeDeckRef = useRef<0 | 1>(0);
   const masterRef = useRef(1);
@@ -3036,6 +3039,27 @@ export default function SessionExperience({
   const savedPlan = useMemo(() => savedClock ? planComparison(savedClock.start) : null, [savedClock, planComparison]);
   const savedLead = typeof savedPlan === "string" ? null : savedPlan;
   const leadProblem = typeof savedPlan === "string" ? savedPlan : null;
+  // The source-analysis grid is not authority after an independent drum
+  // placement or kept alternate lead. Manual transitions remain available;
+  // beat/bar cues require the actual selected rhythm and measured downbeats.
+  const currentTransitionClock=useMemo(()=>resolveSessionTransitionClock({
+    beatGridMs:currentSwapSetup.rhythmClockBeatGridMs,beatConfidence:currentSwapSetup.rhythmClockBeatConfidence,
+    downbeatGridMs:currentSwapSetup.rhythmClockDownbeatGridMs,downbeatConfidence:currentSwapSetup.rhythmClockDownbeatConfidence,
+    independentRhythm:!!currentSwapSetup.swaps.drums,keptClock:!!savedClock,
+  }),[currentSwapSetup,savedClock]);
+  const nextTransitionClock=useMemo(()=>resolveSessionTransitionClock({
+    beatGridMs:nextSwapSetup.rhythmClockBeatGridMs,beatConfidence:nextSwapSetup.rhythmClockBeatConfidence,
+    downbeatGridMs:nextSwapSetup.rhythmClockDownbeatGridMs,downbeatConfidence:nextSwapSetup.rhythmClockDownbeatConfidence,
+    independentRhythm:!!nextSwapSetup.swaps.drums,keptClock:!!nextItem?.transition.leadClock,
+  }),[nextSwapSetup,nextItem?.transition.leadClock]);
+  // Do not flatten a saved variable clock. An explicitly manual fade still
+  // works; only duration-based auto scheduling needs a constant rate.
+  const currentTransitionRate=savedClock?null:normalizeSessionPlaybackRate(playbackRate*currentSwapSetup.tempoMasterRate);
+  const automaticTransitionAuthority=useMemo(()=>JSON.stringify([
+    autoCrossfadeEnabled,currentTransition,currentTransitionRate,currentTransitionClock,nextTransitionClock,
+  ]),[autoCrossfadeEnabled,currentTransition,currentTransitionRate,currentTransitionClock,nextTransitionClock]);
+  const automaticTransitionAuthorityRef=useRef(automaticTransitionAuthority);
+  automaticTransitionAuthorityRef.current=automaticTransitionAuthority;
 
   const activeSwapTempoStretchRatios = currentSwapSetup.tempoStretchRatios;
 
@@ -3555,6 +3579,7 @@ export default function SessionExperience({
     incomingOffsetMs: number;
     nextTrackId: string;
     requestId: number;
+    authority:string;
   }) => {
     if (phase === "fading") return;
     cancelPendingPerformance("Pending stem changes cancelled because a transition started.");
@@ -3586,6 +3611,7 @@ export default function SessionExperience({
       currentIdRef.current !== fromItem.id
       || toItem.id !== automaticCue.nextTrackId
       || latestNextId() !== automaticCue.nextTrackId
+      || automaticCue.authority!==automaticTransitionAuthorityRef.current
     )) return;
     let cfg = transitions[fromItem.id] ?? fromItem.transition;
     advancingRef.current = false;
@@ -3595,6 +3621,7 @@ export default function SessionExperience({
         trackId: fromItem.id,
         nextTrackId: automaticCue.nextTrackId,
         toDeck,
+        authority:automaticCue.authority,
       };
     }
 
@@ -3604,10 +3631,10 @@ export default function SessionExperience({
       // The live clock has reached the cue: do not seek or recalculate the
       // next beat. Bound the fade when a clock callback arrives slightly late.
       incomingOffset = automaticCue.incomingOffsetMs / 1000;
-      cfg = { ...cfg, crossfadeSeconds: Math.min(cfg.crossfadeSeconds, Math.max(0, fromItem.track.durationSeconds - startInCurrent)) };
+      cfg = { ...cfg, crossfadeSeconds: Math.min(cfg.crossfadeSeconds, remainingTransitionWallSeconds(fromItem.track.durationSeconds,startInCurrent,currentTransitionRate)??0) };
       setStatus(`Automatic ${cfg.mode === "manual" ? "crossfade" : `${cfg.mode}-aligned fade`} from ${formatClock(automaticCue.startInCurrentMs / 1000)}.`);
     } else if (cfg.mode === "beat" || cfg.mode === "bar") {
-      const aligned = beatAlignedTransitionStart(fromItem.analysis?.beatGridMs ?? null, toItem.analysis?.beatGridMs ?? null, startInCurrent * 1000, cfg.mode);
+      const aligned = authoritativeTransitionStart(currentTransitionClock,nextTransitionClock,startInCurrent*1000,cfg.mode);
       if (!aligned.ok) {
         setStatus(aligned.reason);
         return;
@@ -3622,6 +3649,11 @@ export default function SessionExperience({
     if (!automaticCue) {
       fromApi.transport.seek(startInCurrent);
       await fromApi.transport.play();
+    }
+    if(automaticCue&&cfg.crossfadeSeconds<=0){
+      pendingAutomaticTransitionRef.current=null;
+      setStatus("The automatic fade window has ended; the next track will start at the end.");
+      return;
     }
     toApi.transport.seek(incomingOffset);
     if (cfg.crossfadeSeconds <= 0) {
@@ -3648,7 +3680,8 @@ export default function SessionExperience({
       const stillSelected = currentIdRef.current === fromItem.id
         && latestNextId() === automaticCue.nextTrackId
         && pending?.requestId === automaticCue.requestId
-        && pending.nextTrackId === automaticCue.nextTrackId;
+        && pending.nextTrackId === automaticCue.nextTrackId
+        && automaticCue.authority===automaticTransitionAuthorityRef.current;
       if (!stillSelected) {
         if (pending?.requestId === automaticCue.requestId) {
           toApi.transport.pause();
@@ -3658,10 +3691,10 @@ export default function SessionExperience({
         return;
       }
       pendingAutomaticTransitionRef.current = null;
-      cfg = { ...cfg, crossfadeSeconds: Math.min(cfg.crossfadeSeconds, Math.max(0, fromItem.track.durationSeconds - fromApi.transport.currentPosition())) };
+      cfg = { ...cfg, crossfadeSeconds: Math.min(cfg.crossfadeSeconds, remainingTransitionWallSeconds(fromItem.track.durationSeconds,fromApi.transport.currentPosition(),currentTransitionRate)??0) };
     }
     runFade(cfg, fromDeck, toDeck, { ...currentEffective });
-  }, [phase, activeDeck, standbyDeckIndex, deckItems, transitions, runFade, finishTransition, currentEffective, cancelPendingPerformance, endTemporaryIsolation]);
+  }, [phase, activeDeck, standbyDeckIndex, deckItems, transitions, runFade, finishTransition, currentEffective, cancelPendingPerformance, endTemporaryIsolation,currentTransitionClock,nextTransitionClock,currentTransitionRate]);
 
   const cancelTransition = useCallback(() => {
     const fade = fadeRef.current;
@@ -5432,23 +5465,24 @@ export default function SessionExperience({
     const evidence = compatibilityEvidence(currentAnalysis, nextAnalysis, mode);
     let alignment: { ok: boolean; reason: string } | null = null;
     if (mode === "beat" || mode === "bar") {
-      const aligned = beatAlignedTransitionStart(currentItem.analysis?.beatGridMs ?? null, nextItem.analysis?.beatGridMs ?? null, 0, mode);
+      const aligned = authoritativeTransitionStart(currentTransitionClock,nextTransitionClock,0,mode);
       alignment = { ok: aligned.ok, reason: aligned.reason };
+      evidence.alignment={level:aligned.ok?"approximate":"unavailable",label:aligned.reason};
     }
     return { tempo, key, alignment, evidence };
-  }, [currentItem, nextItem, currentTransition, currentSwapSetup, nextSwapSetup]);
+  }, [currentItem, nextItem, currentTransition, currentSwapSetup, nextSwapSetup,currentTransitionClock,nextTransitionClock]);
 
   // Start the selected fade early enough to reach its transition cue and finish
   // before the current song ends. The same transition core powers manual mixes.
   useEffect(() => {
     const pending = pendingAutomaticTransitionRef.current;
     if (pending === null
-      || (pending.trackId === currentItem?.id && pending.nextTrackId === nextItem?.id)) return;
+      || (pending.trackId === currentItem?.id && pending.nextTrackId === nextItem?.id && pending.authority===automaticTransitionAuthority)) return;
     const standby = decksRef.current[pending.toDeck];
     standby?.transport.pause();
     standby?.transport.setMasterVolume(masterRef.current);
     pendingAutomaticTransitionRef.current = null;
-  }, [currentItem?.id, nextItem?.id]);
+  }, [currentItem?.id, nextItem?.id,automaticTransitionAuthority]);
 
   useEffect(() => {
     if (!autoCrossfadeEnabled || phase === "fading" || !playingByDeck[activeDeck] || currentItem === null) return;
@@ -5470,8 +5504,8 @@ export default function SessionExperience({
     if (cfg.crossfadeSeconds <= 0) return;
     const currentPosition = fromApi.transport.currentPosition();
     const duration = currentItem.track.durationSeconds;
-    const cue = automaticTransitionCue(cfg, duration, currentItem.analysis?.beatGridMs ?? null, nextItem.analysis?.beatGridMs ?? null);
-    const triggerMs = cue.startInCurrentMs ?? Math.max(0, duration - cfg.crossfadeSeconds) * 1000;
+    const cue = authoritativeAutomaticTransitionCue(cfg,duration,currentTransitionRate,currentTransitionClock,nextTransitionClock);
+    const triggerMs = cue.startInCurrentMs ?? Math.max(0,duration-cfg.crossfadeSeconds*(currentTransitionRate??1))*1000;
     const attempted = autoCrossfadeStartedForRef.current;
     if (attempted !== null && (attempted.trackId !== currentItem.id || attempted.nextTrackId !== nextItem.id)) {
       autoCrossfadeStartedForRef.current = null;
@@ -5501,10 +5535,11 @@ export default function SessionExperience({
       incomingOffsetMs: cue.incomingOffsetMs,
       nextTrackId: nextItem.id,
       requestId,
+      authority:automaticTransitionAuthority,
     });
   }, [
     autoCrossfadeEnabled, phase, playingByDeck, activeDeck, currentItem, nextItem,
-    transitions, beginTransition, positions,
+    transitions, beginTransition, positions,currentTransitionRate,currentTransitionClock,nextTransitionClock,automaticTransitionAuthority,
   ]);
 
   // Use the same authoritative backing and tempo choices as the player.
