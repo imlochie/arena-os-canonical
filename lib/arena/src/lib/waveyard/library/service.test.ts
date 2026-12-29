@@ -1809,10 +1809,24 @@ test("library and session play one complete top-level stem bank, not stacked sep
   const now = Date.now();
   const primary = ["vocals", "drums", "bass", "other"];
   const mdx = await bank("stems_4", [...primary, "mix-correction"], now - 4000);
+  const [sourceRow]=await db.db.select().from(schema.sourceAssets).where(eq(schema.sourceAssets.id,sourceId)).limit(1);
+  assert.ok(sourceRow?.checksumSha256);
+  async function measuredDrums(row:typeof mdx[number],bpm:number){
+    await db.db.insert(schema.drumAnalyses).values({
+      projectId:track.studioProjectId,sourceAssetId:sourceId,stemAssetId:row.id,
+      status:"complete",stage:"complete",idempotencyKey:"bank-discovery:"+row.id,
+      analysisEngine:LOCAL_DRUM_ANALYSIS_ENGINE,analysisEngineVersion:LOCAL_DRUM_ANALYSIS_ENGINE_VERSION,
+      sourceChecksumSha256:sourceRow!.checksumSha256!,stemChecksumSha256:row.checksumSha256,
+      bpm,bpmConfidence:.9,beatConfidence:.9,beatGrid:JSON.stringify(Array.from({length:4},(_,i)=>Math.round(i*60000/bpm))),
+    });
+  }
+  const oldDrums=mdx.find(row=>row.stemType==="drums")!;
+  await measuredDrums(oldDrums,120);
   await bank("deep_6s", ["vocals", "guitar"], now - 3000);
   const before = (await service.getTrack(bankOwner, track.id))!;
   assert.equal(before.stems.length, 4);
   assert.equal(before.mixCorrectionAssetId, mdx.find(row => row.stemType === "mix-correction")!.id);
+  assert.equal((await service.listTracks({ownerId:bankOwner})).find(row=>row.id===track.id)?.analysis?.isolatedDrumTempo?.stemAssetId,oldDrums.id);
   // The existing bank remains usable during a Deep attempt and on refusal.
   // Close out the original intake row in the fixture before requesting a new job.
   await db.db.update(schema.processingJobs).set({ status: "complete" })
@@ -1869,6 +1883,15 @@ test("library and session play one complete top-level stem bank, not stacked sep
     status: "separated", stemCount: 6, stemTypes: ["bass", "drums", "guitar", "other", "piano", "vocals"], deepReady: true,
   });
   assert.equal(detail.mixCorrectionAssetId, null, "the older MDX correction must not carry over");
+  const listCurrent=async()=>(await service.listTracks({ownerId:bankOwner})).find(row=>row.id===track.id);
+  assert.equal((await listCurrent())?.analysis?.isolatedDrumTempo??null,null,
+    "a new playable Deep bank cannot inherit the valid old Standard analysis");
+  const newDrums=deep.find(row=>row.stemType==="drums")!;
+  await measuredDrums(newDrums,100);
+  assert.equal((await listCurrent())?.analysis?.isolatedDrumTempo?.stemAssetId,newDrums.id,
+    "both current and old analyses are valid; only the current playback bank may guide discovery");
+  assert.equal((await listCurrent())?.analysis?.isolatedDrumTempo?.bpm,100);
+  assert.equal((await service.getTrack(bankOwner,track.id))?.analysis?.isolatedDrumTempo?.stemAssetId,newDrums.id);
   assert.deepEqual((await service.listTracks({ ownerId: bankOwner })).find(row => row.id === track.id)?.stemAvailability,
     detail.stemAvailability);
   assert.deepEqual(await service.startSeparationForTrack(bankOwner, track.id),

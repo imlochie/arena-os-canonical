@@ -17,6 +17,7 @@ const sessionControlsOnly = process.argv.includes("--session-controls-only");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const transitionClockOnly=process.argv.includes("--transition-clock-only");
+const discoveryBankOnly=process.argv.includes("--discovery-bank-only");
 const outputProtectionOnly = process.argv.includes("--session-output-recovery-only");
 const mashupEvaluationOnly = process.argv.includes("--mashup-evaluation-only");
 const mashupManifestPath = process.env.WAVEYARD_MASHUP_MANIFEST?.trim();
@@ -45,6 +46,7 @@ if (process.argv.includes("--session-controls-matrix")) {
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
     ["webkit","--inject-startup-drift"],["webkit","--transition-clock-only"],
+    ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
     const args = [process.argv[1], "--session-controls-only", `--engine=${engine}`];
@@ -82,7 +84,7 @@ if (process.argv.includes("--session-controls-matrix")) {
     console.log(`INCOMPLETE: session playback, live-swap, and Studio handoff coverage unavailable for ${skippedEngines.join(", ")}; this is not a pass.`);
     process.exit(3);
   }
-  console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock and real drift controls, measured transition cues, queue, live-swap, and Studio handoff checks completed.");
+  console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock and real drift controls, measured transition cues, bank-bound discovery, queue, live-swap, and Studio handoff checks completed.");
   process.exit(0);
 }
 if (process.argv.includes("--live-stem-timing-matrix")) {
@@ -3122,6 +3124,38 @@ try {
     session.swaps = [];
     session.currentSessionTrackId = "a";
     session.positionSeconds = 0;
+    if(discoveryBankOnly){
+      const measured=(id)=>({bpm:129.199,bpmConfidence:.677,beatConfidence:1,
+        beatGridMs:Array.from({length:16},(_,i)=>Math.round(i*60000/129.199)),
+        stemAssetId:id,sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),
+        analysisEngine:"arena-js-stem-analysis",analysisEngineVersion:"test"});
+      session.tracks[0].analysis={...session.tracks[0].analysis,bpm:128,bpmConfidence:.9,keyConfidence:null};
+      session.tracks[1].analysis={...session.tracks[1].analysis,bpm:129.199,bpmConfidence:.464,
+        isolatedDrumTempo:measured("b-drums"),keyConfidence:null};
+      libraryRows.find(row=>row.id==="c").analysis={bpm:129.199,bpmConfidence:.464,beatConfidence:1,
+        isolatedDrumTempo:measured("c-drums"),musicalKey:null,keyConfidence:null,status:"complete"};
+      await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`,{waitUntil:"domcontentloaded"});
+      const wheel=page.getByTestId("session-camelot-wheel");
+      const queued=wheel.getByRole("list",{name:"Suggested tracks in this session"}).getByRole("listitem").filter({hasText:"Test b"});
+      const library=wheel.getByRole("list",{name:"Suggested tracks in your library"}).getByRole("listitem").filter({hasText:"Test c"});
+      await queued.waitFor();await library.waitFor();
+      assert.equal(await queued.getAttribute("data-discovery-tempo"),"close");
+      assert.match(await queued.innerText(),/measured drums/);
+      assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
+      assert.match(await library.innerText(),/measured drums/);
+      // A still-valid analysis for a different historical bank cannot
+      // advertise the same candidate after the selected stem changes.
+      session.tracks[1].analysis.isolatedDrumTempo=measured("b-historical-drums");
+      await page.reload({waitUntil:"domcontentloaded"});await queued.waitFor();
+      assert.equal(await queued.getAttribute("data-discovery-tempo"),"unknown");
+      assert.match(await queued.innerText(),/Tempo uncertain/);
+      assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
+      assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
+      assert.equal(session.currentSessionTrackId,"a");
+      assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
+      console.log("PASS: actual discovery UI uses measured current-stem evidence for queue and library, rejects historical bank, and preserves playback/queue.");
+      await context.close();await browser.close();process.exit(0);
+    }
     await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
@@ -3374,7 +3408,13 @@ try {
     assert.ok(eof.peers.every(p=>!p.interrupted&&!p.rewound&&p.current>=p.initial&&p.seekWrites.length===0),`${engineName}: recovery cannot restart or seek retained peer lanes`);
     if(injectRecoveryPeerClockJump)assert.ok(eof.reportedFaultReads>=2,`${engineName}: controlled peer-clock jump must actually be observed by the application`);
     assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the session`);
+    const pausedState=page.waitForResponse(response=>response.url().endsWith(`/api/library/sessions/${sessionId}/state`)
+      &&response.request().method()==="PUT");
     await play.click();
+    const pausedResponse=await pausedState;
+    assert.equal(pausedResponse.status(),200);
+    const acceptedPausedCue=pausedResponse.request().postDataJSON().positionSeconds;
+    assert.ok(Number.isFinite(acceptedPausedCue)&&acceptedPausedCue>0);
     await page.waitForFunction(() =>
       document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed") === "false"
         && [...document.querySelectorAll('[data-role="current"] audio')].every(audio => audio.paused),
@@ -3407,6 +3447,20 @@ try {
       elements.every(audio=>window.audioProbe.assetUrl(audio).includes("/a-"))));
     assert.ok(Math.abs(settledPausedClock - pausedClock) < 0.08,
       `${engineName}: pausing freezes the actual session audio clock`);
+    // This is the explicitly paused restart, not the in-flight repair.
+    // Every native decoder must reopen together, retaining the accepted
+    // position rather than borrowing a stale element's currentTime.
+    await page.evaluate(()=>{
+      const audio=[...document.querySelectorAll('[data-role="current"] audio')];
+      const rows=audio.map(element=>({element,loads:0,plays:[]}));
+      for(const row of rows){
+        const load=row.element.load,play=row.element.play;
+        row.element.load=function(){row.loads++;return load.call(this);};
+        row.element.play=function(){row.plays.push(this.currentTime);return play.call(this);};
+      }
+      window.__resumeBankProbe={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;
+        return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};
+    });
     await play.click();
     // Resume after a pause. The deck renders the control with aria-busy while
     // `play()` is starting, and `play()` returns early without setting
@@ -3443,6 +3497,10 @@ try {
       throw error;
     }
 
+    const resumeBank=await page.evaluate(()=>window.__resumeBankProbe.finish());
+    console.log("SESSION_PAUSED_BANK_REOPEN "+engineName+" "+JSON.stringify({pausedClock:settledPausedClock,acceptedPausedCue,lanes:resumeBank}));
+    assert.ok(resumeBank.length===4&&resumeBank.every(r=>r.loads===1&&r.plays.length>=1
+      &&Math.abs(r.plays[0]-acceptedPausedCue)<=.075), "the explicit recovered-bank restart must reopen all four at the exact persisted cue");
     // A stale/media-specific EOF must not advance a complete bank whose
     // other real clocks are still near the beginning. Inject only the
     // event's reported properties, not a seek or a changed audio buffer.

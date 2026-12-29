@@ -1,5 +1,5 @@
 import { normaliseMusicalKey, type MusicalKey } from "../types/musical-key";
-import { isHalfDoubleTempoPair, liveStemTempoStretchRatio, tempoCompatibility } from "./session-logic";
+import { bindIsolatedDrumTempoToStem, isHalfDoubleTempoPair, liveStemTempoStretchRatio, selectLiveTempoAnalysis, tempoCompatibility, type LiveTempoAnalysisInput } from "./session-logic";
 
 export type CamelotMode = "A" | "B";
 export type CamelotCell = {
@@ -52,6 +52,7 @@ export type DiscoveryEvidence = {
   bpm?: number | null;
   bpmConfidence?: number | null;
   manualTempo?: boolean;
+  tempoSource?: "isolated-drums" | "full-mix";
 };
 export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
@@ -73,7 +74,7 @@ export function describeDiscoveryTempo(lead: DiscoveryEvidence, candidate: Disco
     || !hasDiscoveryConfidence(lead.bpmConfidence) || !hasDiscoveryConfidence(candidate.bpmConfidence)) {
     return { tempo: "unknown", label: "Tempo uncertain" };
   }
-  const bpm = `${Math.round(candidate.bpm * 10) / 10} BPM${candidate.manualTempo ? " (set)" : ""}`;
+  const bpm = `${Math.round(candidate.bpm * 10) / 10} BPM${candidate.manualTempo ? " (set)" : candidate.tempoSource==="isolated-drums" ? " (measured drums)" : ""}`;
   if (isHalfDoubleTempoPair(lead.bpm, candidate.bpm)) return { tempo: "half-double", label: `${bpm} · half/double pulse, audition` };
   if (tempoCompatibility(lead.bpm, candidate.bpm).compatible && Math.abs(candidate.bpm/lead.bpm-1)<=.05) return { tempo: "close", label: `${bpm} · close tempo` };
   if (liveStemTempoStretchRatio(lead.bpm, candidate.bpm) !== null) return { tempo: "adapt", label: `${bpm} · tempo adaptation` };
@@ -128,15 +129,26 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
  * tempo for an independently assembled backing. The active decks supply
  * their actual resolved reference separately. */
 export function discoverySourceEvidence(
-  analysis: {musicalKey?: string | null;keyConfidence?: number | null;bpm?: number | null;bpmConfidence?: number | null} | null | undefined,
-  input: {manualBpm?: number;backingChanged?: boolean;drumsChanged?: boolean;keptClock?: boolean} = {},
+  analysis: (Partial<LiveTempoAnalysisInput> & {musicalKey?:string|null;keyConfidence?:number|null}) | null | undefined,
+  input: {manualBpm?:number;backingChanged?:boolean;drumsChanged?:boolean;keptClock?:boolean;selectedDrumStemId?:string|null} = {},
 ): DiscoveryEvidence {
   const keyAvailable=!input.backingChanged&&!input.keptClock;
   const tempoAvailable=!input.drumsChanged&&!input.keptClock;
   const manual=tempoAvailable&&validBpm(input.manualBpm);
+  // Use the same conservative choice as the active deck, not a second
+  // catalogue heuristic. The exact selected drum ID is mandatory: a
+  // valid but historical separation is not evidence for the next bank.
+  const selected=tempoAvailable&&analysis
+    ? selectLiveTempoAnalysis(bindIsolatedDrumTempoToStem({
+      bpm:analysis.bpm??null,bpmConfidence:analysis.bpmConfidence,
+      beatConfidence:analysis.beatConfidence,beatGridMs:analysis.beatGridMs,
+      isolatedDrumTempo:analysis.isolatedDrumTempo,
+    },input.selectedDrumStemId))
+    : null;
   return {key:keyAvailable?analysis?.musicalKey??null:null,
     keyConfidence:keyAvailable?analysis?.keyConfidence??null:null,
-    bpm:tempoAvailable?(manual?input.manualBpm!:analysis?.bpm??null):null,
-    bpmConfidence:tempoAvailable?(manual?1:analysis?.bpmConfidence??null):null,
-    manualTempo:manual};
+    bpm:tempoAvailable?(manual?input.manualBpm!:selected?.bpm??null):null,
+    bpmConfidence:tempoAvailable?(manual?1:selected?.bpmConfidence??null):null,
+    manualTempo:manual,
+    tempoSource:!manual?selected?.evidenceSource:undefined};
 }

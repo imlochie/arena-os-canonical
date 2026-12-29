@@ -77,3 +77,31 @@ test("queued stem choices and accepted clocks cannot reuse stale original refere
  const manual=discoverySourceEvidence(raw,{manualBpm:128});
  assert.equal(manual.bpm,128);assert.equal(manual.bpmConfidence,1);assert.equal(manual.manualTempo,true);
 });
+
+test("discovery uses the actual selected drum analysis and does not inherit an old bank",()=>{
+ const bpm=129.199,grid=Array.from({length:32},(_,i)=>Math.round(i*60000/bpm));
+ // Controlled grid geometry using the real CC0 source-pulse report's
+ // full-mix and isolated-drum confidence values; not a listening verdict.
+ const raw={bpm,bpmConfidence:.464,beatConfidence:1,musicalKey:null,keyConfidence:null,
+   isolatedDrumTempo:{bpm,bpmConfidence:.677,beatConfidence:1,beatGridMs:grid,
+     stemAssetId:"selected",sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),
+     analysisEngine:"arena-js-stem-analysis",analysisEngineVersion:"test"}};
+ const before=discoverySourceEvidence(raw);
+ const current=discoverySourceEvidence(raw,{selectedDrumStemId:"selected"});
+ const ref={key:null,bpm:128,bpmConfidence:.9};
+ assert.equal(describeDiscoveryTempo(ref,before).tempo,"unknown");
+ assert.equal(describeDiscoveryTempo(ref,current).tempo,"close");
+ assert.match(describeDiscoveryTempo(ref,current).label,/measured drums/);
+ assert.equal(current.bpmConfidence,.677);
+ assert.equal(current.tempoSource,"isolated-drums");
+ const named=(id:string,e:typeof current)=>({id,title:id,artist:"",...e});
+ const ranked=rankCamelotDiscovery({lead:ref,tracks:[named("old bank",before),named("selected bank",current)],chosenCode:null});
+ assert.deepEqual(ranked.map(t=>t.id),["selected bank","old bank"]);
+ for(const input of [{selectedDrumStemId:"historical"},{selectedDrumStemId:null},{selectedDrumStemId:"selected",drumsChanged:true},{selectedDrumStemId:"selected",keptClock:true}]) {
+  assert.equal(describeDiscoveryTempo(ref,discoverySourceEvidence(raw,input)).tempo,"unknown");
+ }
+ const manual=discoverySourceEvidence(raw,{selectedDrumStemId:"selected",manualBpm:128});
+ assert.equal(manual.bpm,128);assert.equal(manual.tempoSource,undefined);
+ const conflicting={...raw,isolatedDrumTempo:{...raw.isolatedDrumTempo,bpm:99,beatGridMs:Array.from({length:32},(_,i)=>Math.round(i*60000/99))}};
+ assert.equal(describeDiscoveryTempo(ref,discoverySourceEvidence(conflicting,{selectedDrumStemId:"selected"})).tempo,"unknown","materially conflicting source and isolate abstain");
+});

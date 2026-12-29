@@ -174,13 +174,14 @@ interface TrackRow {
 /** Compute honest stem availability for many tracks in two queries. */
 async function availabilityBySource(
   sourceAssetIds: string[],
-): Promise<Map<string, StemAvailability>> {
+): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string> }> {
   const map = new Map<string, StemAvailability>();
-  if (sourceAssetIds.length === 0) return map;
+  const drumStemIds = new Map<string,string>();
+  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds};
   const [stemRows, jobRows] = await Promise.all([
     db
       .select({
-        sourceAssetId: stemAssets.sourceAssetId, stemType: stemAssets.stemType, engine: stemAssets.engine,
+        sourceAssetId: stemAssets.sourceAssetId, id:stemAssets.id, stemType: stemAssets.stemType, engine: stemAssets.engine,
         separationJobId: stemAssets.separationJobId, model: stemAssets.model, createdAt: stemAssets.createdAt,
       })
       .from(stemAssets)
@@ -224,6 +225,8 @@ async function availabilityBySource(
   }
   for (const id of sourceAssetIds) {
     const stems = selectPlaybackStemBank(rowsBySource.get(id) ?? []);
+    const drum=stems.find(stem=>stem.stemType==="drums"&&stem.engine!=="passthrough-unseparated");
+    if(drum)drumStemIds.set(id,drum.id);
     map.set(
       id,
       resolveStemAvailability({
@@ -235,7 +238,7 @@ async function availabilityBySource(
       }),
     );
   }
-  return map;
+  return {availability:map,drumStemIds};
 }
 
 function toSummary(row: TrackRow, availability: StemAvailability): TrackSummary {
@@ -268,11 +271,14 @@ function parseStoredLabels(raw: string | null): string[] {
 
 async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
   const sourceAssetIds = rows.map((row) => row.sourceAssetId);
-  const [availability, analyses, drumTempo] = await Promise.all([
+  const [{availability,drumStemIds}, analyses] = await Promise.all([
     availabilityBySource(sourceAssetIds),
     analysisBySource(sourceAssetIds),
-    isolatedDrumTempoBySource(sourceAssetIds),
   ]);
+  // A historical Standard bank can still have a valid drum analysis when
+  // a newer Deep bank becomes the default player. Never let that different
+  // stem become the library's recommendation reference.
+  const drumTempo=await isolatedDrumTempoBySource(sourceAssetIds,drumStemIds);
   return rows.map((row) => ({
     ...toSummary(row, availability.get(row.sourceAssetId) ?? resolveStemAvailability({ stems: [] })),
     analysis: analyses.has(row.sourceAssetId) || drumTempo.has(row.sourceAssetId)
@@ -290,9 +296,10 @@ async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
 }
 
 /** Only current, completed local drum estimates may influence live timing. */
-async function isolatedDrumTempoBySource(sourceAssetIds: string[], stemAssetId?: string) {
+async function isolatedDrumTempoBySource(sourceAssetIds:string[], selectedDrums:string|ReadonlyMap<string,string>) {
   const uniqueIds = [...new Set(sourceAssetIds)];
-  if (uniqueIds.length === 0) return new Map<string, IsolatedDrumTempoEvidence>();
+  const allowed=typeof selectedDrums==="string"?[selectedDrums]:[...new Set(selectedDrums.values())];
+  if (uniqueIds.length === 0||allowed.length===0) return new Map<string, IsolatedDrumTempoEvidence>();
   const rows = await db.select({
     sourceAssetId: drumAnalyses.sourceAssetId,
     stemAssetId: drumAnalyses.stemAssetId,
@@ -320,11 +327,12 @@ async function isolatedDrumTempoBySource(sourceAssetIds: string[], stemAssetId?:
       eq(drumAnalyses.stemChecksumSha256, stemAssets.checksumSha256),
       eq(stemAssets.sourceAssetId, drumAnalyses.sourceAssetId),
       eq(stemAssets.stemType, "drums"),
-      stemAssetId ? eq(stemAssets.id, stemAssetId) : undefined,
+      inArray(stemAssets.id,allowed),
     ));
   const result = new Map<string, IsolatedDrumTempoEvidence>();
   for (const row of rows) {
-    if (result.has(row.sourceAssetId) || row.beatGrid === null) continue;
+    if (result.has(row.sourceAssetId) || row.beatGrid === null
+      || (typeof selectedDrums!=="string"&&selectedDrums.get(row.sourceAssetId)!==row.stemAssetId)) continue;
     let beatGrid: unknown;
     try { beatGrid = JSON.parse(row.beatGrid); } catch { continue; }
     const measured = normaliseIsolatedDrumTempoEvidence({

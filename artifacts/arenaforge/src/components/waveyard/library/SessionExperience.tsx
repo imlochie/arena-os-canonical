@@ -3754,7 +3754,7 @@ export default function SessionExperience({
     if (api.transport.playing) {
       clearRemoteTransport();
       api.transport.pause();
-      void persistState();
+      void persistState({position:api.transport.currentPosition()});
     } else {
       clearRemoteTransport();
       if (leadProblem) { setStatus(leadProblem); return; }
@@ -5588,6 +5588,9 @@ export default function SessionExperience({
         manualBpm:manualTempoCorrections[item.track.id],
         backingChanged:backingChanges.has(item.id),drumsChanged:drumChanges.has(item.id),
         keptClock:!!item.transition.leadClock,
+        selectedDrumStemId:item.playback?.kind==="stems"
+          ?item.stems.find(stem=>stem.stemType==="drums"&&item.playback?.assetIds.includes(stem.id))?.id??null
+          :null,
       }),
     }));
   }, [session?.tracks,session?.swaps,cancelledSwapIds,manualTempoCorrections]);
@@ -5595,7 +5598,10 @@ export default function SessionExperience({
     const inSession = new Set((session?.tracks ?? []).map(item=>item.track.id));
     return library.filter(track=>!inSession.has(track.id)).map(track=>({
       id:track.id,title:track.title,artist:track.artist,
-      ...discoverySourceEvidence(track.analysis,{manualBpm:manualTempoCorrections[track.id]}),
+      // Library summaries carry only the current canonical bank's
+      // checksum-bound drum analysis (the service enforces that identity).
+      ...discoverySourceEvidence(track.analysis,{manualBpm:manualTempoCorrections[track.id],
+        selectedDrumStemId:track.analysis?.isolatedDrumTempo?.stemAssetId??null}),
     }));
   }, [library,session?.tracks,manualTempoCorrections]);
 

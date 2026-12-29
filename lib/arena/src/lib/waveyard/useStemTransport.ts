@@ -882,6 +882,10 @@ export function useStemTransport(
   );
 
   const currentPosition = useCallback(() => {
+    // All decoders may retain a quantized/stale clock after pause,
+    // particularly a retired decoder at EOF. The accepted frozen playhead
+    // is authoritative until a new Play or explicit Seek.
+    if(!wantsPlayback.current)return positionRef.current;
     const pcm = nativePcm.current?.clock;
     if (pcm) return pcm.active ? pcm.positionSeconds() : positionRef.current;
     const retained=playbackIds.filter(id=>!recoveredLanes.current.has(id)).map(id=>media.current[id]);
@@ -1010,8 +1014,11 @@ export function useStemTransport(
     if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
     nativeSeekRestart.current = null;
     const recovered=recoveredLanes.current.size>0;
-    const peer=recovered?selectRetainedPeerClock(currentPlaybackIds.current.filter(id=>!recoveredLanes.current.has(id)).map(id=>media.current[id])):undefined;
-    const stoppedAt=[...recoveredLanes.current.values()].find(lane=>lane.clock.active)?.clock.positionSeconds()??peer?.currentTime??positionRef.current;
+    const retained=currentPlaybackIds.current.filter(id=>!recoveredLanes.current.has(id)&&graphs.current[id]?.correctionNativeIds===null).map(id=>media.current[id]);
+    const peer=retained.length===1?selectRunningChannelAnchor(retained):selectRetainedPeerClock(retained);
+    const pcm=nativePcm.current?.clock;
+    const stoppedAt=pcm?.active?pcm.positionSeconds():[...recoveredLanes.current.values()].find(lane=>lane.clock.active)?.clock.positionSeconds()
+      ??(wantsPlayback.current?peer?.currentTime:undefined)??positionRef.current;
     playRequest.current += 1;
     wantsPlayback.current = false;
     stopNativePcm(true);
@@ -1019,13 +1026,10 @@ export function useStemTransport(
     setStarting(false);
     for (const element of Object.values(media.current)) element?.pause();
     stopRecoveredLanes();
-    if(recovered){
-      // Freeze the actual deck playhead and output, not a seek into a
-      // paused decoder. On WebKit a redundant paused seek can advance
-      // its reported media clock by buffered chunks.
-      positionRef.current=stoppedAt;setPosition(stoppedAt);
-      if(masterGain.current)masterGain.current.gain.value=0;
-    }
+    // Commit the exact position synchronously for save and later Resume,
+    // not the display's half-second slider or the last animation frame.
+    positionRef.current=stoppedAt;setPosition(stoppedAt);
+    if(recovered&&masterGain.current)masterGain.current.gain.value=0;
     liveLayers.current?.pause();
     stopClock();
     setPlaying(false);
@@ -1149,26 +1153,35 @@ export function useStemTransport(
         settleSupersededRequest(elements);
         return;
       }
-      // Explicit pause/Play or seek may leave the isolated HTML decoder
-      // terminal even though its PCM replacement played correctly. Reopen
-      // only that decoder while the deck is intentionally paused; prevent
-      // the UI metadata callback from racing this controlled restart.
-      const poisoned=elements.filter(element=>poisonedMedia.current.has(element));
-      if(poisoned.length){
-        for(const element of elements)element.pause();
-        await Promise.all(poisoned.map(async element=>{
-          element.dataset.waveyardRecovery="native-eof";
-          try{
-            element.load();
-            const deadline=performance.now()+1500;
-            while(request===playRequest.current&&!element.error&&element.readyState<2&&performance.now()<deadline)
-              await new Promise<void>(resolve=>setTimeout(resolve,12));
-            if(request!==playRequest.current)return;
-            if(element.error||element.readyState<2)throw new Error("The recovered stem could not reopen its decoder.");
-            poisonedMedia.current.delete(element);
-          }finally{delete element.dataset.waveyardRecovery;}
-        }));
-        if(request!==playRequest.current){settleSupersededRequest(elements);return;}
+      // An isolated PCM repair never disturbs retained playing peers. On an
+      // explicit subsequent restart, however, WebKit can retain a stale
+      // decoder clock in *other* paused lanes. A real hosted replay resumed
+      // with one lane at EOF and another 464ms adrift. Reopen the entire
+      // already-paused bank as one bounded transaction, then seek all lanes
+      // to the last accepted playhead after they are ready. This is not an
+      // in-flight correction and must not change any accepted source IDs.
+      const poisoned=elements.some(element=>poisonedMedia.current.has(element));
+      if(poisoned){
+        stopClock();setPlaying(false);
+        const marker="native-reopen:"+request;
+        for(const element of elements){
+          element.pause();element.preload="auto";
+          element.dataset.waveyardRecovery=marker;
+          // If the transaction is superseded or fails, retry the entire
+          // unresolved bank rather than accidentally trusting half of it.
+          poisonedMedia.current.add(element);
+        }
+        try{
+          for(const element of elements)element.load();
+          const deadline=performance.now()+1500;
+          while(request===playRequest.current&&elements.every(element=>!element.error)
+            &&elements.some(element=>element.readyState<2)&&performance.now()<deadline)
+            await new Promise<void>(resolve=>setTimeout(resolve,12));
+          if(request!==playRequest.current){settleSupersededRequest(elements);return;}
+          if(elements.some(element=>element.error||element.readyState<2))throw new Error("The paused stem bank could not reopen its decoders.");
+        }finally{
+          for(const element of elements)if(element.dataset.waveyardRecovery===marker)delete element.dataset.waveyardRecovery;
+        }
       }
       // Keep the lead paused during donor preparation. Seek and preroll
       // afterwards so buffered media do not go idle during a long decode.
@@ -1210,6 +1223,7 @@ export function useStemTransport(
           await clock.start(lanes, start);
           if (request !== playRequest.current || nativePcm.current?.clock !== clock) { clock.stop(); return; }
           liveLayers.current?.sync(playbackIds);
+          for(const element of elements)poisonedMedia.current.delete(element);
           setNativePcmStatus("shared"); setStarting(false); setPlaying(true);
           return;
         } catch (cause) {
@@ -1238,6 +1252,10 @@ export function useStemTransport(
           settleSupersededRequest(elements);
           return;
         }
+      }
+      if(poisoned&&elements.some(element=>element.error||element.ended||element.seeking
+        ||element.readyState<2||Math.abs(element.currentTime-start)>.075)){
+        throw new Error("The reopened stem bank could not verify its saved start position. Activate Play stems to retry.");
       }
       // Start every stem through a bounded helper. WebKit is allowed to leave
       // element.play() pending forever even though the media started: the
@@ -1278,6 +1296,7 @@ export function useStemTransport(
         );
       }
       if (!startedTogether) liveLayers.current?.sync(playbackIds);
+      if(poisoned)for(const element of elements)poisonedMedia.current.delete(element);
       setStarting(false);
       setPlaying(true);
     } catch (cause) {
@@ -1290,7 +1309,7 @@ export function useStemTransport(
       );
       pause();
     }
-  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm,stopRecoveredLanes]);
+  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm,stopRecoveredLanes,stopClock]);
   replayCurrent.current = play;
 
   useEffect(() => {
