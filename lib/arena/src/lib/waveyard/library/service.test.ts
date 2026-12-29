@@ -7363,7 +7363,7 @@ test("backing bank comparison measures exact Standard and complete Deep banks wi
 test("real complete Standard and Deep banks compare when available and retain a six-lane listening audition",
  {skip:!process.env.WAVEYARD_REAL_DEEP_AUDITION_MANIFEST},async()=>{
  const manifest=JSON.parse(readFileSync(process.env.WAVEYARD_REAL_DEEP_AUDITION_MANIFEST!,"utf8")) as {
-  reportPath:string;playOnce?:boolean;bed:{path:string;sha256:string;frames:number;standard?:Bank;deep:Bank};
+  reportPath:string;playOnce?:boolean;expectedOrdinaryPhysicalRatio?:number;bed:{path:string;sha256:string;frames:number;standard?:Bank;deep:Bank};
   voice:{path:string;sha256:string;frames:number;standard?:Bank;deep?:Bank};
  };
  type Bank={engine:"mdx"|"demucs";model:string;roles:{role:string;path:string;sha256:string;modelId:string;modelVersion:string}[]};
@@ -7404,6 +7404,77 @@ test("real complete Standard and Deep banks compare when available and retain a 
  const route=await import(new URL("../../../../../../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup/route.ts",import.meta.url).href);
  const call=(body:unknown)=>route.POST(new Request("http://localhost/api/waveyard/projects/"+project.id+"/mashup",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}),{params:Promise.resolve({id:project.id})});
  const selections={vocalsSourceId:voice.id,instrumentalSourceId:bed.id,nativeVocalBankJobId:vocals.job.id,nativeBedBankJobId:deep.job.id};
+ if(process.env.WAVEYARD_COMPARE_ORDINARY==="1"){
+  assert(Number.isFinite(manifest.expectedOrdinaryPhysicalRatio)&&manifest.expectedOrdinaryPhysicalRatio!>=.75&&manifest.expectedOrdinaryPhysicalRatio!<=1.33,"opt-in comparison requires a measured expected frequency-only ratio");
+  assert(!standard,"one exact bank per source is required to compare the actual ordinary UI selection with native");
+  const ordinaryPayload={vocalsSourceId:voice.id,instrumentalSourceId:bed.id,alignmentStrategy:"full-length",stemDecisions:{drums:"retain",bass:"retain",other:"retain",guitar:"retain",piano:"retain"}};
+  const initial=await call({action:"plan",...ordinaryPayload});report.ordinaryInitial={status:initial.status,body:await initial.json()};await checkpoint();
+  const {handleVocalAnalysisJob,handleStemHarmonyAnalysisJob}=await import("../worker-local/stem-analysis");
+  const vt=await import("../types/vocal-analysis"),ht=await import("../types/stem-harmony-analysis"),at=await import("../types/analysis-provenance");
+  const {handleSectionAnalysisJob}=await import("../worker-local/sections");
+  for(const [s,bank] of [[bed,deep],[voice,vocals]] as const){
+   const a=bank.stems.get("vocals")!;
+   const [job]=await db.db.insert(schema.vocalAnalyses).values({projectId:project.id,sourceAssetId:s.id,stemAssetId:a.id,status:"queued",stage:"queued",idempotencyKey:vt.vocalAnalysisIdempotencyKey(a.id,vt.LOCAL_VOCAL_ANALYSIS_ENGINE,vt.LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION),sourceChecksumSha256:s.checksumSha256,stemChecksumSha256:a.sha256,analysisEngine:vt.LOCAL_VOCAL_ANALYSIS_ENGINE,analysisEngineVersion:vt.LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION}).returning();
+   await handleVocalAnalysisJob({vocalAnalysisId:job.id,projectId:project.id,sourceAssetId:s.id,stemAssetId:a.id,analysisEngine:job.analysisEngine,analysisEngineVersion:job.analysisEngineVersion});
+  }
+  const other=deep.stems.get("other")!, [hj]=await db.db.insert(schema.stemHarmonyAnalyses).values({projectId:project.id,sourceAssetId:bed.id,stemAssetId:other.id,status:"queued",stage:"queued",idempotencyKey:ht.stemHarmonyAnalysisIdempotencyKey(other.id),sourceChecksumSha256:bed.checksumSha256,stemChecksumSha256:other.sha256,analysisEngine:ht.LOCAL_STEM_HARMONY_ANALYSIS_ENGINE,analysisEngineVersion:ht.LOCAL_STEM_HARMONY_ANALYSIS_ENGINE_VERSION}).returning();
+  await handleStemHarmonyAnalysisJob({stemHarmonyAnalysisId:hj.id,projectId:project.id,sourceAssetId:bed.id,stemAssetId:other.id,analysisEngine:hj.analysisEngine,analysisEngineVersion:hj.analysisEngineVersion});
+  report.sections={};
+  const {loadSourceProfile}=await import("../studio/mashup-sources");
+  for(const [name,s,bank] of [["bed",bed,deep],["voice",voice,vocals]] as const){
+   const [a]=await db.db.select().from(schema.sourceAnalyses).where(and(eq(schema.sourceAnalyses.sourceAssetId,s.id),eq(schema.sourceAnalyses.status,"complete")));
+   if(!a?.beatGrid){report.sections[name]={status:"missing-source-analysis"};continue;}
+   let [sj]=await db.db.select().from(schema.sourceSectionAnalyses).where(eq(schema.sourceSectionAnalyses.sourceAssetId,s.id));
+   if(!sj){[sj]=await db.db.insert(schema.sourceSectionAnalyses).values({projectId:project.id,sourceAssetId:s.id,sourceAnalysisId:a.id,status:"queued",stage:"queued",idempotencyKey:"ordinary-diagnostic:"+s.id,analysisEngine:at.DESKTOP_SECTION_ENGINE,analysisEngineVersion:at.DESKTOP_SECTION_ENGINE_VERSION,sourceChecksumSha256:s.checksumSha256}).returning();}
+   assert.equal(sj.sourceAnalysisId,a.id);
+   await handleSectionAnalysisJob({sourceSectionAnalysisId:sj.id,projectId:project.id,sourceAssetId:s.id,sourceAnalysisId:a.id,analysisEngine:sj.analysisEngine,analysisEngineVersion:sj.analysisEngineVersion});
+   const [job]=await db.db.select().from(schema.sourceSectionAnalyses).where(eq(schema.sourceSectionAnalyses.id,sj.id));
+   const rows=await db.db.select().from(schema.sourceSections).where(eq(schema.sourceSections.sourceSectionAnalysisId,sj.id));
+   const profile=await loadSourceProfile(project.id,s.id,name==="bed"?"instrumental":"vocals",db.db,{separationJobId:bank.job.id});
+   report.sections[name]={status:job?.status,expectedRows:rows.length,actualRowCount:profile?.sections.length,evidenceStatus:profile?.evidence?.features.sections.status,catalogMs:s.durationSeconds*1000,profileMs:profile?.durationMs,actualLastEndMs:Math.max(0,...rows.map(x=>x.endMs)),retainedLastEndMs:Math.max(0,...(profile?.sections??[]).map(x=>x.endMs))};
+  }
+  await checkpoint();
+  const rr=await call({action:"plan",...ordinaryPayload});const ordinary=await rr.json();report.ordinary={status:rr.status,body:ordinary};await checkpoint();
+  assert.equal(rr.status,200);assert(ordinary.plan.ordinaryDeepPhysicalRate,"independent physical frequency must reach ordinary Full Length");
+  assert.equal(ordinary.plan.ordinaryDeepPhysicalRate.phase,"unverified");
+  assert(Math.abs(ordinary.plan.vocalsStretchRatio-manifest.expectedOrdinaryPhysicalRatio!)<.01);
+  assert.equal(ordinary.plan.segments[0].vocalsFromMs,0);
+  assert.equal(ordinary.plan.segments[0].vocalsToMs,Math.round(manifest.voice.frames/44.1));
+  assert.equal(ordinary.plan.segments[0].localTempoMap,undefined,"never use the rejected grid");
+  assert.equal(ordinary.plan.bedStretchRatio,undefined);
+  const compared=await call({action:"compare",...ordinaryPayload});assert.equal(compared.status,200);
+  const comparison=await compared.json(),candidate=comparison.candidates.find((c:any)=>c.id==="full-length");
+  assert.deepEqual(candidate.plan,ordinary.plan);report.ordinaryComparisonMatches=true;await checkpoint();
+  for(const section of Object.values(report.sections) as any[]){assert.equal(section.expectedRows,section.actualRowCount);assert.equal(section.evidenceStatus,"measured");}
+
+  {
+   const previewResponse=await call({action:"render",...ordinaryPayload});
+   report.ordinary.renderStatus=previewResponse.status;
+   assert.equal(previewResponse.status,200,previewResponse.status===200?"":await previewResponse.text());
+   {
+    const fp=previewResponse.headers.get("x-waveyard-ordinary-preview"),preview=decodeWav16(new Uint8Array(await previewResponse.arrayBuffer()));assert(preview);
+    report.ordinary.previewFrames=preview.frames;report.ordinary.previewFingerprint=fp;await checkpoint();
+    assert.match(fp??"",/^[a-f0-9]{64}$/);{
+     const saved=await call({action:"save",...ordinaryPayload,expectedOrdinaryPreviewFingerprint:fp});const kept=await saved.json();report.ordinary.saveStatus=saved.status;await checkpoint();
+     assert.equal(saved.status,201,JSON.stringify(kept));{
+      assert.equal(kept.ordinaryPreviewFingerprint,fp);
+      const remixRoute=await import(new URL("../../../../../../artifacts/api-server/src/imported/remixes/[id]/route.ts",import.meta.url).href);
+      const reopen=await remixRoute.GET(new Request("http://localhost/api/remixes/"+kept.remix.id),{params:Promise.resolve({id:kept.remix.id})});assert.equal(reopen.status,200);const state=await reopen.json();
+      assert.equal(state.tracks.length,6);
+      assert.deepEqual(new Set(state.tracks.flatMap((t:any)=>t.clips.map((c:any)=>c.stemAssetId))),new Set([vocals.stems.get("vocals")!.id,...[...deep.stems.entries()].filter(([role])=>role!=="vocals").map(([,stem])=>stem.id)]));
+      report.ordinary.savedRoleCount=state.tracks.length;report.ordinary.savedStemIDs=state.tracks.flatMap((t:any)=>t.clips.map((c:any)=>c.stemAssetId));
+      const [job]=await db.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,requestedById:owner,idempotencyKey:"ordinary-deep:"+randomUUID(),format:"wav",sampleRate:sr,channels:2}).returning();
+      const {handleExportJob}=await import("../worker-local/export");await handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,format:"wav"});
+      const [asset]=await db.db.select().from(schema.exportAssets).where(eq(schema.exportAssets.exportJobId,job.id));assert(asset);
+      const local=path.join(root!,"real-ordinary-deep-export.wav");await getStorage().getToFile(asset.storageKey,local);const output=decodeWav16(readFileSync(local));assert(output&&output.frames===preview.frames);let diff=0;
+      if(output.frames===preview.frames){for(let i=0;i<preview.samples.length;i++)diff+=Math.abs(preview.samples[i]!-output.samples[i]!);diff=diff/preview.samples.length*32768;}
+      assert(diff<=2);report.ordinary.export={frames:output.frames,meanSampleLevelDelta:diff};
+     }
+    }
+   }
+  }
+  await checkpoint();
+ }
  const listed=await call({action:"native-banks",...selections});assert.equal(listed.status,200,await listed.clone().text());const banks=await listed.json();
  const b=banks.bedOptions.find((o:any)=>o.jobId===deep.job.id);assert(b);
  if(standard){
@@ -7417,6 +7488,7 @@ test("real complete Standard and Deep banks compare when available and retain a 
  if(reply.status===422){assert.equal(typeof proposed.error,"string");console.log("Real Deep route withheld:",proposed.error);return;}
  assert.equal(reply.status,200,JSON.stringify(proposed));assert.match(proposed.nativePlanFingerprint,/^[a-f0-9]{64}$/);
  const plan=proposed.nativeRolePlan;assert.equal(plan.roles.length,6);assert.equal(plan.leadSourceId,bed.id);
+ if(process.env.WAVEYARD_COMPARE_ORDINARY==="1"){assert(plan.nativeDeepPhysicalRate);assert(Math.abs(plan.nativeDeepPhysicalRate.durationRatio-report.ordinary.body.plan.vocalsStretchRatio)<.001);report.ordinaryNativeFrequencyMatches=true;await checkpoint();}
  if(manifest.playOnce){assert.equal(plan.nativeVocalPlayOnce,true);assert.equal(plan.roles.find((r:any)=>r.role==="vocals").passes.length,1);assert.equal(plan.durationFrames,manifest.bed.frames);}
  if(plan.nativeDeepPhysicalRate){
   assert.equal(plan.nativeDeepPhysicalRate.phase,"unverified");

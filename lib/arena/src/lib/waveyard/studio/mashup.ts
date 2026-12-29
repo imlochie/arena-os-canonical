@@ -14,6 +14,9 @@
  */
 
 import { pitchShift, timeStretch, type TimeStretchMapPoint } from "../elastic";
+import {acceptedOrdinaryDeepPhysicalRate,type OrdinaryDeepPhysicalRateDecision} from "./ordinary-deep-physical-rate";
+export type {OrdinaryDeepPhysicalRateDecision} from "./ordinary-deep-physical-rate";
+import type {NativeDeepPhysicalRate} from "./native-deep-physical-rate";
 import type { FullLengthVocalHarmonyFit } from "./full-length-vocal-harmony";
 export { fitFullLengthVocalHarmony, measureVocalBackingPitchBank, chooseJointLoopVocalPlacement } from "./full-length-vocal-harmony";
 import type { FullLengthBassFit } from "./full-length-bass-fit";
@@ -240,6 +243,8 @@ export type MashupArrangement = {
 };
 
 export type MashupPlan = {
+  /** Checksum-bound frequency only; donor phase remains unverified. */
+  ordinaryDeepPhysicalRate?:NativeDeepPhysicalRate;
   vocalHarmonyFit?: FullLengthVocalHarmonyFit;
   /** Independent, full-length placed bass harmonic decision. */
   donorBassFit?: FullLengthBassFit;
@@ -3169,7 +3174,7 @@ function grooveAwareBedEntry(
 export function planMashup(
   vocals: MashupSourceProfile,
   bed: MashupSourceProfile,
-  options: { strategy?: MashupAlignmentStrategy; jointTempo?: boolean; allowMeasuredVocalRateCenter?: boolean; fullLengthEntryCandidateMs?:number } = {},
+  options: { strategy?: MashupAlignmentStrategy; jointTempo?: boolean; allowMeasuredVocalRateCenter?: boolean; fullLengthEntryCandidateMs?:number; ordinaryDeepPhysicalRate?:OrdinaryDeepPhysicalRateDecision } = {},
 ): MashupPlanResult {
   const strategy = options.strategy ?? "phrase-aware";
   vocals = profileFromCurrentEvidence(vocals);
@@ -3325,6 +3330,26 @@ export function planMashup(
     stretchRatio = 1.0;
     warnings.push("Automatic tempo stretching withheld (ratio 1.0): neither a verified BPM nor a sufficiently supported current beat grid is available for both tracks.");
     rationale.push("vocals remain at natural speed (1.000×): tempo evidence is unverified on at least one track.");
+  }
+
+  // The legacy paired grid may be self-consistently aligned to the wrong
+  // 3:2 subdivision. Prefer the independently corroborated frequency
+  // only when the exact donor/bed sources and old family agree with this
+  // proposal. Do not reuse those rejected beat indices to derive phase.
+  const physicalRate=strategy==="full-length"&&!leadClockGoverns&&trustedBedBpm!==null&&trustedVocalBpm!==null
+    &&!vocals.stemGrooves?.length
+    ?acceptedOrdinaryDeepPhysicalRate(options.ordinaryDeepPhysicalRate,vocals,bed,stretchRatio,effectiveVocalBpm,masterBpm):null;
+  if(physicalRate){
+    stretchRatio=physicalRate.durationRatio;
+    vocals={...vocals,beatGridMs:null,beatConfidence:null,beatGridAlignmentConfidence:null,
+      downbeatGridMs:null,downbeatConfidence:null,pocket:null,backbeatParity:null,
+      sections:vocals.sections.map(section=>({...section,startBeatIndex:undefined,endBeatIndex:undefined,passageFingerprint:null}))};
+    for(let i=rationale.length-1;i>=0;i--)
+      if(/vocals stay at natural speed|vocals are time-stretched|tempo octave resolved|tempos are near-equal/.test(rationale[i]!))rationale.splice(i,1);
+    for(let i=warnings.length-1;i>=0;i--)
+      if(warnings[i]!.startsWith("Tempo octave is ambiguous"))warnings.splice(i,1);
+    rationale.push(`Independently measured source and isolated drum pulse frequencies replace the unsupported donor three-to-two family: complete vocal duration ×${stretchRatio.toFixed(4)} instead of ×${physicalRate.previousRatio.toFixed(4)}; backing remains native.`);
+    warnings.push("Physical pulse frequency is corroborated; donor beat phase, bar meter, phrase placement and backing repeat seam are not established. The rejected donor grid is not used for local warps.");
   }
 
   // Enforce trustedAnalysisKey strictly: missing confidence means untrusted evidence,
@@ -3717,6 +3742,7 @@ export function planMashup(
 
   const plan: MashupPlan = {
       engine: MASHUP_PLANNER_ENGINE,
+      ...(physicalRate?{ordinaryDeepPhysicalRate:physicalRate}:{}),
       alignmentStrategy: strategy,
       masterBpm,
       vocalsStretchRatio: stretchRatio,
@@ -3913,6 +3939,7 @@ export function compareMashupAlignmentCandidates(
     jointTempo?: boolean;
     fullLength?: { vocals: MashupSourceProfile; bed: MashupSourceProfile };
     allowMeasuredVocalRateCenter?: boolean;
+    ordinaryDeepPhysicalRate?:OrdinaryDeepPhysicalRateDecision;
   } = {},
 ): MashupAlignmentCandidate[] {
   return MASHUP_ALIGNMENT_CANDIDATES.map(({ id, title }) => {
@@ -3920,6 +3947,7 @@ export function compareMashupAlignmentCandidates(
     const result = planMashup(full?.vocals ?? vocals, full?.bed ?? bed, {
       strategy: id, jointTempo: full ? false : options.jointTempo,
       allowMeasuredVocalRateCenter: id === "full-length" && options.allowMeasuredVocalRateCenter,
+      ordinaryDeepPhysicalRate:id==="full-length"?options.ordinaryDeepPhysicalRate:undefined,
     });
     if (!result.ok) {
       return { id, title, available: false, unavailableReason: result.reason, plan: null };

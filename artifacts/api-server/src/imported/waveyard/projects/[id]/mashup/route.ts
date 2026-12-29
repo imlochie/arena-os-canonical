@@ -56,6 +56,7 @@ import {fitNativeFusedBass} from "@workspace/arena/lib/waveyard/studio/native-fu
 import {fitNativeMeterAlias} from "@workspace/arena/lib/waveyard/studio/native-meter-alias";
 import {fitSharedClockDrumRestart} from "@workspace/arena/lib/waveyard/studio/native-shared-clock-drum";
 import {analysePhysicalDrumSource,fitNativeDrumPhysicalClock,type PhysicalSourcePulse} from "@workspace/arena/lib/waveyard/studio/native-drum-physical-clock";
+import type {OrdinaryDeepPhysicalRateDecision} from "@workspace/arena/lib/waveyard/studio/mashup";
 import {measureDeepRateWitness,selectNativeDeepPhysicalRate,type DeepRateWitness} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate";
 import {weightedPulseEnvelope} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
 import {fitNativeMelodicRestart,type NativeMelodicRestartRefusal} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
@@ -1695,6 +1696,50 @@ const validNativeClockMetadata=(c:NativeClockMetadata|null):boolean=>Boolean(c&&
  c.beatGridMs.length>=9&&c.beatGridMs.every((x,i)=>Number.isFinite(x)&&x>=0&&(!i||x>c.beatGridMs[i-1]!)));
 const verifiedRoleMetadata=(s:NativeRolePcm)=>[s.sourceId,s.sourceChecksumSha256,s.role,s.stemChecksumSha256,s.sampleRate,s.pcm.length/2];
 
+/** Same exact-original + isolated-drums physical frequency witness as the
+ * native Deep audition, for ordinary Full Length with an intact Deep bed.
+ * The selected source bank and frame geometry must agree first; no donor
+ * role substitutions or unverified phase correction are allowed. */
+async function ordinaryDeepPhysicalRate(input:{
+ userId:string;projectId:string;tempDir:string;voice:MashupSourceProfile;bed:MashupSourceProfile;
+ voiceBank:BedSource;bedBank:BedSource;vocalAudio:Float32Array;bedAudio:Float32Array;legacyRatio:number;
+}):Promise<OrdinaryDeepPhysicalRateDecision|undefined>{
+ const {projectId,userId,voice,bed,voiceBank,bedBank}=input;
+ const exact=(profile:MashupSourceProfile,bank:BedSource,roles:readonly NativePhysicalRole[])=>!!profile.sourceAssetId&&!!profile.sourceChecksumSha256&&
+  !!bank.info.separationJobId&&bank.allStems.length===roles.length&&roles.every(role=>bank.allStems.filter(s=>s.stemType===role).length===1)&&
+  new Set(bank.allStems.map(s=>s.checksumSha256)).size===roles.length&&bank.allStems.every(s=>s.projectId===projectId&&s.sourceAssetId===profile.sourceAssetId&&s.separationJobId===bank.info.separationJobId&&/^[a-f0-9]{64}$/.test(s.checksumSha256??""));
+ if(!exact(bed,bedBank,NATIVE_DEEP_ROLES)||(!exact(voice,voiceBank,NATIVE_ROLES)&&!exact(voice,voiceBank,NATIVE_DEEP_ROLES)))return;
+ if(voice.durationMs<45000||voice.durationMs>300000||bed.durationMs<45000||bed.durationMs>300000)return;
+ // A weak source pulse alone is not an alternate clock. Bound the analysis
+ // to the exact two complete masters, not a short crop or a summed bed.
+ await mkdir(input.tempDir,{recursive:true});
+ const measured=await Promise.all([[bed,bedBank,input.bedAudio],[voice,voiceBank,input.vocalAudio]].map(async ([profile,bank,audio])=>{
+  const p=profile as MashupSourceProfile,b=bank as BedSource,pcm=audio as Float32Array;
+  const drum=b.allStems.find(s=>s.stemType==="drums")!;
+  const original=await sourcePcm(projectId,p.sourceAssetId!,input.tempDir,true);
+  const drums=await stemPcm(drum.storageKey,drum.checksumSha256);
+  if(!original||original.checksumSha256!==p.sourceChecksumSha256||!drums||drums.length!==original.pcm.length||
+    pcm.length!==original.pcm.length||Math.abs(p.durationMs-original.pcm.length/2/44.1)>1)return null;
+  const clockKey=verifiedNativeAnalysisKey({userId,projectId},"source-clock",
+   ["shared-source-clock-v3",p.sourceAssetId,original.checksumSha256,drum.id,drum.checksumSha256,44100,original.pcm.length/2]);
+  const assessed=nativeSourceClockCache.remember(clockKey,()=>analyseNativeSourceClock(original.pcm,drums),v=>v.ok&&validNativeClockMetadata(v.metadata));
+  if(!assessed.ok)return null;
+  const metadata=assessed.metadata;
+  const key=verifiedNativeAnalysisKey({userId,projectId},"source-clock",["deep-physical-rate-v1-high-subdivision",clockKey]);
+  const witness=nativeDeepRateCache.remember(key,()=>{
+   const raw=analyseStereoPcm(original.pcm);
+   return raw.bpm?measureDeepRateWitness({sourceId:p.sourceAssetId!,sourceChecksumSha256:original.checksumSha256,drumChecksumSha256:drum.checksumSha256!,sourcePcm:original.pcm,drumPcm:drums,originalBpm:raw.bpm,originalCandidates:raw.bpmCandidates??[],selectedBpm:metadata.bpm}):null;
+  },()=>true);
+  if(!witness)return null;
+  const clock:NativeRoleClock={sourceId:p.sourceAssetId!,sourceChecksumSha256:original.checksumSha256,stemChecksums:{drums:drum.checksumSha256!},frames:original.pcm.length/2,sampleRate:44100,...metadata};
+  return {clock,witness};
+ }));
+ const [lead,donor]=measured;
+ if(!lead||!donor||lead.witness.selectedFamily!=="same-octave"||donor.witness.selectedFamily!=="unsupported-three-to-two")return;
+ const proof=selectNativeDeepPhysicalRate({lead:lead.clock,donor:donor.clock,witnesses:[lead.witness,donor.witness],previousRatio:input.legacyRatio});
+ return proof?{proof,lead:lead.clock,donor:donor.clock}:undefined;
+}
+
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const tempDir = join(tmpdir(), `arena-mashup-${randomUUID()}`);
   try {
@@ -2755,6 +2800,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
       }
       const fittedDrumRecommendation=(plan:MashupPlan,voice:MashupSourceProfile,lead:MashupSourceProfile):DonorDrumRecommendation=>{
+        if(plan.ordinaryDeepPhysicalRate)return {outcome:"unavailable",measurements:null,reason:"The donor's earlier beat family is uncorroborated. Frequency-only fit cannot establish a drum phase or recommend a swap."};
         if(!fittedDrumDurations)return {outcome:"unavailable",measurements:null,reason:"Current separate drum assets and timing evidence could not be verified for this fitted Full Length arrangement."};
         const leadGrid=trustedAnalysisBeatGrid(lead.beatGridMs,lead.bpmConfidence,lead.beatConfidence);
         const voiceGrid=trustedAnalysisBeatGrid(voice.beatGridMs,voice.bpmConfidence,voice.beatConfidence);
@@ -2776,7 +2822,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const melodic = deliveryMelodicBank(plannedBedAudio.analysisStemPcms);
         if (!melodic) return;
         const leadGrid=trustedAnalysisBeatGrid(lead.beatGridMs,lead.bpmConfidence,lead.beatConfidence);
-        const voiceGrid=trustedAnalysisBeatGrid(voice.beatGridMs,voice.bpmConfidence,voice.beatConfidence);
+        const voiceGrid=plan.ordinaryDeepPhysicalRate?null:trustedAnalysisBeatGrid(voice.beatGridMs,voice.bpmConfidence,voice.beatConfidence);
         const leadDrum=resolvedBedSource.allStems.find(s=>s.stemType==="drums"),voiceDrum=resolvedVocalSource.allStems.find(s=>s.stemType==="drums");
         const lp=grooveEvidence.drumProvenance,dp=donorGrooveEvidence.drumProvenance;
         const pauseClocks=leadGrid&&voiceGrid&&leadDrum&&voiceDrum&&lp&&dp&&
@@ -2861,9 +2907,24 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         && plannedBedAudio.analysisStemPcms.some(s=>s.stemType==="bass")
         && plannedBedAudio.analysisStemPcms.some(s=>["other","guitar","piano"].includes(s.stemType))
       );
+      const appendStructuralEntryWarning=(plan:MashupPlan,profile:MashupSourceProfile)=>{
+        const at=plan.segments[0]?.mashupStartMs;
+        if(at!==undefined&&profile.sections.length>0&&!profile.sections.some(section=>Math.abs(section.startMs-at)<=120))
+          plan.warnings.push("The vocal clip start does not coincide with a measured retained-bed section boundary. Beat/phrase timing is not proof of a verse or chorus match; treat this as structurally unverified.");
+      };
+      let physicalRateDecision:OrdinaryDeepPhysicalRateDecision|undefined;
+      if(fullLength&&plannedVocalAudio&&plannedBedAudio?.ok&&!donorStemsForPlan.size&&
+        Object.values(stemDecisions).every(decision=>decision==="retain")&&resolvedBedSource.allStems.length===6){
+        const legacy=planMashup(fullLength.vocals,fullLength.bed,{strategy:"full-length",jointTempo:false,allowMeasuredVocalRateCenter});
+        if(legacy.ok){
+          try{physicalRateDecision=await ordinaryDeepPhysicalRate({userId:user.id,projectId,tempDir,
+            voice:fullLength.vocals,bed:fullLength.bed,voiceBank:resolvedVocalSource,bedBank:resolvedBedSource,
+            vocalAudio:plannedVocalAudio,bedAudio:plannedBedAudio.pcm,legacyRatio:legacy.plan.vocalsStretchRatio});}catch{/* no alternate frequency from unavailable exact evidence */}
+        }
+      }
       if (action === "compare") {
         const bedInfo = await inspectBed(projectId, bedId);
-        const candidates = compareMashupAlignmentCandidates(vocals, bed, { jointTempo: true, fullLength, allowMeasuredVocalRateCenter })
+        const candidates = compareMashupAlignmentCandidates(vocals, bed, { jointTempo: true, fullLength, allowMeasuredVocalRateCenter,ordinaryDeepPhysicalRate:physicalRateDecision })
           .map((candidate) => ({
             ...candidate,
             drumRecommendation,
@@ -2873,6 +2934,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           applyVocalHarmony(candidate.plan); applyDeliveryFit(candidate.plan,fullLength.bed,fullLength.vocals);
           candidate.drumRecommendation=fittedDrumRecommendation(candidate.plan,fullLength.vocals,fullLength.bed);
         }
+        for(const candidate of candidates)if(candidate.plan)appendStructuralEntryWarning(candidate.plan,candidate.id==="full-length"&&fullLength?fullLength.bed:bed);
         return Response.json({
           candidates,
           composition: compositionForPlan,
@@ -2890,6 +2952,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         // that source to a compromise tempo whenever a donor is selected.
         jointTempo: alignmentStrategy !== "full-length",
         allowMeasuredVocalRateCenter,
+        ordinaryDeepPhysicalRate:physicalRateDecision,
       });
       if (!planned.ok) {
         return Response.json({ error: planned.reason }, { status: 422 });
@@ -3002,13 +3065,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
       }
       if(alignmentStrategy==="full-length")drumRecommendation=fittedDrumRecommendation(planned.plan,vocals,bed);
-      const plannedVocalClipStart = planned.plan.segments[0]?.mashupStartMs;
-      if (plannedVocalClipStart !== undefined && bed.sections.length > 0
-        && !bed.sections.some((section) => Math.abs(section.startMs - plannedVocalClipStart) <= 120)) {
-        planned.plan.warnings.push(
-          "The vocal clip start does not coincide with a measured retained-bed section boundary. Beat/phrase timing is not proof of a verse or chorus match; treat this as structurally unverified.",
-        );
-      }
+      appendStructuralEntryWarning(planned.plan,bed);
       if (action === "plan") {
         const bedInfo = await inspectBed(projectId, bedId);
         return Response.json({

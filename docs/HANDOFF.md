@@ -2,6 +2,50 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-29 AEST: ordinary Full Length frequency agreement and bounded isolated PCM recovery
+
+The same complete rights-verified CC0 Deep banks exposed an ordinary Full
+Length duration ratio of 0.833335 versus native 1.230779: both earlier
+arrangements rendered and persisted accurately, but the pacing decision
+disagreed. The ordinary planner now uses the same independently corroborated
+original/isolated-drum physical frequency only for an intact, checksum-matching
+Deep bed and complete donor with a rejected donor three-to-two family. It does
+not reuse the rejected donor grid as phase, meter, phrase or local-warp proof.
+A fresh actual production Deep pair selected 1.230856 in both paths. Ordinary
+Full Length rendered 10,038,351 frames, retained six editable tracks, and its
+cold reopen/export matched length with mean PCM16 deviation 0.6184 levels.
+Native rendered 9,936,968 frames with 11 editable clips, 0.3432 levels mean
+deviation after edit/restore/export. Ordinary has a different unverified
+2.299-second entry, not proof of better pocket. Both preserved the complete
+vocal, and the backing remains at its original sample clock. Compare and
+direct ordinary plans now carry the same structural-entry warning. This is
+frequency agreement and lifecycle fidelity, **not sonic or listening parity**.
+
+The exact source-duration resolver retains current, unanimously decoded
+section bounds, rather than rounding away closing structural evidence. The
+fresh real backing admitted all 45 persisted sections through 199461ms and
+the voice all 39; stale/mixed claims and out-of-bound tails fail the complete
+evidence gate. The DB tests cover both upward and downward catalog rounding.
+The optional real-bank acceptance test can compare ordinary/native routes
+using the same verified local complete bank manifest and an explicitly
+measured expected physical ratio; no external protected music is acquired.
+
+WebKit's HTML media decoder previously reported an isolated false-EOF
+recovery over a second ahead of retained peers. A timestamp-coded diagnostic
+showed the subsequent media clock and decoded signal could disagree, so no
+fixed browser offset is assumed. The unity-tempo recovery now starts exact,
+bounded PCM windows for the failed lane only on the existing AudioContext,
+while its terminal media decoder stays gated. Retained peers are untouched.
+The permanent real WebKit control recovered audible exact source samples in
+81ms, then the second window was contiguous and within the existing 150ms peer
+bound; explicit pause silenced output and resumed real session playback,
+live-swap continuity and Studio handoff passed. The test also retains the
+400ms recovery bound and verifies source-frame samples rather than accepting
+an unpaused stale decoder. A deliberate user seek/pause/rate change supersedes
+the recovery; a non-unity or unsupported PCM recovery fails visibly instead
+of playing an unverified role. Cross-browser hosted acceptance remains
+required on the combined revision.
+
 ## 2026-12-29 AEST: five complete production lifecycles, musical decisions open
 
 On verified public b4dfb8d, all seven hosted workflows passed. The pinned

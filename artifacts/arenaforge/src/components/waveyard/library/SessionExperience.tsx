@@ -1759,6 +1759,10 @@ function SessionDeck({
               // Replacing a playing element's src (Swap/Undo) resets its
               // clock and pauses it. Join the running deck, not donor time 0.
               const element = event.currentTarget;
+              // The EOF-recovery transport owns this lane's decoder until
+              // it has joined the verified peers. A metadata handler must
+              // not independently seek or play it during that recovery.
+              if(element.dataset.waveyardRecovery)return;
               const anchor = Object.values(mediaElements.current).find(
                 (peer) => peer && peer !== element && !peer.paused && !peer.ended,
               );
@@ -1771,7 +1775,10 @@ function SessionDeck({
               }
             }}
             onCanPlay={() => { if (isStaged) void finishHandoff(); }}
-            onError={() => {
+            onError={(event) => {
+              // A verified PCM lane has its own bounded failure path; the
+              // deliberately retired HTML decoder no longer owns its audio.
+              if(event.currentTarget.dataset.waveyardRecovery)return;
               if (pendingHandoff.current?.target.playback?.assetIds.includes(assetId)) {
                 const pending = pendingHandoff.current;
                 pendingHandoff.current = null;
@@ -1788,7 +1795,8 @@ function SessionDeck({
               // A staged or stale node, or one channel's isolated EOF, is
               // never authority to end the still-playing complete bank.
               if(transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing"||
-                item===null||mediaElements.current[assetId]!==event.currentTarget||!assetIds.includes(assetId))return;
+                item===null||mediaElements.current[assetId]!==event.currentTarget||!assetIds.includes(assetId)
+                ||assetIds.some(id=>transport.recoveredLanePlaying(id)))return;
               const current=assetIds.flatMap(id=>{
                 const element=mediaElements.current[id];
                 return element?[{assetId:id,ended:element.ended,currentTime:element.currentTime}]:[];

@@ -77,3 +77,15 @@ test("no restart of true ending, short lane, one peer, or conflicting clocks",()
  const short={...dead,duration:10,currentTime:10};assert.equal(selectPrematureEndRecoveryAnchor(short,[short,lane(12),lane(12.01),lane(12.02)]),undefined);
  assert.equal(selectPrematureEndRecoveryAnchor({...dead,seeking:true},[dead,lane(12),lane(12.01),lane(12.02)]),undefined);
 });
+
+test("corroborated ended event can start one immediate recovery without a second RAF",()=>{
+ const g=new PausedChannelRecovery();
+ assert.equal(g.beginPrematureEnd("drums"),"resume");
+ assert(g.isPending("drums"));
+ assert.equal(g.beginPrematureEnd("drums"),"none");
+ g.settled("drums");
+ assert(!g.isPending("drums"));
+ assert.equal(g.beginPrematureEnd("drums"),"fail");
+ const next=new PausedChannelRecovery();
+ assert.equal(next.beginPrematureEnd("drums"),"resume");
+});

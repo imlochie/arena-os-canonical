@@ -48,6 +48,7 @@ import { isCurrentDesktopAnalysis } from "../types/analysis-provenance";
 import { recoverBeatGridAlignmentConfidence } from "../types/analysis-confidence";
 import { parsePassageFingerprint } from "../types/passage-compatibility";
 import { usableBeatGrid } from "../types/beat-grid";
+import { sessionSectionDurationMs, type SourceSection } from "../types/source-sections";
 import { hasReliableSessionDownbeatEvidence } from "../session-dj-controls";
 import {
   measuredEvidence,
@@ -132,6 +133,9 @@ export async function loadSourceProfile(
     ? await database
       .select({
         id: sourceSections.id,
+        sectionIndex: sourceSections.sectionIndex,
+        startBar: sourceSections.startBar,
+        endBar: sourceSections.endBar,
         label: sourceSections.label,
         startMs: sourceSections.startMs,
         endMs: sourceSections.endMs,
@@ -155,7 +159,9 @@ export async function loadSourceProfile(
       ))
       .orderBy(asc(sourceSections.startMs))
     : [];
-  const sections = sectionRows.filter((section: typeof sectionRows[number]) =>
+  // Validate identity and fingerprint before using a precise decoded
+  // duration. No individual fingerprint may extend the catalog on its own.
+  const currentCandidates: SourceSection[] = sectionRows.filter((section: typeof sectionRows[number]) =>
     section.analysisEngine === sectionAnalysis?.analysisEngine
     && section.analysisEngineVersion === sectionAnalysis?.analysisEngineVersion
     && section.sourceChecksumSha256 === asset.checksumSha256
@@ -163,7 +169,6 @@ export async function loadSourceProfile(
     && Number.isSafeInteger(section.endMs)
     && section.startMs >= 0
     && section.endMs > section.startMs
-    && section.endMs <= Math.round(asset.durationSeconds * 1000)
     && typeof section.label === "string"
     && Number.isFinite(section.labelConfidence)
     && section.labelConfidence >= 0
@@ -172,21 +177,34 @@ export async function loadSourceProfile(
     && section.structuralConfidence >= 0
     && section.structuralConfidence <= 1,
   ).map((section: typeof sectionRows[number]) => ({
-    id: section.id,
-    label: section.label,
-    startMs: section.startMs,
-    endMs: section.endMs,
-    startBeatIndex: section.startBeatIndex,
-    endBeatIndex: section.endBeatIndex,
+    ...section,
     passageFingerprint: parsePassageFingerprint(section.passageFingerprint, {
       sourceChecksumSha256: asset.checksumSha256,
       startBeatIndex: section.startBeatIndex,
       endBeatIndex: section.endBeatIndex,
     }),
   }));
+  const catalogDurationMs = Math.round(asset.durationSeconds * 1000);
+  const hasDecodedClaim = sectionRows.some((row: typeof sectionRows[number]) =>
+    row.passageFingerprint !== null && typeof row.passageFingerprint === "object" &&
+    Object.prototype.hasOwnProperty.call(row.passageFingerprint,"decodedDurationMs"));
+  const decoded = currentCandidates[0]?.passageFingerprint?.decodedDurationMs;
+  const exactDurationConsensus = currentCandidates.length > 0 && currentCandidates.length === sectionRows.length &&
+    decoded !== undefined && Number.isSafeInteger(decoded) && decoded > 0 &&
+    Math.round(decoded / 1000) === asset.durationSeconds &&
+    currentCandidates.every(section => section.passageFingerprint?.decodedDurationMs === decoded);
+  // A genuine unanimously verified decoded bound never widens back to a
+  // rounded-up catalog bound just because a section ends beyond it.
+  const checkedDurationMs = exactDurationConsensus
+    ? sessionSectionDurationMs(currentCandidates,asset.durationSeconds) : catalogDurationMs;
+  const sections = currentCandidates.filter(section => section.endMs <= checkedDurationMs).map(section => ({
+    id: section.id, label: section.label, startMs: section.startMs, endMs: section.endMs,
+    startBeatIndex: section.startBeatIndex, endBeatIndex: section.endBeatIndex,
+    passageFingerprint: section.passageFingerprint,
+  }));
 
   const vocalEvidence = role === "vocals"
-    ? await loadCurrentVocalEvidence(database, projectId, sourceAssetId, asset.checksumSha256, Math.round(asset.durationSeconds * 1000))
+    ? await loadCurrentVocalEvidence(database, projectId, sourceAssetId, asset.checksumSha256, checkedDurationMs)
     : null;
 
   let parsedGrid: number[] | null = null;
@@ -202,7 +220,7 @@ export async function loadSourceProfile(
     try {
       const candidate = JSON.parse(analysis.downbeatGrid);
       if (hasReliableSessionDownbeatEvidence(analysis.downbeatConfidence, candidate)
-        && candidate.every((position: number) => position <= Math.round(asset.durationSeconds * 1000))) {
+        && candidate.every((position: number) => position <= checkedDurationMs)) {
         parsedDownbeatGrid = candidate;
       }
     } catch {
@@ -220,7 +238,8 @@ export async function loadSourceProfile(
     sourceChecksumSha256: analysis.sourceChecksumSha256,
     persistence: "database",
   } : null;
-  const currentSections = sectionAnalysis && sectionRows.length === sections.length
+  const currentSections = sectionAnalysis && sectionRows.length === sections.length &&
+      (!hasDecodedClaim || exactDurationConsensus)
       ? measuredEvidence(sections, {
         analysisId: sectionAnalysis.id,
         analysisEngine: sectionAnalysis.analysisEngine,
@@ -261,7 +280,7 @@ export async function loadSourceProfile(
       .where(eq(harmonyEvents.harmonyAnalysisId, harmonyAnalysis.id))
       .orderBy(asc(harmonyEvents.startMs))
     : [];
-  const persistedHarmony = normaliseHarmonyEvents(harmonyRows, Math.round(asset.durationSeconds * 1000));
+  const persistedHarmony = normaliseHarmonyEvents(harmonyRows, checkedDurationMs);
   let harmonyValue = harmonyAnalysis && persistedHarmony ? persistedHarmony : null;
   let harmonyProvenance: MusicalEvidenceProvenance | null = harmonyValue && harmonyAnalysis ? {
       analysisId: harmonyAnalysis.id,
@@ -278,7 +297,7 @@ export async function loadSourceProfile(
       projectId,
       sourceAssetId,
       sourceChecksumSha256: asset.checksumSha256,
-      durationMs: Math.round(asset.durationSeconds * 1000),
+      durationMs: checkedDurationMs,
       separationJobId: options.separationJobId,
     })
     : null;
@@ -297,7 +316,7 @@ export async function loadSourceProfile(
     source: {
       assetId: asset.id,
       checksumSha256: asset.checksumSha256,
-      durationMs: Math.round(asset.durationSeconds * 1000),
+      durationMs: checkedDurationMs,
     },
     features: {
       tempo: analysis && analysis.bpm !== null && sourceProvenance

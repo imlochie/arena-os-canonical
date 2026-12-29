@@ -32,13 +32,14 @@ import { applyDesktopMigrationsToPGlite } from "../worker-local/pglite-migration
 import { planMashup, renderMashup, type MashupSourceProfile } from "./mashup";
 import { loadSourceProfile } from "./mashup-sources";
 import { trustedAnalysisBeatGrid } from "../types/analysis-confidence";
+import { normalizeSourceSections } from "../types/source-sections";
 import {
   DESKTOP_ANALYSIS_ENGINE,
   DESKTOP_ANALYSIS_ENGINE_VERSION,
   DESKTOP_SECTION_ENGINE,
   DESKTOP_SECTION_ENGINE_VERSION,
   DESKTOP_STEM_ANALYSIS_ENGINE,
-  DESKTOP_STEM_ANALYSIS_ENGINE_VERSION,
+  DESKTOP_HARMONY_ANALYSIS_ENGINE_VERSION,
   DESKTOP_VOCAL_ANALYSIS_ENGINE_VERSION,
 } from "../types/analysis-provenance";
 import { PASSAGE_FINGERPRINT_ENGINE, PASSAGE_FINGERPRINT_ENGINE_VERSION, unavailablePassageEvidence } from "../types/passage-compatibility";
@@ -53,6 +54,7 @@ function testPassageFingerprint(
   startBeatIndex = 0,
   endBeatIndex = 16,
   kind: "compatible" | "different" = "compatible",
+  decodedDurationMs?: number,
 ) {
   const compatible = kind === "compatible";
   const measured = <T>(value: T) => ({ status: "measured" as const, value, method: "database acceptance fixture", confidence: 0.95 });
@@ -63,6 +65,7 @@ function testPassageFingerprint(
     sourceChecksumSha256,
     startBeatIndex,
     endBeatIndex,
+    ...(decodedDurationMs === undefined ? {} : { decodedDurationMs }),
     rhythm: measured(Array.from({ length: (endBeatIndex - startBeatIndex) * 4 }, (_, index) =>
       Number(index % 4 === (compatible ? 0 : 1)))),
     chroma: measured(Array.from({ length: 48 }, (_, index) => index % 12 === 0 ? 1 : 0.05)),
@@ -798,7 +801,7 @@ test("deterministic analysis selection and beat snapping gating across competing
       stage: "complete",
       idempotencyKey: `harmony-analysis-${randomUUID()}`,
       analysisEngine: DESKTOP_STEM_ANALYSIS_ENGINE,
-      analysisEngineVersion: DESKTOP_STEM_ANALYSIS_ENGINE_VERSION,
+      analysisEngineVersion: DESKTOP_HARMONY_ANALYSIS_ENGINE_VERSION,
       sourceChecksumSha256: source.checksumSha256,
       completedAt: new Date(),
     }).returning();
@@ -925,7 +928,7 @@ test("deterministic analysis selection and beat snapping gating across competing
     assert.equal(staleVocalProfile?.vocalPitchFrames, undefined);
     assert.equal(staleVocalProfile?.vocalActivityIntervals, undefined);
     await db.update(harmonyAnalyses)
-      .set({ analysisEngineVersion: `${DESKTOP_STEM_ANALYSIS_ENGINE_VERSION}-old` })
+      .set({ analysisEngineVersion: `${DESKTOP_HARMONY_ANALYSIS_ENGINE_VERSION}-old` })
       .where(eq(harmonyAnalyses.id, harmonyAnalysis.id));
     const staleHarmonyProfile = await loadSourceProfile(project.id, source.id, "instrumental", db);
     assert.equal(staleHarmonyProfile?.evidence?.features.harmony.status, "unavailable",
@@ -976,4 +979,35 @@ test("deterministic analysis selection and beat snapping gating across competing
   } finally {
     await client.close();
   }
+});
+
+test("checksum-current source section duration both rounds up and down without admitting forged tail or mixed decoded claims",async()=>{
+ const client=new PGlite();
+ try{
+  await applyDesktopMigrationsToPGlite(client,join(fileURLToPath(new URL("../../../../",import.meta.url)),"desktop-migrations"));
+  const db=drizzle(client),[project]=await db.insert(projects).values({ownerId:randomUUID(),title:"Exact structural duration regression"}).returning();
+  for(const decoded of [9400,9600]){
+   const seconds=Math.round(decoded/1000),checksum=(decoded===9400?"a":"b").repeat(64),grid=Array.from({length:16},(_,i)=>i*600);
+   const [source]=await db.insert(sourceAssets).values({projectId:project.id,originalFilename:"duration-"+decoded+".wav",mimeType:"audio/wav",storageKey:"test/"+decoded,checksumSha256:checksum,durationSeconds:seconds,sampleRate:44100,channels:2,codec:"pcm_s16le",fileSizeBytes:decoded*176}).returning();
+   const [analysis]=await db.insert(sourceAnalyses).values({projectId:project.id,sourceAssetId:source.id,status:"complete",stage:"complete",idempotencyKey:randomUUID(),analysisEngine:DESKTOP_ANALYSIS_ENGINE,analysisEngineVersion:DESKTOP_ANALYSIS_ENGINE_VERSION,sourceChecksumSha256:checksum,bpm:100,bpmConfidence:.95,beatConfidence:.95,beatGrid:JSON.stringify(grid),completedAt:new Date()}).returning();
+   const [job]=await db.insert(sourceSectionAnalyses).values({projectId:project.id,sourceAssetId:source.id,sourceAnalysisId:analysis.id,status:"complete",stage:"complete",idempotencyKey:randomUUID(),analysisEngine:DESKTOP_SECTION_ENGINE,analysisEngineVersion:DESKTOP_SECTION_ENGINE_VERSION,sourceChecksumSha256:checksum,completedAt:new Date()}).returning();
+   const rows=normalizeSourceSections([0,8].map(startBeatIndex=>({startBeatIndex,endBeatIndex:startBeatIndex+8,label:"section",labelConfidence:0,structuralConfidence:.95,passageFingerprint:testPassageFingerprint(checksum,startBeatIndex,startBeatIndex+8,"compatible",decoded)})),grid,{sourceChecksumSha256:checksum,analysisEngine:DESKTOP_SECTION_ENGINE,analysisEngineVersion:DESKTOP_SECTION_ENGINE_VERSION},({sectionIndex})=>source.id+":"+sectionIndex,decoded);
+   assert.equal(rows.length,2);
+   await db.insert(sourceSections).values(rows.map(row=>({...row,projectId:project.id,sourceAssetId:source.id,sourceAnalysisId:analysis.id,sourceSectionAnalysisId:job.id})));
+   const load=()=>loadSourceProfile(project.id,source.id,"instrumental",db);
+   const exact=await load();assert(exact);assert.equal(exact.durationMs,decoded);assert.equal(exact.sections.length,2);assert.equal(exact.sections.at(-1)?.endMs,decoded);assert.equal(exact.evidence?.features.sections.status,"measured");
+   const last=rows[1]!;
+   // For the rounded-up source, an out-of-range final section still fits
+   // the rounded catalog but not the independently measured source.
+   await db.update(sourceSections).set({endMs:decoded+100}).where(eq(sourceSections.id,last.id));
+   const beyond=await load();assert(beyond);assert.equal(beyond.durationMs,decoded);assert.equal(beyond.sections.length,1);assert.equal(beyond.evidence?.features.sections.status,"unavailable");
+   await db.update(sourceSections).set({endMs:decoded,passageFingerprint:testPassageFingerprint(checksum,8,16,"compatible",decoded-1)}).where(eq(sourceSections.id,last.id));
+   const mixed=await load();assert(mixed);assert.equal(mixed.durationMs,seconds*1000);assert.equal(mixed.evidence?.features.sections.status,"unavailable");
+   await db.update(sourceSections).set({passageFingerprint:testPassageFingerprint("f".repeat(64),8,16,"compatible",decoded)}).where(eq(sourceSections.id,last.id));
+   const stale=await load();assert(stale);assert.equal(stale.durationMs,seconds*1000);assert.equal(stale.evidence?.features.sections.status,"unavailable");
+   for(const row of rows)await db.update(sourceSections).set({passageFingerprint:testPassageFingerprint(checksum,row.startBeatIndex,row.endBeatIndex)}).where(eq(sourceSections.id,row.id));
+   const legacy=await load();assert(legacy);assert.equal(legacy.durationMs,seconds*1000);
+   assert.equal(legacy.evidence?.features.sections.status,seconds*1000>=decoded?"measured":"unavailable");
+  }
+ }finally{await client.close();}
 });

@@ -44,9 +44,13 @@ export function selectPrematureEndRecoveryAnchor<T extends {paused:boolean;seeki
 ):T|undefined{
  if(!element.paused||!element.ended||element.seeking||!Number.isFinite(element.duration)||element.duration<=0||
   !Number.isFinite(element.currentTime)||element.currentTime<element.duration-.1||!elements.includes(element))return undefined;
+ return selectRecoveryPeerAnchor(element,elements,element.duration);
+}
+export function selectRecoveryPeerAnchor<T extends {paused:boolean;seeking:boolean;ended:boolean;currentTime:number;duration:number}>(element:T,elements:readonly(T|null|undefined)[],duration:number):T|undefined{
+ if(!elements.includes(element)||!Number.isFinite(duration)||duration<=0)return undefined;
  const others=elements.filter(e=>e!==element);
  const eligible=others.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&!e.seeking&&Number.isFinite(e.currentTime)&&e.currentTime>=0&&
-  Number.isFinite(e.duration)&&e.currentTime<Math.min(element.duration,e.duration)-.5);
+  Number.isFinite(e.duration)&&e.currentTime<Math.min(duration,e.duration)-.5);
  const sorted=[...eligible].sort((a,b)=>a.currentTime-b.currentTime);
  let best:T[]=[];
  for(let i=0;i<sorted.length;i++){
@@ -73,5 +77,11 @@ export class PausedChannelRecovery {
     this.pending.add(id);
     return "resume";
   }
+  beginPrematureEnd(id:string):"none"|"resume"|"fail"{
+    if(this.pending.has(id))return "none";
+    if(this.attempted.has(id))return "fail";
+    this.attempted.add(id);this.pending.add(id);return "resume";
+  }
+  isPending(id:string){return this.pending.has(id);}
   settled(id:string){this.pending.delete(id);this.observed.delete(id);}
 }

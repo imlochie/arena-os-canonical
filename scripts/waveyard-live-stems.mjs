@@ -3186,28 +3186,70 @@ try {
       const audio=[...document.querySelectorAll('[data-role="current"] audio')],target=audio.find(a=>window.audioProbe.assetUrl(a).endsWith("/a-drums"));
       if(!target||!Number.isFinite(target.duration)||target.duration<5)throw Error("Expected a complete retained drums lane");
       const peers=audio.filter(a=>a!==target).map(a=>({a,initial:a.currentTime,interrupted:false,rewound:false}));
-      const observed={faultAt:null,recoveredAt:null,at:null,peerAt:null,peers};
+      // A terminal browser decoder may report a time that is not the
+      // audible PCM. Require a real gated replacement source, exact fixture
+      // frames, audible output and the existing peer-clock/time bounds.
+      const mediaSource=window.audioProbe.sources.find(s=>s.probeMediaElement===target&&s.probeConnections?.length);
+      const gate=mediaSource.probeConnections.find(n=>n instanceof GainNode);
+      const bus=gate.probeConnections.find(n=>n instanceof GainNode);
+      const meter=mediaSource.context.createAnalyser(),silent=mediaSource.context.createGain();
+      meter.fftSize=1024;silent.gain.value=0;bus.connect(meter);meter.connect(silent);silent.connect(mediaSource.context.destination);
+      const samples=new Float32Array(meter.fftSize);
+      const rms=()=>{meter.getFloatTimeDomainData(samples);return Math.sqrt(samples.reduce((sum,x)=>sum+x*x,0)/samples.length)};
+      const exactSamples=(node,sourceFrame,offsetFrame)=>{
+        const plane=node.buffer.getChannelData(0);
+        return Array.from({length:16},(_,i)=>{
+          const pcm=Math.round(2000*Math.sin((sourceFrame+i)*170*Math.PI*2/22050));
+          const expected=pcm<0?pcm/32768:pcm/32767;
+          return Math.abs(plane[offsetFrame+i]-expected)<1e-6;
+        }).every(Boolean);
+      };
+      const observed={faultAt:null,recoveredAt:null,at:null,peerAt:null,pcm:null,second:null,peers};
       const sample=()=>{
         const now=performance.now();
         if(target.ended&&target.paused&&observed.faultAt===null)observed.faultAt=now;
         for(const p of peers){p.interrupted ||= p.a.paused||p.a.ended;p.rewound ||= p.a.currentTime<p.initial-.075;}
-        if(observed.faultAt!==null&&observed.recoveredAt===null&&!target.paused&&!target.ended&&!target.seeking&&target.currentTime<target.duration-.5){
-          observed.recoveredAt=now;observed.at=target.currentTime;observed.peerAt=peers.map(p=>p.a.currentTime);
+        if(observed.faultAt===null||target.dataset.waveyardRecovery!=="pcm"||gate.gain.value!==0)return;
+        const frame=Number(target.dataset.waveyardRecoveryFrame),rate=Number(target.dataset.waveyardRecoveryRate);
+        const nodes=window.audioProbe.buffers.filter(n=>n.inputNode===bus&&n.scheduledWhen!==undefined);
+        const node=nodes[0],ctx=mediaSource.context;
+        if(!node||!Number.isFinite(frame)||!Number.isFinite(rate)||ctx.currentTime<node.scheduledWhen+.01||rms()<.003)return;
+        if(observed.recoveredAt===null){
+          const offsetFrame=Math.round(node.startedOffset*rate);
+          observed.recoveredAt=now;observed.at=frame/rate+ctx.currentTime-node.scheduledWhen;
+          observed.pcm={frame,rate,offsetFrame,rms:rms(),exact:exactSamples(node,frame,offsetFrame)};
+          observed.peerAt=peers.map(p=>p.a.currentTime);
+        }
+        const second=nodes[1];
+        if(!observed.second&&second&&ctx.currentTime>=second.scheduledWhen+.01&&rms()>=.003){
+          const secondFrame=frame+node.buffer.length-observed.pcm.offsetFrame;
+          const at=secondFrame/rate+ctx.currentTime-second.scheduledWhen;
+          observed.second={at,peers:peers.map(p=>p.a.currentTime),rms:rms(),
+            exact:exactSamples(second,secondFrame,0),
+            contiguous:Math.abs(second.scheduledWhen-(node.scheduledWhen+node.buffer.duration-node.startedOffset))<1/rate};
         }
       };
       const timer=setInterval(sample,10);
-      target.addEventListener("ended",sample);
-      window.__prematureEndControl={observed,finish(){clearInterval(timer);target.removeEventListener("ended",sample);sample();return {faultAt:observed.faultAt,recoveredAt:observed.recoveredAt,at:observed.at,peerAt:observed.peerAt,peers:peers.map(p=>({initial:p.initial,interrupted:p.interrupted,rewound:p.rewound,current:p.a.currentTime}))};}};
+      target.addEventListener("ended",sample,true);
+      window.__prematureEndControl={observed,finish(){
+        clearInterval(timer);target.removeEventListener("ended",sample,true);sample();
+        bus.disconnect(meter);meter.disconnect();silent.disconnect();
+        return {faultAt:observed.faultAt,recoveredAt:observed.recoveredAt,at:observed.at,peerAt:observed.peerAt,pcm:observed.pcm,second:observed.second,
+          peers:peers.map(p=>({initial:p.initial,interrupted:p.interrupted,rewound:p.rewound,current:p.a.currentTime}))};
+      }};
       target.currentTime=target.duration;
       sample();
     });
     try{
       await page.waitForFunction(()=>window.__prematureEndControl.observed.recoveredAt!==null,null,{timeout:3000,polling:20});
+      await page.waitForFunction(()=>window.__prematureEndControl.observed.second!==null,null,{timeout:4000,polling:25});
     }catch(error){console.error("SESSION_PREMATURE_EOF_FAILURE "+engineName+" "+JSON.stringify(await page.evaluate(()=>window.__prematureEndControl.finish())));throw error;}
     const eof=await page.evaluate(()=>window.__prematureEndControl.finish());
     console.log("SESSION_PREMATURE_EOF_RECOVERY "+engineName+" "+JSON.stringify(eof));
     assert.ok(eof.faultAt!==null&&eof.recoveredAt-eof.faultAt<=400,`${engineName}: isolated EOF recovery must remain bounded`);
+    assert.ok(eof.pcm?.exact&&eof.pcm.rms>=.003,`${engineName}: isolated EOF must play exact recovered source PCM`);
     assert.ok(eof.peerAt.filter(at=>Math.abs(at-eof.at)<=.15).length>=2,`${engineName}: EOF recovery must join the corroborated peer clock`);
+    assert.ok(eof.second?.exact&&eof.second.contiguous&&eof.second.rms>=.003&&eof.second.peers.filter(at=>Math.abs(at-eof.second.at)<=.15).length>=2,`${engineName}: continued PCM windows must remain exact and aligned`);
     assert.ok(eof.peers.every(p=>!p.interrupted&&!p.rewound&&p.current>=p.initial),`${engineName}: recovery cannot restart retained peer lanes`);
     assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the session`);
     await play.click();
@@ -3215,9 +3257,20 @@ try {
       document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed") === "false"
         && [...document.querySelectorAll('[data-role="current"] audio')].every(audio => audio.paused),
     null, { timeout: 5_000 });
-    const pausedClock = await currentDeck.locator("audio").first().evaluate(audio => audio.currentTime);
+    // Once an isolated lane has switched to sample windows, the deck's
+    // actual playhead is not the terminal HTML element. Confirm the same
+    // strict freeze on the visible transport AND real master silence.
+    const readPosition=()=>currentDeck.locator('input[data-testid^="seek-deck-"]').evaluate(input=>Number(input.value));
+    const pausedClock=await readPosition();
     await page.waitForTimeout(200);
-    const settledPausedClock = await currentDeck.locator("audio").first().evaluate(audio => audio.currentTime);
+    const settledPausedClock=await readPosition();
+    const pausedRms=await page.evaluate(()=>{
+      const index=document.querySelector('[data-role="current"]')?.getAttribute("data-testid")==="session-deck-b"?1:0;
+      const master=window.audioProbe.masterGains.find(m=>m.probeDeckIndex===index);
+      const meter=master?.probeAnalysers?.[0];if(!meter)return null;
+      const output=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(output);return Math.sqrt(output.reduce((sum,x)=>sum+x*x,0)/output.length);
+    });
+    assert.ok(pausedRms!==null&&pausedRms<.001,`${engineName}: explicit pause must silence the actual recovered deck output`);
     if(session.currentSessionTrackId!=="a"){
       console.error("SESSION_CONTROLS_PAUSE_ADVANCED "+engineName+" "+JSON.stringify(await page.evaluate(()=>({
         status:document.querySelector('[data-testid="session-status"]')?.textContent,

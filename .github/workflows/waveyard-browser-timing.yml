@@ -102,7 +102,7 @@ jobs:
         run: |
           node --test scripts/waveyard-live-stem-timing-budget.test.mjs
           node --experimental-strip-types --test lib/arena/src/lib/waveyard/paused-channel-recovery.test.ts lib/arena/src/lib/waveyard/media-playback-settings.test.ts
-          scripts/node_modules/.bin/tsx --test artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts
+          scripts/node_modules/.bin/tsx --test lib/arena/src/lib/waveyard/recovered-pcm-lane-clock.test.ts artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts
 
       - name: Run cross-browser session and live-stem checks
         env:

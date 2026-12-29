@@ -1230,6 +1230,7 @@ test(
       evidence?: {
         vocals: Record<string, {
           status: string;
+          value?: unknown[];
           persistence?: string;
           subject?: string;
           stemAssetId?: string;
@@ -1238,6 +1239,7 @@ test(
         }>;
         bed: Record<string, {
           status: string;
+          value?: unknown[];
           persistence?: string;
           subject?: string;
           stemAssetId?: string;
@@ -1390,6 +1392,17 @@ test(
         realSectionPassageEvidence,realBassDecodedProof};
       const checkpoint=()=>writeFile(reportFile,JSON.stringify(report,null,2)+"\n");
       await checkpoint();
+      // The actual worker may finish beyond the rounded whole-second
+      // catalog duration. A complete checksum-current fingerprint set
+      // must reach the planner, including the final decoded section.
+      for(const role of ["vocals","bed"] as const){
+        const stored=realSectionPassageEvidence?.[role];
+        if(stored?.sectionCount&&stored.fingerprintCount===stored.sectionCount){
+          const evidence=planBody.evidence?.[role]?.sections;
+          assert.equal(evidence?.status,"measured",`${role}: complete real structural evidence must be admitted`);
+          assert.equal(evidence?.value?.length,stored.sectionCount,`${role}: no real closing section may be discarded against the rounded catalog length`);
+        }
+      }
       for(const [source,which] of [[realFixture.vocals,"donor"],[realFixture.bed,"backing"]] as const){
         const r=JSON.parse(await readFile(realFixturePath(source.separation.reportPath),"utf8"));
         assert.equal(r.input.sha256,which==="donor"?sha256(vocalsOriginal):sha256(bedOriginal));
