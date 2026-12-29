@@ -2,6 +2,96 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-30 AEST: separate release and echo ending audition
+
+A technically aligned final prefix can still interrupt an audible word.
+The explicit quiet-arrangement preview now offers a second optional ending
+audition when strongly audible vocal energy exists on both sides of its
+final cutoff. The added continuation must be actual prepared source vocal,
+before any compacted tail. A bounded local release valley suggests a short
+extension, independently rechecked in the current source and prepared
+geometry. It is only an acoustic hypothesis, not lexical transcription;
+the user must audition the ending. The original complete backing and every
+pre-cut sample remain unchanged. A restrained tempo-related echo fades
+after the actual vocal continuation, preserving previous master headroom.
+
+The alternative requires explicit frequency, quiet-arrangement and
+outro flags, separate composite plan receipt, exact preview frame count,
+and a revalidated actual source-bound witness. No Keep, ordinary render,
+or automatic word-completion claim. Browser verification uses generated
+diagnostic silence, not any private benchmark audio. User creative feedback
+confirmed one actual diagnostic ending; broader listening generalization
+remains outstanding.
+
+## 2026-12-30 AEST: separately requested quiet-arrangement preview (development)
+
+A frequency-only audition intentionally preserves source-zero entry and full
+prepared donor length. A separately requested drum-anchor alternative can
+use the stable first-half spectral pulse to propose an earlier entry only
+where the removed pre-roll is strictly quiet and three independent spectral
+bands corroborate reduced held-out drum phase error. Bass accents, harmonic
+compatibility and weak uncovered sections are not deemed verified.
+
+For the repeat cycle, only the earliest bounded whole-bar interval within
+two bars of the complete prepared vocalist may be considered, and only
+strictly quiet 10ms windows after the measured end of the active performance
+can be shortened. All other samples remain exactly unchanged. Interior
+quiet runs preserve 20ms at both edges and use area-averaging with a minimum
+0.4 duration ratio, accounting for every source frame. If strict level,
+phase, coverage, or geometry evidence fails, no alternative is offered.
+The unchanged frequency-only option is still accessible.
+
+The quiet alternative requires a separate explicit preview request and is
+never a normal native plan or savable Studio version. Its SHA receipt binds
+the original frequency geometry plus the independently remeasured quiet map.
+The frontend verifies this separate geometry; API plan and render
+recalculate current role evidence and prevent stale receipt reuse. All
+three original native backing lanes continue on the original source clock.
+No protected recording, catalog information, source-specific offset or
+private benchmark data is in the implementation.
+
+On one authorized local comparison, a source-only rate, pre-roll and
+quiet repeat diagnostic improved alignment of all three archived measured
+vocal passes, and the actual full mix was separately compared. This is a
+specific tested candidate, not human listening parity or a license to
+automatically apply it across songs. The diagnostic remains preview-only
+until direct browser and independent creative lifecycle evidence are
+available; user and held-out musical evaluation remain required.
+
+## 2026-12-30 AEST: selected-vocal frequency preview (development)
+
+When the source clock rejects a complete incoming vocalist on a native
+Standard backing, the selected voice can have a distinct, independently
+observed subdivision. The frequency suggestion is deliberately narrow:
+out-of-domain ordinary ratio, one plausible three-to-two relationship,
+actual retained drum AND bass physical clock agreement, a fixed
+energy-defined vocal analysis interval, three disjoint/broadband spectral
+witnesses and near-unity ratio. It does not authorize phase, pitch, musical
+quality or an automatic plan. The ordinary refusal remains intact.
+
+If source/bank identities and measured evidence agree, the refusal offers
+a separate, explicit preview-only audition at the selected frequency and
+original levels/pitch, with source-zero entry and complete first donor pass.
+All three native backing performances remain sample-clock intact. The final
+vocal repeat is an exact prepared-source prefix. The API requires the
+verified bank and exact plan fingerprint; renderer and frontend reject
+changed role identities or geometry. This alternative cannot be saved,
+because exact product Keep/cold-reopen/Studio acceptance is not yet
+established. Existing automatic plans and Keep are unaffected.
+
+Actual authorized-file development evidence (not a production shared bank):
+one pair's whole-source ratio was refused at 1.355; independently measured
+selected frequency suggested 1.007109, and the complete source-only preview
+rendered 12,005,376 frames without clipping. Four other actual pair
+directions abstained. An archived reference estimate supports the near-unity
+first two vocal passes; repeat phase still differs. Frequency-only does not
+mean listening parity. No private audio, reference recordings, song metadata,
+or local paths are part of this change.
+
+Next acceptance: explicit route/browser preview, stale receipts/refusal
+controls, and a separately verified complete creative lifecycle before
+allowing Keep. Investigate repeat boundaries without truncating the vocal.
+
 ## 2026-12-29 AEST: exact, opt-in alternate backing repeat source
 
 A complete CC0 native Standard arrangement repeats its backing at 199.46s.

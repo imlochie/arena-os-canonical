@@ -591,3 +591,40 @@ test("instrument alternative must bind the exact incoming role and plan, never s
  const explicit=nativeSourceAuditionPayload("A","B","vocal-drums","unity");
  assert.equal(explicit.stemDecisions.other,"replace");assert.equal(explicit.stemDecisions.drums,"retain");
 });
+
+test("frequency-only audition requires an explicit unity-level Standard choice; no default opt-in",async()=>{
+ const bank="b".repeat(64);
+ const ordinary=nativeSourceAuditionPayload("A","B","bed-vocal","unity",bank);
+ assert.equal(ordinary.nativeSelectedVocalFrequencyAudition,undefined);
+ const requested=nativeSourceAuditionPayload("A","B","bed-vocal","unity",bank,"auto",{},false,false,null,null,false,false,true);
+ assert.equal(requested.nativeSelectedVocalFrequencyAudition,true);
+ assert.equal(requested.nativeGroupBalance,false);
+ assert.equal(nativeVocalComparisonScope(requested),null);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","vocal-space",bank,"auto",{},false,false,null,null,false,false,true),/frequency audition/);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",bank,"auto",{},true,false,null,null,false,false,true),/frequency audition/);
+ const invalid={nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]},nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:bank};
+ assert.throws(()=>verifyNativeAuditionPlan(invalid as any,requested),/frequency-only plan/);
+ assert.throws(()=>verifyNativeAuditionPlan({...invalid,nativeRolePlan:{...invalid.nativeRolePlan,nativeSelectedVocalFrequency:{phase:"unverified"}}} as any,ordinary),/frequency-only plan/);
+});
+
+test("quiet-tail alternative requires an explicit frequency-only request and separate witness",()=>{
+ const fp="b".repeat(64);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,false,false,false,true),/requires the explicit frequency audition/);
+ const plain=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,false,false,true);
+ const quiet=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,false,false,true,true);
+ assert.equal(plain.nativeSelectedVocalQuietArrangementAudition,undefined);
+ assert.equal(quiet.nativeSelectedVocalQuietArrangementAudition,true);assert.equal(quiet.nativeGroupBalance,false);assert.equal(nativeVocalComparisonScope(quiet),null);
+ const invalid={nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]},nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:fp};
+ assert.throws(()=>verifyNativeAuditionPlan(invalid as any,quiet),/quiet arrangement/);
+ assert.throws(()=>verifyNativeAuditionPlan({...invalid,nativeSelectedVocalQuietArrangement:{phase:"drum-anchor-hypothesis-not-musical-verification"}} as any,plain),/quiet arrangement/);
+});
+
+
+test("vocal outro requires the separate quiet preview and cannot enter normal comparison",()=>{
+ const fp="b".repeat(64);
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,false,false,true,false,true),/requires the explicit quiet arrangement/);
+ const outro=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,false,false,true,true,true);
+ assert.equal(outro.nativeSelectedVocalOutroAudition,true);assert.equal(nativeVocalComparisonScope(outro),null);
+ const invalid={nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]},nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:fp};
+ assert.throws(()=>verifyNativeAuditionPlan(invalid as any,outro),/vocal outro/);
+});

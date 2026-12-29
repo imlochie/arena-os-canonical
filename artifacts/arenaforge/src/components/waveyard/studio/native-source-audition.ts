@@ -1,3 +1,8 @@
+import {validateSelectedVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro-geometry";
+import type {SelectedVocalOutroWitness} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro";
+import {validateSelectedVocalQuietArrangement} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-arrangement-geometry";
+import type {QuietArrangementWitness} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-arrangement";
+import {validateSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate-geometry";
 import type {NativeInstrumentAlternative} from "@workspace/arena/lib/waveyard/studio/native-instrument-alternative";
 import {validNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import {boundNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
@@ -99,11 +104,14 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false,breakdownOpening=false){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false,breakdownOpening=false,selectedVocalFrequencyAudition=false,selectedVocalQuietArrangementAudition=false,selectedVocalOutroAudition=false){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
  if(!preset)throw Error("Choose a supported role preset.");
+ if(selectedVocalOutroAudition&&(!selectedVocalQuietArrangementAudition||!selectedVocalFrequencyAudition))throw Error("Vocal outro requires the explicit quiet arrangement audition.");
+ if(selectedVocalQuietArrangementAudition&&!selectedVocalFrequencyAudition)throw Error("Quiet arrangement requires the explicit frequency audition.");
+ if(selectedVocalFrequencyAudition&&(choice!=="bed-vocal"||balance!=="unity"||!hash(nativeBankFingerprint)||vocalPlayOnce||grooveOpening||manualVocalEntryMs!==null||backingRepeatStartMs!==null||autoVocalEnding||breakdownOpening))throw Error("A selected-vocal frequency audition requires verified Standard source banks with original levels and no other timing edits.");
  if(breakdownOpening&&!autoVocalEnding)throw Error("A verified breakdown opening requires the automatic complete-vocal arrangement.");
  if(autoVocalEnding&&(choice!=="bed-vocal"||vocalPlayOnce||grooveOpening||manualVocalEntryMs!==null||backingRepeatStartMs!==null||!hash(nativeBankFingerprint)))throw Error("Automatic vocal ending requires a verified complete Standard backing and no explicit cue or ending.");
  if(manualVocalEntryMs!==null&&(choice!=="bed-vocal"||grooveOpening||!hash(nativeBankFingerprint)||manualVocalCueFrames(manualVocalEntryMs)===null))throw Error("Manual vocal cue requires a verified Standard original backing and a cue between 0 and 15000 ms.");
@@ -113,6 +121,9 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   alignmentStrategy:"full-length" as const,
   ...(nativeBankFingerprint?{nativeBankFingerprint}:{}),
   ...selection,
+  ...(selectedVocalFrequencyAudition?{nativeSelectedVocalFrequencyAudition:true as const}:{}),
+  ...(selectedVocalQuietArrangementAudition?{nativeSelectedVocalQuietArrangementAudition:true as const}:{}),
+  ...(selectedVocalOutroAudition?{nativeSelectedVocalOutroAudition:true as const}:{}),
   ...(autoVocalEnding?{nativeAutoVocalEnding:true as const}:{}),
   ...(breakdownOpening?{nativeVocalBreakdownOpening:true as const}:{}),
   ...(manualVocalEntryMs!==null?{nativeManualVocalEntryMs:manualVocalEntryMs}:{}),
@@ -133,6 +144,7 @@ export const NATIVE_VOCAL_ARRANGEMENTS:Readonly<Record<NativeVocalArrangementCho
  * choices on the same verified backing, source banks, levels and role routing.
  * No generic cache: changing a bank or mix invalidates the old audio. */
 export function nativeVocalComparisonScope(payload:ReturnType<typeof nativeSourceAuditionPayload>):string|null{
+ if(payload.nativeSelectedVocalFrequencyAudition)return null;
  if(!hash(payload.nativeBankFingerprint)||payload.nativeLeadSourceId!==payload.instrumentalSourceId||
   payload.nativeBassRenderMode||payload.nativeDeepVocalBalance||Object.keys(payload.stemDecisions).length!==(payload.nativeDeepBacking?5:3)||
   [...ROLE_NAMES,...(payload.nativeDeepBacking?["guitar","piano"]:[])].some(role=>payload.stemDecisions[role]!=="retain"))return null;
@@ -157,7 +169,7 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativeSelectedVocalQuietArrangement?:QuietArrangementWitness;nativeSelectedVocalOutro?:SelectedVocalOutroWitness;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
 export function verifiedInstrumentAlternative(body:NativeAuditionPlanReply|null){
@@ -198,17 +210,20 @@ export function verifiedBreakdownOpeningRecommendation(body:NativeAuditionPlanRe
  return p&&body?.automaticVocalOutro&&automaticVocalOutroProofMatches(body.nativeRolePlan,body.automaticVocalOutro)&&breakdownOpeningCandidateFromProof(body.nativeRolePlan,p)?p:null;
 }
 export class NativeAuditionRequestError extends Error{
- constructor(message:string,readonly status:number){super(message);}
+ constructor(message:string,readonly status:number,readonly selectedVocalFrequencyAvailable=false){super(message);}
 }
 async function requireAuditionReply(response:Response,fallback:string){
  if(response.ok)return;
  const body=await response.json().catch(()=>({}));
- throw new NativeAuditionRequestError(typeof body.error==="string"?body.error:fallback,response.status);
+ throw new NativeAuditionRequestError(typeof body.error==="string"?body.error:fallback,response.status,body.nativeSelectedVocalFrequencyAvailable===true);
 }
 export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:ReturnType<typeof nativeSourceAuditionPayload>){
  if(!body.nativeRolePlan||!Array.isArray(body.nativeRolePlan.roles)||body.nativeRolePlan.roles.length!==(payload.nativeDeepBacking?6:4)||! /^[a-f0-9]{64}$/.test(body.nativePlanFingerprint))
   throw Error("The native plan response was incomplete.");
  if(payload.nativeBankFingerprint&&body.nativeBankFingerprint!==payload.nativeBankFingerprint)throw Error("The plan returned a different separation bank.");
+ if(Boolean(body.nativeSelectedVocalOutro)!==Boolean(payload.nativeSelectedVocalOutroAudition)||body.nativeSelectedVocalOutro&&(!body.nativeSelectedVocalQuietArrangement||!validateSelectedVocalOutro(body.nativeRolePlan,body.nativeSelectedVocalQuietArrangement,body.nativeSelectedVocalOutro)))throw Error("The explicit vocal outro was not requested or has invalid proof geometry.");
+ if(Boolean(body.nativeSelectedVocalQuietArrangement)!==Boolean(payload.nativeSelectedVocalQuietArrangementAudition)||body.nativeSelectedVocalQuietArrangement&&!validateSelectedVocalQuietArrangement(body.nativeRolePlan,body.nativeSelectedVocalQuietArrangement))throw Error("The explicit quiet arrangement was not requested or has invalid proof geometry.");
+ if(Boolean(body.nativeRolePlan.nativeSelectedVocalFrequency)!==Boolean(payload.nativeSelectedVocalFrequencyAudition)||body.nativeRolePlan.nativeSelectedVocalFrequency&&!validateSelectedVocalFrequencyPlan(body.nativeRolePlan))throw Error("The frequency-only plan was not explicitly requested or returned invalid geometry.");
  if(!verifyNativeDeepPhysicalRatePlan(body.nativeRolePlan))throw Error("The measured Deep vocal rate no longer matches the returned arrangement.");
  if((body.nativeRolePlan.nativeBackingRepeatCue!==undefined)!==(payload.nativeBackingRepeatStartMs!==undefined)||
   body.nativeRolePlan.nativeBackingRepeatCue!==undefined&&(!validateNativeBackingRepeatCue(body.nativeRolePlan)||body.nativeRolePlan.nativeBackingRepeatCue.sourceStartMs!==payload.nativeBackingRepeatStartMs)||
@@ -252,7 +267,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
 export async function verifyNativeAuditionPreview(response:Response,plan:NativeAuditionPlanReply,signal:AbortSignal){
  signal.throwIfAborted();
  if(response.headers.get("x-waveyard-native-plan")!==plan.nativePlanFingerprint)throw Error("Preview did not match the planned audio.");
- const frames=plan.nativeRolePlan.durationFrames;
+ const frames=plan.nativeSelectedVocalOutro?.previewFrames??plan.nativeRolePlan.durationFrames;
  if(!Number.isSafeInteger(frames)||frames<=0||frames>(0xffffffff-36)/4||
   response.headers.get("x-waveyard-native-lead")!==plan.nativeRolePlan.leadSourceId||
   response.headers.get("x-waveyard-native-frames")!==String(frames))throw Error("Preview did not match the planned source clock.");

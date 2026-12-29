@@ -38,6 +38,9 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const [busy,setBusy]=useState<"plan"|"render"|"save"|"audit"|null>(null);
  const [error,setError]=useState<string|null>(null);
  const [saved,setSaved]=useState(false);
+ const [frequencyOffer,setFrequencyOffer]=useState(false);
+ const [frequencyPreview,setFrequencyPreview]=useState<{url:string;ratio:number;quiet?:{earlierMs:number;cycleSeconds:number};outro?:{extensionMs:number;echoSeconds:number}}|null>(null);
+ const frequencyUrl=useRef<string|null>(null),frequencyAudio=useRef<HTMLAudioElement|null>(null);
  const [audit,setAudit]=useState<NativeVocalBankDisagreement|null>(null);
  const [auditError,setAuditError]=useState<string|null>(null);
  const [rhythmAudit,setRhythmAudit]=useState<NativeRhythmBankComparison|null>(null);
@@ -69,6 +72,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  };
  const invalidate=(preserveComparison=false)=>{
   activeAudio.current?.pause();
+  frequencyAudio.current?.pause();if(frequencyUrl.current){URL.revokeObjectURL(frequencyUrl.current);frequencyUrl.current=null;}setFrequencyOffer(false);setFrequencyPreview(null);
   generation.current++;requestRef.current?.abort();requestRef.current=null;
   if(urlRef.current){URL.revokeObjectURL(urlRef.current);urlRef.current=null;}
   previewScope.current=null;
@@ -81,7 +85,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  },[decisionsSignature]);
  // Component is keyed by source identity in MashupStudio. Dispose async work
  // and object URLs if either selected track changes or the view closes.
- useEffect(()=>()=>{generation.current++;requestRef.current?.abort();if(urlRef.current)URL.revokeObjectURL(urlRef.current);if(comparisonRef.current)URL.revokeObjectURL(comparisonRef.current.url);onBusyChange?.(false);},[onBusyChange]);
+ useEffect(()=>()=>{generation.current++;requestRef.current?.abort();if(urlRef.current)URL.revokeObjectURL(urlRef.current);if(comparisonRef.current)URL.revokeObjectURL(comparisonRef.current.url);frequencyAudio.current?.pause();if(frequencyUrl.current)URL.revokeObjectURL(frequencyUrl.current);onBusyChange?.(false);},[onBusyChange]);
  async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false,endingOverride?:NativeVocalArrangementChoice,manualCueOverride?:number|null,repeatCueOverride?:number|null){
   // Freeze the exact selected roles and mix balance for this whole request
   // chain. React state may not update until after the first fetch begins.
@@ -113,6 +117,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     const body=await response.json().catch(()=>({}));
     if(id!==generation.current)return;
     if(response.status===409){invalidate();setBankRefresh(n=>n+1);setError(body.error??"Plan changed. Re-plan before auditioning.");return;}
+    if(body.nativeSelectedVocalFrequencyAvailable===true&&requestedChoice==="bed-vocal")setFrequencyOffer(true);
     throw Error(body.error??"That native-clock candidate is unavailable.");
    }
    if(action==="plan"){
@@ -131,9 +136,24 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    }
   }catch(e){if(id===generation.current&&!controller.signal.aborted){
    if(e instanceof NativeAuditionRequestError&&e.status===409){invalidate();setBankRefresh(n=>n+1);}
+   if(e instanceof NativeAuditionRequestError&&e.selectedVocalFrequencyAvailable&&requestedChoice==="bed-vocal")setFrequencyOffer(true);
    setError(e instanceof Error?e.message:"Native audition failed.");
   }}
   finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
+ }
+ async function tryFrequencyPreview(quietArrangement=false,outroAudition=false){
+  if(!frequencyOffer||!enabled||busy||choice!=="bed-vocal"||!banks?.nativeBankFingerprint)return;
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("plan");onBusyChange?.(true);
+  try{
+   const payload=nativeSourceAuditionPayload(vocalsId,bedId,"bed-vocal","unity",banks.nativeBankFingerprint,"auto",bankSelection,false,false,null,null,false,false,true,quietArrangement,outroAudition);
+   const {blob,plan}=await planAndRenderNativeAudition({url:`/api/waveyard/projects/${projectId}/mashup`,payload,signal:controller.signal,request:fetch,onPlan:()=>{if(id===generation.current)setBusy("render");}});
+   if(id!==generation.current||controller.signal.aborted)return;
+   const e=plan.nativeRolePlan.nativeSelectedVocalFrequency;if(!e)throw Error("The explicit frequency-only evidence was not returned.");
+   frequencyAudio.current?.pause();if(frequencyUrl.current)URL.revokeObjectURL(frequencyUrl.current);
+   frequencyUrl.current=URL.createObjectURL(blob);activeAudio.current?.pause();comparisonAudio.current?.pause();
+   const quiet=plan.nativeSelectedVocalQuietArrangement;const outro=plan.nativeSelectedVocalOutro;setFrequencyPreview({url:frequencyUrl.current,ratio:e.durationRatio,...(quiet?{quiet:{earlierMs:quiet.trimFrames/44.1,cycleSeconds:quiet.cycleFrames/44100}}:{}),...(outro?{outro:{extensionMs:outro.extensionFrames/44.1,echoSeconds:outro.echoFrames/44100}}:{})});
+  }catch(e){if(id===generation.current&&!controller.signal.aborted){if(e instanceof NativeAuditionRequestError&&e.status===409){invalidate();setBankRefresh(n=>n+1);}setError(e instanceof Error?e.message:"Frequency preview failed.");}}
+  finally{if(id===generation.current){requestRef.current=null;setBusy(null);onBusyChange?.(false);}}
  }
  const currentComparisonScope=()=>vocalsId&&bedId&&vocalsId!==bedId&&banks?.nativeBankFingerprint&&(choice==="bed-vocal"||choice==="bed-vocal-deep")?nativeVocalComparisonScope(nativeSourceAuditionPayload(
   vocalsId,bedId,choice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection)):null;
@@ -311,6 +331,14 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||!allowedChoices.includes(choice)} onClick={()=>void run("plan")}>{busy==="plan"?"Checking source clocks…":"Plan this blend"}</button>
   </div>
   {error&&<p role="alert">{error}</p>}
+  {frequencyOffer&&choice==="bed-vocal"&&<div data-testid="native-selected-vocal-frequency-offer" role="status">
+   <p>The isolated vocalist suggests a separate playback frequency. Audition it at original pitch and levels, with no automatic entry or loop correction.</p>
+   <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void tryFrequencyPreview()}>Audition selected vocal rate</button>
+   <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void tryFrequencyPreview(true)}>Audition drum-anchored vocal and quiet-tail repeat</button>
+   <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void tryFrequencyPreview(true,true)}>Audition vocal release and echo outro</button>
+   {frequencyPreview&&<div><p>{frequencyPreview.quiet? <>Drum-anchor and quiet-tail trial · {frequencyPreview.quiet.earlierMs.toFixed(0)} ms earlier entry; {frequencyPreview.quiet.cycleSeconds.toFixed(2)}s vocal cycle. Only verified quiet regions are shortened. Bass pocket, harmony and musical phase remain unverified.</>:<>Frequency-only preview · {frequencyPreview.ratio.toFixed(4)}× duration. Musical phase and harmony are unverified.</>} {frequencyPreview.outro? <> Ending extends the actual vocal by {frequencyPreview.outro.extensionMs.toFixed(0)}ms, then adds a {frequencyPreview.outro.echoSeconds.toFixed(1)}s echo. Check the word release by ear.</>:null} Preview only, not a Keep option.</p>
+    <audio ref={frequencyAudio} aria-label="Selected vocal frequency preview" controls src={frequencyPreview.url} preload="metadata" onPlay={e=>{activeAudio.current?.pause();comparisonAudio.current?.pause();e.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(a=>{if(a!==e.currentTarget&&!a.paused)a.pause();});}}/></div>}
+  </div>}
   {plan&&<div data-testid="native-source-plan">
    <p><b>{name(plan.leadSourceId)}</b> clock at {plan.masterBpm.toFixed(2)} BPM · complete {format(plan.durationFrames/44100)} arrangement</p>
    <ul>{plan.roles.map(r=><li key={r.role}>{label(r.role)} from {name(r.sourceId)} · {r.native?"native timing":`${r.durationRatio.toFixed(3)}× duration, enters ${(r.entryFrame/44100).toFixed(3)}s`} · {r.pitchSemitones} semitones · {(20*Math.log10(plan.groupBalance?.volume[r.role]??1)).toFixed(1)} dB fader · {r.passes.length} pass{r.passes.length===1?"":"es"}</li>)}</ul>

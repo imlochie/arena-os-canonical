@@ -1437,6 +1437,28 @@ test(
       const nativePlan=await nativeReply.json();
       report.nativeAdmission={status:nativeReply.status,body:nativePlan};await checkpoint();
       const native=nativeReply.status===200;
+      const selectedFrequencyPayload={...nativePayload,nativeGroupBalance:false,nativeSelectedVocalFrequencyAudition:true};
+      const frequencySave=await call({action:"save",...selectedFrequencyPayload,nativePlanFingerprint:"a".repeat(64)});
+      assert.equal(frequencySave.status,422);
+      assert.match((await frequencySave.json()).error,/preview only/);
+      const frequencyWithoutReceipt=await call({action:"render",...selectedFrequencyPayload});
+      assert.equal(frequencyWithoutReceipt.status,422);
+      const frequencyWithCue=await call({action:"plan",...selectedFrequencyPayload,nativeManualVocalEntryMs:100});
+      assert.equal(frequencyWithCue.status,422);
+      const quietWithoutFrequency=await call({action:"plan",...nativePayload,nativeSelectedVocalQuietArrangementAudition:true});
+      assert.equal(quietWithoutFrequency.status,422);
+      const quietSave=await call({action:"save",...selectedFrequencyPayload,nativeSelectedVocalQuietArrangementAudition:true,nativePlanFingerprint:"a".repeat(64)});
+      assert.equal(quietSave.status,422);
+      const quietWithoutReceipt=await call({action:"render",...selectedFrequencyPayload,nativeSelectedVocalQuietArrangementAudition:true});
+      assert.equal(quietWithoutReceipt.status,422);
+      const outroWithoutQuiet=await call({action:"plan",...selectedFrequencyPayload,nativeSelectedVocalOutroAudition:true});
+      assert.equal(outroWithoutQuiet.status,422);
+      const outroSave=await call({action:"save",...selectedFrequencyPayload,nativeSelectedVocalQuietArrangementAudition:true,nativeSelectedVocalOutroAudition:true,nativePlanFingerprint:"a".repeat(64)});
+      assert.equal(outroSave.status,422);
+      if(native){
+        const unneededFrequency=await call({action:"plan",...selectedFrequencyPayload});
+        assert.equal(unneededFrequency.status,422,"A valid ordinary native fit does not imply a frequency-only alternate");
+      }
       let payload:Record<string,unknown>;
       let expectedFrames:number;
       if(native){
