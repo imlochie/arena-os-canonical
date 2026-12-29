@@ -397,3 +397,28 @@ test("manual whole-vocal cue is explicit, bank-bound and rejected if returned en
  assert.throws(()=>verifyNativeAuditionPlan(reply as any,p),/different manual vocal cue/);
  assert.throws(()=>verifyNativeAuditionPlan({...reply,nativeRolePlan:{...reply.nativeRolePlan,nativeManualVocalCue:{entryMs:125,entryFrame:0}}} as any,p),/different manual vocal cue/);
 });
+
+import {verifiedBackingRepeatCueRecommendation} from "./native-source-audition";
+import {chooseNativeBackingRepeatCue} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
+import type {NativeRoleClockPlan} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
+test("backing repeat cue is explicit and uses the same source comparison scope; deny forged offset or lost backing role",()=>{
+ const fp="f".repeat(64),p=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,12000);
+ assert.equal(p.nativeBackingRepeatStartMs,12000);assert.equal(nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp).nativeBackingRepeatStartMs,undefined);
+ assert.equal(nativeVocalComparisonScope(p),nativeVocalComparisonScope(nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp)));
+ for(const choice of ["bed-vocal-deep","vocal-drums-bass"] as const)assert.throws(()=>nativeSourceAuditionPayload("A","B",choice,"unity",fp,"auto",{},false,false,null,12000));
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},true,false,null,12000));
+ assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,125,12000));
+ for(const x of [0,-1,1.5,900001,NaN])assert.throws(()=>nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,x));
+ const n=32*44100,V=42*44100,P=V-n,pass=(timelineStartFrame:number,durationFrames:number,tempoMap:unknown)=>({timelineStartFrame,durationFrames,sourceOffsetFrame:0,sourceDurationFrames:durationFrames,tempoMap});
+ const voice={role:"vocals",native:false,sourceId:"A",sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),preparedSourceFrames:V,preparedOutputFrames:V,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,V,{points:[{sourceMs:0,outputMs:0},{sourceMs:V/44.1,outputMs:V/44.1}]})]};
+ const roles=[voice,...["drums","bass","other"].map((role,i)=>({role,native:true,sourceId:"B",sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,n,null),pass(n,P,null)]}))];
+ const base={leadSourceId:"B",durationFrames:V,masterBpm:120,clockRefinement:{durationRatio:1},roles} as NativeRoleClockPlan,alternate=chooseNativeBackingRepeatCue(base,12000)!;assert(alternate);
+ const body={nativeRolePlan:alternate,nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:fp};assert.equal(verifyNativeAuditionPlan(body,p),body);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:base},p),/different backing repeat cue/);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...alternate,roles:alternate.roles.map(r=>r.role==="drums"?{...r,nativeRepeatStartFrame:1}:r)}},p),/different backing repeat cue/);
+ const activity={sourceStartFrame:12000*44.1,inspectedSeconds:10,originalBasslessVocalDrumSeconds:10,candidateBassDrumVocalSeconds:8,candidateFullBackingVocalSeconds:7};
+ const suggestion={version:"backing-expansion-audition-v1" as const,sourceStartMs:12000,sourceStartFrame:12000*44.1,repeatStartFrame:n,repeatFrames:P,bassRiseDb:30,otherRiseDb:25,activity};
+ const original={...body,nativeRolePlan:base,recommendedBackingRepeatCue:suggestion};assert.deepEqual(verifiedBackingRepeatCueRecommendation(original),suggestion);
+ assert.equal(verifiedBackingRepeatCueRecommendation({...original,recommendedBackingRepeatCue:{...suggestion,sourceStartFrame:1}}),null);
+ assert.equal(verifiedBackingRepeatCueRecommendation({...original,recommendedBackingRepeatCue:{...suggestion,activity:{...activity,candidateBassDrumVocalSeconds:2}}}),null);
+});

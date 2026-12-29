@@ -5077,7 +5077,18 @@ try {
       await page.unroute(matchRoute);
       const nativeBankFingerprint="d".repeat(64),repeatFingerprint="b".repeat(64),onceFingerprint="c".repeat(64),manualFingerprint="6".repeat(64);
       const nativeSaves=[],nativeRequests=[];
+      let repeatSectionFixture=false;
       const fixtureFrames=4*44100,voiceFrames=3*44100;
+      const repeatBedFrames=32*44100,repeatVoiceFrames=42*44100,repeatSectionFingerprint="5".repeat(64),repeatSectionOriginalFingerprint="a".repeat(64);
+      const testRepeatSectionPlan=body=>{
+        const lead=body.instrumentalSourceId,vocal=body.vocalsSourceId,manual=body.nativeBackingRepeatStartMs,offset=manual===undefined?0:Math.round(manual*44.1),n=repeatBedFrames,whole=repeatVoiceFrames,tail=whole-n;
+        const pass=(start,frames,sourceOffsetFrame,tempoMap)=>({timelineStartFrame:start,durationFrames:frames,sourceOffsetFrame,sourceDurationFrames:frames,tempoMap});
+        const voice={role:"vocals",native:false,sourceId:vocal,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),preparedSourceFrames:whole,preparedOutputFrames:whole,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,whole,0,{points:[{sourceMs:0,outputMs:0},{sourceMs:whole/44.1,outputMs:whole/44.1}]})]};
+        const roles=[voice,...["drums","bass","other"].map((role,i)=>({role,native:true,sourceId:lead,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,n,0,null),pass(n,tail,offset,null)],...(manual!==undefined?{nativeRepeatStartFrame:offset}:{})}))];
+        const activity={sourceStartFrame:Math.round((manual??12000)*44.1),inspectedSeconds:10,originalBasslessVocalDrumSeconds:10,candidateBassDrumVocalSeconds:8,candidateFullBackingVocalSeconds:7};
+        const cue={version:"native-backing-repeat-cue-v1",sourceStartMs:manual,sourceStartFrame:offset,repeatStartFrame:n,repeatFrames:tail,leadSourceId:lead,leadSourceChecksumSha256:"3".repeat(64),leadStemChecksums:["4","5","6"].map(x=>x.repeat(64))};
+        return {nativeBankFingerprint,nativePlanFingerprint:manual!==undefined?repeatSectionFingerprint:repeatSectionOriginalFingerprint,nativeRolePlan:{leadSourceId:lead,durationFrames:whole,masterBpm:120,clockRefinement:{durationRatio:1},roles,...(manual!==undefined?{nativeBackingRepeatCue:cue}:{})},...(manual===undefined?{recommendedBackingRepeatCue:{version:"backing-expansion-audition-v1",sourceStartMs:12000,sourceStartFrame:12000*44.1,repeatStartFrame:n,repeatFrames:tail,bassRiseDb:30,otherRiseDb:25,activity}}:{backingRepeatActivity:activity})};
+      };
       const testNativeWav=(once,manual)=>{
         // Existing test-tone helper emits 22.05kHz: 8s of samples at 44.1kHz
         // represents 4s of canonical stereo PCM16, independent of content.
@@ -5119,11 +5130,15 @@ try {
         nativeRequests.push(body);
         if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
         if(body.nativeManualVocalEntryMs!==undefined&&(!body.nativeVocalPlayOnce||body.nativeManualVocalEntryMs>1000))return route.fulfill({status:422,json:{error:"Manual cue would cut vocalist."}});
-        const planned=testNativePlan(body);
+        if(repeatSectionFixture&&body.nativeBackingRepeatStartMs!==undefined&&body.nativeBackingRepeatStartMs>22000)return route.fulfill({status:422,json:{error:"Backing section would exceed its original source."}});
+        const planned=repeatSectionFixture?testRepeatSectionPlan(body):testNativePlan(body);
         if(body.action==="plan")return route.fulfill({json:planned});
         if(body.nativePlanFingerprint!==planned.nativePlanFingerprint)return route.fulfill({status:409,json:{error:"Wrong arrangement fingerprint."}});
-        if(body.action==="render")return route.fulfill({contentType:"audio/wav",body:testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined),
-          headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(fixtureFrames)}});
+        if(body.action==="render"){
+          const bytes=repeatSectionFixture?wav(84,body.nativeBackingRepeatStartMs!==undefined?330:220,.08,true,2):testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined);
+          if(repeatSectionFixture){bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(44100*4,28);}
+          return route.fulfill({contentType:"audio/wav",body:bytes,headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(planned.nativeRolePlan.durationFrames)}});
+        }
         if(body.action==="save"){nativeSaves.push(body);return route.fulfill({status:201,json:{ok:true,nativePlanFingerprint:planned.nativePlanFingerprint}});}
         return route.fulfill({status:422,json:{error:"Unrequested native operation"}});
       });
@@ -5226,6 +5241,28 @@ try {
       await native.getByRole("button",{name:"Keep in Studio"}).click();await native.getByRole("button",{name:"Saved editable remix"}).waitFor();
       assert.equal(nativeSaves.length,3);assert.equal(nativeSaves[2].nativePlanFingerprint,"8".repeat(64));assert.equal(nativeSaves[2].nativeVocalPlayOnce,true);
       console.log("PASS: six-lane Deep once-only audible alternate preserves the prior exact bank, same-position A/B and explicit save.");
+      // Exact source-span alternate on the actual Studio component: same
+      // timeline, prior full blend kept, explicit receipt, refusal recovery.
+      repeatSectionFixture=true;
+      await mashup.getByLabel("Backing source separation bank").selectOption(standardBankJob);
+      await native.getByLabel("Native audition roles").selectOption("bed-vocal");await ending.selectOption("repeat");
+      await planButton.click();await renderButton.click();await active.waitFor();
+      const prefixUrl=await active.getAttribute("src"),repeatInput=native.getByLabel("Backing repeat source start in milliseconds"),startRequests=nativeRequests.length;
+      await native.getByRole("button",{name:"Audition backing expansion"}).click();await reference.waitFor();await active.waitFor();
+      assert.equal(await reference.getAttribute("src"),prefixUrl);assert.equal(await repeatInput.inputValue(),"12000");
+      assert.deepEqual(nativeRequests.slice(startRequests).map(p=>[p.action,p.nativeBackingRepeatStartMs]),[["plan",12000],["render",12000]]);
+      assert.match(await native.getByTestId("native-backing-repeat-cue-result").innerText(),/12.000s.*32.000s/);
+      const expansionUrl=await active.getAttribute("src");
+      await page.waitForFunction(()=>["audio-native-source","audio-native-vocal-reference"].every(id=>{const a=document.querySelector(`[data-testid="${id}"]`);return a?.readyState>=1&&Math.abs(a.duration-42)<.02;}));
+      await active.evaluate(a=>a.currentTime=33.25);await native.getByRole("button",{name:"Hear previous at same position"}).click();
+      await page.waitForFunction(()=>{const a=document.querySelector('[data-testid="audio-native-vocal-reference"]'),b=document.querySelector('[data-testid="audio-native-source"]');return a&&!a.paused&&a.currentTime>=33.24&&a.currentTime<34.6&&b?.paused;});
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();assert.equal(await repeatInput.inputValue(),"");assert.equal(await active.getAttribute("src"),prefixUrl);
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();assert.equal(await repeatInput.inputValue(),"12000");assert.equal(await active.getAttribute("src"),expansionUrl);
+      await native.getByRole("button",{name:"Keep in Studio"}).click();await native.getByRole("button",{name:"Saved editable remix"}).waitFor();assert.equal(nativeSaves.length,4);assert.equal(nativeSaves[3].nativeBackingRepeatStartMs,12000);assert.equal(nativeSaves[3].nativePlanFingerprint,repeatSectionFingerprint);
+      await repeatInput.fill("23000");await planButton.click();await native.getByRole("alert").filter({hasText:"Backing section would exceed its original source."}).waitFor();assert.equal(await reference.getAttribute("src"),expansionUrl);
+      await native.getByRole("button",{name:"Use previous arrangement"}).click();assert.equal(await repeatInput.inputValue(),"12000");
+      await native.getByRole("button",{name:"Repeat from beginning"}).click();assert.equal(await repeatInput.inputValue(),"");
+      console.log("PASS: explicit coherent backing expansion keeps all three source offsets and the same-position prior preview, saves the chosen receipt, and preserves it on refusal.");
     }finally{
       releaseIntentCompare();
       studioProjectData=originalProject;

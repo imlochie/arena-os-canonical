@@ -2,11 +2,12 @@ import type {NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/stu
 import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 "use client";
 import {useEffect,useRef,useState} from "react";
+import {MANUAL_BACKING_REPEAT_MAX_MS,manualBackingRepeatCueFrames,nativeBackingRepeatCueGeometry} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
 import {MANUAL_VOCAL_CUE_MAX_MS,manualVocalCueFrames} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
-type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
+type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;repeatCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
 const format=(s:number)=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`;
 /** This is deliberately an independent audition workflow, not a silent
@@ -26,6 +27,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const [inspectGroove,setInspectGroove]=useState(false);
  const [vocalEnding,setVocalEnding]=useState<NativeVocalArrangementChoice>("repeat");
  const [manualCue,setManualCue]=useState<number|null>(null);
+ const [repeatCue,setRepeatCue]=useState<number|null>(null);
  const [result,setResult]=useState<NativeAuditionPlanReply|null>(null);
  const [preview,setPreview]=useState<string|null>(null);
  const [comparison,setComparison]=useState<VocalListeningReference|null>(null);
@@ -57,6 +59,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  useEffect(()=>{if(currentChoice&&!choiceTouched.current)setChoice(currentChoice);},[currentChoice]);
  useEffect(()=>{if(choice==="bed-vocal-deep"&&(vocalEnding==="opening"||balance==="deep-vocal"&&vocalEnding==="once"))setVocalEnding("repeat");},[choice,balance,vocalEnding]);
  useEffect(()=>{if(choice!=="bed-vocal"||vocalEnding==="opening")setManualCue(null);},[choice,vocalEnding]);
+ useEffect(()=>{if(choice!=="bed-vocal"||vocalEnding!=="repeat")setRepeatCue(null);},[choice,vocalEnding]);
  const enabled=!disabled&&vocalsId!==bedId&&Boolean(vocalsId&&bedId)&&Boolean(banks?.nativeBankFingerprint);
  const clearComparison=()=>{
   comparisonAudio.current?.pause();
@@ -78,15 +81,16 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  // Component is keyed by source identity in MashupStudio. Dispose async work
  // and object URLs if either selected track changes or the view closes.
  useEffect(()=>()=>{generation.current++;requestRef.current?.abort();if(urlRef.current)URL.revokeObjectURL(urlRef.current);if(comparisonRef.current)URL.revokeObjectURL(comparisonRef.current.url);onBusyChange?.(false);},[onBusyChange]);
- async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false,endingOverride?:NativeVocalArrangementChoice,manualCueOverride?:number|null){
+ async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false,endingOverride?:NativeVocalArrangementChoice,manualCueOverride?:number|null,repeatCueOverride?:number|null){
   // Freeze the exact selected roles and mix balance for this whole request
   // chain. React state may not update until after the first fetch begins.
   if(!enabled||busy||action!=="plan"&&!result||action==="save"&&(!preview||saved))return;
   const requestedChoice=choiceOverride??choice,requestedEnding=endingOverride??vocalEnding;
   const requestedCue=requestedChoice==="bed-vocal"&&requestedEnding!=="opening"?(manualCueOverride!==undefined?manualCueOverride:endingOverride!==undefined&&endingOverride!==vocalEnding?null:manualCue):null;
+  const requestedRepeat=requestedChoice==="bed-vocal"&&requestedEnding==="repeat"&&requestedCue===null?(repeatCueOverride!==undefined?repeatCueOverride:endingOverride!==undefined&&endingOverride!==vocalEnding?null:repeatCue):null;
   if(requestedChoice==="bed-vocal-deep"&&(requestedEnding==="opening"||requestedEnding==="once"&&balance==="deep-vocal")){setError("For a Deep instrumental outro choose original levels and Complete vocal once; measured opening is available on Standard backing only.");return;}
   if(!allowedChoices.includes(requestedChoice)){setError("Choose a supported stem arrangement for the selected separation banks.");return;}
-  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,requestedEnding!=="repeat",requestedEnding==="opening",requestedCue),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
+  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,requestedEnding!=="repeat",requestedEnding==="opening",requestedCue,requestedRepeat),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
   if(action==="plan"){invalidate(Boolean(comparisonRef.current&&comparisonRef.current.scope===nativeVocalComparisonScope(payload)));choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);}
   const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy(action);onBusyChange?.(true);setError(null);
   try{
@@ -133,7 +137,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  function retainCurrentVocalReference(scope:string|null){
   if(scope&&previewScope.current===scope&&urlRef.current&&result){
    if(comparisonRef.current){comparisonAudio.current?.pause();URL.revokeObjectURL(comparisonRef.current.url);}
-   const ref={url:urlRef.current,scope,choice:vocalEnding,manualCue,result,saved};
+   const ref={url:urlRef.current,scope,choice:vocalEnding,manualCue,repeatCue,result,saved};
    comparisonRef.current=ref;setComparison(ref);urlRef.current=null;
   }
   invalidate(Boolean(scope&&comparisonRef.current?.scope===scope));
@@ -141,16 +145,25 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  function changeVocalArrangement(next:NativeVocalArrangementChoice,renderImmediately=false){
   if(next===vocalEnding||busy||!enabled)return;
   const scope=currentComparisonScope();
-  if(scope&&comparisonRef.current?.scope===scope&&comparisonRef.current.choice===next&&comparisonRef.current.manualCue===null){chooseReference();return;}
-  retainCurrentVocalReference(scope);setVocalEnding(next);setManualCue(null);
+  if(scope&&comparisonRef.current?.scope===scope&&comparisonRef.current.choice===next&&comparisonRef.current.manualCue===null&&comparisonRef.current.repeatCue===null){chooseReference();return;}
+  retainCurrentVocalReference(scope);setVocalEnding(next);setManualCue(null);setRepeatCue(null);
   if(renderImmediately)void run("plan",undefined,true,next,null);
  }
  function changeManualCue(next:number|null){
   if(next===manualCue||busy||!enabled||choice!=="bed-vocal"||vocalEnding==="opening")return;
   if(next!==null&&manualVocalCueFrames(next)===null){setError("Enter a whole number of milliseconds between 0 and 15000.");return;}
   const scope=currentComparisonScope();
-  if(scope&&comparisonRef.current?.scope===scope&&comparisonRef.current.choice===vocalEnding&&comparisonRef.current.manualCue===next){chooseReference();return;}
-  retainCurrentVocalReference(scope);setManualCue(next);
+  if(scope&&comparisonRef.current?.scope===scope&&comparisonRef.current.choice===vocalEnding&&comparisonRef.current.manualCue===next&&comparisonRef.current.repeatCue===null){chooseReference();return;}
+  retainCurrentVocalReference(scope);setManualCue(next);if(next!==null)setRepeatCue(null);
+ }
+ function changeBackingRepeatCue(next:number|null,renderImmediately=false){
+  if(next===0)next=null;
+  if(next===repeatCue||busy||!enabled||choice!=="bed-vocal"||vocalEnding!=="repeat")return;
+  if(next!==null&&manualBackingRepeatCueFrames(next)===null){setError("Enter a whole positive number of milliseconds inside the original backing, or clear the cue.");return;}
+  const scope=currentComparisonScope();
+  if(scope&&comparisonRef.current?.scope===scope&&comparisonRef.current.choice===vocalEnding&&comparisonRef.current.repeatCue===next&&comparisonRef.current.manualCue===null){chooseReference();return;}
+  retainCurrentVocalReference(scope);setRepeatCue(next);if(next!==null)setManualCue(null);
+  if(renderImmediately)void run("plan",undefined,true,vocalEnding,null,next);
  }
  function chooseReference(){
   const ref=comparisonRef.current,scope=currentComparisonScope();
@@ -158,12 +171,12 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   // Promote the exact previous render, not a fresh plan. The normal Keep
   // request still rechecks its bank and fingerprint against the server.
   activeAudio.current?.pause();comparisonAudio.current?.pause();
-  const back=urlRef.current&&result&&previewScope.current===scope&&scope&&(vocalEnding!==ref.choice||manualCue!==ref.manualCue)
-   ?{url:urlRef.current,scope,choice:vocalEnding,manualCue,result,saved}:null;
+  const back=urlRef.current&&result&&previewScope.current===scope&&scope&&(vocalEnding!==ref.choice||manualCue!==ref.manualCue||repeatCue!==ref.repeatCue)
+   ?{url:urlRef.current,scope,choice:vocalEnding,manualCue,repeatCue,result,saved}:null;
   if(urlRef.current&&!back)URL.revokeObjectURL(urlRef.current);
   comparisonRef.current=back;setComparison(back);urlRef.current=ref.url;previewScope.current=ref.scope;
   generation.current++;requestRef.current?.abort();requestRef.current=null;
-  setVocalEnding(ref.choice);setManualCue(ref.manualCue);setResult(ref.result);setPreview(ref.url);setSaved(ref.saved);setError(null);setComparisonError(null);
+  setVocalEnding(ref.choice);setManualCue(ref.manualCue);setRepeatCue(ref.repeatCue);setResult(ref.result);setPreview(ref.url);setSaved(ref.saved);setError(null);setComparisonError(null);
  }
  async function listenAtSamePoint(target:"active"|"reference"){
   const from=target==="active"?comparisonAudio.current:activeAudio.current,to=target==="active"?activeAudio.current:comparisonAudio.current;
@@ -200,6 +213,9 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
  const vocalTimingNotice=plan?nativeVocalTimingNotice(plan.roles):null;
  const recommendedOutro=(choice==="bed-vocal"||choice==="bed-vocal-deep"&&balance!=="deep-vocal")&&vocalEnding==="repeat"?verifiedVocalOutroRecommendation(result):null;
+ const repeatGeometry=plan?nativeBackingRepeatCueGeometry(plan,plan.nativeBackingRepeatCue?.sourceStartFrame??0):null;
+ const recommendedRepeat=choice==="bed-vocal"&&vocalEnding==="repeat"&&manualCue===null&&repeatCue===null?verifiedBackingRepeatCueRecommendation(result):null;
+
  return <section className="mashup-plan-summary" style={{marginTop:12,padding:12}} aria-label="Source-clock audition">
   {stemDecisions&&!banks&&!bankError&&<p><small>Checking the current separation banks…</small></p>}
   {(bankOptions.vocal.length>1||bankOptions.bed.length>1||bankSelection.nativeVocalBankJobId||bankSelection.nativeBedBankJobId)&&<div className="mashup-pickers" data-testid="native-bank-selectors">
@@ -263,6 +279,11 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||manualCue===null} onClick={()=>changeManualCue(null)}>Auto cue</button>
     <small style={{display:"block"}}>Leave blank for automatic placement. Enter the complete vocal file's start, not its first audible lyric. A manual cue retains the entire performance and original backing clock; a new audition checks harmony and levels at your chosen spot. If the singer repeats, choose Complete vocal once first.</small>
    </div>}
+   {choice==="bed-vocal"&&vocalEnding==="repeat"&&<div data-testid="native-backing-repeat-cue">
+    <label>Backing repeat source start <input type="number" aria-label="Backing repeat source start in milliseconds" min={0} max={repeatGeometry?Math.floor((repeatGeometry.repeatStartFrame-repeatGeometry.repeatFrames)/44.1):MANUAL_BACKING_REPEAT_MAX_MS} step={1} placeholder="Beginning (0)" value={repeatCue??""} disabled={!enabled||Boolean(busy)} onChange={e=>changeBackingRepeatCue(e.target.value===""?null:Number(e.target.value))}/> ms</label>
+    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||repeatCue===null} onClick={()=>changeBackingRepeatCue(null)}>Repeat from beginning</button>
+    <small style={{display:"block"}}>When the backing is shorter than the singer, move all three native backing layers together from a chosen position for the final repeat. The complete first backing pass and vocal stay intact. This does not verify groove or harmony. Separate from a manual vocal cue.</small>
+   </div>}
    <label><input type="checkbox" aria-label="Check source groove context on next plan" checked={inspectGroove} disabled={Boolean(busy)} onChange={e=>setInspectGroove(e.target.checked)}/> Check source groove context on next plan <small>(extra analysis; never changes the arrangement)</small></label>
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||!allowedChoices.includes(choice)} onClick={()=>void run("plan")}>{busy==="plan"?"Checking source clocks…":"Plan this blend"}</button>
   </div>
@@ -272,6 +293,9 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    <ul>{plan.roles.map(r=><li key={r.role}>{label(r.role)} from {name(r.sourceId)} · {r.native?"native timing":`${r.durationRatio.toFixed(3)}× duration, enters ${(r.entryFrame/44100).toFixed(3)}s`} · {r.pitchSemitones} semitones · {(20*Math.log10(plan.groupBalance?.volume[r.role]??1)).toFixed(1)} dB fader · {r.passes.length} pass{r.passes.length===1?"":"es"}</li>)}</ul>
    {plan.nativeDeepPhysicalRate&&<p role="status" data-testid="native-deep-physical-rate">Measured source pulse frequencies corrected the vocal duration from {plan.nativeDeepPhysicalRate.previousRatio.toFixed(3)}× to {plan.nativeDeepPhysicalRate.durationRatio.toFixed(3)}×. Entry phase and meter are unverified; the original backing stays unchanged.</p>}
    {plan.nativeManualVocalCue&&<p data-testid="native-manual-vocal-cue-result" role="status">Manual complete-vocal file start: {(plan.nativeManualVocalCue.entryMs/1000).toFixed(3)}s. This is your chosen cue, not verified musical timing.</p>}
+   {plan.nativeBackingRepeatCue&&<p data-testid="native-backing-repeat-cue-result" role="status">Backing repeat starts from {(plan.nativeBackingRepeatCue.sourceStartMs/1000).toFixed(3)}s of the original, at the unchanged arrangement time {(plan.nativeBackingRepeatCue.repeatStartFrame/44100).toFixed(3)}s. All three native roles stay together. Audition rhythm and harmony.</p>}
+   {recommendedRepeat&&<div data-testid="native-backing-repeat-suggestion" role="status"><p>The original repeat has {recommendedRepeat.activity.originalBasslessVocalDrumSeconds.toFixed(1)}s of bass-sparse vocal/drum overlap. A measured bass and Instruments expansion around {(recommendedRepeat.sourceStartMs/1000).toFixed(2)}s could restore bass and drums in {recommendedRepeat.activity.candidateBassDrumVocalSeconds.toFixed(1)}s of those windows. This is activity evidence, not a verified pocket.</p><button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>changeBackingRepeatCue(recommendedRepeat.sourceStartMs,true)}>Audition backing expansion</button></div>}
+
    {plan.nativeVocalPlayOnce&&<p data-testid="native-vocal-play-once">Complete vocal plays once. The original backing continues to its ending; no repeated vocal is added.</p>}
    {plan.nativeVocalGrooveOpening&&<p role="status" data-testid="native-vocal-groove-opening">Sustained vocal-stem activity begins near the measured backing expansion at {(plan.nativeVocalGrooveOpening.backingOpeningFrame/44100).toFixed(2)}s, with a +{((plan.nativeVocalGrooveOpening.entryFrame-plan.nativeVocalGrooveOpening.previousEntryFrame)/44100).toFixed(2)}s complete-source entry shift. Both backing lanes rose by at least 10 dB; the original backing and singer performance stay intact. Audition the whole-song pocket before keeping.</p>}
    {plan.nativeExtendedVocalEntry&&<p data-testid="native-extended-vocal-entry">Measured coarse vocal entry: {(plan.nativeExtendedVocalEntry.entryFrames/44.1).toFixed(0)} ms later. Source beats and voiced attacks agreed in measured and withheld sections, and the complete vocal and original backing clock remain intact. Fine phrase timing still needs auditioning.</p>}
@@ -313,7 +337,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    <p><small>Preview/save use the same source clocks, pitches and faders. The saved mixer remains editable; timing and added fades may require a new fit. This is not a listening-quality verdict.</small></p>
   </div>}
   {comparison&&comparison.scope===currentComparisonScope()&&<div data-testid="native-vocal-arrangement-comparison" style={{paddingTop:8}}>
-   <p><b>Previous arrangement: {NATIVE_VOCAL_ARRANGEMENTS[comparison.choice]} {comparison.manualCue!==null?`· manual ${(comparison.manualCue/1000).toFixed(3)}s`:"· auto cue"}</b></p>
+   <p><b>Previous arrangement: {NATIVE_VOCAL_ARRANGEMENTS[comparison.choice]} {comparison.manualCue!==null?`· manual vocal ${(comparison.manualCue/1000).toFixed(3)}s`:"· auto vocal cue"}{comparison.repeatCue!==null?` · backing repeat ${(comparison.repeatCue/1000).toFixed(3)}s`:""}</b></p>
    <audio ref={comparisonAudio} controls preload="metadata" src={comparison.url} data-testid="audio-native-vocal-reference"
     onPlay={e=>e.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(a=>{if(a!==e.currentTarget&&!a.paused)a.pause();})}/>
    {preview&&<div><button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void listenAtSamePoint("reference")}>Hear previous at same position</button>

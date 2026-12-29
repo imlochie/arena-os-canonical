@@ -59,7 +59,7 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
   if(kept&&(!exactKeptClip||exactKeptClip.role!==stem.stemType||
     createHash("sha256").update(JSON.stringify(kept.receipt)).digest("hex")!==kept.receiptSha256))
     return Response.json({error:"Accepted lead replay identity is invalid."},{status:422});
-  if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals")return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
+  if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals"||p.nativeRepeatStartFrame!==undefined&&!["drums","bass","other"].includes(stem.stemType))return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
   if(to>p.clipFrames||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)
     return Response.json({error:"Prepared role exceeds the server preview budget or clip range."},{status:422});
   const key=kept?JSON.stringify(["kept-lead-replay-v1",stem.id,stem.checksumSha256,kept.clipId,kept.receiptSha256]):

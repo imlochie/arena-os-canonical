@@ -87,3 +87,8 @@ test("verified preview seeds both long roles without another transform, even und
     assert.equal((await c.read(request("different",never))).status,409);
   }finally{c.dispose()}
 });
+
+test("same cached whole backing supports two source offsets with distinct clip-relative edge taper",async()=>{
+ const c=cache(128);const short={...extent,clipFrames:500,nativeRepeatStartFrame:400};
+ try{let calls=0;for(const offset of [200,400]){const p={...short,nativeRepeatStartFrame:offset};for(const [a,b] of [[0,100],[100,400],[400,500]]){const from=offset+a!,to=offset+b!;const r=await c.read(request("original",async()=>{calls++;return values},from,to));assert.equal(r.status,200);if(r.status===200)assert.deepEqual(taperPreparedRoleRange(r.samples,p,a!,b!),cropPreparedRole(values,p,a!,b!));}}assert.equal(calls,1);}finally{c.dispose();}
+});

@@ -1,3 +1,5 @@
+import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNativeBackingRepeatCue} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
+import {recommendNativeBackingRepeatCue,measureNativeBackingRepeatActivity,inspectNativeBackingRepeatHarmony} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue";
 import {chooseNativeManualVocalCue,manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {inspectVocalGrooveOpening,validateVocalGrooveOpening,verifyGrooveOpeningPreparedVoice} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening";
 import {chooseNativeVocalPlayOnce,validateNativeVocalPlayOnce} from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-geometry";
@@ -269,6 +271,7 @@ type MashupBody = {
   nativeDeepBacking?: unknown;
   nativeVocalPlayOnce?: unknown;
   nativeManualVocalEntryMs?: unknown;
+  nativeBackingRepeatStartMs?: unknown;
   nativeVocalGrooveOpening?: unknown;
   nativeDeepVocalBalance?: unknown;
   /** Experimental automatic group faders. Absent means unity. */
@@ -1860,6 +1863,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       if(body.nativeManualVocalEntryMs!==undefined&&(manualVocalCueFrames(body.nativeManualVocalEntryMs)===null||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking===true||body.nativeVocalGrooveOpening!==undefined||typeof body.nativeBankFingerprint!=="string"||
         (action!=="plan"&&typeof body.nativePlanFingerprint!=="string")))
         return Response.json({error:"Manual vocal entry requires a verified Standard backing bank, a complete vocalist, and a start cue between 0 and 15000 ms."},{status:422});
+      if(body.nativeBackingRepeatStartMs!==undefined&&(manualBackingRepeatCueFrames(body.nativeBackingRepeatStartMs)===null||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking===true||body.nativeVocalPlayOnce!==undefined||body.nativeManualVocalEntryMs!==undefined||body.nativeVocalGrooveOpening!==undefined||typeof body.nativeBankFingerprint!=="string"||(action!=="plan"&&typeof body.nativePlanFingerprint!=="string")))
+        return Response.json({error:"An exact backing repeat source cue requires an intact Standard backing, complete vocalist and verified plan receipt. Choose it separately from a vocal entry or ending edit."},{status:422});
       if(body.nativeVocalGrooveOpening!==undefined&&(body.nativeVocalGrooveOpening!==true||body.nativeVocalPlayOnce!==true||body.nativeDeepBacking===true))
         return Response.json({error:"A measured groove opening requires an explicit complete-vocal once arrangement."},{status:422});
       if(body.nativeDeepVocalBalance!==undefined&&(body.nativeDeepVocalBalance!==true||body.nativeDeepBacking!==true))
@@ -2452,13 +2457,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-local-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
+        // An alternate repeat is explicitly requested after the ordinary
+        // plan has finished. Retain the accepted voice, first backing pass,
+        // repeat timeline, source clocks and comparison fader settings.
+        let repeatActivity:ReturnType<typeof measureNativeBackingRepeatActivity>=null;
+        let repeatHarmony:ReturnType<typeof inspectNativeBackingRepeatHarmony>=null;
+        if(body.nativeBackingRepeatStartMs!==undefined){
+          const changed=chooseNativeBackingRepeatCue(plan,body.nativeBackingRepeatStartMs);
+          if(!changed||!validateNativeBackingRepeatCue(changed))return Response.json({error:"That source cue cannot preserve the complete backing, vocalist and exact existing repeat length. Try another source position or clear the cue."},{status:422});
+          plan=changed;
+          if(plan.groupBalance){const g=plan.groupBalance;plan={...plan,groupBalance:{status:"unchanged",anchorSourceId:g.anchorSourceId,fittedRoles:g.fittedRoles,volume:g.volume,appliedDifferenceDb:g.appliedDifferenceDb,reason:"The original comparison faders are retained; the changed repeat was not used to recalculate source levels."}};}
+          wholeVocalPocket=null;
+          harmony={status:"unavailable",pitchSemitones:0,reason:"The vocalist pitch is preserved. The changed repeated section requires separate harmonic evidence."};
+          if(action==="plan"){try{repeatActivity=measureNativeBackingRepeatActivity(plan,selected);repeatHarmony=inspectNativeBackingRepeatHarmony(plan,selected);}catch{ /* An unavailable analysis must not change an explicit, valid source cue. */ }}
+        }
         const subdivisionWarnings:string[]=[];
         if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
           if(plan.roles.some(r=>r.native&&r.passes.length>1))subdivisionWarnings.push("The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.");}
-        // The verified frequency alternative can be mechanically exact but
-        // bring back a sparse intro under an already active late vocalist.
-        // This is evidence about arrangement context, never a new edit.
-        if(plan.nativeDeepPhysicalRate&&!plan.nativeBackingRestart){
+        // A mechanically exact intact Standard or verified Deep backing
+        // repeat can bring a sparse original intro back under an active late
+        // singer. Inspect source-bound roles for either bank; this evidence
+        // is not an automatic placement or a newly introduced edit.
+        if((!plan.nativeDeepBacking||plan.nativeDeepPhysicalRate)&&!plan.nativeBackingRestart&&!plan.nativeVocalBackingTiming&&!plan.nativeMeterAlias){
           const v=plan.roles.find(r=>r.role==="vocals"&&!r.native),b=plan.roles.find(r=>r.role==="bass"&&r.native),d=plan.roles.find(r=>r.role==="drums"&&r.native);
           const get=(r:typeof v)=>r&&selected.find(s=>s.role===r.role&&s.sourceId===r.sourceId&&s.sourceChecksumSha256===r.sourceChecksumSha256&&s.stemChecksumSha256===r.stemChecksumSha256&&s.pcm.length===r.preparedSourceFrames*2&&s.sampleRate===44100);
           const vp=get(v),bp=get(b),dp=get(d),repeat=b?.passes[1];
@@ -2496,6 +2516,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
         }
         if(inspectSubdivision&&!subdivisionWarnings.length)subdivisionWarnings.push("Source groove context: insufficient independently corroborated overlapping subdivision evidence. No groove compatibility judgment was made.");
+        if(plan.nativeBackingRepeatCue){
+          subdivisionWarnings.push(`Explicit backing repeat from ${(plan.nativeBackingRepeatCue.sourceStartMs/1000).toFixed(3)}s of the same original source. The complete first backing and vocalist, repeat start and length, and comparison faders are preserved. This is not a verified rhythmic match.`);
+          if(repeatActivity)subdivisionWarnings.push(`Source context: the alternate restores bass and drum activity in ${repeatActivity.candidateBassDrumVocalSeconds.toFixed(1)}s of ${repeatActivity.originalBasslessVocalDrumSeconds.toFixed(1)}s of previously bassless vocal/drum overlap. Audition before keeping.`);
+          if(repeatHarmony?.status==="measured"&&repeatHarmony.semitones!==0)subdivisionWarnings.push(`Independent tonal evidence suggests a ${repeatHarmony.semitones>0?"+":""}${repeatHarmony.semitones} semitone vocal adjustment at this placement. The original vocalist pitch is deliberately unchanged.`);
+          else if(action==="plan")subdivisionWarnings.push("Tonal compatibility of this alternate is unconfirmed; no automatic pitch change was applied.");
+        }
         if(body.nativeManualVocalEntryMs!==undefined&&(!validateNativeManualVocalCue(plan)||plan.nativeManualVocalCue?.entryMs!==body.nativeManualVocalEntryMs))
           return Response.json({error:"The final arrangement could not preserve the exact manual vocal cue."},{status:422});
         if(plan.nativeManualVocalCue)subdivisionWarnings.push("Manual vocal cue: the complete vocal file starts at "+(plan.nativeManualVocalCue.entryMs/1000).toFixed(3)+"s. This is your arrangement choice, not verified musical timing; harmony and levels are checked at that placement.");
@@ -2509,10 +2535,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(action==="plan"){
           const vocalSource=selected.find(s=>s.role==="vocals");
           const recommendedOutro=recommendNativeVocalOutro(plan,vocalSource);
+          let recommendedRepeat:ReturnType<typeof recommendNativeBackingRepeatCue>=null;
+          try{recommendedRepeat=recommendNativeBackingRepeatCue(plan,selected);}catch{ /* No recommendation on missing or failed evidence. */ }
           return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
           ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
           ...(recommendedOutro?{recommendedVocalOutro:recommendedOutro}:{}),
+          ...(recommendedRepeat?{recommendedBackingRepeatCue:recommendedRepeat}:{}),...(repeatActivity?{backingRepeatActivity:repeatActivity}:{}),
           warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,vocalSource)?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
         }
         // Save needs only the same verified fixed master gain, not a second
@@ -2560,6 +2589,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               return {r,pass,stem,track,map:{...map,uniformStretchRatio:r.durationRatio,
                 preparedRole:{sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,
                   timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:!r.native||r.passes.length>1,
+                  ...(r.nativeRepeatStartFrame!==undefined&&pass.sourceOffsetFrame>0?{nativeRepeatStartFrame:pass.sourceOffsetFrame}:{}),
                   ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{}),...(r.quietPhraseRotation?{quietPhraseRotation:r.quietPhraseRotation}:{})}},
                 clip:{id:randomUUID(),remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs,durationMs,sourceOffsetMs:0,
                   gain:1,fadeInMs:0,fadeOutMs:0,tempoSyncEnabled:true,keySyncEnabled:false,pitchShiftSemitones:r.pitchSemitones,beatSnapEnabled:false}};

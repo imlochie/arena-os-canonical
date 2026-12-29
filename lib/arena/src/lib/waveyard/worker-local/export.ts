@@ -618,7 +618,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
         continue;
       }
       if(clip.sourceOffsetMs!==0||!map.uniformStretchRatio)continue;
-      if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals")continue;
+      if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals"||p.nativeRepeatStartFrame!==undefined&&!["drums","bass","other"].includes(stem.stemType))continue;
       const key=stem.id+":"+stem.checksumSha256+":"+map.uniformStretchRatio+":"+p.pitchSemitones+":"+(p.renderMode??"legacy")+(p.warpPoints?":"+JSON.stringify(p.warpPoints):"")+(p.quietPhraseRotation?":quiet-phrase:"+JSON.stringify(p.quietPhraseRotation):"");
       if(!preparedCache||preparedCache.key!==key)preparedCache={key,pcm:prepareWholeRoleSource(decoded.samples,map.uniformStretchRatio,p.pitchSemitones,p.renderMode,p.warpPoints,p.quietPhraseRotation)};
       const rendered=cropPreparedRole(preparedCache.pcm,p,0,p.clipFrames);

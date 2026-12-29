@@ -1635,6 +1635,46 @@ test(
         assert.ok(manualDelta<=2);
         report.manualVocalCue={status:200,cueMs,cueFrame,once,completeSourceFrames:v.preparedSourceFrames,completeVocalFrames:v.preparedOutputFrames,previewFrames:manualPreview.frames,exportFrames:manualExport.frames,meanSampleLevelDelta:manualDelta,staleFingerprintRejected:true,lifecycleAccepted:true};await checkpoint();
       }
+      // The longer CC0 singer exposes a genuine bass-sparse repeated intro.
+      // Audition a measured expansion when the complete bank corroborates it,
+      // otherwise test an explicit source selection without asserting parity.
+      if(native&&realFixture.roleComparison==="drums"){
+        const {chooseNativeBackingRepeatCue,validateNativeBackingRepeatCue}=await import("@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry");
+        const {cropPreparedRole}=await import("@workspace/arena/lib/waveyard/studio/local-tempo-map");
+        const {preparedRangeSourceBinding}=await import("@workspace/arena/lib/waveyard/studio/prepared-range-binding");
+        const old=nativePlan.nativeRolePlan,suggested=nativePlan.recommendedBackingRepeatCue??null;
+        const cueMs=suggested?.sourceStartMs??110800,geometry=chooseNativeBackingRepeatCue(old,cueMs);assert.ok(geometry,"The actual complete vocal and repeated Standard backing retain exact alternate geometry.");
+        if(suggested){assert.ok(suggested.activity.candidateBassDrumVocalSeconds>=Math.max(6,.5*suggested.activity.originalBasslessVocalDrumSeconds));assert.ok(suggested.bassRiseDb>=10&&suggested.otherRiseDb>=10);}
+        const request={...nativePayload,nativeBackingRepeatStartMs:cueMs};
+        assert.equal((await call({action:"plan",...request,nativeBackingRepeatStartMs:-1})).status,422);
+        const nextReply=await call({action:"plan",...request}),next=await nextReply.json();
+        report.backingRepeatCue={status:nextReply.status,suggested,body:next};await checkpoint();
+        assert.equal(nextReply.status,200,JSON.stringify(next));const p=next.nativeRolePlan;assert.ok(validateNativeBackingRepeatCue(p));
+        assert.deepEqual(p.roles.find((r:any)=>r.role==="vocals"),old.roles.find((r:any)=>r.role==="vocals"));assert.equal(p.durationFrames,old.durationFrames);
+        assert.equal(p.nativeBackingRepeatCue.sourceStartFrame,Math.round(cueMs*44.1));assert.ok(!next.wholeVocalPocket,"Old whole-song timing evidence cannot be reused for a changed backing repeat.");
+        for(const r of p.roles.filter((r:any)=>r.native)){const before=old.roles.find((x:any)=>x.role===r.role);assert.deepEqual(r.passes[0],before.passes[0]);assert.equal(r.passes[1].timelineStartFrame,before.passes[1].timelineStartFrame);assert.equal(r.passes[1].durationFrames,before.passes[1].durationFrames);assert.equal(r.passes[1].sourceOffsetFrame,p.nativeBackingRepeatCue.sourceStartFrame);assert.equal(r.stemChecksumSha256,before.stemChecksumSha256);}
+        assert.deepEqual(p.groupBalance?.volume,old.groupBalance?.volume,"comparison must retain original fader decisions");
+        assert.notEqual(next.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+        assert.equal((await call({action:"save",...request})).status,422);
+        const previousCount=(await dbModule.db.select().from(schema.remixSessions)).length;
+        assert.equal((await call({action:"save",...request,nativePlanFingerprint:nativePlan.nativePlanFingerprint})).status,409);
+        assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,previousCount);
+        const bound={...request,nativePlanFingerprint:next.nativePlanFingerprint};
+        const audition=await call({action:"render",...bound});assert.equal(audition.status,200);const nextPreview=decodeWav16(new Uint8Array(await audition.arrayBuffer()));assert.ok(nextPreview);assert.equal(nextPreview.frames,preview.frames);
+        const saveRepeat=await call({action:"save",...bound}),kept=await saveRepeat.json();assert.equal(saveRepeat.status,201,JSON.stringify(kept));assert.equal(kept.nativePlanFingerprint,next.nativePlanFingerprint);
+        const reopenedRepeat=await studio.GET(new Request(`http://localhost/api/remixes/${kept.remix.id}`),{params:Promise.resolve({id:kept.remix.id})});assert.equal(reopenedRepeat.status,200);const state=await reopenedRepeat.json();
+        const assetsRoute=await import("../../../../assets/[id]/route");let rangeChecks=0;
+        for(const role of ["drums","bass","other"] as const){const track=state.tracks.find((r:any)=>r.name.startsWith(role+" "));assert.equal(track.clips.length,2);const clip=track.clips.find((c:any)=>c.localTempoMap?.preparedRole?.nativeRepeatStartFrame!==undefined);assert.ok(clip);const map=clip.localTempoMap,extent=map.preparedRole;
+          assert.equal(extent.nativeRepeatStartFrame,p.nativeBackingRepeatCue.sourceStartFrame);assert.equal(extent.timelineStartFrame,p.nativeBackingRepeatCue.repeatStartFrame);assert.equal(extent.clipFrames,p.nativeBackingRepeatCue.repeatFrames);
+          const source=decodeWav16(bedStemFixtures.find(x=>x.stemType===role)!.wav);assert.ok(source);const from=0,to=1024,binding=preparedRangeSourceBinding(map);assert.ok(binding);
+          const url=new URL(`http://localhost/api/assets/${track.stemAssetId}`);url.searchParams.set("nativeClip",clip.id);url.searchParams.set("fromFrame",String(from));url.searchParams.set("toFrame",String(to));url.searchParams.set("preparedBinding",binding);url.searchParams.set("expectedVersion",String(state.remix.version));
+          const range=await assetsRoute.GET(new Request(url),{params:Promise.resolve({id:track.stemAssetId})});assert.equal(range.status,200);const buffer=await range.arrayBuffer(),floats=new Float32Array(buffer);const expected=cropPreparedRole(source.samples,extent,from,to);assert.ok(expected);assert.deepEqual(floats,expected,`Disk-backed ${role} range must read the new exact source, tapering the repeat's own edges`);rangeChecks++;
+        }
+        const [repeatJob]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,requestedById:state.remix.ownerId??LOCAL_OWNER_ID,status:"queued",stage:"queued",idempotencyKey:`cc0-backing-repeat-cue-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+        await worker.handleExportJob({exportJobId:repeatJob.id,projectId:project.id,remixSessionId:kept.remix.id,remixVersionId:kept.version.id,format:"wav"});
+        const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${repeatJob.id}/media`),{params:Promise.resolve({id:repeatJob.id})});assert.equal(media.status,200);const repeatExport=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(repeatExport);assert.equal(repeatExport.frames,nextPreview.frames);let diff=0;for(let i=0;i<nextPreview.samples.length;i++)diff+=Math.abs(nextPreview.samples[i]!-repeatExport.samples[i]!);const delta=diff/nextPreview.samples.length*32768;assert.ok(delta<=2);
+        report.backingRepeatCue={status:200,cueMs,sourceStartFrame:p.nativeBackingRepeatCue.sourceStartFrame,repeatStartFrame:p.nativeBackingRepeatCue.repeatStartFrame,repeatFrames:p.nativeBackingRepeatCue.repeatFrames,activity:next.backingRepeatActivity??null,suggestionVerified:Boolean(suggested),previewFrames:nextPreview.frames,exportFrames:repeatExport.frames,meanSampleLevelDelta:delta,rangeChecks,lifecycleAccepted:true};await checkpoint();
+      }
       // The user may prefer not to repeat a shorter singer at all. Verify an
       // independently auditionable, editable complete-vocal alternative on
       // actual full production banks (not a shorter preview or silent trim).
@@ -1800,6 +1840,34 @@ test(
             previewSha256:sha256(auditionBytes),exportSha256:sha256(bytes),meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
         }
       }
+      return;
+    }
+    if(!realFixture&&process.env.WAVEYARD_REPEAT_CUE_DB_ONLY==="1"){
+      // Small deterministic DB/worker control for the new exact source-range
+      // geometry. It is a numerical fixture, not a musical benchmark. All
+      // three unmodified source stems share the same offset and new clip taper.
+      const {cropPreparedRole,donorClipTempoMap}=await import("@workspace/arena/lib/waveyard/studio/local-tempo-map");
+      const {preparedRangeSourceBinding}=await import("@workspace/arena/lib/waveyard/studio/prepared-range-binding");
+      const {makeInstantMixContract}=await import("@workspace/arena/lib/waveyard/studio/instant-mix-contract");
+      const original=await dbModule.db.select().from(schema.stemAssets).where(and(eq(schema.stemAssets.sourceAssetId,bedSource.id),eq(schema.stemAssets.separationJobId,bedJob.id)));
+      const roles=["drums","bass","other"] as const,bank=roles.map(role=>original.find(s=>s.stemType===role)!);assert(bank.every(Boolean));
+      const n=RATE*BED_SECONDS,clipFrames=RATE*1.5,offset=RATE+17,durationMs=1500;
+      const [repeatSession]=await dbModule.db.insert(schema.remixSessions).values({projectId:project.id,ownerId:LOCAL_OWNER_ID,name:"Exact source repeat range control",tempoBpm:120,masterVolume:1}).returning();
+      const tracks=await dbModule.db.insert(schema.remixTracks).values(bank.map((s,i)=>({remixSessionId:repeatSession.id,stemAssetId:s.id,name:roles[i],sortOrder:i,volume:1,pan:0}))).returning();
+      const clips=await dbModule.db.insert(schema.remixClips).values(tracks.map(t=>({remixTrackId:t.id,stemAssetId:t.stemAssetId!,timelineStartMs:0,durationMs,sourceOffsetMs:0,gain:1,tempoSyncEnabled:true,pitchShiftSemitones:0}))).returning();
+      const maps=clips.map(c=>{const stem=bank.find(s=>s.id===c.stemAssetId)!;const basic=donorClipTempoMap(durationMs,durationMs,1)!;const map=createPersistedClipTempoMap({clipId:c.id,remixTrackId:c.remixTrackId,stemAssetId:stem.id,sourceAssetId:bedSource.id,sourceChecksumSha256:sha256(bedOriginal),stemChecksumSha256:stem.checksumSha256!,sourceOffsetMs:0,timelineStartMs:0,durationMs,sessionTempoBpm:120,baseStretchRatio:1,map:{...basic,uniformStretchRatio:1,preparedRole:{sourceFrames:n,preparedFrames:n,timelineStartFrame:0,clipFrames,pitchSemitones:0,taper:true,nativeRepeatStartFrame:offset}}});assert(map);return map;});
+      const hop=44,instantMixContract=makeInstantMixContract({hop,depth:new Float32Array(Math.ceil(clipFrames/hop))},RATE,clipFrames,0,[]);
+      const [version]=await dbModule.db.insert(schema.remixVersions).values({remixSessionId:repeatSession.id,createdById:LOCAL_OWNER_ID,name:"Exact native repeat range",snapshot:JSON.stringify({...repeatSession,tracks:tracks.map(t=>({...t,clips:clips.filter(c=>c.remixTrackId===t.id)})),automation:[],mashupPlan:{clipTimingMaps:maps,instantMixContract}})}).returning();
+      const studioRoute=await import("../../../../remixes/[id]/route"),reopened=await studioRoute.GET(new Request(`http://localhost/api/remixes/${repeatSession.id}`),{params:Promise.resolve({id:repeatSession.id})});assert.equal(reopened.status,200);const state=await reopened.json();
+      const assetsRoute=await import("../../../../assets/[id]/route"),sum=new Float32Array(clipFrames*2);let ranges=0;
+      for(const role of roles){const t=state.tracks.find((r:any)=>r.name===role),c=t.clips[0],m=c.localTempoMap,p=m.preparedRole;assert.equal(p.nativeRepeatStartFrame,offset);const stem=bedStemFixtures.find(x=>x.stemType===role)!;const decoded=decodeWav16(stem.wav);assert.ok(decoded);const all=cropPreparedRole(decoded.samples,p,0,clipFrames);assert.ok(all);for(let i=0;i<all.length;i++)sum[i]+=all[i]!;
+        const url=new URL(`http://localhost/api/assets/${t.stemAssetId}`);url.searchParams.set("nativeClip",c.id);url.searchParams.set("fromFrame","0");url.searchParams.set("toFrame","1024");url.searchParams.set("preparedBinding",preparedRangeSourceBinding(m)!);url.searchParams.set("expectedVersion",String(state.remix.version));
+        const response=await assetsRoute.GET(new Request(url),{params:Promise.resolve({id:t.stemAssetId})});assert.equal(response.status,200);assert.deepEqual(new Float32Array(await response.arrayBuffer()),all.slice(0,2048));ranges++;
+      }
+      const [job]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,remixSessionId:repeatSession.id,remixVersionId:version.id,requestedById:LOCAL_OWNER_ID,status:"queued",stage:"queued",idempotencyKey:randomUUID(),format:"wav",sampleRate:RATE,channels:2}).returning();
+      const worker=await import("@workspace/arena/lib/waveyard/worker-local/export");await worker.handleExportJob({exportJobId:job.id,projectId:project.id,remixSessionId:repeatSession.id,remixVersionId:version.id,format:"wav"});
+      const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});assert.equal(media.status,200);const wave=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(wave);assert.equal(wave.frames,clipFrames);let error=0;for(let i=0;i<sum.length;i++)error+=Math.abs(sum[i]!-wave.samples[i]!);const delta=error/sum.length*32768;assert.ok(delta<=2,`exact repeat source export mean delta ${delta}`);
+      console.log(JSON.stringify({nativeBackingRepeatDbControl:{coldRead:true,rangeChecks:ranges,sourceStartFrame:offset,exportFrames:wave.frames,meanSampleLevelDelta:delta}}));
       return;
     }
     assert.equal(planBody.bed?.source, "separated", "the plan must report the separated bed");

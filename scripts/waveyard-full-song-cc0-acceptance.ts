@@ -219,6 +219,9 @@ async function main() {
       nativeAdmissionStatus:routeEvidence?.nativeAdmission?.status??null,
       lifecycleAccepted:routeEvidence?.lifecycleAccepted===true,
       recommendedVocalOutro:routeEvidence?.nativeAdmission?.body?.recommendedVocalOutro??null,
+      backingRepeatCue:routeEvidence?.backingRepeatCue?{status:routeEvidence.backingRepeatCue.status,lifecycleAccepted:routeEvidence.backingRepeatCue.lifecycleAccepted===true,
+        sourceStartFrame:routeEvidence.backingRepeatCue.sourceStartFrame??null,repeatStartFrame:routeEvidence.backingRepeatCue.repeatStartFrame??null,rangeChecks:routeEvidence.backingRepeatCue.rangeChecks??null,
+        activity:routeEvidence.backingRepeatCue.activity??null,suggestionVerified:routeEvidence.backingRepeatCue.suggestionVerified??false,meanSampleLevelDelta:routeEvidence.backingRepeatCue.meanSampleLevelDelta??null}:null,
       manualVocalCue:routeEvidence?.manualVocalCue?{status:routeEvidence.manualVocalCue.status,lifecycleAccepted:routeEvidence.manualVocalCue.lifecycleAccepted===true,
         cueFrame:routeEvidence.manualVocalCue.cueFrame??null,previewFrames:routeEvidence.manualVocalCue.previewFrames??null,exportFrames:routeEvidence.manualVocalCue.exportFrames??null,
         meanSampleLevelDelta:routeEvidence.manualVocalCue.meanSampleLevelDelta??null}:null,
@@ -246,6 +249,7 @@ async function main() {
   if(profile==="genre-contrast")assert(results.filter(p=>p.label==="hiphop-beat"||p.label==="hiphop-postpunk").length===2&&
     results.filter(p=>p.label==="hiphop-beat"||p.label==="hiphop-postpunk").every(p=>p.manualVocalCue?.lifecycleAccepted===true),
     "Both whole-vocal manual cue lifecycle controls must pass; see retained evidence.");
+  if(profile==="genre-contrast")assert(results.find(p=>p.label==="hiphop-beat")?.backingRepeatCue?.lifecycleAccepted===true,"Alternate backing repeat source-range/Studio/export acceptance must pass.");
   assert(separationAccepted&&results.length===pairs.length&&results.every(p=>p.routeAccepted),
     "Full real-song acceptance is not green across all complete pairings; see retained evidence.");
 }

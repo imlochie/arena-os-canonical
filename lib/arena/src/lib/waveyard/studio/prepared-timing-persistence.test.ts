@@ -65,3 +65,13 @@ test("the worker refuses failed preparation for each exact slice even without re
  assert.throws(()=>assertRequiredExportClipMaps([plain],["ordinary"],new Map()),/will not silently use a different tempo/);
  assert.doesNotThrow(()=>assertRequiredExportClipMaps([plain],[],new Map()));
 });
+
+test("native backing repeat offset remains exact through snapshot export parsing and cannot degrade to ordinary source-zero playback",()=>{
+ const {map,snapshot}=fixture();const p=map.preparedRole!;
+ const preparedRole={sourceFrames:p.sourceFrames,preparedFrames:p.preparedFrames,timelineStartFrame:p.timelineStartFrame,clipFrames:p.clipFrames,pitchSemitones:0,taper:true,nativeRepeatStartFrame:44101};
+ const updated={...map,preparedRole};const state={...snapshot,mashupPlan:{clipTimingMaps:[updated]}};
+ assert.deepEqual(parse(state).tracks[0]!.clips[0]!.localTempoMap?.preparedRole,preparedRole);
+ for(const invalid of [{...preparedRole,nativeRepeatStartFrame:p.sourceFrames},{...preparedRole,taper:false},{...preparedRole,draftSlice:{startFrame:1,parentClipFrames:p.preparedFrames}}]){
+  assert.throws(()=>parse({...state,mashupPlan:{clipTimingMaps:[{...updated,preparedRole:invalid}]}}),/prepared clip timing bindings/i);
+ }
+});

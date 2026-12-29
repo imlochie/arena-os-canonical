@@ -2,6 +2,36 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-29 AEST: exact, opt-in alternate backing repeat source
+
+A complete CC0 native Standard arrangement repeats its backing at 199.46s.
+Separate pinned role inference exposed 26s of bassless intro, including 18s
+where the mapped singer and drums are active. The original bass is active
+133s elsewhere. Independent drum-band and bass-pluck timing investigations
+could not establish a reliable new vocal shift or a compatible repeat phase.
+The automatic repeat and vocalist clock therefore remain untouched.
+
+The Studio audition now accepts an explicit repeat source position for the
+intact Standard three-role native backing. The complete first backing pass,
+complete singer, timeline/length of the repeat and comparison faders do not
+change. All three backing stems read the same exact new source offset, with
+an independent clip-edge taper, persisted in the clip timing map for exact
+range preview/Studio/export. This is not use of a draft-vocal parent crop.
+An optional measured sustained bass-and-Instruments expansion can be offered
+as an audition, not silently selected. On the actual independently separated
+CC0 pair the proposal at 110.800s restores bass and drums in 14 of the 18
+previously bassless overlap seconds. All 72,682,832 tested retained stereo
+sample values are identical before gain, and the 225.684s alternative has no
+clipped samples. These independent role files are not a production shared
+bank; rhythm, harmony and actual listening quality are still unverified.
+Explicit A/B retains the exact prior audio and receipt; unsafe geometry
+refuses without changing the last valid audition.
+Local actual-component WebKit verified same-timestamp A/B and exact Keep;
+a disposable PostgreSQL route control reopens all three sample-exact source
+spans, reads the disk-backed ranges and exports within 0.233 of one 16-bit
+sample level on average. The hosted full CC0 route adds the actual complete
+production bank as a distinct acceptance gate.
+
 ## 2026-12-29 AEST: reversible manual whole-vocal entry before Keep
 
 The source-clock audition now offers a millisecond start cue for a complete

@@ -30,7 +30,7 @@ export function projectDraftSourceClock(input:{
   if(map.preparedRole&&map.preparedRole.sourceFrames!==clock.decodedStemFrames)return null;
   const origin=map.preparedRole?map.preparedRole.timelineStartFrame/44.1:map.timelineStartMs;
   const extent=map.preparedRole?map.preparedRole.clipFrames/44.1:last.outputMs;
-  const sourceOrigin=map.sourceOffsetMs+(map.preparedRole?.draftSlice?(map.preparedRole.draftSlice.startFrame/44.1/map.uniformStretchRatio!):0);
+  const sourceOrigin=map.sourceOffsetMs+(map.preparedRole?.nativeRepeatStartFrame!==undefined?map.preparedRole.nativeRepeatStartFrame/44.1:map.preparedRole?.draftSlice?(map.preparedRole.draftSlice.startFrame/44.1/map.uniformStretchRatio!):0);
   if(sourceOrigin+last.sourceMs>identity.stemDurationMs+1/44.1)return null;
   const projected:number[]=[];
   let j=1;

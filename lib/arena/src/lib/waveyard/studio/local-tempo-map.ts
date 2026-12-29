@@ -36,6 +36,8 @@ export type PreparedRoleExtent = {
   keptReplay?:{receipt:KeptLeadReplayReceipt;receiptSha256:string;clipId:string};
   /** An exact crop of the already prepared parent clip, not a new stretch. */
   draftSlice?:{startFrame:number;parentClipFrames:number};
+  /** Exact source-frame origin of a new native backing repeat with its own edge taper. */
+  nativeRepeatStartFrame?:number;
 };
 
 export type LocalTempoMap = {
@@ -230,7 +232,7 @@ function parseKeptRoleMap(value:Record<string,unknown>,baseStretchRatio:number):
  // slice, new pitch or unrelated render mode cannot reuse this receipt.
  if(p.sourceFrames!==expected.sourceFrames||p.preparedFrames!==expected.preparedFrames||p.timelineStartFrame!==expected.timelineStartFrame||
   p.clipFrames!==expected.clipFrames||p.pitchSemitones!==expected.pitchSemitones||p.taper!==false||
-  p.renderMode!==undefined||p.warpPoints!==undefined||p.quietPhraseRotation!==undefined||p.draftSlice!==undefined||
+  p.renderMode!==undefined||p.warpPoints!==undefined||p.quietPhraseRotation!==undefined||p.nativeRepeatStartFrame!==undefined||p.draftSlice!==undefined||
   value.entryShiftMs!==0||value.maximumRateDeviationPercent!==f.map.maximumRateDeviationPercent||
   JSON.stringify(value.points)!==JSON.stringify(f.map.points)||JSON.stringify(fit(value.baselineFit))!==JSON.stringify(f.map.baselineFit)||
   JSON.stringify(fit(value.correctedFit))!==JSON.stringify(f.map.correctedFit))return null;
@@ -306,6 +308,10 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
       ||timelineStartFrame<0||clipFrames<=0||clipFrames>preparedFrames||timelineStartFrame+clipFrames>44100*900
       ||Math.abs(pitchSemitones)>4||Math.abs(last.outputMs*44.1-clipFrames)>1
       ||last.sourceMs*44.1>sourceFrames+1||(!p.taper&&(uniformStretchRatio!==1||pitchSemitones!==0||clipFrames!==sourceFrames)))return null;
+    const repeatStart=p.nativeRepeatStartFrame;
+    if(repeatStart!==undefined&&(!Number.isSafeInteger(repeatStart)||!(typeof repeatStart==="number"&&repeatStart>0)||
+      repeatStart+clipFrames>sourceFrames||uniformStretchRatio!==1||pitchSemitones!==0||!p.taper||
+      p.draftSlice!==undefined||p.renderMode!==undefined||p.warpPoints!==undefined||p.quietPhraseRotation!==undefined||p.keptReplay!==undefined))return null;
     const rawSlice=p.draftSlice; let draftSlice:PreparedRoleExtent["draftSlice"];
     if(rawSlice!==undefined){
       const q=record(rawSlice);
@@ -323,7 +329,7 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
     if(p.renderMode===VARIABLE_DRUM_RENDER_MODE?(!p.taper||pitchSemitones!==0||!warpPoints||!validVariableClockPoints(warpPoints,sourceFrames,preparedFrames)):warpPoints!==undefined)return null;
     if(p.renderMode!==undefined&&p.renderMode!==VARIABLE_DRUM_RENDER_MODE&&(!p.taper||!(p.renderMode==="fused-bass-v1"?fusedBassTransformEligible(uniformStretchRatio,pitchSemitones):(p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2")?bassSourceEnvelopeEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_VOCAL_RENDER_MODE?fusedVocalTransformEligible(uniformStretchRatio,pitchSemitones):p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?vocalIntensityClockEligible(uniformStretchRatio,pitchSemitones)&&sourceFrames>=44100*45&&sourceFrames<=44100*300:p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?protectedSpectralClockEligible(uniformStretchRatio,pitchSemitones):p.renderMode===DRUM_ATTACK_RENDER_MODE&&drumAttackTransformEligible(uniformStretchRatio,pitchSemitones))))return null;
     preparedRole={sourceFrames,preparedFrames,timelineStartFrame,clipFrames,pitchSemitones,taper:p.taper,
-      ...(draftSlice?{draftSlice}:{}),...(quietPhraseRotation?{quietPhraseRotation}:{}),
+      ...(typeof repeatStart==="number"?{nativeRepeatStartFrame:repeatStart}:{}),...(draftSlice?{draftSlice}:{}),...(quietPhraseRotation?{quietPhraseRotation}:{}),
       ...(p.renderMode==="fused-bass-v1"||p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2"||p.renderMode===FUSED_VOCAL_RENDER_MODE||p.renderMode===DRUM_ATTACK_RENDER_MODE||p.renderMode===VARIABLE_DRUM_RENDER_MODE||p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE||p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?{renderMode:p.renderMode}:{}),...(warpPoints?{warpPoints:warpPoints.map(x=>({inputFrame:x.inputFrame,outputFrame:x.outputFrame}))}:{})};
   }
   const baselineFit = fit(value.baselineFit);
@@ -686,6 +692,11 @@ export function prepareWholeRoleSource(source:Float32Array,ratio:number,pitch:nu
 export function preparedRoleSourceRange(p:PreparedRoleExtent,start:number,end:number):{from:number;to:number}|null{
   if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||end>p.clipFrames||
     !Number.isSafeInteger(p.preparedFrames)||!Number.isSafeInteger(p.clipFrames)||p.clipFrames>p.preparedFrames)return null;
+  if(p.nativeRepeatStartFrame!==undefined){
+    const at=p.nativeRepeatStartFrame;
+    if(!Number.isSafeInteger(at)||at<=0||at+p.clipFrames>p.preparedFrames||p.sourceFrames!==p.preparedFrames||p.pitchSemitones!==0||!p.taper||p.draftSlice||p.renderMode!==undefined||p.warpPoints||p.quietPhraseRotation||p.keptReplay)return null;
+    return {from:at+start,to:at+end};
+  }
   const at=p.draftSlice?.startFrame??0,parent=p.draftSlice?.parentClipFrames??p.clipFrames;
   if(!Number.isSafeInteger(at)||!Number.isSafeInteger(parent)||at<0||parent>p.preparedFrames||at+p.clipFrames>parent||
     p.draftSlice&&(!p.taper||p.renderMode!==undefined&&p.renderMode!==FUSED_VOCAL_RENDER_MODE&&p.renderMode!==VOCAL_INTENSITY_CLOCK_MODE||parent<=p.clipFrames))return null;
@@ -702,7 +713,7 @@ export function taperPreparedRoleRange(out:Float32Array,p:PreparedRoleExtent,sta
   const range=preparedRoleSourceRange(p,start,end);
   if(!range||out.length!==(end-start)*2)return null;
   if(p.taper)for(let i=0;i<out.length;i+=2){
-    const at=range.from+i/2,parent=p.draftSlice?.parentClipFrames??p.clipFrames;
+    const at=p.nativeRepeatStartFrame===undefined?range.from+i/2:start+i/2,parent=p.draftSlice?.parentClipFrames??p.clipFrames;
     const g=Math.max(0,Math.min(1,at/(.008*44100),(parent-1-at)/(.008*44100)));
     out[i]=out[i]!*g;out[i+1]=out[i+1]!*g;
   }

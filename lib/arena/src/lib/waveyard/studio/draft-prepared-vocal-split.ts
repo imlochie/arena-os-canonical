@@ -8,7 +8,7 @@ export function splitVerifiedPreparedVocalMap(input:{
 }):{left:PersistedClipTempoMap;right:PersistedClipTempoMap;splitFrame:number}|null{
  const {map,before,rightClipId,splitOffsetMs}=input;
  const p=map.preparedRole,ratio=map.uniformStretchRatio;
- if(!p||!ratio||!p.taper||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"&&p.renderMode!=="vocal-intensity-clock-v1"||!clipTempoMapMatches(map,before)||
+ if(!p||p.nativeRepeatStartFrame!==undefined||!ratio||!p.taper||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"&&p.renderMode!=="vocal-intensity-clock-v1"||!clipTempoMapMatches(map,before)||
   !rightClipId||rightClipId===before.clipId||!Number.isSafeInteger(splitOffsetMs)||splitOffsetMs<100||splitOffsetMs>before.durationMs-100)return null;
  const boundaryMs=before.timelineStartMs+splitOffsetMs;
  const splitFrame=Math.round(boundaryMs*44.1)-p.timelineStartFrame;
@@ -53,7 +53,7 @@ export function findQuietPreparedVocalCut(input:{
  rawWindowStartFrame:number;preparedWindow:Float32Array;
 }){
  const {map,requestedOffsetMs,radiusMs,rawWindowStartFrame,preparedWindow}=input,p=map.preparedRole;
- if(!p||!p.taper||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"&&p.renderMode!=="vocal-intensity-clock-v1"||!Number.isSafeInteger(requestedOffsetMs)||requestedOffsetMs<100||requestedOffsetMs>map.durationMs-100||
+ if(!p||p.nativeRepeatStartFrame!==undefined||!p.taper||p.renderMode!==undefined&&p.renderMode!=="fused-vocal-v1"&&p.renderMode!=="vocal-intensity-clock-v1"||!Number.isSafeInteger(requestedOffsetMs)||requestedOffsetMs<100||requestedOffsetMs>map.durationMs-100||
  !Number.isSafeInteger(radiusMs)||radiusMs<0||radiusMs>250||!Number.isSafeInteger(rawWindowStartFrame)||rawWindowStartFrame<0||
  preparedWindow.length%2||rawWindowStartFrame+preparedWindow.length/2>p.preparedFrames||preparedWindow.length>44100*2*2)return null;
  const base=p.draftSlice?.startFrame??0;

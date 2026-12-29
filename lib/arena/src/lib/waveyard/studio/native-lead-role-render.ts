@@ -1,3 +1,4 @@
+import {validateNativeBackingRepeatCue} from "./native-backing-repeat-cue-geometry";
 import {validateNativeManualVocalCue} from "./native-manual-vocal-cue";
 import {verifyNativeDeepPhysicalRatePlan} from "./native-deep-physical-rate-geometry";
 import {validateVocalGrooveOpening,verifyVocalGrooveOpeningSource,verifyVocalGrooveOpeningOutput} from "./native-vocal-groove-opening";
@@ -53,6 +54,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
   source.sampleRate!==44100||source.pcm.length!==placement.preparedSourceFrames*2||
   !Number.isSafeInteger(frames)||frames<=0)throw Error("Native role source identity or frame clock mismatch.");
  if(!placement.native&&placement.nativeBackingRestartGapFrames!==undefined)throw Error("A donor cannot use a native backing gap.");
+ if(placement.nativeRepeatStartFrame!==undefined&&(!placement.native||!["drums","bass","other"].includes(placement.role)||placement.passes.length!==2||placement.nativeBackingRestartGapFrames!==undefined||!Number.isSafeInteger(placement.nativeRepeatStartFrame)||placement.nativeRepeatStartFrame<=0))throw Error("Invalid alternate native repeat source.");
  if(placement.renderMode!==undefined&&(placement.native||!preparedRoleModeMatchesStem(placement.renderMode,placement.role)||
   placement.renderMode===VARIABLE_DRUM_RENDER_MODE&&(placement.pitchSemitones!==0||!placement.warpPoints||!validVariableClockPoints(placement.warpPoints,placement.preparedSourceFrames,placement.preparedOutputFrames))||
   placement.renderMode===DRUM_ATTACK_RENDER_MODE&&!drumAttackTransformEligible(placement.durationRatio,placement.pitchSemitones)||
@@ -76,13 +78,14 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
   let next=0;
   for(const [i,p] of placement.passes.entries()){
    if(i===1)next+=backingGap;
-   if(p.timelineStartFrame!==next||p.sourceOffsetFrame!==0||p.sourceDurationFrames!==p.durationFrames||p.tempoMap!==null||
-    p.durationFrames!==Math.min(placement.preparedSourceFrames,frames-next)||p.durationFrames<=0)
+   const offset=i===1?(placement.nativeRepeatStartFrame??0):0;
+   if(p.timelineStartFrame!==next||p.sourceOffsetFrame!==offset||p.sourceDurationFrames!==p.durationFrames||p.tempoMap!==null||
+    p.durationFrames!==Math.min(placement.preparedSourceFrames,frames-next)||p.durationFrames<=0||offset+p.durationFrames>placement.preparedSourceFrames)
     throw Error("Native rhythm restart must preserve the whole original before repeating.");
    // A native vocalist is never repeated. Only an extended rhythm role uses
    // prepared-source joins; the ordinary complete native pass stays untouched.
    const slice=cropPreparedRole(source.pcm,{sourceFrames:placement.preparedSourceFrames,preparedFrames:placement.preparedOutputFrames,
-    timelineStartFrame:p.timelineStartFrame,clipFrames:p.durationFrames,pitchSemitones:0,taper:placement.passes.length>1},0,p.durationFrames);
+    timelineStartFrame:p.timelineStartFrame,clipFrames:p.durationFrames,pitchSemitones:0,taper:placement.passes.length>1,...(offset?{nativeRepeatStartFrame:offset}:{})},0,p.durationFrames);
    if(!slice)throw Error("Invalid native role repeat crop.");
    out.set(slice,p.timelineStartFrame*2);next+=p.durationFrames;
   }
@@ -127,6 +130,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if((plan.nativeBackingRepeatCue!==undefined||plan.roles.some(r=>r.nativeRepeatStartFrame!==undefined))&&!validateNativeBackingRepeatCue(plan))throw Error("Invalid coherent native backing repeat cue.");
  if(plan.nativeManualVocalCue!==undefined&&!validateNativeManualVocalCue(plan))throw Error("Invalid manual vocal cue geometry.");
  if(!verifyNativeDeepPhysicalRatePlan(plan))throw Error("The measured rate-only Deep source binding no longer matches this arrangement.");
  if(plan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(plan))throw Error("Invalid measured vocal groove opening.");
