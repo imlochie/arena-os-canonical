@@ -18,6 +18,7 @@ import { getStorage } from "@workspace/arena/lib/waveyard/storage";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context";
 
+import {prepareSelectedVocalQuietReplayRole} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-replay";
 import { replayKeptLeadClip } from "@workspace/arena/lib/waveyard/library/kept-lead-replay";
 import { preparedRoleRanges, preparedRoleKey, PREPARED_MAX_BYTES, PREPARED_RAM_BYTES } from "../prepared-role-range-cache";
 
@@ -42,7 +43,7 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
   let map:PersistedClipTempoMap|undefined;
   try {
     const plan=JSON.parse(version?.snapshot??"{}").mashupPlan;
-    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds)?.get(clipId);
+    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds,plan?.requiredSelectedVocalQuietClipIds,{receipt:plan?.selectedVocalQuietReplay,receiptSha256:plan?.selectedVocalQuietReplaySha256})?.get(clipId);
   }catch{}
   if(!map?.preparedRole||!original||original.projectId!==stem.projectId||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
     !row.clip.tempoSyncEnabled||row.clip.sourceRate!==null||row.clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||
@@ -53,7 +54,11 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
     return Response.json({error:"Saved prepared role no longer matches its original stem and clip."},{status:422});
   if(!preparedRangeBindingMatches(map,search.get("preparedBinding"),search.get("expectedVersion"),row.remix.version))return Response.json({error:"This prepared preview is stale. Reopen or recheck the arrangement."},{status:409});
   const p=map.preparedRole,ratio=map.uniformStretchRatio!;
-  const kept=p.keptReplay;
+  const kept=p.keptReplay,quiet=p.selectedVocalQuietReplay;
+  const quietClip=quiet?.receipt.clips.find(c=>c.clipId===quiet.clipId);
+  if(quiet&&(!quietClip||quietClip.role!==stem.stemType||row.remix.projectId!==stem.projectId||
+    createHash("sha256").update(JSON.stringify(quiet.receipt)).digest("hex")!==quiet.receiptSha256))
+    return Response.json({error:"Selected quiet replay identity is invalid."},{status:422});
   if(row.remix.projectId!==stem.projectId&&!kept)return Response.json({error:"Prepared clip not found for this asset."},{status:404});
   const exactKeptClip=kept?.receipt.clips.find(c=>c.clipId===kept.clipId);
   if(kept&&(!exactKeptClip||exactKeptClip.role!==stem.stemType||
@@ -62,12 +67,17 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
   if(!preparedRoleModeMatchesStem(p.renderMode,stem.stemType)||p.quietPhraseRotation&&stem.stemType!=="vocals"||p.nativeRepeatStartFrame!==undefined&&!["drums","bass","other"].includes(stem.stemType))return Response.json({error:"Prepared role version does not match the fitted stem."},{status:422});
   if(to>p.clipFrames||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)
     return Response.json({error:"Prepared role exceeds the server preview budget or clip range."},{status:422});
-  const key=kept?JSON.stringify(["kept-lead-replay-v1",stem.id,stem.checksumSha256,kept.clipId,kept.receiptSha256]):
+  // A quiet arrangement's vocal cycle, release and echo all crop one exact
+  // unscaled prepared lane. Cache that lane once, not separately per clip.
+  const quietFrames=quietClip&&quiet?quietClip.role==="vocals"?quiet.receipt.previewFrames:quietClip.sourceFrames:null;
+  if(quietFrames!==null&&quietFrames*8>PREPARED_MAX_BYTES)return Response.json({error:"Selected quiet replay exceeds the preview budget."},{status:422});
+  const key=quiet?JSON.stringify(["selected-vocal-quiet-replay-v1",stem.id,stem.checksumSha256,quiet.receiptSha256]):kept?JSON.stringify(["kept-lead-replay-v1",stem.id,stem.checksumSha256,kept.clipId,kept.receiptSha256]):
     preparedRoleKey(stem.id,stem.checksumSha256!,ratio,p.pitchSemitones,p.renderMode,p.sourceFrames,p.preparedFrames,p.warpPoints,p.quietPhraseRotation);
-  const sourceRange=preparedRoleSourceRange(p,from,to);
+  const sourceRange=quietClip?{from:quietClip.timelineStartFrame+from,to:quietClip.timelineStartFrame+to}:preparedRoleSourceRange(p,from,to);
   if(!sourceRange)return Response.json({error:"Invalid prepared role slice."},{status:422});
-  const range=await preparedRoleRanges.read({key,sourceFrames:p.sourceFrames,preparedFrames:p.preparedFrames,
+  const range=await preparedRoleRanges.read({key,sourceFrames:p.sourceFrames,preparedFrames:quietFrames??p.preparedFrames,
     pitchSemitones:p.pitchSemitones,from:sourceRange.from,to:sourceRange.to,
+    ...(quiet&&quietFrames!==null&&quietClip?.role==="vocals"?{workingBytes:256*1024*1024+p.sourceFrames*8*3+quietFrames*8*3}:{}),
     ...(kept?{workingBytes:512*1024*1024+p.sourceFrames*8*3+(kept.receipt.schedule.sourceFrames+kept.receipt.schedule.outputFrames)*8*4}:{}),
     prepare:async()=>{
       // WAV16 is half the decoded stereo Float32 size. Keep a bounded extra
@@ -76,6 +86,12 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
       if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)throw Error("Prepared stem checksum mismatch.");
       const decoded=decodeWav16(bytes);
       if(!decoded||decoded.sampleRate!==44100||decoded.channels!==2||decoded.frames!==p.sourceFrames)throw Error("Prepared stem frame clock mismatch.");
+      if(quiet){
+        const rendered=prepareSelectedVocalQuietReplayRole(quiet.receipt,{sourceId:original.id,stemAssetId:stem.id,
+          sourceChecksumSha256:original.checksumSha256,stemChecksumSha256:stem.checksumSha256!,pcm:decoded.samples});
+        if(!rendered||rendered.pcm.length!==quietFrames!*2)throw Error("Selected quiet replay could not reconstruct the exact role.");
+        return rendered.pcm;
+      }
       if(kept){
         const rendered=replayKeptLeadClip(kept.receipt,kept.clipId,{sourceAssetId:original.id,stemAssetId:stem.id,
           sourceChecksum:original.checksumSha256,stemChecksum:stem.checksumSha256!,pcm:decoded.samples});

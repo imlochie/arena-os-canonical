@@ -91,6 +91,8 @@ import { renderNativeRoleStaticMaster, type NativeRolePcm } from "@workspace/are
 import {measureQuietArrangement,renderQuietArrangement} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-arrangement";
 import {validateSelectedVocalQuietArrangement} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-arrangement-geometry";
 import {measureSelectedVocalOutro,appendSelectedVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro";
+import {createSelectedVocalQuietReplayReceipt,selectedVocalQuietReplayGeometry} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-quiet-replay-geometry";
+import {createSelectedVocalQuietClipTempoMap} from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 import {validateSelectedVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro-geometry";
 import {truePeakDb} from "@workspace/arena/lib/waveyard/mixer/meters";
 import {analyseDrumTexture} from "@workspace/arena/lib/waveyard/studio/drum-texture-context";
@@ -100,7 +102,7 @@ import {chooseAutomaticVocalOutro,type AutomaticVocalOutroProof} from "@workspac
 import {fitNativeDrumQuietTail} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail";
 import { fitNativeVocalEnding } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-fit";
 import { fitNativeVocalLoopTiming } from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing";
-import { preparedRoleRanges, preparedRoleKey } from "../../../../assets/prepared-role-range-cache";
+import { preparedRoleRanges, preparedRoleKey, PREPARED_MAX_BYTES } from "../../../../assets/prepared-role-range-cache";
 import { getStorage } from "@workspace/arena/lib/waveyard/storage";
 import { ensureBassAnalysis } from "@workspace/arena/lib/waveyard/bass-analysis";
 import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -291,6 +293,8 @@ type MashupBody = {
   nativeSelectedVocalFrequencyAudition?: unknown;
   nativeSelectedVocalQuietArrangementAudition?: unknown;
   nativeSelectedVocalOutroAudition?: unknown;
+  /** Explicit Keep of the exact verified quiet/outro preview. */
+  nativeQuietPreviewWavSha256?: unknown;
   nativeBackingRepeatStartMs?: unknown;
   nativeVocalGrooveOpening?: unknown;
   nativeDeepVocalBalance?: unknown;
@@ -1883,15 +1887,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         || body.stemDecisions === undefined || body.layerStemTypes !== undefined || body.stemLayerMode !== undefined)) {
         return Response.json({error:"Native-source-clock requires an explicit full-length native source and independent role selections."},{status:422});
       }
+      const quietKeep=action==="save"&&body.nativeSelectedVocalQuietArrangementAudition===true&&body.nativeSelectedVocalFrequencyAudition===true;
+      if(body.nativeQuietPreviewWavSha256!==undefined&&(!quietKeep||typeof body.nativeQuietPreviewWavSha256!=="string"||!/^[a-f0-9]{64}$/.test(body.nativeQuietPreviewWavSha256)))
+        return Response.json({error:"Only an explicit quiet arrangement Keep accepts its exact rendered WAV identity."},{status:422});
+      if(quietKeep&&typeof body.nativeQuietPreviewWavSha256!=="string")
+        return Response.json({error:"Render and verify the quiet arrangement before keeping it."},{status:422});
       if(body.nativeSelectedVocalOutroAudition!==undefined&&(body.nativeSelectedVocalOutroAudition!==true||body.nativeSelectedVocalQuietArrangementAudition!==true||body.nativeSelectedVocalFrequencyAudition!==true))
-        return Response.json({error:"Vocal outro requires the explicit quiet arrangement preview; it cannot be saved."},{status:422});
+        return Response.json({error:"Vocal outro requires the explicit quiet arrangement preview."},{status:422});
       if(body.nativeSelectedVocalQuietArrangementAudition!==undefined&&(body.nativeSelectedVocalQuietArrangementAudition!==true||body.nativeSelectedVocalFrequencyAudition!==true))
-        return Response.json({error:"Quiet arrangement requires the explicit selected-vocal frequency preview; it cannot be saved."},{status:422});
+        return Response.json({error:"Quiet arrangement requires the explicit selected-vocal frequency preview."},{status:422});
       if(body.nativeSelectedVocalFrequencyAudition!==undefined&&(body.nativeSelectedVocalFrequencyAudition!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking===true||
-        !["plan","render"].includes(action)||body.nativeVocalPlayOnce!==undefined||body.nativeAutoVocalEnding!==undefined||body.nativeVocalGrooveOpening!==undefined||
+        (!["plan","render"].includes(action)&&!quietKeep)||body.nativeVocalPlayOnce!==undefined||body.nativeAutoVocalEnding!==undefined||body.nativeVocalGrooveOpening!==undefined||
         body.nativeManualVocalEntryMs!==undefined||body.nativeBackingRepeatStartMs!==undefined||body.nativeGroupBalance!==undefined&&body.nativeGroupBalance!==false||
-        typeof body.nativeBankFingerprint!=="string"||(action==="render"&&typeof body.nativePlanFingerprint!=="string")))
-        return Response.json({error:"Selected-vocal frequency is a separate explicit preview only; use original Standard backing and levels, no manual cue, automatic ending or Keep."},{status:422});
+        typeof body.nativeBankFingerprint!=="string"||((action==="render"||quietKeep)&&typeof body.nativePlanFingerprint!=="string")))
+        return Response.json({error:"Selected-vocal frequency alone is preview-only; the exact quiet arrangement may be kept explicitly after render. Use original Standard backing and levels, no other timing choices."},{status:422});
       if(body.nativeVocalBreakdownOpening!==undefined&&(body.nativeVocalBreakdownOpening!==true||body.nativeAutoVocalEnding!==true))
         return Response.json({error:"A breakdown opening requires the verified automatic complete-vocal arrangement."},{status:422});
       if(body.nativeAutoVocalEnding!==undefined&&(body.nativeAutoVocalEnding!==true||body.nativeLeadSourceId!==bedId||body.nativeDeepBacking===true||body.nativeVocalPlayOnce!==undefined||body.nativeVocalGrooveOpening!==undefined||body.nativeManualVocalEntryMs!==undefined||body.nativeBackingRepeatStartMs!==undefined||typeof body.nativeBankFingerprint!=="string"||(action!=="plan"&&typeof body.nativePlanFingerprint!=="string")))
@@ -2351,7 +2360,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 if(action==="plan")return Response.json({nativeRolePlan:alternate,nativeSelectedVocalQuietArrangement:quiet,...(outro?{nativeSelectedVocalOutro:outro}:{}),nativePlanFingerprint:fingerprint,nativeBankFingerprint:nativeBanks.nativeBankFingerprint,
                   mode:outro?"native-source-clock-vocal-outro-preview":"native-source-clock-quiet-arrangement-preview",durationSeconds:(outro?.previewFrames??alternate.durationFrames)/44100,roleSourceIds:roles,
                   harmony:{status:"unavailable",pitchSemitones:0,reason:"Explicit drum-anchor hypothesis; bass and harmonic compatibility and perceived musical phase remain unverified."},
-                  warnings:["Only verified quiet leading and post-performance regions change; all active vocal and three native backing lanes retain their existing source and fitted speed. This is an alternative audition, not a savable plan.",...(outro?["The added actual vocal release and tempo-related echo are an audition hypothesis, not an automatic word-boundary guarantee. The original backing ends unchanged."]:[])]});
+                  warnings:["Only verified quiet leading and post-performance regions change; all active vocal and three native backing lanes retain their existing source and fitted speed. This is an alternative audition; explicitly keep the verified render if preferred.",...(outro?["The added actual vocal release and tempo-related echo are an audition hypothesis, not an automatic word-boundary guarantee. The original backing ends unchanged."]:[])]});
                 const vocal=renderQuietArrangement(prepared,activeEndMs,quiet);
                 if(!vocal||vocal.length!==alternate.durationFrames*2)return Response.json({error:"The verified quiet geometry no longer matches the source."},{status:422});
                 // Retain original backing arrays exactly. Match the static
@@ -2370,7 +2379,58 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 }
                 else for(let k=0;k<vocal.length;k++)vocal[k]*=gain;
                 if(extended&&truePeakDb(extended,44100)>20*Math.log10(.951))return Response.json({error:"The ending effect would exceed the original preview headroom; choose the unchanged quiet arrangement."},{status:422});
-                return new Response(encodeWav16(final,44100) as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(final.length/2),"x-waveyard-native-plan":fingerprint}});
+                const wav=encodeWav16(final,44100),previewWavSha256=createHash("sha256").update(wav).digest("hex");
+                if(quietKeep){
+                  if(body.nativeQuietPreviewWavSha256!==previewWavSha256)
+                    return Response.json({error:"The verified rendered quiet arrangement changed. Render and listen again before keeping."},{status:409});
+                  const geometry=selectedVocalQuietReplayGeometry(alternate,quiet,outro??undefined);
+                  if(!geometry||geometry.length>24||final.length*4>PREPARED_MAX_BYTES)
+                    return Response.json({error:"The exact quiet arrangement exceeds the editable preview budget."},{status:422});
+                  const stemAssetIds={} as Record<NativeRole,string>;
+                  for(const r of alternate.roles){
+                    const asset=(r.sourceId===vocalsId?resolvedVocalSource:resolvedBedSource).allStems.find(stem=>stem.stemType===r.role);
+                    if(!asset||asset.projectId!==projectId||asset.checksumSha256!==r.stemChecksumSha256)
+                      return Response.json({error:"A selected quiet replay stem identity changed. Re-plan before keeping."},{status:409});
+                    stemAssetIds[r.role as NativeRole]=asset.id;
+                  }
+                  const receipt=createSelectedVocalQuietReplayReceipt({frequencyPlan:alternate,quiet,outro:outro??undefined,
+                    bankFingerprint:nativeBanks.nativeBankFingerprint,planFingerprint:fingerprint,previewWavSha256,masterGain:gain,
+                    stemAssetIds,clipIds:geometry.map(()=>randomUUID())});
+                  if(!receipt)throw Error("Verified quiet arrangement failed its exact replay geometry.");
+                  const receiptSha256=createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
+                  const saved=await db.transaction(async tx=>{
+                    const [remix]=await tx.insert(remixSessions).values({projectId,ownerId:user.id,
+                      name:outro?"Selected vocal arrangement with release and echo":"Selected vocal quiet arrangement",
+                      masterVolume:gain,loopStartMs:0,loopEndMs:null,tempoBpm:alternate.masterBpm,
+                      timeSignatureNumerator:4,timeSignatureDenominator:4,gridDivision:"beat",snapEnabled:false,targetKey:null}).returning();
+                    // Keep the original four roles; the optional echo is its
+                    // own fader and uses the original vocalist, not a baked mix.
+                    const trackSpecs=[{role:"vocals",name:"vocals (quiet fitted)"},{role:"drums",name:"drums (native)"},
+                      {role:"bass",name:"bass (native)"},{role:"other",name:"other (native)"},
+                      ...(outro?[{role:"vocals",name:"vocals (echo)"}]:[])];
+                    const tracks=await tx.insert(remixTracks).values(trackSpecs.map((r,sortOrder)=>({remixSessionId:remix.id,
+                      stemAssetId:stemAssetIds[r.role as NativeRole],name:r.name,sortOrder,volume:1,pan:0}))).returning();
+                    const bound=receipt.clips.map(c=>{
+                      const track=tracks.find(t=>t.name===(c.part==="vocal-echo"?"vocals (echo)":c.role==="vocals"?"vocals (quiet fitted)":c.role+" (native)"))!;
+                      const map=createSelectedVocalQuietClipTempoMap({receipt,receiptSha256,clipId:c.clipId,remixTrackId:track.id,sessionTempoBpm:remix.tempoBpm});
+                      if(!map)throw Error("Selected quiet replay clip failed persistence binding.");
+                      return {map,clip:{id:c.clipId,remixTrackId:track.id,stemAssetId:c.stemAssetId,timelineStartMs:map.timelineStartMs,
+                        durationMs:map.durationMs,sourceOffsetMs:map.sourceOffsetMs,gain:1,fadeInMs:0,fadeOutMs:0,tempoSyncEnabled:true,
+                        keySyncEnabled:false,pitchShiftSemitones:0,beatSnapEnabled:false}};
+                    });
+                    const clips=await tx.insert(remixClips).values(bound.map(b=>b.clip)).returning();
+                    const hop=44,instantMixContract=makeInstantMixContract({hop,depth:new Float32Array(Math.ceil(receipt.previewFrames/hop))},44100,receipt.previewFrames,0,[]);
+                    const snapshot={...remix,mashupPlan:{selectedVocalQuietReplay:receipt,selectedVocalQuietReplaySha256:receiptSha256,
+                      requiredSelectedVocalQuietClipIds:receipt.clips.map(c=>c.clipId),clipTimingMaps:bound.map(c=>c.map),
+                      bedTempoStemIds:tracks.map(t=>t.stemAssetId),donorTempoStemIds:[],instantMixContract},
+                      tracks:tracks.map(track=>({...track,clips:clips.filter(c=>c.remixTrackId===track.id)})),automation:[]};
+                    const [version]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:user.id,
+                      name:"Explicit selected vocal arrangement",snapshot:JSON.stringify(snapshot)}).returning();
+                    return {remix,version};
+                  });
+                  return Response.json({ok:true,...saved,nativePlanFingerprint:fingerprint,previewWavSha256,warnings:["The explicitly auditioned quiet arrangement is preserved with independently editable backing, vocal passes and optional echo. Musical harmony and phase remain unverified; fitted timing edits require a new verified arrangement."]},{status:201});
+                }
+                return new Response(wav as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(final.length/2),"x-waveyard-native-plan":fingerprint,"x-waveyard-quiet-preview-sha256":previewWavSha256}});
               }
               const fingerprint=createHash("sha256").update(JSON.stringify(alternate)).digest("hex");
               if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==fingerprint)

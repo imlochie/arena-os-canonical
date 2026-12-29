@@ -165,7 +165,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
       instantMixContract = verifiedMix.contract;
     }
     const bindings = (mashupPlan as Record<string, unknown>).clipTimingMaps;
-    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)),(mashupPlan as Record<string,unknown>).requiredKeptLeadClipIds);
+    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)),(mashupPlan as Record<string,unknown>).requiredKeptLeadClipIds,(mashupPlan as Record<string,unknown>).requiredSelectedVocalQuietClipIds,{receipt:(mashupPlan as Record<string,unknown>).selectedVocalQuietReplay,receiptSha256:(mashupPlan as Record<string,unknown>).selectedVocalQuietReplaySha256});
     if(!maps)throw Response.json({error:"Saved prepared clip timing bindings are invalid or duplicated. Regenerate the fit."},{status:422});
     for(const [id,map] of maps)mapByClipId.set(id,map);
   }
@@ -177,7 +177,9 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     if (!map) return clip;
     const stem = stemById.get(clip.stemAssetId);
     const source = stem ? sourceById.get(stem.sourceAssetId) : undefined;
-    const kept=map.preparedRole?.keptReplay;
+    const kept=map.preparedRole?.keptReplay,quiet=map.preparedRole?.selectedVocalQuietReplay;
+    if(quiet&&createHash("sha256").update(JSON.stringify(quiet.receipt)).digest("hex")!==quiet.receiptSha256)
+      throw Response.json({error:"The saved selected quiet replay is invalid."},{status:422});
     if(kept&&createHash("sha256").update(JSON.stringify(kept.receipt)).digest("hex")!==kept.receiptSha256)
       throw Response.json({error:"The saved accepted lead clock is invalid."},{status:422});
     if (!stem || !source || source.projectId !== stem.projectId || !kept&&stem.projectId !== remix.projectId

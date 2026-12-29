@@ -530,6 +530,8 @@
     "./lib/waveyard/studio/native-selected-vocal-quiet-arrangement-geometry": "./src/lib/waveyard/studio/native-selected-vocal-quiet-arrangement-geometry.ts",
     "./lib/waveyard/studio/native-selected-vocal-outro": "./src/lib/waveyard/studio/native-selected-vocal-outro.ts",
     "./lib/waveyard/studio/native-selected-vocal-outro-geometry": "./src/lib/waveyard/studio/native-selected-vocal-outro-geometry.ts",
+    "./lib/waveyard/studio/native-selected-vocal-quiet-replay-geometry": "./src/lib/waveyard/studio/native-selected-vocal-quiet-replay-geometry.ts",
+    "./lib/waveyard/studio/native-selected-vocal-quiet-replay": "./src/lib/waveyard/studio/native-selected-vocal-quiet-replay.ts",
     "./lib/waveyard/native-bank-correction": "./src/lib/waveyard/native-bank-correction.ts",
     "./lib/waveyard/studio/native-residual-track": "./src/lib/waveyard/studio/native-residual-track.ts",
     "./lib/waveyard/studio/native-extended-vocal-entry": "./src/lib/waveyard/studio/native-extended-vocal-entry.ts",

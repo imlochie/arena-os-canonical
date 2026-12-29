@@ -79,9 +79,10 @@ export async function POST(
     // and the original snapshot geometry before preserving that exact value.
     const rawMaps=rawSnapshot?.mashupPlan?.clipTimingMaps;
     const requiredKept=rawSnapshot?.mashupPlan?.requiredKeptLeadClipIds;
-    if(requiredKept!==undefined){
+    const requiredQuiet=rawSnapshot?.mashupPlan?.requiredSelectedVocalQuietClipIds;
+    if(rawMaps!==undefined||requiredKept!==undefined||requiredQuiet!==undefined||rawSnapshot?.mashupPlan?.selectedVocalQuietReplay!==undefined||rawSnapshot?.mashupPlan?.selectedVocalQuietReplaySha256!==undefined){
       const {parseSavedClipTimingMaps}=await import("@workspace/arena/lib/waveyard/studio/local-tempo-map");
-      if(!parseSavedClipTimingMaps(rawMaps,new Set(state.tracks.flatMap(t=>t.clips.flatMap(c=>c.id?[c.id]:[]))),requiredKept))
+      if(!parseSavedClipTimingMaps(rawMaps,new Set(state.tracks.flatMap(t=>t.clips.flatMap(c=>c.id?[c.id]:[]))),requiredKept,requiredQuiet,{receipt:rawSnapshot?.mashupPlan?.selectedVocalQuietReplay,receiptSha256:rawSnapshot?.mashupPlan?.selectedVocalQuietReplaySha256}))
         return Response.json({error:"Stored accepted lead timing bindings are missing or invalid."},{status:422});
     }
     if(rawMaps!==undefined){
@@ -101,7 +102,9 @@ export async function POST(
             !clipTempoMapMatches(map,{clipId:clip.id!,remixTrackId:track.id,stemAssetId:clip.stemAssetId,sourceAssetId:source.id,sourceChecksumSha256:source.checksumSha256,stemChecksumSha256:stem.checksumSha256??"",sourceOffsetMs:clip.sourceOffsetMs,timelineStartMs:clip.timelineStartMs,durationMs:clip.durationMs,sessionTempoBpm:exact,stemDurationMs:stem.durationSeconds*1000,stemDurationIsRounded:true})||
             map.preparedRole&&(clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||!clip.tempoSyncEnabled||clip.sourceRate!==null))
               return Response.json({error:"Stored fitted version does not match its exact source, tempo or timeline."},{status:422});
-          const kept=map.preparedRole?.keptReplay;
+          const kept=map.preparedRole?.keptReplay,quiet=map.preparedRole?.selectedVocalQuietReplay;
+          if(quiet&&createHash("sha256").update(JSON.stringify(quiet.receipt)).digest("hex")!==quiet.receiptSha256)
+            return Response.json({error:"Stored selected quiet replay is invalid."},{status:422});
           if(kept&&createHash("sha256").update(JSON.stringify(kept.receipt)).digest("hex")!==kept.receiptSha256)
             return Response.json({error:"Stored accepted lead clock is invalid."},{status:422});
           seen.add(map.clipId);

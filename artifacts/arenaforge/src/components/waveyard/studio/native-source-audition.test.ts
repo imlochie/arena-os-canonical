@@ -1,6 +1,8 @@
 import {test} from "node:test";
+import {createHash} from "node:crypto";
+import {createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,type NativeAuditionBanks} from "./native-source-audition";
 import {withNativeVocalRestReview,nativeVocalRestReviewNotice,verifiedInstrumentAlternative,type NativeAuditionPlanReply} from "./native-source-audition";
 import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -627,4 +629,42 @@ test("vocal outro requires the separate quiet preview and cannot enter normal co
  assert.equal(outro.nativeSelectedVocalOutroAudition,true);assert.equal(nativeVocalComparisonScope(outro),null);
  const invalid={nativeRolePlan:{leadSourceId:"B",roles:[{role:"vocals",sourceId:"A"},{role:"bass",sourceId:"B"},{role:"drums",sourceId:"B"},{role:"other",sourceId:"B"}]},nativePlanFingerprint:"a".repeat(64),nativeBankFingerprint:fp};
  assert.throws(()=>verifyNativeAuditionPlan(invalid as any,outro),/vocal outro/);
+});
+
+
+test("explicit quiet Keep requires a verified WAV receipt and the exact selected ending",async()=>{
+const h=(x:string)=>x.repeat(64);
+const clock=(sourceId:string,sourceChecksumSha256:string,bpm:number,frames:number,stemChecksums:NativeRoleClock["stemChecksums"]):NativeRoleClock=>({sourceId,sourceChecksumSha256,bpm,frames,stemChecksums,sampleRate:44100,confidence:1,beatGridMs:Array.from({length:120},(_,i)=>i*60000/bpm),bpmCandidates:[bpm,bpm/2,bpm*2]});
+const lead=clock("A",h("a"),123,44100*240,{drums:h("b"),bass:h("c"),other:h("d")}),donor=clock("B",h("e"),83.35,44100*100,{vocals:h("f")});
+const pulse=(bpm:number,train:number)=>({bpm,train,maxPhaseDegrees:20,quarterStrengths:[.2,.2,.2,.12]});
+const band={alternate:pulse(124,.35),nominal:pulse(83.35,.07),double:pulse(166.7,.09),runnerStrength:.21};
+const evidence={phase:"unverified" as const,durationRatio:124/123,originalRatio:2*83.35/123,leadBpm:123,selectedVocalBpm:124,sourceEvidence:{vocalStartMs:1000,vocalEndMs:90000,retainedEnergyShare:.999,activeSeconds:80,thresholdDb:-32},leadPulse:{drums:pulse(123,.4),bass:pulse(123.04,.3)},voiceBands:{all:band,middle:band,upper:band},sources:{leadSourceId:"A",leadSourceChecksumSha256:h("a"),leadDrumChecksumSha256:h("b"),leadBassChecksumSha256:h("c"),leadOtherChecksumSha256:h("d"),donorSourceId:"B",donorSourceChecksumSha256:h("e"),donorVocalChecksumSha256:h("f")}};
+const plan=createSelectedVocalFrequencyPlan(lead,donor,evidence);assert(plan);
+const fingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex"),bankFingerprint=h("1");
+const v=plan.roles.find(r=>r.role==="vocals")!,end=v.preparedOutputFrames,from=end-100000,to=end-1000,removed=50000,outputFrames=to-from-removed;
+const quiet={phase:"drum-anchor-hypothesis-not-musical-verification" as const,trimFrames:11000,durationFrames:plan.durationFrames,cycleFrames:end-removed,compactSpans:[{from,to,outputFrames}],drumTrainingMs:[210,220,215,210,220,215],heldout:["all","middle","upper"].map(band=>({quarter:3,band,beforeMs:220,afterMs:25,bassAfterMs:200})),quiet:{inputCapacityFrames:to-from,ratio:outputFrames/(to-from),leadingEnergyShare:1e-7}};
+const quietFingerprint=createHash("sha256").update(JSON.stringify({frequencyPlan:plan,quietArrangement:quiet})).digest("hex");
+const outro={status:"word-release-audition-unverified" as const,cutFrame:(quiet.durationFrames+quiet.trimFrames)%quiet.cycleFrames,extensionFrames:61740,echoFrames:Math.round(44100*60/plan.masterBpm)*4,previewFrames:0,sourceRmsDb:-24,preparedRmsDb:-24,beforeCut:{rmsDb:-12,peakDb:-5},afterCut:{rmsDb:-13,peakDb:-4}};outro.previewFrames=plan.durationFrames+outro.extensionFrames+outro.echoFrames;
+const outroFingerprint=createHash("sha256").update(JSON.stringify({frequencyPlan:plan,quietArrangement:quiet,outro})).digest("hex");
+
+ const payload=nativeSourceAuditionPayload("B","A","bed-vocal","unity",bankFingerprint,"auto",{},false,false,null,null,false,false,true,true,true);
+ const reply={nativeRolePlan:plan,nativeSelectedVocalQuietArrangement:quiet,nativeSelectedVocalOutro:outro,nativePlanFingerprint:outroFingerprint,nativeBankFingerprint:bankFingerprint};
+ const bytes=wav(outro.previewFrames),digest=createHash("sha256").update(bytes).digest("hex");
+ let claimed:string|null=digest;const calls:any[]=[];
+ const request:typeof fetch=async(_url,init)=>{
+  const body=JSON.parse(init!.body as string);calls.push(body);
+  if(body.action==="plan")return Response.json(reply);
+  if(body.action==="render"){assert.equal(body.nativePlanFingerprint,outroFingerprint);const r=previewReply(outroFingerprint,"A",outro.previewFrames,bytes);if(claimed!==null)r.headers.set("x-waveyard-quiet-preview-sha256",claimed);return r;}
+  assert.equal(body.action,"save");assert.equal(body.nativeQuietPreviewWavSha256,digest);assert.equal(body.nativePlanFingerprint,outroFingerprint);assert.equal(body.nativeSelectedVocalOutroAudition,true);
+  return Response.json({ok:true,nativePlanFingerprint:outroFingerprint,previewWavSha256:digest},{status:201});
+ };
+ const input={url:"/test",payload,request,signal:new AbortController().signal};
+ const selected=await planAndRenderNativeAudition(input);assert.equal(selected.quietPreviewSha256,digest);assert.deepEqual(calls.map(c=>c.action),["plan","render"]);
+ await keepVerifiedQuietAudition({...input,plan:selected.plan,quietPreviewSha256:digest});
+ assert.deepEqual(calls.map(c=>c.action),["plan","render","save"]);
+ await assert.rejects(keepVerifiedQuietAudition({...input,plan:selected.plan,quietPreviewSha256:"bad"}),/verified quiet arrangement/);
+ assert.equal(calls.length,3);
+ claimed=null;const without=await planAndRenderNativeAudition(input);assert.equal(without.quietPreviewSha256,undefined);
+ claimed=h("9");await assert.rejects(planAndRenderNativeAudition(input),/preview bytes do not match/);
+ assert.equal(calls.filter(c=>c.action==="save").length,1);
 });

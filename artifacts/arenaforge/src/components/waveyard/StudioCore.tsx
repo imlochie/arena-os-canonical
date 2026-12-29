@@ -144,7 +144,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
   const [selectedSourceSectionId, setSelectedSourceSectionId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(80);
   const [remix, setRemix] = useState<Remix | null>(null);
-  const fittedVocalClip=selectedClipIds.length===1?remix?.tracks.flatMap(t=>t.clips).find(c=>c.id===selectedClipIds[0]&&c.localTempoMap&&stems.some(s=>s.id===c.stemAssetId&&s.stemType==="vocals")):undefined;
+  const fittedVocalClip=selectedClipIds.length===1?remix?.tracks.flatMap(t=>t.clips).find(c=>c.id===selectedClipIds[0]&&c.localTempoMap&&!c.localTempoMap.preparedRole?.selectedVocalQuietReplay&&stems.some(s=>s.id===c.stemAssetId&&s.stemType==="vocals")):undefined;
   const [recoveryDraft, setRecoveryDraft] = useState<Remix | null>(null);
   const [recoveryDraftConflicts, setRecoveryDraftConflicts] = useState(false);
   const [localDraftUnavailable, setLocalDraftUnavailable] = useState(false);

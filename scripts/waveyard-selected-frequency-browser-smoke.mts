@@ -26,7 +26,7 @@ const outro={status:"word-release-audition-unverified" as const,cutFrame:(quiet.
 const outroFingerprint=createHash("sha256").update(JSON.stringify({frequencyPlan:plan,quietArrangement:quiet,outro})).digest("hex");
 const roles=["bass","drums","other","vocals"],bank=(sourceId:string)=>({sourceId,kind:"four",roles,jobId:sourceId+"-job",fingerprint:h(sourceId==="A"?"2":"3")});
 const frames=plan.durationFrames;function silenceWav(frames:number){const wav=Buffer.alloc(44+frames*4);wav.write("RIFF",0);wav.writeUInt32LE(wav.length-8,4);wav.write("WAVEfmt ",8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(2,22);wav.writeUInt32LE(44100,24);wav.writeUInt32LE(176400,28);wav.writeUInt16LE(4,32);wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(frames*4,40);return wav;}
-const wav=silenceWav(frames),outroWav=silenceWav(outro.previewFrames);
+const wav=silenceWav(frames),outroWav=silenceWav(outro.previewFrames),quietWavSha=createHash("sha256").update(wav).digest("hex"),outroWavSha=createHash("sha256").update(outroWav).digest("hex");
 let browser:any;const observed:any[]=[];
 try{
  await vite.listen();
@@ -40,7 +40,10 @@ try{
  if(body.action==="plan"&&body.nativeSelectedVocalOutroAudition){assert.equal(body.nativeSelectedVocalQuietArrangementAudition,true);return reply(200,{nativeRolePlan:plan,nativeSelectedVocalQuietArrangement:quiet,nativeSelectedVocalOutro:outro,nativePlanFingerprint:outroFingerprint,nativeBankFingerprint:bankFingerprint});}
  if(body.action==="plan"&&body.nativeSelectedVocalQuietArrangementAudition){assert.equal(body.nativeSelectedVocalFrequencyAudition,true);return reply(200,{nativeRolePlan:plan,nativeSelectedVocalQuietArrangement:quiet,nativePlanFingerprint:quietFingerprint,nativeBankFingerprint:bankFingerprint});}
  if(body.action==="plan"&&body.nativeSelectedVocalFrequencyAudition){assert.equal(body.nativeGroupBalance,false);assert.equal(body.nativeAutoVocalEnding,undefined);return reply(200,{nativeRolePlan:plan,nativePlanFingerprint:fingerprint,nativeBankFingerprint:bankFingerprint});}
- if(body.action==="render"&&body.nativeSelectedVocalFrequencyAudition){const receipt=body.nativeSelectedVocalOutroAudition?outroFingerprint:body.nativeSelectedVocalQuietArrangementAudition?quietFingerprint:fingerprint;assert.equal(body.nativePlanFingerprint,receipt);return r.fulfill({status:200,contentType:"audio/wav",body:body.nativeSelectedVocalOutroAudition?outroWav:wav,headers:{"x-waveyard-native-plan":receipt,"x-waveyard-native-lead":"A","x-waveyard-native-frames":String(body.nativeSelectedVocalOutroAudition?outro.previewFrames:frames)}});}
+ if(body.action==="render"&&body.nativeSelectedVocalFrequencyAudition){const receipt=body.nativeSelectedVocalOutroAudition?outroFingerprint:body.nativeSelectedVocalQuietArrangementAudition?quietFingerprint:fingerprint;assert.equal(body.nativePlanFingerprint,receipt);return r.fulfill({status:200,contentType:"audio/wav",body:body.nativeSelectedVocalOutroAudition?outroWav:wav,headers:{"x-waveyard-native-plan":receipt,"x-waveyard-native-lead":"A","x-waveyard-native-frames":String(body.nativeSelectedVocalOutroAudition?outro.previewFrames:frames),...(body.nativeSelectedVocalQuietArrangementAudition?{"x-waveyard-quiet-preview-sha256":body.nativeSelectedVocalOutroAudition?outroWavSha:quietWavSha}:{})}});}
+ if(body.action==="save"){assert.equal(body.nativeSelectedVocalFrequencyAudition,true);assert.equal(body.nativeSelectedVocalQuietArrangementAudition,true);
+  assert.equal(body.nativeSelectedVocalOutroAudition,true);assert.equal(body.nativePlanFingerprint,outroFingerprint);assert.equal(body.nativeQuietPreviewWavSha256,outroWavSha);
+  return reply(201,{ok:true,nativePlanFingerprint:outroFingerprint,previewWavSha256:outroWavSha});}
  throw Error("Unexpected fixture route "+JSON.stringify(body));
  });
  await page.goto(base+"/selected-frequency-browser-fixture.html");
@@ -51,18 +54,27 @@ try{
  const audio=page.getByLabel("Selected vocal frequency preview");await audio.waitFor();
  await page.waitForFunction(()=>Math.abs((document.querySelector('audio[aria-label="Selected vocal frequency preview"]') as HTMLAudioElement).duration-240)<.01);
  assert.equal(await page.getByRole("button",{name:"Keep in Studio",exact:true}).count(),0);
+ assert.equal(await page.getByTestId("native-selected-vocal-quiet-keep").count(),0);
  await page.getByRole("button",{name:"Audition drum-anchored vocal and quiet-tail repeat"}).click();
  await page.getByText(/Drum-anchor and quiet-tail trial/).waitFor();
+ await page.getByTestId("native-selected-vocal-quiet-keep").waitFor();
  assert.equal(await page.getByRole("button",{name:"Keep in Studio",exact:true}).count(),0);
  await page.getByRole("button",{name:"Audition vocal release and echo outro"}).click();
  await page.getByText(/Ending extends the actual vocal/).waitFor();
  await page.waitForFunction((seconds:number)=>Math.abs((document.querySelector('audio[aria-label="Selected vocal frequency preview"]') as HTMLAudioElement).duration-seconds)<.01,outro.previewFrames/44100);
  assert.equal(await page.getByRole("button",{name:"Keep in Studio",exact:true}).count(),0);
- // Replanning must revoke/remove frequency-only preview and not silently save.
+ // A distinct explicit Keep uses the actually rendered outro receipt, not
+ // the preceding quiet or source-zero frequency preview.
+ assert.equal(observed.filter(x=>x.action==="save").length,0);
+ await page.getByTestId("native-selected-vocal-quiet-keep").click();
+ await page.getByText(/Saved with original backing/).waitFor();
+ assert.equal(await page.getByTestId("native-selected-vocal-quiet-keep").isDisabled(),true);
+ // Replanning revokes both preview and that explicit Keep affordance.
  await page.getByRole("button",{name:"Plan this blend",exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('audio[aria-label="Selected vocal frequency preview"]'));
- assert.equal(observed.filter(x=>x.action==="save").length,0);
- assert.deepEqual(observed.filter(x=>x.action!=="native-banks").map(x=>[x.action,!!x.nativeSelectedVocalFrequencyAudition,!!x.nativeSelectedVocalQuietArrangementAudition,!!x.nativeSelectedVocalOutroAudition]),[["plan",false,false,false],["plan",true,false,false],["render",true,false,false],["plan",true,true,false],["render",true,true,false],["plan",true,true,true],["render",true,true,true],["plan",false,false,false]]);
+ assert.equal(await page.getByTestId("native-selected-vocal-quiet-keep").count(),0);
+ assert.equal(observed.filter(x=>x.action==="save").length,1);
+ assert.deepEqual(observed.filter(x=>x.action!=="native-banks").map(x=>[x.action,!!x.nativeSelectedVocalFrequencyAudition,!!x.nativeSelectedVocalQuietArrangementAudition,!!x.nativeSelectedVocalOutroAudition]),[["plan",false,false,false],["plan",true,false,false],["render",true,false,false],["plan",true,true,false],["render",true,true,false],["plan",true,true,true],["render",true,true,true],["save",true,true,true],["plan",false,false,false]]);
  assert.deepEqual(errors,[]);
- console.log("SELECTED_FREQUENCY_BROWSER_PASS: explicit request, exact duration, no Keep, stale audio removed");
+ console.log("SELECTED_FREQUENCY_BROWSER_PASS: explicit frequency-only read, exact quiet/outro duration and WAV-bound Keep, stale audio removed");
 }finally{await browser?.close();await vite.close();}

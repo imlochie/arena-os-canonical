@@ -317,7 +317,34 @@ export async function planAndRenderNativeAudition(input:{
  const rendered=await post({action:"render",...payload,nativePlanFingerprint:plan.nativePlanFingerprint});
  await requireAuditionReply(rendered,"The selected blend could not be rendered.");
  const blob=await verifyNativeAuditionPreview(rendered,plan,signal);
- return {plan:withNativeVocalRestReview(rendered,plan),blob};
+ // Only the explicit quiet/outro renderer is retainable. A mere valid plan
+ // or older preview lacking the exact render receipt must not enable Keep.
+ let quietPreviewSha256:string|undefined;
+ const claimed=rendered.headers.get("x-waveyard-quiet-preview-sha256");
+ if(plan.nativeSelectedVocalQuietArrangement&&claimed!==null&&globalThis.crypto?.subtle){
+  if(!hash(claimed))throw Error("Invalid quiet arrangement audio receipt.");
+  const bytes=await blob.arrayBuffer();signal.throwIfAborted();
+  const digest=await globalThis.crypto.subtle.digest("SHA-256",bytes);signal.throwIfAborted();
+  const actual=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
+  if(actual!==claimed)throw Error("The quiet preview bytes do not match their exact audio receipt.");
+  quietPreviewSha256=actual;
+ }
+ return {plan:withNativeVocalRestReview(rendered,plan),blob,quietPreviewSha256};
+}
+
+/** Keep only a user-auditioned, frozen quiet preview. The server independently
+ * re-renders and rechecks all current asset identities and the actual WAV. */
+export async function keepVerifiedQuietAudition(input:{url:string;payload:ReturnType<typeof nativeSourceAuditionPayload>;plan:NativeAuditionPlanReply;quietPreviewSha256:string;signal:AbortSignal;request:typeof fetch}){
+ const {url,payload,plan,quietPreviewSha256,signal,request}=input;
+ if(!payload.nativeSelectedVocalQuietArrangementAudition||!plan.nativeSelectedVocalQuietArrangement||!hash(quietPreviewSha256))throw Error("Listen to a verified quiet arrangement before keeping.");
+ verifyNativeAuditionPlan(plan,payload);signal.throwIfAborted();
+ const res=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"save",...payload,
+  nativePlanFingerprint:plan.nativePlanFingerprint,nativeQuietPreviewWavSha256:quietPreviewSha256})});
+ await requireAuditionReply(res,"That exact quiet arrangement could not be kept.");
+ const body=await res.json();signal.throwIfAborted();
+ if(res.status!==201||body.ok!==true||body.nativePlanFingerprint!==plan.nativePlanFingerprint||body.previewWavSha256!==quietPreviewSha256)
+  throw Error("Could not verify the retained quiet arrangement.");
+ return body;
 }
 
 /** A uniform map can have the identity placeholder 0/1 beat fit. That is

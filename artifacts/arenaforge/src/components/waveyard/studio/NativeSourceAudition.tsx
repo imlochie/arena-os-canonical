@@ -6,7 +6,7 @@ import {MANUAL_BACKING_REPEAT_MAX_MS,manualBackingRepeatCueFrames,nativeBackingR
 import {MANUAL_VOCAL_CUE_MAX_MS,manualVocalCueFrames} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
 import {NativeDirectionAudition} from "./NativeDirectionAudition";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeDirectionDecisionEvidence,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,withNativeVocalRestReview,nativeVocalRestReviewNotice,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedInstrumentAlternative,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeDirectionDecisionEvidence,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,withNativeVocalRestReview,nativeVocalRestReviewNotice,planAndRenderNativeAudition,keepVerifiedQuietAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedInstrumentAlternative,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;repeatCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
@@ -39,7 +39,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const [error,setError]=useState<string|null>(null);
  const [saved,setSaved]=useState(false);
  const [frequencyOffer,setFrequencyOffer]=useState(false);
- const [frequencyPreview,setFrequencyPreview]=useState<{url:string;ratio:number;quiet?:{earlierMs:number;cycleSeconds:number};outro?:{extensionMs:number;echoSeconds:number}}|null>(null);
+ const [frequencyPreview,setFrequencyPreview]=useState<{url:string;ratio:number;quiet?:{earlierMs:number;cycleSeconds:number};outro?:{extensionMs:number;echoSeconds:number};keep?:{payload:ReturnType<typeof nativeSourceAuditionPayload>;plan:NativeAuditionPlanReply;quietPreviewSha256:string;saved:boolean}}|null>(null);
  const frequencyUrl=useRef<string|null>(null),frequencyAudio=useRef<HTMLAudioElement|null>(null);
  const [audit,setAudit]=useState<NativeVocalBankDisagreement|null>(null);
  const [auditError,setAuditError]=useState<string|null>(null);
@@ -143,17 +143,31 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  }
  async function tryFrequencyPreview(quietArrangement=false,outroAudition=false){
   if(!frequencyOffer||!enabled||busy||choice!=="bed-vocal"||!banks?.nativeBankFingerprint)return;
-  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("plan");onBusyChange?.(true);
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("plan");onBusyChange?.(true);setError(null);
   try{
    const payload=nativeSourceAuditionPayload(vocalsId,bedId,"bed-vocal","unity",banks.nativeBankFingerprint,"auto",bankSelection,false,false,null,null,false,false,true,quietArrangement,outroAudition);
-   const {blob,plan}=await planAndRenderNativeAudition({url:`/api/waveyard/projects/${projectId}/mashup`,payload,signal:controller.signal,request:fetch,onPlan:()=>{if(id===generation.current)setBusy("render");}});
+   const {blob,plan,quietPreviewSha256}=await planAndRenderNativeAudition({url:`/api/waveyard/projects/${projectId}/mashup`,payload,signal:controller.signal,request:fetch,onPlan:()=>{if(id===generation.current)setBusy("render");}});
    if(id!==generation.current||controller.signal.aborted)return;
    const e=plan.nativeRolePlan.nativeSelectedVocalFrequency;if(!e)throw Error("The explicit frequency-only evidence was not returned.");
    frequencyAudio.current?.pause();if(frequencyUrl.current)URL.revokeObjectURL(frequencyUrl.current);
    frequencyUrl.current=URL.createObjectURL(blob);activeAudio.current?.pause();comparisonAudio.current?.pause();
-   const quiet=plan.nativeSelectedVocalQuietArrangement;const outro=plan.nativeSelectedVocalOutro;setFrequencyPreview({url:frequencyUrl.current,ratio:e.durationRatio,...(quiet?{quiet:{earlierMs:quiet.trimFrames/44.1,cycleSeconds:quiet.cycleFrames/44100}}:{}),...(outro?{outro:{extensionMs:outro.extensionFrames/44.1,echoSeconds:outro.echoFrames/44100}}:{})});
+   const quiet=plan.nativeSelectedVocalQuietArrangement;const outro=plan.nativeSelectedVocalOutro;setFrequencyPreview({url:frequencyUrl.current,ratio:e.durationRatio,...(quiet?{quiet:{earlierMs:quiet.trimFrames/44.1,cycleSeconds:quiet.cycleFrames/44100}}:{}),...(outro?{outro:{extensionMs:outro.extensionFrames/44.1,echoSeconds:outro.echoFrames/44100}}:{}),
+    ...(quiet&&quietPreviewSha256?{keep:{payload,plan,quietPreviewSha256,saved:false}}:{})});
   }catch(e){if(id===generation.current&&!controller.signal.aborted){if(e instanceof NativeAuditionRequestError&&e.status===409){invalidate();setBankRefresh(n=>n+1);}setError(e instanceof Error?e.message:"Frequency preview failed.");}}
   finally{if(id===generation.current){requestRef.current=null;setBusy(null);onBusyChange?.(false);}}
+ }
+ async function keepFrequencyPreview(){
+  const accepted=frequencyPreview?.keep;
+  if(!accepted||accepted.saved||!enabled||busy||choice!=="bed-vocal"||accepted.payload.nativeBankFingerprint!==banks?.nativeBankFingerprint)return;
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("save");onBusyChange?.(true);setError(null);
+  try{
+   await keepVerifiedQuietAudition({url:`/api/waveyard/projects/${projectId}/mashup`,...accepted,signal:controller.signal,request:fetch});
+   if(id!==generation.current||controller.signal.aborted)return;
+   setFrequencyPreview(current=>current?.keep===accepted?{...current,keep:{...accepted,saved:true}}:current);
+  }catch(e){if(id===generation.current&&!controller.signal.aborted){
+   if(e instanceof NativeAuditionRequestError&&e.status===409){invalidate();setBankRefresh(n=>n+1);}
+   setError(e instanceof Error?e.message:"Could not keep the auditioned arrangement.");
+  }}finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
  }
  const currentComparisonScope=()=>vocalsId&&bedId&&vocalsId!==bedId&&banks?.nativeBankFingerprint&&(choice==="bed-vocal"||choice==="bed-vocal-deep")?nativeVocalComparisonScope(nativeSourceAuditionPayload(
   vocalsId,bedId,choice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection)):null;
@@ -336,8 +350,11 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void tryFrequencyPreview()}>Audition selected vocal rate</button>
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void tryFrequencyPreview(true)}>Audition drum-anchored vocal and quiet-tail repeat</button>
    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void tryFrequencyPreview(true,true)}>Audition vocal release and echo outro</button>
-   {frequencyPreview&&<div><p>{frequencyPreview.quiet? <>Drum-anchor and quiet-tail trial · {frequencyPreview.quiet.earlierMs.toFixed(0)} ms earlier entry; {frequencyPreview.quiet.cycleSeconds.toFixed(2)}s vocal cycle. Only verified quiet regions are shortened. Bass pocket, harmony and musical phase remain unverified.</>:<>Frequency-only preview · {frequencyPreview.ratio.toFixed(4)}× duration. Musical phase and harmony are unverified.</>} {frequencyPreview.outro? <> Ending extends the actual vocal by {frequencyPreview.outro.extensionMs.toFixed(0)}ms, then adds a {frequencyPreview.outro.echoSeconds.toFixed(1)}s echo. Check the word release by ear.</>:null} Preview only, not a Keep option.</p>
-    <audio ref={frequencyAudio} aria-label="Selected vocal frequency preview" controls src={frequencyPreview.url} preload="metadata" onPlay={e=>{activeAudio.current?.pause();comparisonAudio.current?.pause();e.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(a=>{if(a!==e.currentTarget&&!a.paused)a.pause();});}}/></div>}
+   {frequencyPreview&&<div><p>{frequencyPreview.quiet? <>Drum-anchor and quiet-tail trial · {frequencyPreview.quiet.earlierMs.toFixed(0)} ms earlier entry; {frequencyPreview.quiet.cycleSeconds.toFixed(2)}s vocal cycle. Only verified quiet regions are shortened. Bass pocket, harmony and musical phase remain unverified.</>:<>Frequency-only preview · {frequencyPreview.ratio.toFixed(4)}× duration. Musical phase and harmony are unverified.</>} {frequencyPreview.outro? <> Ending extends the actual vocal by {frequencyPreview.outro.extensionMs.toFixed(0)}ms, then adds a {frequencyPreview.outro.echoSeconds.toFixed(1)}s echo. Check the word release by ear.</>:null} {frequencyPreview.keep?" If you like this exact audition, you can retain it with independent vocal passes, backing and echo.":" Preview only, not a Keep option."}</p>
+    <audio ref={frequencyAudio} aria-label="Selected vocal frequency preview" controls src={frequencyPreview.url} preload="metadata" onPlay={e=>{activeAudio.current?.pause();comparisonAudio.current?.pause();e.currentTarget.closest('[data-testid=mashup-studio]')?.querySelectorAll<HTMLAudioElement>('audio').forEach(a=>{if(a!==e.currentTarget&&!a.paused)a.pause();});}}/>
+    {frequencyPreview.keep&&<><button type="button" className="button" data-testid="native-selected-vocal-quiet-keep" disabled={!enabled||Boolean(busy)||frequencyPreview.keep.saved} onClick={()=>void keepFrequencyPreview()}>{busy==="save"?"Saving…":frequencyPreview.keep.saved?"Saved editable arrangement":"Keep this exact arrangement in Studio"}</button>
+     {frequencyPreview.keep.saved&&<p role="status">Saved with original backing, vocal passes and optional independent echo. Open the arrangement list to refine levels.</p>}</>}
+   </div>}
   </div>}
   {plan&&<div data-testid="native-source-plan">
    <p><b>{name(plan.leadSourceId)}</b> clock at {plan.masterBpm.toFixed(2)} BPM · complete {format(plan.durationFrames/44100)} arrangement</p>

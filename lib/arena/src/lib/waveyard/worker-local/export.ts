@@ -11,6 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
+import {prepareSelectedVocalQuietReplayRole,cropSelectedVocalQuietReplayRole} from "../studio/native-selected-vocal-quiet-replay";
 import { replayKeptLeadClip } from "../library/kept-lead-replay";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -175,7 +176,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
     if(track&&typeof track==="object"&&Array.isArray(track.clips))
       for(const clip of track.clips)if(clip&&typeof clip.id==="string")liveClipIds.add(clip.id);
   }
-  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredKeptLeadClipIds:undefined);
+  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredKeptLeadClipIds:undefined,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredSelectedVocalQuietClipIds:undefined,{receipt:(rawMashupPlan as Record<string,unknown>|undefined)?.selectedVocalQuietReplay,receiptSha256:(rawMashupPlan as Record<string,unknown>|undefined)?.selectedVocalQuietReplaySha256});
   if(!mapByClipId)throw new ExportFailure("invalid_snapshot","Saved prepared clip timing bindings are invalid or duplicated.");
   const tracks = value.tracks.map((track): SnapshotTrack => {
     if (!track || typeof track !== "object") throw new ExportFailure("invalid_snapshot", "Persisted remix track is invalid.");
@@ -560,6 +561,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
   const actualStemChecksumById = new Map<string, string>();
   let nextInputIndex = stems.length;
   // One prepared source per donor transform; repeated passes crop the same buffer.
+  const quietVocalCache:{entry?:{key:string;lane:NonNullable<ReturnType<typeof prepareSelectedVocalQuietReplayRole>>}}={};
   let preparedCache:{key:string;pcm:Float32Array}|null=null;
   for (const [index, clip] of clips.entries()) {
     if (clip.sourceRate !== null) continue;
@@ -606,6 +608,22 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       const p=map.preparedRole;
       if(decoded.sampleRate!==44100||job.sampleRate!==44100||decoded.frames!==p.sourceFrames||
         clip.pitchShiftSemitones!==p.pitchSemitones)continue;
+      if(p.selectedVocalQuietReplay){
+        const k=p.selectedVocalQuietReplay,c=k.receipt.clips.find(x=>x.clipId===k.clipId);
+        if(!c||c.role!==stem.stemType||createHash("sha256").update(JSON.stringify(k.receipt)).digest("hex")!==k.receiptSha256)continue;
+        const key=stem.id+":"+stem.checksumSha256+":"+k.receiptSha256;
+        let lane:ReturnType<typeof prepareSelectedVocalQuietReplayRole>=c.role==="vocals"&&quietVocalCache.entry?.key===key?quietVocalCache.entry.lane:null;
+        if(!lane)lane=prepareSelectedVocalQuietReplayRole(k.receipt,{sourceId:source.id,stemAssetId:stem.id,
+          sourceChecksumSha256:source.checksumSha256,stemChecksumSha256:stem.checksumSha256!,pcm:decoded.samples});
+        if(!lane)continue;
+        if(c.role==="vocals")quietVocalCache.entry={key,lane};
+        const rendered=cropSelectedVocalQuietReplayRole(k.receipt,k.clipId,lane);
+        if(!rendered||rendered.length!==p.clipFrames*2)continue;
+        const mappedPath=join(temporaryDirectory,"mapped-clip-"+index+".wav");
+        await writeFile(mappedPath,encodeFloatWav32(rendered,44100));
+        mappedInputByClipIndex.set(index,{path:mappedPath,inputIndex:nextInputIndex++});
+        continue;
+      }
       if(p.keptReplay){
         const k=p.keptReplay,c=k.receipt.clips.find(x=>x.clipId===k.clipId);
         if(!c||c.role!==stem.stemType||createHash("sha256").update(JSON.stringify(k.receipt)).digest("hex")!==k.receiptSha256)continue;
