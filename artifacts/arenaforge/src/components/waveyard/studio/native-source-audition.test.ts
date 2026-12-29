@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,type NativeAuditionBanks} from "./native-source-audition";
-import {withNativeVocalRestReview,nativeVocalRestReviewNotice} from "./native-source-audition";
+import {withNativeVocalRestReview,nativeVocalRestReviewNotice,verifiedInstrumentAlternative,type NativeAuditionPlanReply} from "./native-source-audition";
 import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
 const wav=(frames=2,rate=44100)=>encodeWav16(new Float32Array(frames*2),rate);
@@ -574,4 +574,20 @@ test("rendered rest cue binds exact selected vocal and cannot leak from a stale 
  assert.equal(nativeVocalRestReviewNotice(withNativeVocalRestReview(new Response(null),result)),null);
  const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity");
  assert.equal(verifyNativeAuditionPlan({...plan,vocalRestReview:q as any},payload).vocalRestReview,undefined);
+});
+
+test("instrument alternative must bind the exact incoming role and plan, never silently change choices",()=>{
+ const frames=44100*40,clock=(id:string):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:(id==="A"?"a":"b").repeat(64),stemChecksums:{vocals:"1".repeat(64),bass:"2".repeat(64),drums:(id==="A"?"3":"5").repeat(64),other:(id==="A"?"4":"6").repeat(64)},frames,sampleRate:44100,bpm:120,confidence:.95,beatGridMs:Array.from({length:80},(_,i)=>i*500)});
+ const r=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"A",bass:"A",drums:"B",other:"B"},clocks:[clock("A"),clock("B")],extendForCompleteDonor:true});assert(r.ok);
+ const measure=(first:number,second:number)=>({first,second,firstMs:12000,secondMs:12000,mean:(first+second)/2});
+ const fp="f".repeat(64),rec={version:"native-instrument-alternative-v1" as const,kind:"retain-original-instruments" as const,originalInstrumentChecksumSha256:"4".repeat(64),incomingInstrumentChecksumSha256:"6".repeat(64),leadSourceId:"A",donorSourceId:"B",commonFrames:frames,nativePlanFingerprint:fp,
+ incoming:{bass:measure(.1,.16),vocal:measure(.4,.3),activeMs:30000},retained:{bass:measure(.23,.29),vocal:measure(.39,.39),activeMs:30000}};
+ const response:NativeAuditionPlanReply={nativeRolePlan:r.plan,nativePlanFingerprint:fp,recommendedInstrumentAlternative:rec};
+ const before=JSON.stringify(r.plan);
+ assert.equal(verifiedInstrumentAlternative(response),rec);assert.equal(JSON.stringify(r.plan),before);
+ assert.equal(verifiedInstrumentAlternative({...response,nativePlanFingerprint:"e".repeat(64)}),null);
+ assert.equal(verifiedInstrumentAlternative({...response,recommendedInstrumentAlternative:{...rec,incomingInstrumentChecksumSha256:"5".repeat(64)}}),null);
+ assert.equal(verifiedInstrumentAlternative({...response,recommendedInstrumentAlternative:{...rec,retained:{...rec.retained,vocal:measure(.31,.39)}}}),null);
+ const explicit=nativeSourceAuditionPayload("A","B","vocal-drums","unity");
+ assert.equal(explicit.stemDecisions.other,"replace");assert.equal(explicit.stemDecisions.drums,"retain");
 });

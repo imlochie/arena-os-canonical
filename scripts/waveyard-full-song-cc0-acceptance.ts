@@ -109,7 +109,9 @@ async function main() {
     // Do not require that a different co-normalized bank proposes +4.
     pairs=profile==="instrument-contrast"?[
       {label:"instrument-pitch-contrast",donorId:input.id,bedId:slow.id},
-      {label:"instrument-pitch-reverse",donorId:slow.id,bedId:input.id}
+      {label:"instrument-pitch-reverse",donorId:slow.id,bedId:input.id},
+      {label:"instrument-arrangement-contrast",donorId:input.id,bedId:slow.id},
+      {label:"instrument-arrangement-reverse",donorId:slow.id,bedId:input.id}
     ]:genre.pairs;
     write("source-provenance.json",{profile,tracks:verified,pairs});
   }else{
@@ -210,7 +212,7 @@ async function main() {
     assert.equal(run(prefix+"full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
       analysisReportPath,"0","full",donor.path,pairBed.path]).status,0);
     const manifest=resolve(work,prefix+"real-fixture.json");
-    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass","postpunk-hiphop":"other","instrument-pitch-contrast":"other","instrument-pitch-reverse":"other"} as Record<string,string>)[label];
+    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass","postpunk-hiphop":"other","instrument-pitch-contrast":"other","instrument-pitch-reverse":"other","instrument-arrangement-contrast":"drums-other","instrument-arrangement-reverse":"drums-other"} as Record<string,string>)[label];
     writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath,...(roleComparison?{roleComparison}:{})}));
     const routeReportPath=resolve(evidence,prefix+"route-report.json");
     const route=run(prefix+"real-song-route",["--test","--test-reporter=tap","--test-force-exit",
@@ -244,6 +246,7 @@ async function main() {
         evidence:routeEvidence.grooveOpening.body?.grooveOpeningEvidence??null}:null,
       roleComparison:routeEvidence?.roleComparison?{choice:routeEvidence.roleComparison.choice,status:routeEvidence.roleComparison.status,
         reason:routeEvidence.roleComparison.reason??null,lifecycleAccepted:routeEvidence.roleComparison.lifecycleAccepted===true,
+        recommendedInstrumentAlternative:routeEvidence.roleComparison.recommendedInstrumentAlternative??routeEvidence.roleComparison.body?.recommendedInstrumentAlternative??null,
         instrumentRenderReview:routeEvidence.roleComparison.harmony?.renderedInstrumentPitchReview??routeEvidence.roleComparison.body?.harmony?.renderedInstrumentPitchReview??null,
         instrumentPitch:routeEvidence.roleComparison.selectedRoles?.find((r:any)=>r.role==="other")?.pitchSemitones??routeEvidence.roleComparison.body?.nativeRolePlan?.roles?.find((r:any)=>r.role==="other")?.pitchSemitones??null}:null,
       wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,
@@ -266,9 +269,15 @@ async function main() {
     "Both whole-vocal manual cue lifecycle controls must pass; see retained evidence.");
   if(profile==="genre-contrast")assert(results.find(p=>p.label==="hiphop-beat")?.backingRepeatCue?.lifecycleAccepted===true,"Alternate backing repeat source-range/Studio/export acceptance must pass.");
   if(profile==="genre-contrast")assert(results.some(p=>p.automaticVocalOutro?.selected===true&&p.automaticVocalOutro.lifecycleAccepted===true),"At least one actual genre-contrast arrangement must demonstrate the automatic ending through full render, save, cold reopen and export.");
-  if(profile==="instrument-contrast")assert(results.length===2&&results.every(p=>p.roleComparison?.choice==="other"&&p.roleComparison.status===200&&p.roleComparison.lifecycleAccepted===true&&
-    (p.roleComparison.instrumentPitch===0||p.roleComparison.instrumentRenderReview?.status==="accepted")),
-    "Both complete production Instruments directions must render/reopen/export; a nonzero pitch requires actual rendered fit evidence.");
+  if(profile==="instrument-contrast"){
+    const pitched=results.filter(p=>p.label.startsWith("instrument-pitch-"));
+    assert(pitched.length===2&&pitched.every(p=>p.roleComparison?.choice==="other"&&p.roleComparison.status===200&&p.roleComparison.lifecycleAccepted===true&&
+      (p.roleComparison.instrumentPitch===0||p.roleComparison.instrumentRenderReview?.status==="accepted")),
+      "Both complete production Instruments directions must render/reopen/export; a nonzero pitch requires actual rendered fit evidence.");
+    const arrangement=results.filter(p=>p.label.startsWith("instrument-arrangement-"));
+    assert(arrangement.length===2&&arrangement.every(p=>p.roleComparison?.choice==="drums-other"&&(p.roleComparison.status===422||p.roleComparison.status===200&&p.roleComparison.lifecycleAccepted===true)),
+      "Both complete drums/Instruments decisions must be tested; a real admission or an explicit refusal is required.");
+  }
   assert(separationAccepted&&results.length===pairs.length&&results.every(p=>p.routeAccepted),
     "Full real-song acceptance is not green across all complete pairings; see retained evidence.");
 }

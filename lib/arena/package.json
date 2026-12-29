@@ -492,6 +492,7 @@
     "./lib/waveyard/studio/native-shared-clock-drum": "./src/lib/waveyard/studio/native-shared-clock-drum.ts",
     "./lib/waveyard/studio/native-lead-role-clock": "./src/lib/waveyard/studio/native-lead-role-clock.ts",
     "./lib/waveyard/studio/native-role-group-balance": "./src/lib/waveyard/studio/native-role-group-balance.ts",
+    "./lib/waveyard/studio/native-instrument-alternative": "./src/lib/waveyard/studio/native-instrument-alternative.ts",
     "./lib/waveyard/studio/native-role-harmony": "./src/lib/waveyard/studio/native-role-harmony.ts",
     "./lib/waveyard/studio/native-deep-bass-budget": "./src/lib/waveyard/studio/native-deep-bass-budget.ts",
     "./lib/waveyard/studio/native-deep-backing-restart": "./src/lib/waveyard/studio/native-deep-backing-restart.ts",

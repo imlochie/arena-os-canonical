@@ -1,3 +1,4 @@
+import type {NativeInstrumentAlternative} from "@workspace/arena/lib/waveyard/studio/native-instrument-alternative";
 import {validNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import {boundNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
 import {breakdownOpeningCandidateFromProof,verifyNativeVocalBreakdownOpening,type NativeVocalBreakdownOpeningProof} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry";
@@ -156,9 +157,28 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
+export function verifiedInstrumentAlternative(body:NativeAuditionPlanReply|null){
+ const r=body?.recommendedInstrumentAlternative,p=body?.nativeRolePlan;
+ if(!r||!p||r.nativePlanFingerprint!==body?.nativePlanFingerprint||r.version!=="native-instrument-alternative-v1"||!["retain-original-instruments","compare-original-instruments"].includes(r.kind)||p.roles.length!==4)return null;
+ const o=p.roles.find(x=>x.role==="other"),d=p.roles.find(x=>x.role==="drums"),v=p.roles.find(x=>x.role==="vocals"),b=p.roles.find(x=>x.role==="bass");
+ if(!o||!d||!v||!b||o.native||d.native||!v.native||!b.native||o.pitchSemitones!==0||o.sourceId!==d.sourceId||
+  r.incomingInstrumentChecksumSha256!==o.stemChecksumSha256||r.leadSourceId!==p.leadSourceId||r.donorSourceId!==o.sourceId||
+  r.commonFrames!==v.preparedSourceFrames||r.commonFrames!==b.preparedSourceFrames||r.commonFrames<44100*32||
+  !/^[a-f0-9]{64}$/.test(r.originalInstrumentChecksumSha256)||r.originalInstrumentChecksumSha256===o.stemChecksumSha256)return null;
+ const a=r.incoming,c=r.retained;
+ if(!a||!c||![a.bass,a.vocal,c.bass,c.vocal].every(x=>x&&[x.first,x.second,x.mean,x.firstMs,x.secondMs].every(Number.isFinite)&&x.firstMs>=8000&&x.secondMs>=8000)||
+  !Number.isFinite(a.activeMs)||!Number.isFinite(c.activeMs)||Math.abs(a.activeMs-c.activeMs)>.01||
+  (["bass","vocal"] as const).some(role=>Math.abs(a[role].firstMs-c[role].firstMs)>.01||Math.abs(a[role].secondMs-c[role].secondMs)>.01))return null;
+ if(r.kind==="retain-original-instruments"){
+  if(c.bass.first-a.bass.first<.05||c.bass.second-a.bass.second<.05||c.bass.mean-a.bass.mean<.10||
+   c.vocal.first<a.vocal.first-.03||c.vocal.second<a.vocal.second-.03)return null;
+ }else if(c.bass.first<a.bass.first||c.bass.second<a.bass.second||c.bass.mean-a.bass.mean<.08||
+  c.vocal.mean<a.vocal.mean||c.vocal.first<a.vocal.first-.08||c.vocal.second<a.vocal.second-.08)return null;
+ return r;
+}
 export function verifiedVocalOutroRecommendation(body:NativeAuditionPlanReply|null){
  const r=body?.recommendedVocalOutro;
  if(!r||r.kind!=="audible-cut-in-partial-repeat")return null;

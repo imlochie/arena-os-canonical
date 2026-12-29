@@ -75,7 +75,7 @@ type RealMashupSourceFixture = {
 };
 type RealMashupFixtureManifest = {
   acceptanceProfile?: "full-length-cc0";
-  roleComparison?: "drums"|"bass-other"|"drums-bass"|"other";
+  roleComparison?: "drums"|"bass-other"|"drums-bass"|"drums-other"|"other";
   vocals: RealMashupSourceFixture;
   bed: RealMashupSourceFixture;
   analysisReportPath: string;
@@ -1848,7 +1848,7 @@ test(
       // NOT a successful role audition. Do not force it through a fallback.
       if(realFixture.roleComparison){
         const choice=realFixture.roleComparison;
-        const fittedRoles=({drums:["drums"],"bass-other":["bass","other"],"drums-bass":["drums","bass"],other:["other"]} as const)[choice];
+        const fittedRoles=({drums:["drums"],"bass-other":["bass","other"],"drums-bass":["drums","bass"],"drums-other":["drums","other"],other:["other"]} as const)[choice];
         assert.ok(fittedRoles,"Unknown real role-comparison intent");
         const expectedRoles=new Set<string>(fittedRoles);
         const rolePayload={...nativePayload,nativeLeadSourceId:vocalsSource.id,
@@ -1882,6 +1882,22 @@ test(
             if(pitch!==0){assert.equal(review?.status,"accepted","A transposed Instruments donor requires actual rendered support");assert.equal(review.candidatePitch,pitch);}
             if(review&&review.status!=="accepted")assert.equal(pitch,0,"A rejected render cannot retain the proposed pitch");
           }
+          const recommendedAlternative=proposed.recommendedInstrumentAlternative??null;
+          if(choice==="drums-other"&&recommendedAlternative){
+            assert.ok(["retain-original-instruments","compare-original-instruments"].includes(recommendedAlternative.kind));
+            assert.equal(recommendedAlternative.nativePlanFingerprint,proposed.nativePlanFingerprint);
+            assert.equal(recommendedAlternative.incomingInstrumentChecksumSha256,p.roles.find((r:any)=>r.role==="other").stemChecksumSha256);
+            const originalOther=bankRows.find((row:any)=>row.sourceAssetId===vocalsSource.id&&row.stemType==="other"&&row.separationJobId===vocalsJob.id);
+            assert.ok(originalOther);assert.equal(recommendedAlternative.originalInstrumentChecksumSha256,originalOther.checksumSha256);
+            const alternate=await call({action:"plan",...rolePayload,stemDecisions:{drums:"retain",bass:"replace",other:"replace"}});
+            assert.equal(alternate.status,200);
+            const alternatePlan=await alternate.json();
+            assert.equal(alternatePlan.nativeRolePlan.roles.find((r:any)=>r.role==="other").stemChecksumSha256,originalOther.checksumSha256);
+            assert.equal(alternatePlan.nativeRolePlan.roles.find((r:any)=>r.role==="drums").stemChecksumSha256,p.roles.find((r:any)=>r.role==="drums").stemChecksumSha256);
+            assert.notEqual(alternatePlan.nativePlanFingerprint,proposed.nativePlanFingerprint);
+            // A recommendation never mutates the previously selected plan.
+            assert.equal(p.roles.find((r:any)=>r.role==="other").sourceId,bedSource.id);
+          }else if(choice!=="drums-other")assert.equal(recommendedAlternative,null);
           const fingerprint=proposed.nativePlanFingerprint,bound={...rolePayload,nativePlanFingerprint:fingerprint};
           const before=(await dbModule.db.select().from(schema.remixSessions)).length;
           const stale=await call({action:"save",...rolePayload,nativePlanFingerprint:"0".repeat(64)});
@@ -1909,7 +1925,7 @@ test(
           const delta=diff/wave.samples.length*32768;assert.ok(delta<=2);
           report.roleComparison={choice,status:200,nativeRoles:p.roles.filter((r:any)=>r.native).map((r:any)=>r.role),
             selectedRoles:p.roles.map((r:any)=>({role:r.role,native:r.native,sourceId:r.sourceId,stemChecksumSha256:r.stemChecksumSha256,durationRatio:r.durationRatio,pitchSemitones:r.pitchSemitones,entryFrame:r.entryFrame})),
-            harmony:proposed.harmony??null,warnings:proposed.warnings??[],nativeMelodicRestart:p.nativeMelodicRestart??null,nativeMelodicGroupClock:p.nativeMelodicGroupClock??null,studioClips:clips.length,previewFrames:wave.frames,exportFrames:rendered.frames,
+            harmony:proposed.harmony??null,recommendedInstrumentAlternative:recommendedAlternative,warnings:proposed.warnings??[],nativeMelodicRestart:p.nativeMelodicRestart??null,nativeMelodicGroupClock:p.nativeMelodicGroupClock??null,studioClips:clips.length,previewFrames:wave.frames,exportFrames:rendered.frames,
             previewSha256:sha256(auditionBytes),exportSha256:sha256(bytes),meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
         }
       }

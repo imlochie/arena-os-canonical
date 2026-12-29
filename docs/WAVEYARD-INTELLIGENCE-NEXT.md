@@ -114,3 +114,27 @@ For the same verified incoming CC0 vocalist over FREE.99's native backing, the c
 Independent full-source low-end budget checks on both of those four isolated-role diagnostic sets show no consistent low-end loss by the existing full-bank gate (roughly -1.6 to -1.8 dB rhythm delta for Slow Pogo and -1.5 to -1.6 dB for FREE.99). Individual stem quality remains unconfirmed. The co-activity discrepancy is therefore a useful audition observation, not permission to boost a weak Bass lane or force a vocal/bed pairing. The actual held-out Stumble Bee drums+Bass exchange over Slow Pogo also refuses independent common-clock corroboration and shows source low-end loss of about 3.5/3.2 dB in the incoming bank's two halves; try a verified alternate separation rather than compensating by guess.
 
 The low-tail cue predicate passed all 41 focused native-audition tests including stale-source, incomplete vocal, mismatched repeated backing and early-repeat controls. Both actual WebKit audition components passed with generated diagnostic WAVs: the single preview cue stays disabled until the verified WAV is rendered; pressing the cue pauses and seeks to one second before the exact restart, without starting playback, keeping or altering either arrangement.
+
+## Arrangement alternatives, not successful rendering as a quality verdict
+
+A technically valid live-role render can still be a poor musical choice.
+For a selected drum + Instruments replacement with an unchanged native
+singer and bass, compare the actual prepared Instruments against the
+original Instruments on identical active intervals of the first complete
+native performance. Strong improvements must cover both halves and protect
+the singer; genuine tradeoffs receive a comparison invitation, not a
+compatibility assertion. The resulting recommendation is bound to the
+current exact plan and source identities. A one-click drums-only audition
+re-plans explicitly; it does not mute a native lane, silently replace the
+user's role selections, change any previous preview, or authorize saving.
+
+A rejected authorized real-song arrangement gave a mixed comparison:
+the native Instruments improved matched bass pitch support from 0.135 to
+0.256, but changed vocal support in opposite directions in the two halves.
+The actual reference also had long low-bass omissions. A threshold inferred
+from the early source windows predicted the held-out omissions only at
+chance, so no automatic suppression rule was added. Four independent CC0
+role-pair controls give one strong original-Instruments comparison and
+three abstentions. These are measured relative alternatives, not listening
+approval. Continue testing full-arrangement section changes and explicit
+alternatives on held-out authorized recordings.

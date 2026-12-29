@@ -68,6 +68,7 @@ import {measureDeepRateWitness,selectNativeDeepPhysicalRate,type DeepRateWitness
 import {weightedPulseEnvelope} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
 import {fitNativeMelodicRestart,type NativeMelodicRestartRefusal} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
 import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/native-role-harmony";
+import { recommendNativeInstrumentAlternative } from "@workspace/arena/lib/waveyard/studio/native-instrument-alternative";
 import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
 import {compareNativeRhythmBanks,type NativeRhythmBankResult} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
@@ -1677,6 +1678,7 @@ async function applyNativeMeterAliasTiming(projectId:string,profile:MashupSource
 const nativeSourceClockCache=new NativeAnalysisCache<NativeClockAssessment>(12);
 const nativeSubdivisionCache=new NativeAnalysisCache<BoundRecurringSubdivisionEvidence|null>(12);
 const nativeRoleFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRoleHarmony>>(4);
+const nativeInstrumentAlternativeCache=new NativeAnalysisCache<ReturnType<typeof recommendNativeInstrumentAlternative>>(4);
 const nativeMasterGainCache=new NativeAnalysisCache<NativeMasterGainMetadata>(6);
 const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fitExtendedVocalEntry>>(4);
 const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
@@ -2579,7 +2581,28 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const recommendedOutro=recommendNativeVocalOutro(plan,vocalSource);
           let recommendedRepeat:ReturnType<typeof recommendNativeBackingRepeatCue>=null;
           try{recommendedRepeat=recommendNativeBackingRepeatCue(plan,selected);}catch{ /* No recommendation on missing or failed evidence. */ }
+          // A failed pitch correction is not proof of a good arrangement.
+          // Compare the original Instruments on the exact first native clock
+          // and offer an independent drums-only audition, never an automatic
+          // mutation of the user's selected roles or saved plan.
+          let recommendedInstrumentAlternative:ReturnType<typeof recommendNativeInstrumentAlternative>=null;
+          if(!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===2&&replacementRoles.includes("drums")&&replacementRoles.includes("other")&&harmony.pitchSemitones===0){
+            try{
+              const asset=resolvedVocalSource.allStems.find(s=>s.stemType==="other");
+              const anchor=clocks.find(c=>c.sourceId===nativeLeadId);
+              if(asset&&anchor){
+                const original=originals.find(s=>s.role==="other"&&s.sourceId===nativeLeadId&&s.stemChecksumSha256===asset.checksumSha256)
+                  ??await stemPcm(asset.storageKey,asset.checksumSha256).then(pcm=>pcm&&pcm.length===anchor.frames*2?{sourceId:nativeLeadId,
+                    sourceChecksumSha256:anchor.sourceChecksumSha256,stemChecksumSha256:asset.checksumSha256,role:"other" as const,sampleRate:44100 as const,pcm}:null);
+                if(original){
+                  const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["instrument-alternative-v1",nativePlanFingerprint,selected.map(verifiedRoleMetadata),verifiedRoleMetadata(original)]);
+                  recommendedInstrumentAlternative=nativeInstrumentAlternativeCache.remember(key,()=>recommendNativeInstrumentAlternative(plan,selected,original),value=>value!==null);
+                }
+              }
+            }catch{ /* Missing or invalid original evidence cannot change the requested plan. */ }
+          }
           return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
+          ...(recommendedInstrumentAlternative?{recommendedInstrumentAlternative:{...recommendedInstrumentAlternative,nativePlanFingerprint}}:{}),
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
           ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
           ...(vocalRoleCoverage?{vocalRoleCoverage}:{}),
