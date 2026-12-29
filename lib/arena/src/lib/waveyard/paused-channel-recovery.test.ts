@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor} from "./paused-channel-recovery.ts";
+import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor,selectRetainedPeerClock,RecoveredPeerClockGuard} from "./paused-channel-recovery.ts";
 const paused={paused:true,ended:false,seeking:false};
 const running={...paused,paused:false};
 test("one unexpected paused channel recovers without restarting healthy or ended channels",()=>{
@@ -88,4 +88,23 @@ test("corroborated ended event can start one immediate recovery without a second
  assert.equal(g.beginPrematureEnd("drums"),"fail");
  const next=new PausedChannelRecovery();
  assert.equal(next.beginPrematureEnd("drums"),"resume");
+});
+
+// Exact hosted WebKit split after the isolated PCM lane was scheduled. The
+// recovered lane must not cast a phantom fourth vote, nor may the stale
+// first peer rewind both retained lanes.
+test("retained strict majority excludes only the recovered lane",()=>{
+ const first={...running,currentTime:1.300317461},bass={...running,currentTime:2.229115647},other={...running,currentTime:2.321995465};
+ assert.equal(selectRetainedPeerClock([first,bass,other]),undefined);
+ const settled={...other,currentTime:2.26};
+ assert.equal(selectRetainedPeerClock([first,bass,settled]),bass);
+ assert.equal(selectRetainedPeerClock([first,bass,settled,undefined]),undefined);
+});
+test("transient split clears, retained peer disagreement never remains silently playing",()=>{
+ const g=new RecoveredPeerClockGuard();
+ assert.equal(g.observe(0,1.25968,[1.3003,2.2291,2.32199]),"pending");
+ assert.equal(g.observe(75,1.33468,[1.37,1.38,1.39]),"aligned");
+ assert.equal(g.observe(100,1.35968,[1.40,1.42,2.6]),"pending");
+ assert.equal(g.observe(299,1.55968,[1.59,1.62,2.8]),"pending");
+ assert.equal(g.observe(300,1.55968,[1.59,1.62,2.8]),"fail");
 });

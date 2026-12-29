@@ -495,6 +495,7 @@
     "./lib/waveyard/studio/native-role-harmony": "./src/lib/waveyard/studio/native-role-harmony.ts",
     "./lib/waveyard/studio/native-deep-bass-budget": "./src/lib/waveyard/studio/native-deep-bass-budget.ts",
     "./lib/waveyard/studio/native-deep-backing-restart": "./src/lib/waveyard/studio/native-deep-backing-restart.ts",
+    "./lib/waveyard/studio/repeated-backing-context": "./src/lib/waveyard/studio/repeated-backing-context.ts",
     "./lib/waveyard/studio/native-deep-vocal-harmony": "./src/lib/waveyard/studio/native-deep-vocal-harmony.ts",
     "./lib/waveyard/studio/native-deep-vocal-balance": "./src/lib/waveyard/studio/native-deep-vocal-balance.ts",
     "./lib/waveyard/studio/native-lead-role-render": "./src/lib/waveyard/studio/native-lead-role-render.ts",

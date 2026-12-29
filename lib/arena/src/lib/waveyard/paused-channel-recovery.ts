@@ -59,6 +59,30 @@ export function selectRecoveryPeerAnchor<T extends {paused:boolean;seeking:boole
  }
  return best.length>=2&&best.length>others.length/2?eligible.find(e=>best.includes(e)):undefined;
 }
+/** During a single-lane PCM recovery only the retained media lanes can
+ * vote. Missing retained lanes still count; the deliberately replaced lane
+ * does not. A first/stale lane cannot override two out of three peers. */
+export function selectRetainedPeerClock<T extends {paused:boolean;seeking:boolean;ended:boolean;currentTime:number}>(elements:readonly(T|null|undefined)[]):T|undefined{
+ const eligible=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&!e.seeking&&Number.isFinite(e.currentTime));
+ const sorted=[...eligible].sort((a,b)=>a.currentTime-b.currentTime);
+ let best:T[]=[];
+ for(let i=0;i<sorted.length;i++){
+  const group=sorted.slice(i).filter(e=>e.currentTime-sorted[i]!.currentTime<=.075);
+  if(group.length>best.length)best=group;
+ }
+ return best.length>=2&&best.length>elements.length/2?eligible.find(e=>best.includes(e)):undefined;
+}
+/** A scheduled PCM lane and the surviving media clocks must keep agreeing.
+ * Never resync a healthy peer with a stale/uncorroborated DOM clock. One
+ * short clock-report discontinuity is tolerated, not a persistent split. */
+export class RecoveredPeerClockGuard {
+ private disagreementSince:number|null=null;
+ observe(now:number,pcmSeconds:number,peerSeconds:readonly(number|undefined)[]):"aligned"|"pending"|"fail"{
+  if(peerSeconds.length>=2&&peerSeconds.every(t=>t!==undefined&&Number.isFinite(t)&&Math.abs(t-pcmSeconds)<=.15)){this.disagreementSince=null;return "aligned";}
+  if(this.disagreementSince===null)this.disagreementSince=now;
+  return now-this.disagreementSince>=200?"fail":"pending";
+ }
+}
 export class PausedChannelRecovery {
   private observed=new Map<string,number>();
   private attempted=new Set<string>();

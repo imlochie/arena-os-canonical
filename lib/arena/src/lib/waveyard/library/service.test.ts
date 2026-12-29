@@ -7442,6 +7442,7 @@ test("real complete Standard and Deep banks compare when available and retain a 
   assert.equal(ordinary.plan.segments[0].vocalsToMs,Math.round(manifest.voice.frames/44.1));
   assert.equal(ordinary.plan.segments[0].localTempoMap,undefined,"never use the rejected grid");
   assert.equal(ordinary.plan.bedStretchRatio,undefined);
+  if(process.env.WAVEYARD_EXPECT_SPARSE_REPEAT==="1")assert(ordinary.plan.warnings.some((w:string)=>w.startsWith("Backing repeat context:")));
   const compared=await call({action:"compare",...ordinaryPayload});assert.equal(compared.status,200);
   const comparison=await compared.json(),candidate=comparison.candidates.find((c:any)=>c.id==="full-length");
   assert.deepEqual(candidate.plan,ordinary.plan);report.ordinaryComparisonMatches=true;await checkpoint();
@@ -7494,6 +7495,7 @@ test("real complete Standard and Deep banks compare when available and retain a 
   assert.equal(plan.nativeDeepPhysicalRate.phase,"unverified");
   assert(proposed.warnings.some((w:string)=>w.includes("Vocal entry phase, meter and phrase placement remain unverified")));
   if(plan.roles.some((r:any)=>r.native&&r.passes.length>1))assert(proposed.warnings.some((w:string)=>w.includes("musical backing repeat seam remains unverified")));
+  if(process.env.WAVEYARD_EXPECT_SPARSE_REPEAT==="1")assert(proposed.warnings.some((w:string)=>w.startsWith("Backing repeat context:")));
  }
  const intended=new Set<string>();
  for(const r of plan.roles){

@@ -14,6 +14,7 @@ import {
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
+const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const outputProtectionOnly = process.argv.includes("--session-output-recovery-only");
 const mashupEvaluationOnly = process.argv.includes("--mashup-evaluation-only");
 const mashupManifestPath = process.env.WAVEYARD_MASHUP_MANIFEST?.trim();
@@ -39,9 +40,10 @@ if (appBase.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(appBase
 if (process.argv.includes("--session-controls-matrix")) {
   const { spawnSync } = await import("node:child_process");
   const skippedEngines = [];
-  for (const engine of ["firefox", "webkit"]) {
-    console.log(`SESSION_CONTROLS_ENGINE ${engine}`);
+  for (const [engine,injectPeerClock] of [["firefox",false],["webkit",false],["webkit",true]]) {
+    console.log(`SESSION_CONTROLS_ENGINE ${engine}${injectPeerClock?" (controlled peer-clock report)":""}`);
     const args = [process.argv[1], "--session-controls-only", `--engine=${engine}`];
+    if(injectPeerClock)args.push("--inject-recovery-peer-clock-jump");
     if (requireBrowserEngines) args.push("--require-browser-engines");
     const result = spawnSync(process.execPath, args, {
       stdio: ["inherit", "pipe", "pipe"],
@@ -75,7 +77,7 @@ if (process.argv.includes("--session-controls-matrix")) {
     console.log(`INCOMPLETE: session playback, live-swap, and Studio handoff coverage unavailable for ${skippedEngines.join(", ")}; this is not a pass.`);
     process.exit(3);
   }
-  console.log("PASS: Firefox and WebKit session playback, isolation, queue, live-swap, and Studio handoff checks completed.");
+  console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock fault control, queue, live-swap, and Studio handoff checks completed.");
   process.exit(0);
 }
 if (process.argv.includes("--live-stem-timing-matrix")) {
@@ -3182,10 +3184,27 @@ try {
       const peers=[...document.querySelectorAll('[data-role="current"] audio')].filter(a=>!window.audioProbe.assetUrl(a).endsWith("/a-drums"));
       return peers.length===3&&peers.every(a=>!a.paused&&!a.seeking&&!a.ended)&&Math.max(...peers.map(a=>a.currentTime))-Math.min(...peers.map(a=>a.currentTime))<=.075;
     },null,{timeout:5000});
-    await page.evaluate(()=>{
+    await page.evaluate(injectClockJump=>{
       const audio=[...document.querySelectorAll('[data-role="current"] audio')],target=audio.find(a=>window.audioProbe.assetUrl(a).endsWith("/a-drums"));
       if(!target||!Number.isFinite(target.duration)||target.duration<5)throw Error("Expected a complete retained drums lane");
-      const peers=audio.filter(a=>a!==target).map(a=>({a,initial:a.currentTime,interrupted:false,rewound:false}));
+      const peers=audio.filter(a=>a!==target).map(a=>({a,initial:a.currentTime,interrupted:false,rewound:false,seekWrites:[]}));
+      // Observe actual application seek writes on untouched peers, not just
+      // whether their eventually reported clock is greater than its starting
+      // value. A later seek can otherwise conceal a propagated rewind.
+      const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");
+      let jumpStarted=false,reportJumpUntil=null,reportedFaultReads=0;
+      const actual=p=>descriptor.get.call(p.a);
+      for(const [i,p] of peers.entries())Object.defineProperty(p.a,"currentTime",{configurable:true,get(){
+          // Optional controlled fault, separate from the default real-media
+          // EOF check. Report a brief false clock report in two peers while the
+          // native decoder and actual audio keep advancing, as in the hosted
+          // split geometry. Never mutate their underlying media positions.
+          if(injectClockJump&&jumpStarted&&i>0){
+            if(reportJumpUntil===null)reportJumpUntil=performance.now()+120;
+            if(performance.now()<reportJumpUntil){reportedFaultReads++;return descriptor.get.call(this)+1.05;}
+          }
+          return descriptor.get.call(this);
+        },set(value){p.seekWrites.push({at:performance.now(),before:descriptor.get.call(this),requested:value});descriptor.set.call(this,value);}});
       // A terminal browser decoder may report a time that is not the
       // audible PCM. Require a real gated replacement source, exact fixture
       // frames, audible output and the existing peer-clock/time bounds.
@@ -3208,7 +3227,7 @@ try {
       const sample=()=>{
         const now=performance.now();
         if(target.ended&&target.paused&&observed.faultAt===null)observed.faultAt=now;
-        for(const p of peers){p.interrupted ||= p.a.paused||p.a.ended;p.rewound ||= p.a.currentTime<p.initial-.075;}
+        for(const p of peers){p.interrupted ||= p.a.paused||p.a.ended;p.rewound ||= actual(p)<p.initial-.075;}
         if(observed.faultAt===null||target.dataset.waveyardRecovery!=="pcm"||gate.gain.value!==0)return;
         const frame=Number(target.dataset.waveyardRecoveryFrame),rate=Number(target.dataset.waveyardRecoveryRate);
         const nodes=window.audioProbe.buffers.filter(n=>n.inputNode===bus&&n.scheduledWhen!==undefined);
@@ -3218,13 +3237,14 @@ try {
           const offsetFrame=Math.round(node.startedOffset*rate);
           observed.recoveredAt=now;observed.at=frame/rate+ctx.currentTime-node.scheduledWhen;
           observed.pcm={frame,rate,offsetFrame,rms:rms(),exact:exactSamples(node,frame,offsetFrame)};
-          observed.peerAt=peers.map(p=>p.a.currentTime);
+          observed.peerAt=peers.map(actual);
+          if(injectClockJump&&!jumpStarted)jumpStarted=true;
         }
         const second=nodes[1];
         if(!observed.second&&second&&ctx.currentTime>=second.scheduledWhen+.01&&rms()>=.003){
           const secondFrame=frame+node.buffer.length-observed.pcm.offsetFrame;
           const at=secondFrame/rate+ctx.currentTime-second.scheduledWhen;
-          observed.second={at,peers:peers.map(p=>p.a.currentTime),rms:rms(),
+          observed.second={at,peers:peers.map(actual),rms:rms(),
             exact:exactSamples(second,secondFrame,0),
             contiguous:Math.abs(second.scheduledWhen-(node.scheduledWhen+node.buffer.duration-node.startedOffset))<1/rate};
         }
@@ -3234,12 +3254,13 @@ try {
       window.__prematureEndControl={observed,finish(){
         clearInterval(timer);target.removeEventListener("ended",sample,true);sample();
         bus.disconnect(meter);meter.disconnect();silent.disconnect();
-        return {faultAt:observed.faultAt,recoveredAt:observed.recoveredAt,at:observed.at,peerAt:observed.peerAt,pcm:observed.pcm,second:observed.second,
-          peers:peers.map(p=>({initial:p.initial,interrupted:p.interrupted,rewound:p.rewound,current:p.a.currentTime}))};
+        const snapshots=peers.map(p=>({initial:p.initial,interrupted:p.interrupted,rewound:p.rewound,current:actual(p),seekWrites:p.seekWrites}));
+        for(const p of peers)delete p.a.currentTime;
+        return {faultAt:observed.faultAt,recoveredAt:observed.recoveredAt,at:observed.at,peerAt:observed.peerAt,pcm:observed.pcm,second:observed.second,peers:snapshots,reportedFaultReads};
       }};
       target.currentTime=target.duration;
       sample();
-    });
+    },injectRecoveryPeerClockJump);
     try{
       await page.waitForFunction(()=>window.__prematureEndControl.observed.recoveredAt!==null,null,{timeout:3000,polling:20});
       await page.waitForFunction(()=>window.__prematureEndControl.observed.second!==null,null,{timeout:4000,polling:25});
@@ -3250,7 +3271,8 @@ try {
     assert.ok(eof.pcm?.exact&&eof.pcm.rms>=.003,`${engineName}: isolated EOF must play exact recovered source PCM`);
     assert.ok(eof.peerAt.filter(at=>Math.abs(at-eof.at)<=.15).length>=2,`${engineName}: EOF recovery must join the corroborated peer clock`);
     assert.ok(eof.second?.exact&&eof.second.contiguous&&eof.second.rms>=.003&&eof.second.peers.filter(at=>Math.abs(at-eof.second.at)<=.15).length>=2,`${engineName}: continued PCM windows must remain exact and aligned`);
-    assert.ok(eof.peers.every(p=>!p.interrupted&&!p.rewound&&p.current>=p.initial),`${engineName}: recovery cannot restart retained peer lanes`);
+    assert.ok(eof.peers.every(p=>!p.interrupted&&!p.rewound&&p.current>=p.initial&&p.seekWrites.length===0),`${engineName}: recovery cannot restart or seek retained peer lanes`);
+    if(injectRecoveryPeerClockJump)assert.ok(eof.reportedFaultReads>=2,`${engineName}: controlled peer-clock jump must actually be observed by the application`);
     assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the session`);
     await play.click();
     await page.waitForFunction(() =>

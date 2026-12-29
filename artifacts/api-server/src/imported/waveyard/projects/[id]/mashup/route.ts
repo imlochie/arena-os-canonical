@@ -73,6 +73,7 @@ import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/na
 import {fitNativeDeepBassBudget} from "@workspace/arena/lib/waveyard/studio/native-deep-bass-budget";
 import {fitExtendedVocalEntry} from "@workspace/arena/lib/waveyard/studio/native-extended-vocal-entry";
 import {fitNativeDeepBackingRestart,verifyDeepVocalRestartGap} from "@workspace/arena/lib/waveyard/studio/native-deep-backing-restart";
+import {measureRepeatedBackingContext,repeatedBackingContextWarning} from "@workspace/arena/lib/waveyard/studio/repeated-backing-context";
 import {fitNativeDeepVocalBalance,measureDeepVocalSourceEvidence,type DeepVocalBalance,type DeepVocalSourceEvidence} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-balance";
 import { fitNativeRoleGroupBalance,fitNativeVocalSpace } from "@workspace/arena/lib/waveyard/studio/native-role-group-balance";
 import { renderNativeRoleStaticMaster, type NativeRolePcm } from "@workspace/arena/lib/waveyard/studio/native-lead-role-render";
@@ -2443,6 +2444,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const subdivisionWarnings:string[]=[];
         if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
           if(plan.roles.some(r=>r.native&&r.passes.length>1))subdivisionWarnings.push("The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.");}
+        // The verified frequency alternative can be mechanically exact but
+        // bring back a sparse intro under an already active late vocalist.
+        // This is evidence about arrangement context, never a new edit.
+        if(plan.nativeDeepPhysicalRate&&!plan.nativeBackingRestart){
+          const v=plan.roles.find(r=>r.role==="vocals"&&!r.native),b=plan.roles.find(r=>r.role==="bass"&&r.native),d=plan.roles.find(r=>r.role==="drums"&&r.native);
+          const get=(r:typeof v)=>r&&selected.find(s=>s.role===r.role&&s.sourceId===r.sourceId&&s.sourceChecksumSha256===r.sourceChecksumSha256&&s.stemChecksumSha256===r.stemChecksumSha256&&s.pcm.length===r.preparedSourceFrames*2&&s.sampleRate===44100);
+          const vp=get(v),bp=get(b),dp=get(d),repeat=b?.passes[1];
+          if(v&&b&&d&&vp&&bp&&dp&&repeat&&v.pitchSemitones===0&&!v.renderMode&&!v.warpPoints&&!v.quietPhraseRotation&&v.passes.length===1&&
+            v.passes[0]?.sourceOffsetFrame===0&&v.passes[0]?.sourceDurationFrames===v.preparedSourceFrames&&v.passes[0]?.durationFrames===v.preparedOutputFrames&&
+            v.passes[0]?.timelineStartFrame===v.entryFrame&&repeat.timelineStartFrame===b.preparedSourceFrames&&repeat.sourceOffsetFrame===0&&
+            plan.roles.filter(r=>r.native).every(r=>JSON.stringify(r.passes)===JSON.stringify(b.passes))){
+            const context=measureRepeatedBackingContext({bass:bp.pcm,drums:dp.pcm,vocal:vp.pcm,repeatStartFrame:repeat.timelineStartFrame,repeatFrames:repeat.durationFrames,vocalEntryFrame:v.entryFrame,vocalDurationRatio:v.durationRatio});
+            if(context)subdivisionWarnings.push(repeatedBackingContextWarning(context));
+          }
+        }
         if(wholeVocalPocket){
           if(wholeVocalPocket.scope==="first-complete-vocal-pass"&&!plan.nativeVocalPlayOnce)subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
           const finalVoice=plan.roles.find(r=>r.role==="vocals");
@@ -2912,6 +2928,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(at!==undefined&&profile.sections.length>0&&!profile.sections.some(section=>Math.abs(section.startMs-at)<=120))
           plan.warnings.push("The vocal clip start does not coincide with a measured retained-bed section boundary. Beat/phrase timing is not proof of a verse or chorus match; treat this as structurally unverified.");
       };
+      const appendRepeatContextWarning=(plan:MashupPlan)=>{
+        const decision=plan.ordinaryDeepPhysicalRate,segment=plan.segments[0];
+        if(!decision||!plannedVocalAudio||!plannedBedAudio?.ok||plan.alignmentStrategy!=="full-length"||!plan.backingLoopMs||plan.bedStretchRatio||plan.deliveryPause||plan.vocalsPitchSemitones!==0||
+          plan.segments.length!==1||!segment||segment.localTempoMap||segment.vocalsFromMs!==0||Math.abs(segment.vocalsToMs-plannedVocalAudio.length/2/44.1)>1||
+          plannedVocalAudio.length!==decision.donor.sourceFrames*2||Math.abs(plan.backingLoopMs-decision.lead.sourceFrames/44.1)>1)return;
+        const b=resolvedBedSource.allStems.find(stem=>stem.stemType==="bass"),d=resolvedBedSource.allStems.find(stem=>stem.stemType==="drums");
+        const part=(stem:typeof b)=>stem&&plannedBedAudio!.analysisStemPcms.find(p=>p.stemAssetId===stem.id&&p.stemChecksumSha256===stem.checksumSha256&&p.pcm.length===decision.lead.sourceFrames*2);
+        const bass=part(b),drums=part(d);
+        if(!bass||!drums||d?.checksumSha256!==decision.lead.drumChecksumSha256)return;
+        const context=measureRepeatedBackingContext({bass:bass.pcm,drums:drums.pcm,vocal:plannedVocalAudio,repeatStartFrame:decision.lead.sourceFrames,
+          repeatFrames:Math.round(plan.durationMs*44.1)-decision.lead.sourceFrames,vocalEntryFrame:Math.round(segment.mashupStartMs*44.1),vocalDurationRatio:plan.vocalsStretchRatio});
+        if(context)plan.warnings.push(repeatedBackingContextWarning(context));
+      };
       let physicalRateDecision:OrdinaryDeepPhysicalRateDecision|undefined;
       if(fullLength&&plannedVocalAudio&&plannedBedAudio?.ok&&!donorStemsForPlan.size&&
         Object.values(stemDecisions).every(decision=>decision==="retain")&&resolvedBedSource.allStems.length===6){
@@ -2934,7 +2963,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           applyVocalHarmony(candidate.plan); applyDeliveryFit(candidate.plan,fullLength.bed,fullLength.vocals);
           candidate.drumRecommendation=fittedDrumRecommendation(candidate.plan,fullLength.vocals,fullLength.bed);
         }
-        for(const candidate of candidates)if(candidate.plan)appendStructuralEntryWarning(candidate.plan,candidate.id==="full-length"&&fullLength?fullLength.bed:bed);
+        for(const candidate of candidates)if(candidate.plan){appendStructuralEntryWarning(candidate.plan,candidate.id==="full-length"&&fullLength?fullLength.bed:bed);appendRepeatContextWarning(candidate.plan);}
         return Response.json({
           candidates,
           composition: compositionForPlan,
@@ -3065,7 +3094,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
       }
       if(alignmentStrategy==="full-length")drumRecommendation=fittedDrumRecommendation(planned.plan,vocals,bed);
-      appendStructuralEntryWarning(planned.plan,bed);
+      appendStructuralEntryWarning(planned.plan,bed);appendRepeatContextWarning(planned.plan);
       if (action === "plan") {
         const bedInfo = await inspectBed(projectId, bedId);
         return Response.json({
