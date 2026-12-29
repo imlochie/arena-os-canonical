@@ -76,6 +76,7 @@ import {
   type StemMix,
 } from "./model";
 
+import {discoveryVocalRoleFromMetadata,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
 import { hasCompleteNativeBank, selectPlaybackStemBank, selectPinnedPlaybackStemBank } from "./playback-stem-bank";
 import type { LeadClockBank } from "./lead-clock-witness";
 import { getStorage } from "../storage";
@@ -122,6 +123,7 @@ export interface TrackAnalysis {
   keyConfidence: number | null;
   musicalKey: string | null;
   isolatedDrumTempo?: IsolatedDrumTempoEvidence | null;
+  vocalRoleCoverage?: DiscoveryVocalRoleEvidence | null;
 }
 
 export interface TrackDetail extends TrackSummary {
@@ -174,10 +176,11 @@ interface TrackRow {
 /** Compute honest stem availability for many tracks in two queries. */
 async function availabilityBySource(
   sourceAssetIds: string[],
-): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string> }> {
+): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string>; vocalStemIds:Map<string,string> }> {
   const map = new Map<string, StemAvailability>();
   const drumStemIds = new Map<string,string>();
-  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds};
+  const vocalStemIds = new Map<string,string>();
+  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds,vocalStemIds};
   const [stemRows, jobRows] = await Promise.all([
     db
       .select({
@@ -227,6 +230,8 @@ async function availabilityBySource(
     const stems = selectPlaybackStemBank(rowsBySource.get(id) ?? []);
     const drum=stems.find(stem=>stem.stemType==="drums"&&stem.engine!=="passthrough-unseparated");
     if(drum)drumStemIds.set(id,drum.id);
+    const vocal=stems.find(stem=>stem.stemType==="vocals"&&stem.engine!=="passthrough-unseparated");
+    if(vocal)vocalStemIds.set(id,vocal.id);
     map.set(
       id,
       resolveStemAvailability({
@@ -238,7 +243,7 @@ async function availabilityBySource(
       }),
     );
   }
-  return {availability:map,drumStemIds};
+  return {availability:map,drumStemIds,vocalStemIds};
 }
 
 function toSummary(row: TrackRow, availability: StemAvailability): TrackSummary {
@@ -271,17 +276,17 @@ function parseStoredLabels(raw: string | null): string[] {
 
 async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
   const sourceAssetIds = rows.map((row) => row.sourceAssetId);
-  const [{availability,drumStemIds}, analyses] = await Promise.all([
+  const [{availability,drumStemIds,vocalStemIds}, analyses] = await Promise.all([
     availabilityBySource(sourceAssetIds),
     analysisBySource(sourceAssetIds),
   ]);
   // A historical Standard bank can still have a valid drum analysis when
   // a newer Deep bank becomes the default player. Never let that different
   // stem become the library's recommendation reference.
-  const drumTempo=await isolatedDrumTempoBySource(sourceAssetIds,drumStemIds);
+  const [drumTempo,vocalCoverage]=await Promise.all([isolatedDrumTempoBySource(sourceAssetIds,drumStemIds),discoveryVocalCoverageBySource(sourceAssetIds,vocalStemIds)]);
   return rows.map((row) => ({
     ...toSummary(row, availability.get(row.sourceAssetId) ?? resolveStemAvailability({ stems: [] })),
-    analysis: analyses.has(row.sourceAssetId) || drumTempo.has(row.sourceAssetId)
+    analysis: analyses.has(row.sourceAssetId) || drumTempo.has(row.sourceAssetId) || vocalCoverage.has(row.sourceAssetId)
       ? {
         status: analyses.get(row.sourceAssetId)?.status ?? "complete",
         bpm: analyses.get(row.sourceAssetId)?.bpm ?? null,
@@ -290,9 +295,24 @@ async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
         keyConfidence: analyses.get(row.sourceAssetId)?.keyConfidence ?? null,
         musicalKey: analyses.get(row.sourceAssetId)?.musicalKey ?? null,
         isolatedDrumTempo: drumTempo.get(row.sourceAssetId) ?? null,
+        vocalRoleCoverage: vocalCoverage.get(row.sourceAssetId) ?? null,
       }
       : null,
   }));
+}
+
+/** No audio decoding on a catalogue query. Evidence must come from the
+ * completed exact selected vocal bank, not a recent attempt or old bank. */
+async function discoveryVocalCoverageBySource(sourceAssetIds:string[],selectedVocals:string|ReadonlyMap<string,string>){
+ const allowed=typeof selectedVocals==="string"?[selectedVocals]:[...new Set(selectedVocals.values())],result=new Map<string,DiscoveryVocalRoleEvidence>();
+ if(!allowed.length||!sourceAssetIds.length)return result;
+ const rows=await db.select({sourceId:stemAssets.sourceAssetId,sourceChecksumSha256:sourceAssets.checksumSha256,stemAssetId:stemAssets.id,stemChecksumSha256:stemAssets.checksumSha256,
+   fileSizeBytes:stemAssets.fileSizeBytes,durationSeconds:stemAssets.durationSeconds,sampleRate:stemAssets.sampleRate,channels:stemAssets.channels,format:stemAssets.format,codec:stemAssets.codec,metadata:processingJobs.metadata})
+  .from(stemAssets).innerJoin(sourceAssets,eq(sourceAssets.id,stemAssets.sourceAssetId)).innerJoin(processingJobs,eq(processingJobs.id,stemAssets.separationJobId))
+  .where(and(inArray(stemAssets.sourceAssetId,[...new Set(sourceAssetIds)]),inArray(stemAssets.id,allowed),eq(stemAssets.stemType,"vocals"),eq(stemAssets.engine,"mdx"),eq(stemAssets.model,"kim_vocal_2"),
+    eq(processingJobs.sourceAssetId,stemAssets.sourceAssetId),eq(processingJobs.projectId,stemAssets.projectId),eq(sourceAssets.projectId,stemAssets.projectId),eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete")));
+ for(const row of rows){if(typeof selectedVocals!=="string"&&selectedVocals.get(row.sourceId)!==row.stemAssetId)continue;const e=discoveryVocalRoleFromMetadata(row);if(e)result.set(row.sourceId,e);}
+ return result;
 }
 
 /** Only current, completed local drum estimates may influence live timing. */
@@ -749,6 +769,8 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
   const isolatedDrumTempo = activeDrums
     ? (await isolatedDrumTempoBySource([row.sourceAssetId], activeDrums.id)).get(row.sourceAssetId) ?? null
     : null;
+  const activeVocal=visibleStemRows.find(stem=>stem.stemType==="vocals"&&stem.engine!=="passthrough-unseparated");
+  const vocalRoleCoverage=activeVocal?(await discoveryVocalCoverageBySource([row.sourceAssetId],activeVocal.id)).get(row.sourceAssetId)??null:null;
 
   const [latestJob] = await db
     .select({
@@ -792,7 +814,7 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
     stems: visibleStemRows,
     ...(alternateStems.length > 0 ? { alternateStems } : {}),
     mixCorrectionAssetId,
-    analysis: analysis === undefined && isolatedDrumTempo === null ? null : {
+    analysis: analysis === undefined && isolatedDrumTempo === null && vocalRoleCoverage===null ? null : {
       status: analysis === undefined
         ? "complete"
         : analysis.sourceChecksumSha256 === source.checksumSha256 ? analysis.status : "stale",
@@ -802,6 +824,7 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
       keyConfidence: analysis?.sourceChecksumSha256 === source.checksumSha256 ? currentKeyConfidence(analysis) : null,
       musicalKey: analysis?.sourceChecksumSha256 === source.checksumSha256 ? analysis.musicalKey : null,
       isolatedDrumTempo,
+      vocalRoleCoverage,
     },
     playback,
   };

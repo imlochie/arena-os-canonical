@@ -158,3 +158,15 @@ test("every active key-mode projection respects the actual resulting key neighbo
    assert.equal(rows.length,expected.length,mode+" "+leadCell.key);
  }
 });
+
+test("optional vocal or backing audition focus ranks exact role evidence only within the same musical tier",()=>{
+ const coverage=(id:string,status:"substantial"|"sparse"|"mixed",fraction:number)=>({stemAssetId:id,sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),status,fraction});
+ const low=coverage("low","sparse",.0876),high=coverage("high","substantial",.8926),raw={musicalKey:"A minor",keyConfidence:.9,bpm:120,bpmConfidence:.9,vocalRoleCoverage:high};
+ assert.equal(discoverySourceEvidence(raw,{selectedVocalStemId:"old"}).vocalRole,null);assert.equal(discoverySourceEvidence(raw,{selectedVocalStemId:"high",vocalsChanged:true}).vocalRole,null);
+ assert.equal(discoverySourceEvidence(raw,{selectedVocalStemId:"high",keptClock:true}).vocalRole,null);assert.deepEqual(discoverySourceEvidence(raw,{selectedVocalStemId:"high"}).vocalRole,high);
+ const rows=[{...candidate("low","A minor",.9,120,.9),vocalRole:low},candidate("unknown","A minor",.9,120,.9),{...candidate("high","A minor",.9,120,.9),vocalRole:high},{...candidate("wide","A minor",.9,166,.9),vocalRole:high},{...candidate("outside","C# major",.9,120,.9),vocalRole:high}];
+ assert.deepEqual(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null}).map(r=>r.id),["low","unknown","high","wide"]);
+ assert.deepEqual(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"vocal"}).map(r=>r.id),["high","unknown","low","wide"]);
+ assert.deepEqual(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"backing"}).map(r=>r.id),["low","unknown","high","wide"]);
+ assert.match(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"vocal"})[0]!.vocalRoleLabel??"",/89% of active original/);
+});

@@ -538,3 +538,21 @@ test("opposite direction suggestion uses only source-bound vocal presence; spars
  const stale=reply("B",550);stale.vocalRoleCoverage.stemChecksumSha256="3".repeat(64);assert.equal(nativeVocalCoverageNotice(stale),null);assert.equal(strongerVocalDirection(rows(reply("A",50),stale)),null);
  assert.equal(strongerVocalDirection(rows(reply("A",600),reply("B",550))),null);
 });
+
+test("a low-activity terminal quarter flags only a complete vocal's late backing repeat, not a silent tail or trim decision",async()=>{
+ const {nativeDirectionDecisionEvidence}=await import("./native-source-audition");
+ const R=44100,S=219*R,F=Math.round(S*1.111),bedFrames=199*R;
+ const pass=(timelineStartFrame:number,sourceDurationFrames:number,durationFrames:number)=>({timelineStartFrame,sourceOffsetFrame:0,sourceDurationFrames,durationFrames});
+ const voice={role:"vocals",native:false,sourceId:"A",sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),entryFrame:0,preparedSourceFrames:S,preparedOutputFrames:F,durationRatio:1.111,pitchSemitones:0,passes:[pass(0,S,F)]};
+ const backing=["drums","bass","other"].map(role=>({role,native:true,sourceId:"B",durationRatio:1,pitchSemitones:0,preparedSourceFrames:bedFrames,preparedOutputFrames:bedFrames,passes:[pass(0,bedFrames,bedFrames),pass(bedFrames,F-bedFrames,F-bedFrames)]}));
+ const n=Math.floor(S/882),quarters=Array.from({length:4},(_,i)=>{const windows=Math.ceil((i+1)*n/4)-Math.ceil(i*n/4);return {windows,originalActive:windows,represented:Math.floor(windows*[.42,.53,.225,.0024][i]!) }});
+ const original={nativeRolePlan:{leadSourceId:"B",durationFrames:F,roles:[voice,...backing]},vocalRoleCoverage:{version:"native-vocal-role-coverage-v1",sourceId:"A",sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),sourceFrames:S,windowFrames:882,quarters}};
+ const call=(x:any)=>nativeDirectionDecisionEvidence(x).tail;
+ const tail=call(original);assert.ok(tail);assert.equal(tail.repeatFrame,bedFrames);assert.equal(tail.extensionFrames,F-bedFrames);assert.ok(tail.lastQuarterFraction<.003);
+ const stale=structuredClone(original);stale.vocalRoleCoverage.stemChecksumSha256="3".repeat(64);assert.equal(call(stale),null);
+ const lively=structuredClone(original);lively.vocalRoleCoverage.quarters[3]!.represented=300;assert.equal(call(lively),null);
+ const early=structuredClone(original);for(const b of early.nativeRolePlan.roles.slice(1))b.passes[1]!.timelineStartFrame=80*R;assert.equal(call(early),null);
+ const shorter=structuredClone(original);shorter.nativeRolePlan.roles[0]!.passes[0]!.sourceDurationFrames=S-1;assert.equal(call(shorter),null);
+ const noRepeat=structuredClone(original);for(const b of noRepeat.nativeRolePlan.roles.slice(1))b.passes=b.passes.slice(0,1);assert.equal(call(noRepeat),null);
+ const shortRepeat=structuredClone(original);shortRepeat.nativeRolePlan.roles[3]!.passes[1]!.durationFrames--;assert.equal(call(shortRepeat),null);
+});

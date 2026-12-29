@@ -7556,3 +7556,30 @@ test("real complete Standard and Deep banks compare when available and retain a 
  const delta=diff/preview.samples.length*32768;assert(delta<=2);
  report.lifecycleAccepted=true;report.export={frames:output.frames,sourceFrames:[manifest.bed.frames,manifest.voice.frames],meanSampleLevelDelta:delta,clips:clipShape(original).length};await checkpoint();
 });
+
+test("discovery vocal-role coverage remains bound to the exact selected bank",async()=>{
+  const {encodeWav16}=await import("../mixer/synth");
+  const {decodeSourceToStereoPcm}=await import("../measure/pcm");
+  const {measureNativeVocalRoleCoverageWav}=await import("../studio/native-vocal-role-coverage");
+  const ownerId=randomUUID(),originalPath=path.join(root!,"coverage-original.wav"),stemPath=path.join(root!,"coverage-vocal.wav");
+  writeWav(originalPath,60,183);const {track}=await service.addTrackFromAudioFile({ownerId,filePath:originalPath,filename:"Coverage fixture.wav",mimeType:"audio/wav",prepareSeparation:false});
+  const sourceId=track.sourceAssetId!,sourceChecksumSha256=await checksumFile(originalPath),{pcm}=await decodeSourceToStereoPcm(originalPath,{},{},{requireSampleRate:44100});
+  const v=new Float32Array(pcm.length).fill(.0003);v.fill(.1,0,4*44100*2);const wav=encodeWav16(v,44100);writeFileSync(stemPath,wav);const stemChecksumSha256=await checksumFile(stemPath);
+  const coverage=measureNativeVocalRoleCoverageWav(pcm,sourceChecksumSha256,{role:"vocals",sourceId,sourceChecksumSha256,stemChecksumSha256,sampleRate:44100},wav);assert.ok(coverage);
+  const now=Date.now();
+  async function bank(model:string,engine:string,roles:string[],time:number,metadata:string){
+    const stamp=new Date(time);const [job]=await db.db.insert(schema.processingJobs).values({projectId:track.studioProjectId,sourceAssetId:sourceId,type:"separation",status:"complete",stage:"complete",idempotencyKey:"vocal-coverage:"+randomUUID(),model,requestedDevice:"cpu",metadata,completedAt:stamp,updatedAt:stamp,createdAt:stamp}).returning();
+    const values=[];for(const role of roles){const storageKey=`projects/${track.studioProjectId}/stem/${randomUUID()}.wav`;await getStorage().putFile(storageKey,stemPath,"audio/wav");values.push({projectId:track.studioProjectId,sourceAssetId:sourceId,separationJobId:job!.id,stemType:role,engine,model:model==="stems_4"?(role==="vocals"?"kim_vocal_2":`kuielab_b_${role}`):model,modelVersion:"test",storageKey,checksumSha256:stemChecksumSha256,durationSeconds:60,sampleRate:44100,channels:2,codec:"pcm_s16le",format:"wav",fileSizeBytes:wav.length,createdAt:stamp});}
+    return db.db.insert(schema.stemAssets).values(values).returning();
+  }
+  const mdx=await bank("stems_4","mdx",["vocals","drums","bass","other"],now-1000,JSON.stringify({engine:"mdx",model:"stems_4",sourceChecksumSha256,vocalRoleCoverage:coverage}));
+  const oldVocal=mdx.find(s=>s.stemType==="vocals")!;
+  const list=async()=>(await service.listTracks({ownerId})).find(t=>t.id===track.id);
+  assert.equal((await list())?.analysis?.vocalRoleCoverage?.stemAssetId,oldVocal.id);assert.equal((await list())?.analysis?.vocalRoleCoverage?.status,"sparse");
+  assert.equal((await service.getTrack(ownerId,track.id))?.analysis?.vocalRoleCoverage?.stemAssetId,oldVocal.id);
+  const deep=await bank("deep_6s","demucs",["vocals","drums","bass","other","guitar","piano"],now,JSON.stringify({engine:"demucs",model:"deep_6s",sourceChecksumSha256,vocalRoleCoverage:coverage}));
+  assert.equal((await list())?.analysis?.vocalRoleCoverage??null,null,"a newer exact Deep bank must not inherit the valid historical Standard coverage");
+  const current=await service.getTrack(ownerId,track.id);assert.equal(current?.analysis?.vocalRoleCoverage??null,null);assert.ok(current?.playback.assetIds.includes(deep[0]!.id));
+  assert.equal((await sessionService.sessionTrackAnalysis(ownerId,track.id))?.vocalRoleCoverage??null,null);
+  const old=await service.getTrack(ownerId,track.id,{trackId:track.id,stemAssetIds:mdx.map(s=>s.id),mixCorrectionAssetId:null});assert.equal(old?.analysis?.vocalRoleCoverage?.stemAssetId,oldVocal.id,"explicit historical bank retains only its own proof");
+});

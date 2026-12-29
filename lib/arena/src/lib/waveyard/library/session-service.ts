@@ -15,6 +15,7 @@
  * explicitly named object the user then edits with the normal Studio tools.
  */
 
+import type {DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
 import { randomUUID,createHash } from "node:crypto";
 import { freemem } from "node:os";
 import { captureKeptLeadGeometry,parseKeptClockHandoff,type KeptClockHandoff } from "./kept-lead-geometry";
@@ -2750,6 +2751,7 @@ export interface SessionTrackAnalysis {
   voicedPhraseIntervals: { startMs: number; endMs: number; confidence: number }[] | null;
   /** Exact-current isolated drum timing; null when the stem evidence is absent or untrusted. */
   isolatedDrumTempo: IsolatedDrumTempoEvidence | null;
+  vocalRoleCoverage?: DiscoveryVocalRoleEvidence | null;
   isolatedDrumTempoStatus: "not_applicable" | "queued" | "processing" | "complete" | "failed" | "unavailable";
 }
 
@@ -2884,6 +2886,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
     .where(and(eq(tracks.id,trackId),eq(tracks.ownerId,ownerId),eq(tracks.sourceAssetId,detail.source.id)))
     .limit(1);
   if (sourceTrack === undefined || sourceTrack.sourceAssetId === null || sourceTrack.projectId === null) return null;
+  const vocalRoleCoverage=detail.analysis?.vocalRoleCoverage??null;
   const drumTempoState = await sessionDrumTempoState(detail, {
     id: sourceTrack.sourceAssetId,
     projectId: sourceTrack.projectId,
@@ -2922,6 +2925,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
       vocalActivityIntervals: null,
       voicedPhraseStartsMs: null,
       voicedPhraseIntervals: null,
+      vocalRoleCoverage,
       ...drumTempoState,
     };
   }
@@ -2942,6 +2946,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
       vocalActivityIntervals: null,
       voicedPhraseStartsMs: null,
       voicedPhraseIntervals: null,
+      vocalRoleCoverage,
       ...drumTempoState,
     };
   }
@@ -3184,6 +3189,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
     vocalActivityIntervals: vocalActivityIntervalData,
     voicedPhraseStartsMs,
     voicedPhraseIntervals: voicedPhraseIntervalData,
+    vocalRoleCoverage,
     ...drumTempoState,
   };
 }

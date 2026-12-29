@@ -1688,6 +1688,24 @@ components:
           type: ["string", "null"]
         isolatedDrumTempo:
           $ref: "#/components/schemas/IsolatedDrumTempoEvidence"
+        vocalRoleCoverage:
+          type: ["object", "null"]
+          properties:
+            stemAssetId:
+              type: string
+              format: uuid
+            sourceChecksumSha256:
+              type: string
+            stemChecksumSha256:
+              type: string
+            status:
+              type: string
+              enum: [sparse, mixed, substantial]
+            fraction:
+              type: number
+              minimum: 0
+              maximum: 1
+          required: [stemAssetId, sourceChecksumSha256, stemChecksumSha256, status, fraction]
       required: [status, bpm, bpmConfidence, beatConfidence, keyConfidence, musicalKey]
     IsolatedDrumTempoEvidence:
       type: ["object", "null"]

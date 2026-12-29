@@ -386,8 +386,24 @@ export function nativeDirectionDecisionEvidence(reply:NativeAuditionPlanReply){
  const starts=bed.map(r=>r.passes?.[1]?.timelineStartFrame??null);
  const sourceOffsets=bed.map(r=>r.passes?.[1]?.sourceOffsetFrame??null);
  const backingRepeat=bed.length===3&&starts[0]!==null&&starts.every(x=>x===starts[0])&&sourceOffsets[0]!==null&&sourceOffsets.every(x=>x===sourceOffsets[0])?{timelineFrame:starts[0]!,sourceFrame:sourceOffsets[0]!}:null;
+ const coverage=nativeVocalCoverageNotice(reply),first=voice?.passes?.[0];
+ // A whole recording can have an extended, very weak final vocal-role
+ // quarter. If the original accompaniment repeats only in that late part
+ // of the accepted complete pass, help the listener inspect its ending;
+ // this is not evidence that the stem is silent or safe to truncate.
+ const tail=coverage&&voice&&!voice.native&&voice.passes.length===1&&first&&backingRepeat&&
+  first.timelineStartFrame===voice.entryFrame&&first.sourceOffsetFrame===0&&first.sourceDurationFrames===voice.preparedSourceFrames&&
+  first.durationFrames===voice.preparedOutputFrames&&first.timelineStartFrame+first.durationFrames===plan.durationFrames&&
+  coverage.quarters[3]!<=.01&&coverage.quarters.slice(0,3).filter(q=>q>=.2).length>=2&&coverage.fraction>=.15&&
+  bed.every(r=>{const a=r.passes[0],b=r.passes[1];return r.passes.length===2&&r.durationRatio===1&&r.pitchSemitones===0&&
+   r.preparedSourceFrames===r.preparedOutputFrames&&a?.timelineStartFrame===0&&a.sourceOffsetFrame===0&&
+   a.durationFrames===r.preparedSourceFrames&&a.sourceDurationFrames===r.preparedSourceFrames&&
+   b?.timelineStartFrame===a.durationFrames&&b.sourceDurationFrames===b.durationFrames&&b.sourceOffsetFrame>=0&&
+   b.sourceOffsetFrame+b.sourceDurationFrames<=r.preparedSourceFrames&&b.timelineStartFrame+b.durationFrames===plan.durationFrames;})&&
+  backingRepeat.timelineFrame>=voice.entryFrame+.75*voice.preparedOutputFrames&&plan.durationFrames-backingRepeat.timelineFrame>=8*44100
+  ?{repeatFrame:backingRepeat.timelineFrame,extensionFrames:plan.durationFrames-backingRepeat.timelineFrame,lastQuarterFraction:coverage.quarters[3]!}:null;
  const warnings=[...nativeWholePocketNotices(reply.warnings),...(reply.warnings??[]).filter(w=>typeof w==="string"&&(w.startsWith("Source groove context:")||w.startsWith("Vocal ending:")))];
- return {rate,vocalRepeat,backingRepeat,coverage:nativeVocalCoverageNotice(reply),harmony:nativeHarmonyNotice(plan.roles,reply.harmony),timing:voice&&Array.isArray(voice.passes)?nativeVocalTimingNotice(plan.roles):null,warnings:[...new Set(warnings)]};
+ return {rate,vocalRepeat,backingRepeat,coverage,tail,harmony:nativeHarmonyNotice(plan.roles,reply.harmony),timing:voice&&Array.isArray(voice.passes)?nativeVocalTimingNotice(plan.roles):null,warnings:[...new Set(warnings)]};
 }
 
 export type NativeDirectionReceipt={

@@ -24,3 +24,12 @@ test("same-source stereo measurement does not cancel opposite-polarity vocal cha
  const p=measureNativeVocalRoleCoverage(master,sourceHash,selected(pcm));assert.equal(boundNativeVocalRoleCoverage(p,planRole)?.fraction,1);
  pcm[pcm.length-1]=NaN;assert.equal(measureNativeVocalRoleCoverage(master,sourceHash,selected(pcm)),null);
 });
+
+test("canonical PCM16 worker evidence exactly matches plan-decoded samples without another full float allocation",async()=>{
+ const {measureNativeVocalRoleCoverageWav}=await import("./native-vocal-role-coverage");
+ const {encodeWav16,decodeWav16}=await import("../mixer/synth");
+ const bytes=encodeWav16(inWindows([0,12,17,32,55]),44100),role=selected(decodeWav16(bytes)!.samples);
+ assert.deepEqual(measureNativeVocalRoleCoverageWav(master,sourceHash,role,bytes),measureNativeVocalRoleCoverage(master,sourceHash,role));
+ const damaged=bytes.subarray(0,bytes.length-4);assert.equal(measureNativeVocalRoleCoverageWav(master,sourceHash,role,damaged),null);
+ const wrong=bytes.slice();new DataView(wrong.buffer).setUint32(24,48000,true);assert.equal(measureNativeVocalRoleCoverageWav(master,sourceHash,role,wrong),null);
+});

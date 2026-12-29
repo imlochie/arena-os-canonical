@@ -6,7 +6,7 @@ import {MANUAL_BACKING_REPEAT_MAX_MS,manualBackingRepeatCueFrames,nativeBackingR
 import {MANUAL_VOCAL_CUE_MAX_MS,manualVocalCueFrames} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
 import {NativeDirectionAudition} from "./NativeDirectionAudition";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeDirectionDecisionEvidence,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;repeatCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
@@ -214,6 +214,13 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
  const vocalTimingNotice=plan?nativeVocalTimingNotice(plan.roles):null;
  const coverage=result?nativeVocalCoverageNotice(result):null;
+ const lateTail=result?nativeDirectionDecisionEvidence(result).tail:null;
+ function cueLateTail(){
+  if(!lateTail||!preview||busy)return;const a=activeAudio.current;if(!a)return;
+  const t=nativeVocalComparisonPosition(Math.max(0,lateTail.repeatFrame/44100-1),a.duration);
+  if(t===null){setError("The ending is not ready to cue. Wait for the audio to load.");return;}
+  a.pause();comparisonAudio.current?.pause();a.currentTime=t;setError(null);
+ }
  const recommendedOutro=(choice==="bed-vocal"||choice==="bed-vocal-deep"&&balance!=="deep-vocal")&&(vocalEnding==="repeat"||vocalEnding==="auto")?verifiedVocalOutroRecommendation(result):null;
  const repeatGeometry=plan?nativeBackingRepeatCueGeometry(plan,plan.nativeBackingRepeatCue?.sourceStartFrame??0):null;
  const recommendedBreakdown=choice==="bed-vocal"&&vocalEnding==="auto"?verifiedBreakdownOpeningRecommendation(result):null;
@@ -336,6 +343,10 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    {plan.nativeVocalBackingTiming&&<p role="status" data-testid="native-vocal-loop-timing-proof">Vocal entry and backing loop fitted together: {Math.abs((plan.nativeVocalBackingTiming.entryFrame-plan.nativeVocalBackingTiming.oldEntryFrame)/44.1).toFixed(0)} ms entry correction, {(plan.nativeVocalBackingTiming.gapFrames/44.1).toFixed(0)} ms quiet restart. Measured prepared vocal attack phase after the loop improved from {plan.nativeVocalBackingTiming.preparedAttacks.passes[1]!.beforeMeanMs.toFixed(0)} to {plan.nativeVocalBackingTiming.preparedAttacks.passes[1]!.afterMeanMs.toFixed(0)} ms. Audition for musical feel.</p>}
    {result?.warnings?.filter(w=>typeof w==="string"&&w.startsWith("Source groove context:")).map(w=><p role="status" data-testid="native-source-groove-context" key={w}>{w}</p>)}
    {result?.warnings?.filter(w=>typeof w==="string"&&w.startsWith("Vocal ending:")).map(w=><p role="status" data-testid="native-vocal-ending-risk" key={w}>{w}</p>)}
+   {lateTail&&<div data-testid="native-low-vocal-tail" role="status">
+    <p>The full singer extends the backing by {Math.round(lateTail.extensionFrames/44100)} seconds after its original ending at {format(lateTail.repeatFrame/44100)}. Only {(lateTail.lastQuarterFraction*100).toFixed(1)}% of active original windows in the final vocal-source quarter contain measured vocal-role energy. This may be quiet material, an instrumental outro, or separation residue; it is not confirmed silence.</p>
+    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)||!preview} onClick={cueLateTail}>Cue repeated ending</button>
+   </div>}
    {recommendedOutro&&<div data-testid="native-vocal-outro-recommendation" role="status">
     <p><b>Suggested ending:</b> The extra vocal repeat cuts through active stem audio. Try the complete singer followed by {format(recommendedOutro.outroFrames/44100)} of the original backing. Compare before keeping.</p>
     <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>changeVocalArrangement("once",true)}>Audition suggested outro</button>

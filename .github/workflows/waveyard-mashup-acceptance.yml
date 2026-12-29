@@ -137,6 +137,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family.test.ts \
             ../lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family.test.ts \
             ../lib/arena/src/lib/waveyard/library/camelot-wheel.test.ts \
+            ../lib/arena/src/lib/waveyard/library/discovery-vocal-role.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/arrangement-intent.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-geometry.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-replay.test.ts \

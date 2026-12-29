@@ -1,3 +1,4 @@
+import {boundDiscoveryVocalRole,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
 import { normaliseMusicalKey, type MusicalKey } from "../types/musical-key";
 import { bindIsolatedDrumTempoToStem, isHalfDoubleTempoPair, liveStemTempoStretchRatio, selectLiveTempoAnalysis, tempoCompatibility, type LiveTempoAnalysisInput } from "./session-logic";
 
@@ -53,9 +54,11 @@ export type DiscoveryEvidence = {
   bpmConfidence?: number | null;
   manualTempo?: boolean;
   tempoSource?: "isolated-drums" | "full-mix";
+  vocalRole?: DiscoveryVocalRoleEvidence | null;
 };
 export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
+export type DiscoveryRoleFocus = "any" | "vocal" | "backing";
 export type DiscoveryKey = "supported" | "adaptable" | "tentative" | "unknown";
 export type DiscoveryKeyProjection = { semitones: number | null; targetKey: MusicalKey | null };
 export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
@@ -63,6 +66,7 @@ export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
   harmonic: DiscoveryKey;
   tempoLabel: string;
   keyLabel: string;
+  vocalRoleLabel?: string;
   projectedKey?: MusicalKey;
   projectedSemitones?: number;
 };
@@ -94,6 +98,7 @@ export function describeDiscoveryTempo(lead: DiscoveryEvidence, candidate: Disco
 export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   lead: DiscoveryEvidence; tracks: readonly T[]; currentTrackId?: string;
   chosenCode: string | null;
+  roleFocus?: DiscoveryRoleFocus;
   /** Actual active player key resolver, supplied only when correction is enabled and available. */
   projectKey?: (sourceKey: string) => DiscoveryKeyProjection;
 }): DiscoveryCandidate<T>[] {
@@ -101,7 +106,7 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   const supportedLead = currentCode !== null && hasDiscoveryConfidence(input.lead.keyConfidence);
   const focus = input.chosenCode ?? (supportedLead ? currentCode : null);
   const neighbors = new Set(camelotCompatibleCodes(focus));
-  type Ranked = { row: DiscoveryCandidate<T>; tier: number; keyOrder: number; index: number };
+  type Ranked = { row: DiscoveryCandidate<T>; tier: number; keyOrder: number; roleOrder: number; index: number };
   const result: Ranked[] = [];
   for (const [index, track] of input.tracks.entries()) {
     if (track.id === input.currentTrackId) continue;
@@ -148,19 +153,24 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
       : harmonic === "supported" ? ({ close: 0, "half-double": 1, adapt: 2, unknown: 4 } as const)[tempo]
       : harmonic === "adaptable" ? ({close:2.5,"half-double":3.5,adapt:5.5,unknown:6.5} as const)[tempo]
       : ({ close: 3, "half-double": 3, adapt: 5, unknown: 6 } as const)[tempo];
-    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,
+    const role=track.vocalRole;
+    // A role preference is an audition hint within the same key/tempo tier;
+    // it never widens the wheel, hides sparse/unknown sources or changes playback.
+    const roleOrder=input.roleFocus==="vocal"?(role?.status==="substantial"?0:role?.status==="sparse"?2:1):input.roleFocus==="backing"?(role?.status==="sparse"?0:role?.status==="substantial"?2:1):0;
+    const vocalRoleLabel=role?`${role.status==="sparse"?"Sparse":role.status==="substantial"?"Substantial":"Mixed"} vocal-role signal (${Math.round(role.fraction*100)}% of active original windows)`:undefined;
+    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,...(vocalRoleLabel?{vocalRoleLabel}:{}),
       ...(validProjection ? {projectedKey:projection!.targetKey!,projectedSemitones:projectedShift!}: {}) }, tier,
-      keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, index });
+      keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, roleOrder, index });
   }
-  return result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.index - b.index).map(x => x.row);
+  return result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.roleOrder - b.roleOrder || a.index - b.index).map(x => x.row);
 }
 
 /** A not-yet-playing queue/library row must not borrow its original key or
  * tempo for an independently assembled backing. The active decks supply
  * their actual resolved reference separately. */
 export function discoverySourceEvidence(
-  analysis: (Partial<LiveTempoAnalysisInput> & {musicalKey?:string|null;keyConfidence?:number|null}) | null | undefined,
-  input: {manualBpm?:number;backingChanged?:boolean;drumsChanged?:boolean;keptClock?:boolean;selectedDrumStemId?:string|null} = {},
+  analysis: (Partial<LiveTempoAnalysisInput> & {musicalKey?:string|null;keyConfidence?:number|null;vocalRoleCoverage?:DiscoveryVocalRoleEvidence|null}) | null | undefined,
+  input: {manualBpm?:number;backingChanged?:boolean;drumsChanged?:boolean;keptClock?:boolean;selectedDrumStemId?:string|null;selectedVocalStemId?:string|null;vocalsChanged?:boolean} = {},
 ): DiscoveryEvidence {
   const keyAvailable=!input.backingChanged&&!input.keptClock;
   const tempoAvailable=!input.drumsChanged&&!input.keptClock;
@@ -180,5 +190,6 @@ export function discoverySourceEvidence(
     bpm:tempoAvailable?(manual?input.manualBpm!:selected?.bpm??null):null,
     bpmConfidence:tempoAvailable?(manual?1:selected?.bpmConfidence??null):null,
     manualTempo:manual,
-    tempoSource:!manual?selected?.evidenceSource:undefined};
+    tempoSource:!manual?selected?.evidenceSource:undefined,
+    vocalRole:input.vocalsChanged||input.keptClock?null:boundDiscoveryVocalRole(analysis?.vocalRoleCoverage,input.selectedVocalStemId)};
 }

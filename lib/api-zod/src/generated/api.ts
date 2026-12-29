@@ -546,6 +546,13 @@ export const GetLibraryTracksResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "analysisEngine": zod.string(),
   "analysisEngineVersion": zod.string()
+}).nullish(),
+  "vocalRoleCoverage": zod.object({
+  "stemAssetId": zod.string().uuid(),
+  "sourceChecksumSha256": zod.string(),
+  "stemChecksumSha256": zod.string(),
+  "status": zod.enum(["sparse", "mixed", "substantial"]),
+  "fraction": zod.number().min(0).max(1)
 }).nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
@@ -1016,6 +1023,13 @@ export const ImportLibraryAudioCaptureRecoveryResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "analysisEngine": zod.string(),
   "analysisEngineVersion": zod.string()
+}).nullish(),
+  "vocalRoleCoverage": zod.object({
+  "stemAssetId": zod.string().uuid(),
+  "sourceChecksumSha256": zod.string(),
+  "stemChecksumSha256": zod.string(),
+  "status": zod.enum(["sparse", "mixed", "substantial"]),
+  "fraction": zod.number().min(0).max(1)
 }).nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
@@ -1069,6 +1083,13 @@ export const ImportLibraryAudioCaptureRecoveryResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "analysisEngine": zod.string(),
   "analysisEngineVersion": zod.string()
+}).nullish(),
+  "vocalRoleCoverage": zod.object({
+  "stemAssetId": zod.string().uuid(),
+  "sourceChecksumSha256": zod.string(),
+  "stemChecksumSha256": zod.string(),
+  "status": zod.enum(["sparse", "mixed", "substantial"]),
+  "fraction": zod.number().min(0).max(1)
 }).nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
@@ -1364,6 +1385,13 @@ export const StopLibraryAudioCaptureResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "analysisEngine": zod.string(),
   "analysisEngineVersion": zod.string()
+}).nullish(),
+  "vocalRoleCoverage": zod.object({
+  "stemAssetId": zod.string().uuid(),
+  "sourceChecksumSha256": zod.string(),
+  "stemChecksumSha256": zod.string(),
+  "status": zod.enum(["sparse", "mixed", "substantial"]),
+  "fraction": zod.number().min(0).max(1)
 }).nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
@@ -1417,6 +1445,13 @@ export const StopLibraryAudioCaptureResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "analysisEngine": zod.string(),
   "analysisEngineVersion": zod.string()
+}).nullish(),
+  "vocalRoleCoverage": zod.object({
+  "stemAssetId": zod.string().uuid(),
+  "sourceChecksumSha256": zod.string(),
+  "stemChecksumSha256": zod.string(),
+  "status": zod.enum(["sparse", "mixed", "substantial"]),
+  "fraction": zod.number().min(0).max(1)
 }).nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()

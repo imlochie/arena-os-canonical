@@ -37,6 +37,7 @@ import type { drizzle } from "drizzle-orm/node-postgres";
 
 import { processingJobs, sourceAnalyses, sourceAssets, stemAssets, waveformJobs } from "@workspace/db/waveyardSchema";
 import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
+import {measureNativeVocalRoleCoverageWav,type NativeVocalRoleCoverage} from "../studio/native-vocal-role-coverage";
 import { encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { getStorage, privateObjectKey } from "@workspace/arena/lib/waveyard/storage";
 import { enqueueWaveform } from "@workspace/arena/lib/waveyard/queue";
@@ -95,6 +96,10 @@ export type SeparationHandlerDeps = {
   /** Opens the verified model and returns the inference seam. */
   openEngine?: (spec: MdxModelSpec, requestedDevice: "auto" | "cpu" | "cuda") => Promise<OpenedEngine>;
   decode?: typeof decodeSourceToStereoPcm;
+  /** Optional planar demix seam for long-form persistence integration tests.
+   * Only a supplied engine uses this path; production still uses its isolated
+   * verified inference worker. Ordinary identity-engine tests use real FFT. */
+  demixWithEngine?: typeof demixMdx;
   enqueueWaveform?: typeof enqueueWaveform;
   enqueueSectionAnalysis?: typeof import("@workspace/arena/lib/waveyard/queue").enqueueSourceSectionAnalysis;
   enqueueVocalAnalysis?: typeof import("@workspace/arena/lib/waveyard/queue").enqueueVocalAnalysis;
@@ -755,7 +760,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
           try {
             resolvedDevice = engine.resolvedDevice;
             let timings: MdxStageTimings | undefined;
-            const separated = await demixMdx([left, right], modelRun.spec, engine.infer, (done, total) => {
+            const separated = await (deps.demixWithEngine ?? demixMdx)([left, right], modelRun.spec, engine.infer, (done, total) => {
               const runFraction = total > 0 ? done / total : 1;
               const percent = Math.floor(((runIndex + runFraction) / modelRuns.length) * 100);
               if (done !== 1 && done !== total && percent === lastReportedPercent) return;
@@ -817,6 +822,12 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
     const mixCorrectionGain = shouldBuildMixCorrection
       ? mixCorrectionHeadroomGain(decoded.pcm, planarOutputs)
       : null;
+    // Advisory discovery evidence is derived only from the exact root source
+    // bytes and canonical stored Standard vocal output. No extra decode,
+    // no new audio copy and no change to existing separation success.
+    const canMeasureVocal=parentStem===null&&recipe?.id==="stems_4"&&frames>=44100*45&&frames<=44100*900&&
+      typeof source.checksumSha256==="string"&&await checksumFile(inputPath).catch(()=>null)===source.checksumSha256;
+    let vocalRoleCoverage:NativeVocalRoleCoverage|null=null;
     const values: (typeof stemAssets.$inferInsert)[] = [];
     for (const stem of stemOutputs) {
       await assertSeparationNotCancelled(database, job.id, deps.signal);
@@ -831,8 +842,13 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
         stemPath = join(temporaryDirectory, `${stem.stemType.replace(/[^a-zA-Z0-9_-]+/g, "-")}.wav`);
         await writeFile(stemPath, wav);
         fileSizeBytes = wav.length;
+        if(canMeasureVocal&&stem.stemType==="vocals"){
+          const stemChecksumSha256=createHash("sha256").update(wav).digest("hex");
+          vocalRoleCoverage=measureNativeVocalRoleCoverageWav(decoded.pcm,source.checksumSha256!,{role:"vocals",sourceId:source.id,sourceChecksumSha256:source.checksumSha256!,stemChecksumSha256,sampleRate:44100},wav);
+        }
       }
       const checksum = await checksumFile(stemPath);
+      if(stem.stemType==="vocals"&&vocalRoleCoverage?.stemChecksumSha256!==checksum)vocalRoleCoverage=null;
       const storageKey = privateObjectKey(job.projectId, "stem", "wav");
       // A storage provider may write the object and then lose its acknowledgement.
       uploadedKeys.push(storageKey);
@@ -910,6 +926,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
             models: runModels,
             resolvedDevice,
             sourceChecksumSha256: source.checksumSha256,
+            ...(vocalRoleCoverage?{vocalRoleCoverage}:{}),
             outputCount: stemOutputs.length,
             stems: stemOutputs.map((stem) => stem.stemType),
             mixCorrection: mixCorrectionGain === null

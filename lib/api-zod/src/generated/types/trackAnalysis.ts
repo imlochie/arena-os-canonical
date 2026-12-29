@@ -23,4 +23,5 @@ export type TrackAnalysis = {
   /** @nullable */
   musicalKey: string | null;
   isolatedDrumTempo?: IsolatedDrumTempoEvidence | null;
+  vocalRoleCoverage?: { stemAssetId: string; sourceChecksumSha256: string; stemChecksumSha256: string; status: "sparse" | "mixed" | "substantial"; fraction: number } | null;
 } | null;

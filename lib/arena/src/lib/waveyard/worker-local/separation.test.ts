@@ -9,7 +9,7 @@ import path, { basename, dirname, join } from "node:path";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { drizzle as drizzlePg } from "drizzle-orm/node-postgres";
 
 import {
@@ -3783,4 +3783,30 @@ test("deep cancellation waits for Demucs exit, preserves saved playback, and all
     await rm(retryEngineDir, { recursive: true, force: true });
     await f.close();
   }
+});
+
+test("root Standard separation publishes exact vocal-role coverage with the completed canonical bank",{timeout:240_000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"wy-role-coverage-worker-")),sourcePath=join(dir,"original.wav"),frames=45*44100;
+ const samples=new Float32Array(frames*2);for(let i=0;i<frames;i++){const x=.1*Math.sin(i*2*Math.PI*180/44100);samples[i*2]=x;samples[i*2+1]=x;}
+ await writeFile(sourcePath,encodeWav16(samples,44100));const f=await fixture({model:"stems_4",sourceWavPath:sourcePath});
+ try{await handleSeparationJob(payloadOf(f),{db:f.database,openEngine:identityEngine(),
+  // This case verifies the full-length canonical worker persistence boundary,
+  // not 45 seconds of redundant identity STFT. Shorter existing worker cases
+  // separately exercise the actual MDX FFT, inference and synthesis path.
+  demixWithEngine:async(mix,spec,_infer,progress)=>{
+    const primary=mix.map(ch=>{const out=new Float32Array(ch.length);if(spec.id==="kim_vocal_2")out.set(ch.subarray(0,4*44100));return out;});
+    const secondary=mix.map((ch,c)=>ch.map((value,i)=>value-primary[c]![i]!));progress?.(1,1);
+    return {primary,secondary,sampleCount:mix[0]!.length,modelId:spec.id,paramSource:"registry"};
+  },enqueueWaveform:async()=>undefined as never,enqueueDrumAnalysis:async()=>undefined as never,enqueueVocalAnalysis:async()=>undefined as never,enqueueStemHarmonyAnalysis:async()=>undefined as never,enqueueSectionAnalysis:async()=>undefined as never});
+  const [job]=await f.database.select().from(processingJobs).where(eq(processingJobs.id,f.job.id));assert.equal(job.status,"complete");
+  const metadata=JSON.parse(job.metadata),coverage=metadata.vocalRoleCoverage;assert.ok(coverage,"root canonical Standard bank stores measured coverage");
+  const [vocal]=await f.database.select().from(stemAssets).where(and(eq(stemAssets.separationJobId,f.job.id),eq(stemAssets.stemType,"vocals")));assert.equal(coverage.sourceChecksumSha256,f.source.checksumSha256);assert.equal(coverage.stemChecksumSha256,vocal.checksumSha256);assert.equal(coverage.sourceFrames,frames);
+  const stored=join(dir,"stored-vocal.wav");await getStorage().getToFile(vocal.storageKey,stored);assert.equal(await checksumFile(stored),coverage.stemChecksumSha256);
+  const {measureNativeVocalRoleCoverageWav}=await import("../studio/native-vocal-role-coverage");const original=decodeWav16(new Uint8Array(await readFile(sourcePath)))!;
+  const measured=measureNativeVocalRoleCoverageWav(original.samples,f.source.checksumSha256!,{role:"vocals",sourceId:f.source.id,sourceChecksumSha256:f.source.checksumSha256!,stemChecksumSha256:vocal.checksumSha256,sampleRate:44100},new Uint8Array(await readFile(stored)));
+  assert.deepEqual(coverage,measured,"worker metadata agrees with the exact persisted vocal bytes");
+  const active=coverage.quarters.reduce((sum:number,q:{originalActive:number})=>sum+q.originalActive,0);
+  const represented=coverage.quarters.reduce((sum:number,q:{represented:number})=>sum+q.represented,0);
+  assert.ok(active>0&&represented/active>.07&&represented/active<.11,"coverage distinguishes a genuinely short representation from a full source or silent bank");
+ }finally{await f.close();await rm(dir,{recursive:true,force:true});}
 });

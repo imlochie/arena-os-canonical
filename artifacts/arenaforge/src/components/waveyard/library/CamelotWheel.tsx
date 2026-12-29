@@ -9,6 +9,7 @@ import {
   rankCamelotDiscovery,
   type DiscoveryEvidence,
   type DiscoveryTrack,
+  type DiscoveryRoleFocus,
 } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 
 import {resolveSessionKeyMatch,type SessionKeyMode} from "@workspace/arena/lib/waveyard/library/session-key-matching";
@@ -40,6 +41,7 @@ export default function CamelotWheel({
   onSetNext: (sessionTrackId: string) => Promise<void>;
   onAddNext: (trackId: string) => Promise<void>;
 }) {
+  const [roleFocus,setRoleFocus]=useState<DiscoveryRoleFocus>("any");
   const [chosenCode, setChosenCode] = useState<CamelotCellCode | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [sessionLimit,setSessionLimit]=useState(24);
@@ -55,10 +57,10 @@ export default function CamelotWheel({
   const projectKey = useMemo(() => keyCorrectionAvailable && (keyMode === "camelot" || keyMode === "match")
     ? (sourceKey:string) => resolveSessionKeyMatch(keyMode,currentEvidence.key,sourceKey) : undefined,
     [keyCorrectionAvailable,keyMode,currentEvidence.key]);
-  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode,projectKey}),
-    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey]);
-  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode,projectKey}),
-    [currentEvidence,libraryTracks,chosenCode,projectKey]);
+  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus}),
+    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus]);
+  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode,projectKey,roleFocus}),
+    [currentEvidence,libraryTracks,chosenCode,projectKey,roleFocus]);
   useEffect(() => setChosenCode(null), [currentTrackId]);
   const chooseKey=(code:CamelotCellCode|null)=>{
     setChosenCode(code);setSessionLimit(24);setLibraryLimit(24);
@@ -84,6 +86,10 @@ export default function CamelotWheel({
           {keyStatus}
         </span>
       </div>
+      <label className="wy-camelot-hint">Audition focus <select aria-label="Discovery audition focus" value={roleFocus} onChange={e=>{setRoleFocus(e.target.value as DiscoveryRoleFocus);setSessionLimit(24);setLibraryLimit(24);}}>
+        <option value="any">Any role</option><option value="vocal">Vocal donor</option><option value="backing">Backing source</option>
+      </select></label>
+      {roleFocus!=="any"&&<p className="wy-camelot-hint">Prioritizes measured vocal-role signal within the same key and tempo neighborhood. Sparse signal is not proof a song is instrumental.</p>}
       <p className="wy-camelot-pair">
         <span>Lead <b>{currentCode ?? "—"}</b>{currentKey ? ` · ${currentKey}` : " · key unknown"}</span>
         <span aria-hidden="true">→</span>
@@ -144,7 +150,7 @@ export default function CamelotWheel({
             const alreadyNext = track.id === nextTrackId;
             return (
               <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic}>
-                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small></span>
+                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}</span>
                 <button
                   type="button"
                   className="wy-camelot-next"
@@ -177,7 +183,7 @@ export default function CamelotWheel({
               const pendingKey = `library:${track.id}`;
               return (
                 <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic}>
-                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small></span>
+                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}</span>
                   <button
                     type="button"
                     className="wy-camelot-next"

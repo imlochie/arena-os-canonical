@@ -3129,26 +3129,37 @@ try {
         beatGridMs:Array.from({length:16},(_,i)=>Math.round(i*60000/129.199)),
         stemAssetId:id,sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),
         analysisEngine:"arena-js-stem-analysis",analysisEngineVersion:"test"});
+      const vocalCoverage=(id,status,fraction)=>({stemAssetId:id,sourceChecksumSha256:"c".repeat(64),stemChecksumSha256:"d".repeat(64),status,fraction});
       session.tracks[0].analysis={...session.tracks[0].analysis,bpm:128,bpmConfidence:.9,keyConfidence:null};
       session.tracks[1].analysis={...session.tracks[1].analysis,bpm:129.199,bpmConfidence:.464,
-        isolatedDrumTempo:measured("b-drums"),keyConfidence:null};
+        isolatedDrumTempo:measured("b-drums"),vocalRoleCoverage:vocalCoverage("b-vocals","substantial",.89263),keyConfidence:null};
       libraryRows.find(row=>row.id==="c").analysis={bpm:129.199,bpmConfidence:.464,beatConfidence:1,
-        isolatedDrumTempo:measured("c-drums"),musicalKey:null,keyConfidence:null,status:"complete"};
+        isolatedDrumTempo:measured("c-drums"),vocalRoleCoverage:vocalCoverage("c-vocals","sparse",.08756),musicalKey:null,keyConfidence:null,status:"complete"};
       await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`,{waitUntil:"domcontentloaded"});
       const wheel=page.getByTestId("session-camelot-wheel");
       const queued=wheel.getByRole("list",{name:"Suggested tracks in this session"}).getByRole("listitem").filter({hasText:"Test b"});
       const library=wheel.getByRole("list",{name:"Suggested tracks in your library"}).getByRole("listitem").filter({hasText:"Test c"});
-      await queued.waitFor();await library.waitFor();
+      try{await queued.waitFor();await library.waitFor();}catch(error){console.log("DISCOVERY_FIXTURE_STATE",JSON.stringify({url:page.url(),title:await page.title(),body:(await page.locator("body").innerText().catch(()=>"(unreadable)")).slice(0,8000),wheel:await wheel.count(),queued:await queued.count(),library:await library.count()}));throw error;}
       assert.equal(await queued.getAttribute("data-discovery-tempo"),"close");
       assert.match(await queued.innerText(),/measured drums/);
       assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
       assert.match(await library.innerText(),/measured drums/);
+      assert.match(await queued.innerText(),/89% of active original/);
+      assert.match(await library.innerText(),/9% of active original/);
+      const focus=wheel.getByRole("combobox",{name:"Discovery audition focus"});
+      await focus.selectOption("vocal");assert.match(await wheel.innerText(),/Sparse signal is not proof/);
+      await focus.selectOption("backing");assert.match(await queued.innerText(),/89% of active original/);
+      assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);assert.equal(session.currentSessionTrackId,"a");
+      assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
       // A still-valid analysis for a different historical bank cannot
       // advertise the same candidate after the selected stem changes.
       session.tracks[1].analysis.isolatedDrumTempo=measured("b-historical-drums");
+      session.tracks[1].analysis.vocalRoleCoverage=vocalCoverage("b-historical-vocals","substantial",.89263);
       await page.reload({waitUntil:"domcontentloaded"});await queued.waitFor();
       assert.equal(await queued.getAttribute("data-discovery-tempo"),"unknown");
       assert.match(await queued.innerText(),/Tempo uncertain/);
+      assert.doesNotMatch(await queued.innerText(),/89% of active original/);
+      assert.match(await library.innerText(),/9% of active original/);
       assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
       // Real UI key-mode control and preview ranking must agree. A
       // near-pitch candidate previously disappeared from the automatic list.

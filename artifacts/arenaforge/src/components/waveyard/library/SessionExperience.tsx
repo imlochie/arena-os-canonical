@@ -49,7 +49,7 @@ import {
   SessionSaveQueue,
 } from "@workspace/arena/lib/waveyard/library/session-save-queue";
 import Stem2Panel from "@/components/waveyard/stem2/Stem2Panel";
-import { discoverySourceEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
+import { discoverySourceEvidence,type DiscoveryEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 import CamelotWheel from "./CamelotWheel";
 import SessionKeyMatchingControls from "./SessionKeyMatchingControls";
 import LiveStemSwapPicker, {
@@ -197,6 +197,7 @@ interface SessionTrackItem {
     beatGridMs: number[] | null;
     downbeatGridMs: number[] | null;
     isolatedDrumTempo: IsolatedDrumTempo | null;
+    vocalRoleCoverage?: DiscoveryEvidence["vocalRole"];
     isolatedDrumTempoStatus: "not_applicable" | "queued" | "processing" | "complete" | "failed" | "unavailable";
     sections: SourceSection[] | null;
     vocalActivityStartsMs: { startMs: number; confidence: number }[] | null;
@@ -5576,9 +5577,10 @@ export default function SessionExperience({
     bpmConfidence: nextItem?.transition.leadClock ? null : nextSwapSetup.tempoMasterConfidence,
   }), [nextItem,nextKeyUsable,nextSwapSetup,nextNativeDeckKey,nextKeyShift,nextNativeDeckKeyConfidence]);
   const discoveryTracks = useMemo(() => {
-    const backingChanges = new Set<string>(), drumChanges = new Set<string>();
+    const backingChanges = new Set<string>(), drumChanges = new Set<string>(), vocalChanges=new Set<string>();
     for (const swap of session?.swaps ?? []) {
-      if (cancelledSwapIds.has(swap.id) || swap.stemType === "vocals") continue;
+      if (cancelledSwapIds.has(swap.id)) continue;
+      if(swap.stemType==="vocals"){vocalChanges.add(swap.sessionTrackId);continue;}
       backingChanges.add(swap.sessionTrackId);
       if (swap.stemType === "drums") drumChanges.add(swap.sessionTrackId);
     }
@@ -5588,6 +5590,8 @@ export default function SessionExperience({
         manualBpm:manualTempoCorrections[item.track.id],
         backingChanged:backingChanges.has(item.id),drumsChanged:drumChanges.has(item.id),
         keptClock:!!item.transition.leadClock,
+        vocalsChanged:vocalChanges.has(item.id),
+        selectedVocalStemId:item.playback?.kind==="stems"?item.stems.find(stem=>stem.stemType==="vocals"&&item.playback?.assetIds.includes(stem.id))?.id??null:null,
         selectedDrumStemId:item.playback?.kind==="stems"
           ?item.stems.find(stem=>stem.stemType==="drums"&&item.playback?.assetIds.includes(stem.id))?.id??null
           :null,
@@ -5601,7 +5605,7 @@ export default function SessionExperience({
       // Library summaries carry only the current canonical bank's
       // checksum-bound drum analysis (the service enforces that identity).
       ...discoverySourceEvidence(track.analysis,{manualBpm:manualTempoCorrections[track.id],
-        selectedDrumStemId:track.analysis?.isolatedDrumTempo?.stemAssetId??null}),
+        selectedDrumStemId:track.analysis?.isolatedDrumTempo?.stemAssetId??null,selectedVocalStemId:track.analysis?.vocalRoleCoverage?.stemAssetId??null}),
     }));
   }, [library,session?.tracks,manualTempoCorrections]);
 

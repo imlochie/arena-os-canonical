@@ -51,6 +51,15 @@ export function NativeDirectionAudition({projectId,vocalId,bedId,vocalName,bedNa
   if(t===null){setError("The other direction does not play at this position. Choose an earlier time.");return;}
   a.pause();b.currentTime=t;setError(null);try{await b.play();pauseOthers(other);}catch{setError("The other direction is not ready to play. Try its play button.");}
  }
+ function cueEnding(direction:Direction,frame:number){
+  if(disabled||busy)return;
+  const audio=audios.current[direction];if(!audio)return;
+  const t=nativeVocalComparisonPosition(Math.max(0,frame/44100-1),audio.duration);
+  if(t===null){setError("The ending is not ready to cue. Wait for the audio to load.");return;}
+  // A deliberate cue, not a play/keep command. Pause both alternatives
+  // and leave the user in control of listening to the repeated section.
+  audio.pause();pauseOthers(direction);audio.currentTime=t;setError(null);
+ }
  const suggested=strongerVocalDirection(rows.map(r=>r.outcome));
  return <section data-testid="native-direction-audition" className="mashup-plan-summary">
   <button type="button" className="button secondary" disabled={disabled||Boolean(busy)} onClick={()=>void compare()}>{busy==="compare"?"Rendering both complete directions…":"Audition both vocal directions"}</button>
@@ -67,6 +76,10 @@ export function NativeDirectionAudition({projectId,vocalId,bedId,vocalName,bedNa
     {p&&<p>Complete vocal once, then {Math.round(p.outroFrames/44100)} seconds of original backing.</p>}
     {evidence.vocalRepeat!==null&&<p>Additional vocal repeat begins at {time(evidence.vocalRepeat/44100)}.</p>}
     {evidence.backingRepeat&&<p>All three original backing stems repeat together at {time(evidence.backingRepeat.timelineFrame/44100)} from source {time(evidence.backingRepeat.sourceFrame/44100)}.</p>}
+    {evidence.tail&&<div data-testid="native-direction-low-vocal-tail">
+      <p role="status">The backing repeats for {Math.round(evidence.tail.extensionFrames/44100)} seconds. Only {(evidence.tail.lastQuarterFraction*100).toFixed(1)}% of active original windows in the final source quarter contain measured vocal-role energy. The full voice is preserved; this may be quiet material, an instrumental outro, or separation residue, not confirmed silence.</p>
+      <button type="button" className="button secondary" disabled={disabled||Boolean(busy)} onClick={()=>cueEnding(direction,evidence.tail!.repeatFrame)}>Cue repeated ending</button>
+    </div>}
     <details data-testid="native-direction-musical-evidence"><summary>Musical fit evidence{evidence.harmony?.warning||evidence.timing?" · fit not fully verified":""}</summary>
      {evidence.harmony&&<p role="status"><b>{evidence.harmony.title}</b>: {evidence.harmony.message} {evidence.harmony.reason}</p>}
      {evidence.timing&&<p role="status"><b>{evidence.timing.title}</b>: {evidence.timing.message}</p>}
