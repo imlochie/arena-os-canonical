@@ -22,6 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { and, desc, eq, inArray } from "drizzle-orm";
 
+import {validNativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { measureUnexplainedPitchedContent } from "@workspace/arena/lib/waveyard/mixer/pitched-artifacts";
 import { applyEvidenceStemRecommendations } from "@workspace/arena/lib/waveyard/studio/mashup-bed";
@@ -1504,6 +1505,8 @@ test(
       if(native)assert.equal(previewResponse.headers.get("x-waveyard-native-plan"),nativePlan.nativePlanFingerprint);
       const previewPath=process.env.WAVEYARD_MASHUP_REAL_OUTPUT_PATH?.trim();
       if(previewPath)await writeFile(realFixturePath(previewPath),previewBytes);
+      const restHeader=previewResponse.headers.get("x-waveyard-vocal-rest-review");
+      if(restHeader){assert(native);const q=JSON.parse(restHeader);assert(validNativeVocalRestReview(q,nativePlan.nativeRolePlan));assert.equal(nativePlan.vocalRestReview,undefined,"The review must originate from prepared role bytes, not planning metadata");report.vocalRestReview=q;}
       report.preview={frames:preview.frames,sha256:sha256(previewBytes),native};await checkpoint();
       if(!native){
         const receipt=previewResponse.headers.get("x-waveyard-ordinary-preview");

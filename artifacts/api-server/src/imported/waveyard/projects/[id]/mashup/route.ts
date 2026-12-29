@@ -1,3 +1,4 @@
+import {measureNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import {measureNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
 import {chooseNativeVocalBreakdownOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening";
 import {verifyNativeVocalBreakdownOpening,type NativeVocalBreakdownOpeningProof} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry";
@@ -2594,7 +2595,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const nativeMasterKey=verifiedNativeMasterGainKey({userId:user.id,projectId},nativePlanFingerprint,selected.map(verifiedRoleMetadata));
         const previousMaster=cachedNativeMasterGain(nativeMasterGainCache,nativeMasterKey,plan.durationFrames);
         const nativeMasterGainReused=action==="save"&&previousMaster!==null;
+        let restReview:NativeVocalRestReview|null=null;
         const rendered=nativeMasterGainReused?null:renderNativeRoleStaticMaster(plan,selected,(r,pcm)=>{
+          if(action==="render"&&r.role==="vocals"){
+            const source=selected.find(s=>s.role==="vocals");
+            if(source)try{restReview=measureNativeVocalRestReview(plan,r,source,pcm);}catch{/* Optional review must never block a verified render. */}
+          }
           // The render already verified these actual source bytes. Seed only
           // the identical pre-taper whole role; saved clips still require
           // their own authorization, version and exact frame binding.
@@ -2667,7 +2673,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,warnings:["Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
         }
         return new Response(encodeWav16(rendered!.pcm,44100) as unknown as BodyInit,{headers:{"content-type":"audio/wav",
-          "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint}});
+          "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint,...(restReview?{"x-waveyard-vocal-rest-review":JSON.stringify(restReview)}:{})}});
       }
       // Measure retained roles against their OWN source grid before composite
       // re-analysis can replace the mixture's tempo/grid evidence.

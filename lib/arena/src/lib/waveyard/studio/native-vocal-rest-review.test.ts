@@ -1,0 +1,21 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock";
+import {measureNativeVocalRestReview,validNativeVocalRestReview} from "./native-vocal-rest-review";
+const sr=44100,frames=45*sr;
+const clock=(id:string):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:(id==="v"?"a":"b").repeat(64),stemChecksums:{vocals:"1".repeat(64),bass:"2".repeat(64),drums:"3".repeat(64),other:"4".repeat(64)},frames,sampleRate:sr,bpm:120,confidence:.95,beatGridMs:Array.from({length:90},(_,i)=>i*500)});
+test("actual quiet core is distinguished from uncertain boundaries and a filled pause",()=>{
+ const r=planNativeRoleClock({leadSourceId:"b",roleSourceIds:{vocals:"v",bass:"b",drums:"b",other:"b"},clocks:[clock("v"),clock("b")],extendForCompleteDonor:true});assert(r.ok);
+ const v=r.plan.roles.find(x=>x.role==="vocals")!;
+ const make=(intervals:readonly number[][])=>{const a=new Float32Array(frames*2).fill(.1);for(const [from,to] of intervals)a.fill(0,Math.round(from!*sr)*2,Math.round(to!*sr)*2);return a;};
+ const pcm=make([[4,4.4],[10,10.4],[18,18.4]]),prepared=make([[4,4.4],[9.9,10.4],[18.2,18.4]]);
+ const source={role:"vocals" as const,sourceId:v.sourceId,sourceChecksumSha256:v.sourceChecksumSha256,stemChecksumSha256:v.stemChecksumSha256,sampleRate:sr,pcm};
+ const q=measureNativeVocalRestReview(r.plan,v,source,prepared);assert(q);
+ assert.deepEqual([q.measured,q.boundaryVerified,q.quietCoreOnly,q.coreUnverified],[3,1,1,1]);assert.equal(q.cueKind,"core");assert.equal(q.cueFrame,v.entryFrame+18*sr);assert(validNativeVocalRestReview(q,r.plan));
+ assert(!validNativeVocalRestReview({...q,stemChecksumSha256:"f".repeat(64)},r.plan));
+ assert(!validNativeVocalRestReview({...q,cueFrame:r.plan.durationFrames},r.plan));
+ assert(!validNativeVocalRestReview({...q,quietCoreOnly:2},r.plan));
+ assert(!validNativeVocalRestReview({...q,cueKind:"boundary"},r.plan));
+ assert.equal(measureNativeVocalRestReview(r.plan,v,{...source,sourceChecksumSha256:"f".repeat(64)},prepared),null);
+ assert.equal(measureNativeVocalRestReview(r.plan,v,source,prepared.subarray(2)),null);
+});

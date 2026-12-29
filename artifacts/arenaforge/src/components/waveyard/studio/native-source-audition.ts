@@ -1,3 +1,4 @@
+import {validNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import {boundNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
 import {breakdownOpeningCandidateFromProof,verifyNativeVocalBreakdownOpening,type NativeVocalBreakdownOpeningProof} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry";
 import {automaticVocalOutroProofMatches,type AutomaticVocalOutroProof} from "@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro-geometry";
@@ -155,7 +156,7 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
 export function verifiedVocalOutroRecommendation(body:NativeAuditionPlanReply|null){
@@ -221,7 +222,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
   throw Error("The paired Bass and Instruments clock was not independently verified.");
  if(!nativeAuditionPlanMatchesChoices(body.nativeRolePlan,payload))
   throw Error("The plan returned different stem choices. Re-plan before auditioning.");
- return body;
+ const {vocalRestReview:_onlyFromVerifiedRender,...verified}=body;
+ return _onlyFromVerifiedRender!==undefined?verified:body;
 }
 /** Validate the exact native API's canonical stereo PCM16 response before
  * enabling playback or save. Only read its 44-byte header; do not duplicate
@@ -249,6 +251,20 @@ export async function verifyNativeAuditionPreview(response:Response,plan:NativeA
  return blob;
 }
 
+/** Call only after verifyNativeAuditionPreview has accepted the actual WAV.
+ * An optional malformed or stale advisory cannot disable playback or Keep. */
+export function withNativeVocalRestReview(response:Response,plan:NativeAuditionPlanReply):NativeAuditionPlanReply{
+ const {vocalRestReview:_old,...base}=plan;
+ if(response.headers.get("x-waveyard-native-plan")!==plan.nativePlanFingerprint)return base;
+ const raw=response.headers.get("x-waveyard-vocal-rest-review");
+ if(!raw||raw.length>1024)return base;
+ try{const q=JSON.parse(raw);return validNativeVocalRestReview(q,plan.nativeRolePlan)?{...base,vocalRestReview:q}:base;}catch{return base;}
+}
+export function nativeVocalRestReviewNotice(plan:NativeAuditionPlanReply|null){
+ const q=plan?.vocalRestReview;
+ if(!plan||!validNativeVocalRestReview(q,plan.nativeRolePlan)||!q||q.cueFrame===null)return null;
+ return {cueFrame:q.cueFrame,message:`${q.boundaryVerified}/${q.measured} measured vocal rests retained their verified boundaries.${q.quietCoreOnly?` ${q.quietCoreOnly} more retained a quiet interior but have uncertain edges.`:""}${q.coreUnverified?` ${q.coreUnverified} could not be fully corroborated.`:""} Review the cue before changing the timing; this is not evidence of a missing lyric or a listening-quality verdict.`};
+}
 /** One user action, two verified existing routes. Capture the payload once,
  * never render a stale/different fingerprint, never save implicitly. */
 export async function planAndRenderNativeAudition(input:{
@@ -266,7 +282,7 @@ export async function planAndRenderNativeAudition(input:{
  const rendered=await post({action:"render",...payload,nativePlanFingerprint:plan.nativePlanFingerprint});
  await requireAuditionReply(rendered,"The selected blend could not be rendered.");
  const blob=await verifyNativeAuditionPreview(rendered,plan,signal);
- return {plan,blob};
+ return {plan:withNativeVocalRestReview(rendered,plan),blob};
 }
 
 /** A uniform map can have the identity placeholder 0/1 beat fit. That is

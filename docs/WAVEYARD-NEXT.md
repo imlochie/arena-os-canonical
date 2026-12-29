@@ -483,3 +483,19 @@ See [the sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md) for th
   and relocates only one quiet-bounded passage by exact frame rotation.
   The actual native API/Studio/WAV acceptance passed. See
   [WAVEYARD-NATIVE-LOCAL-VOCAL-POCKET.md](WAVEYARD-NATIVE-LOCAL-VOCAL-POCKET.md).
+
+- Native full-vocal previews now distinguish independently verified rest
+  boundaries from a quiet mapped interior with uncertain edges. This is
+  measured against the exact prepared vocal PCM during the existing render,
+  not a guessed gap from tempo or lyrics. The single audition and A/B
+  direction player can pause and cue the first uncorroborated rest (or the
+  earliest uncertain edge if all cores are quiet). This does not change any
+  rendering, pitch, source, fader, arrangement or save decision; it also
+  leaves the existing automatic-edit gates intact. A missing/malformed
+  advisory, a non-affine or transposed vocal, or an incomplete first pass
+  cannot authorize the review. Real independent CC0 role comparisons:
+  one complete vocal retained four of seven rest boundaries and two more
+  quiet interiors; the sparse-direction vocal retained one of three rest
+  boundaries and one more quiet interior. Both retained an uncorroborated
+  interval, so the result is a listening cue, not evidence of a lost lyric,
+  a proof of groove, or a reason to retrim the vocal.

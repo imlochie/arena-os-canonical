@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {withNativeVocalRestReview,nativeVocalRestReviewNotice} from "./native-source-audition";
+import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
 const wav=(frames=2,rate=44100)=>encodeWav16(new Float32Array(frames*2),rate);
 const previewReply=(fingerprint:string,lead:string,frames=2,bytes=wav(frames))=>new Response(bytes as unknown as BodyInit,{headers:{"content-type":"audio/wav","x-waveyard-native-plan":fingerprint,"x-waveyard-native-lead":lead,"x-waveyard-native-frames":String(frames)}});
@@ -555,4 +557,21 @@ test("a low-activity terminal quarter flags only a complete vocal's late backing
  const shorter=structuredClone(original);shorter.nativeRolePlan.roles[0]!.passes[0]!.sourceDurationFrames=S-1;assert.equal(call(shorter),null);
  const noRepeat=structuredClone(original);for(const b of noRepeat.nativeRolePlan.roles.slice(1))b.passes=b.passes.slice(0,1);assert.equal(call(noRepeat),null);
  const shortRepeat=structuredClone(original);shortRepeat.nativeRolePlan.roles[3]!.passes[1]!.durationFrames--;assert.equal(call(shortRepeat),null);
+});
+
+test("rendered rest cue binds exact selected vocal and cannot leak from a stale preview",()=>{
+ const frames=45*44100;
+ const clock=(id:string):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:(id==="A"?"a":"b").repeat(64),stemChecksums:{vocals:"1".repeat(64),bass:"2".repeat(64),drums:"3".repeat(64),other:"4".repeat(64)},frames,sampleRate:44100,bpm:120,confidence:.95,beatGridMs:Array.from({length:90},(_,i)=>i*500)});
+ const r=planNativeRoleClock({leadSourceId:"B",roleSourceIds:{vocals:"A",bass:"B",drums:"B",other:"B"},clocks:[clock("A"),clock("B")],extendForCompleteDonor:true});assert(r.ok);
+ const plan={nativeRolePlan:r.plan,nativePlanFingerprint:"a".repeat(64)},v=r.plan.roles.find(x=>x.role==="vocals")!;
+ const q={version:"native-vocal-rest-review-v1",stemChecksumSha256:v.stemChecksumSha256,measured:3,boundaryVerified:1,quietCoreOnly:1,coreUnverified:1,cueFrame:v.entryFrame+4*44100,cueKind:"core"};
+ const reply=(review:unknown,fp=plan.nativePlanFingerprint)=>new Response(null,{headers:{"x-waveyard-native-plan":fp,"x-waveyard-vocal-rest-review":JSON.stringify(review)}});
+ const result=withNativeVocalRestReview(reply(q),plan);
+ assert.equal(nativeVocalRestReviewNotice(result)?.cueFrame,q.cueFrame);
+ assert.match(nativeVocalRestReviewNotice(result)!.message,/quiet interior/);
+ for(const bad of [{...q,stemChecksumSha256:"f".repeat(64)},{...q,cueFrame:r.plan.durationFrames},{...q,coreUnverified:2}])assert.equal(nativeVocalRestReviewNotice(withNativeVocalRestReview(reply(bad),result)),null);
+ assert.equal(nativeVocalRestReviewNotice(withNativeVocalRestReview(reply(q,"b".repeat(64)),result)),null);
+ assert.equal(nativeVocalRestReviewNotice(withNativeVocalRestReview(new Response(null),result)),null);
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity");
+ assert.equal(verifyNativeAuditionPlan({...plan,vocalRestReview:q as any},payload).vocalRestReview,undefined);
 });

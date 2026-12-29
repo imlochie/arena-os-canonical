@@ -1,6 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
-import {compareNativeVocalDirections,keepNativeDirectionReceipt,nativeVocalComparisonPosition,nativeDirectionDecisionEvidence,strongerVocalDirection,NativeAuditionRequestError,type NativeAuditionBanks,type NativeBalanceChoice,type NativeDirectionOutcome,type NativeDirectionReceipt} from "./native-source-audition";
+import {compareNativeVocalDirections,keepNativeDirectionReceipt,nativeVocalComparisonPosition,nativeDirectionDecisionEvidence,nativeVocalRestReviewNotice,strongerVocalDirection,NativeAuditionRequestError,type NativeAuditionBanks,type NativeBalanceChoice,type NativeDirectionOutcome,type NativeDirectionReceipt} from "./native-source-audition";
 type Direction="forward"|"reverse";
 type Row={outcome:NativeDirectionOutcome;url:string|null;saved:boolean};
 type Props={projectId:string;vocalId:string;bedId:string;vocalName:string;bedName:string;banks:NativeAuditionBanks;balance:Exclude<NativeBalanceChoice,"deep-vocal">;disabled:boolean;onBusyChange:(busy:boolean)=>void};
@@ -55,7 +55,7 @@ export function NativeDirectionAudition({projectId,vocalId,bedId,vocalName,bedNa
   if(disabled||busy)return;
   const audio=audios.current[direction];if(!audio)return;
   const t=nativeVocalComparisonPosition(Math.max(0,frame/44100-1),audio.duration);
-  if(t===null){setError("The ending is not ready to cue. Wait for the audio to load.");return;}
+  if(t===null){setError("The selected point is not ready to cue. Wait for the audio to load.");return;}
   // A deliberate cue, not a play/keep command. Pause both alternatives
   // and leave the user in control of listening to the repeated section.
   audio.pause();pauseOthers(direction);audio.currentTime=t;setError(null);
@@ -69,13 +69,16 @@ export function NativeDirectionAudition({projectId,vocalId,bedId,vocalName,bedNa
   {rows.map(row=>{
    const {direction,receipt}=row.outcome,forward=direction==="forward",name=forward?`${vocalName} vocals over ${bedName}`:`${bedName} vocals over ${vocalName}`;
    if(!receipt||!row.url)return <div key={direction}><b>{name}</b><p role="status">{row.outcome.error??"Unavailable."}</p></div>;
-   const plan=receipt.plan.nativeRolePlan,v=plan.roles.find(r=>r.role==="vocals")!,p=receipt.plan.automaticVocalOutro,evidence=nativeDirectionDecisionEvidence(receipt.plan);
+   const plan=receipt.plan.nativeRolePlan,v=plan.roles.find(r=>r.role==="vocals")!,p=receipt.plan.automaticVocalOutro,evidence=nativeDirectionDecisionEvidence(receipt.plan),restReview=nativeVocalRestReviewNotice(receipt.plan);
    return <article key={direction} data-testid={`native-direction-${direction}`} style={{marginTop:8}}>
     <b>{name}</b><div>{time(plan.durationFrames/44100)} · {plan.masterBpm.toFixed(1)} BPM · {evidence.rate??"Vocal speed unverified"}{v.pitchSemitones? ` · ${v.pitchSemitones>0?"+":""}${v.pitchSemitones} semitones`:" · original pitch"}</div>
     {evidence.coverage?.status==="sparse"&&<p role="status" data-testid="native-direction-sparse-vocal">Sparse vocal-stem signal: {Math.round(evidence.coverage.fraction*100)}% of active original windows contain measured vocal-role energy. This could be an intentional short vocal or separation residue; audition before keeping.</p>}
     {p&&<p>Complete vocal once, then {Math.round(p.outroFrames/44100)} seconds of original backing.</p>}
     {evidence.vocalRepeat!==null&&<p>Additional vocal repeat begins at {time(evidence.vocalRepeat/44100)}.</p>}
     {evidence.backingRepeat&&<p>All three original backing stems repeat together at {time(evidence.backingRepeat.timelineFrame/44100)} from source {time(evidence.backingRepeat.sourceFrame/44100)}.</p>}
+    {restReview&&<div data-testid="native-direction-vocal-rest-review"><p role="status">{restReview.message}</p>
+      <button type="button" className="button secondary" disabled={disabled||Boolean(busy)} onClick={()=>cueEnding(direction,restReview.cueFrame)}>Cue vocal rest</button>
+    </div>}
     {evidence.tail&&<div data-testid="native-direction-low-vocal-tail">
       <p role="status">The backing repeats for {Math.round(evidence.tail.extensionFrames/44100)} seconds. Only {(evidence.tail.lastQuarterFraction*100).toFixed(1)}% of active original windows in the final source quarter contain measured vocal-role energy. The full voice is preserved; this may be quiet material, an instrumental outro, or separation residue, not confirmed silence.</p>
       <button type="button" className="button secondary" disabled={disabled||Boolean(busy)} onClick={()=>cueEnding(direction,evidence.tail!.repeatFrame)}>Cue repeated ending</button>
