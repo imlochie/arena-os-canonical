@@ -58,6 +58,21 @@ function score<T extends {startMs:number;endMs:number}>(source:readonly Harmonic
   return {first:a.ms?a.sum/a.ms:0,second:b.ms?b.sum/b.ms:0,firstMs:a.ms,secondMs:b.ms,mean:a.ms+b.ms?(a.sum+b.sum)/(a.ms+b.ms):0};
 }
 
+/** Zero-shift support on PCM that has already been placed and rendered.
+ * All windows use the final common clock; do not apply a hypothetical
+ * chroma rotation or inferred donor timing again. */
+export function measureRenderedInstrumentSupport(input:{source:readonly HarmonicSalienceWindow[];retainedBass:readonly BassLineNote[];vocal:readonly HarmonicSalienceWindow[];durationMs:number}){
+ const {durationMs}=input;
+ if(!Number.isFinite(durationMs)||durationMs<=0)return null;
+ const validTime=(w:{startMs:number;endMs:number})=>Number.isFinite(w.startMs)&&Number.isFinite(w.endMs)&&w.startMs>=0&&w.endMs>w.startMs&&w.endMs<=durationMs+1;
+ const source=input.source.filter(w=>valid(w)&&validTime(w)).sort((a,b)=>a.startMs-b.startMs);
+ const vocal=input.vocal.filter(w=>valid(w)&&validTime(w)).sort((a,b)=>a.startMs-b.startMs);
+ const bass=input.retainedBass.filter(n=>validTime(n)&&n.confidence>=.6&&Number.isInteger(n.midiNote)).sort((a,b)=>a.startMs-b.startMs);
+ if(!source.length||!vocal.length||!bass.length)return null;
+ const b=score(source,bass,durationMs,(w,n)=>w.relativeChroma[((n.midiNote%12)+12)%12]!,n=>n.confidence);
+ const v=score(source,vocal,durationMs,(w,n)=>cosine(w.relativeChroma,n.relativeChroma,0));
+ return {bass:b,vocal:v,activeMs:source.reduce((sum,w)=>sum+w.endMs-w.startMs,0)};
+}
 /** Decide one pitched donor role against the retained bass AND the actual
  * placed vocalist, plus any independently retained pitched instruments.
  * A frequency overlap is evidence, not a claim of musical perception.

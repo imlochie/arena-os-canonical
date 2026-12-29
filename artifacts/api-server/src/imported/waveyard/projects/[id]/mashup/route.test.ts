@@ -1876,6 +1876,12 @@ test(
             if(!fitted){assert.equal(r.pitchSemitones,0);assert.equal(r.durationRatio,1);assert.equal(r.entryFrame,0);assert.equal(r.preparedSourceFrames,decodedVocalStem.frames);}
           }
           assert.equal(expectedAssetIds.size,4);
+          if(choice==="other"){
+            const pitch=p.roles.find((r:any)=>r.role==="other").pitchSemitones;
+            const review=proposed.harmony?.renderedInstrumentPitchReview;
+            if(pitch!==0){assert.equal(review?.status,"accepted","A transposed Instruments donor requires actual rendered support");assert.equal(review.candidatePitch,pitch);}
+            if(review&&review.status!=="accepted")assert.equal(pitch,0,"A rejected render cannot retain the proposed pitch");
+          }
           const fingerprint=proposed.nativePlanFingerprint,bound={...rolePayload,nativePlanFingerprint:fingerprint};
           const before=(await dbModule.db.select().from(schema.remixSessions)).length;
           const stale=await call({action:"save",...rolePayload,nativePlanFingerprint:"0".repeat(64)});

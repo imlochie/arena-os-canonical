@@ -1,3 +1,4 @@
+import {reviewNativeInstrumentPitch} from "./native-instrument-render-fit";
 import {PROTECTED_SPECTRAL_CLOCK_MODE,validateNativeProtectedSpectralPlan} from "./protected-spectral-clock-geometry";
 import {detectBassPitchSegments,detectHarmonyTimeline,detectVocalPitchFrames,detectSpectralAttacks} from "../worker-local/analysis-engine";
 import {downsampleToAnalysisPcm,measureVocalBackingPitchBank} from "./mashup";
@@ -227,8 +228,11 @@ export function fitNativeRoleHarmony(input:{plan:NativeRoleClockPlan;clocks:Nati
   for(const x of scored.slice(1))if(x.pitch&&x.score&&(!best.score||
     x.score.bass.first-best.score.bass.first>.035&&x.score.bass.second-best.score.bass.second>.035&&
     x.score.vocal.first>=best.score.vocal.first-.025&&x.score.vocal.second>=best.score.vocal.second-.025))best=x;
+  const renderReview=best.pitch?reviewNativeInstrumentPitch(plan,best.p,selected,best.pitch):null;
+  if(renderReview&&renderReview.status!=="accepted")return {plan,harmony:{status:renderReview.status==="rejected"?"measured":"unavailable",
+   reason:renderReview.reason+" Original Instruments pitch and placement retained.",pitchSemitones:0,scores:best.fit.scores,renderedInstrumentPitchReview:renderReview}};
   return {plan:{...best.p,roles:best.p.roles.map(r=>r.role==="other"?{...r,pitchSemitones:best.pitch}:r)},
-   harmony:{status:best.pitch?"measured":best.fit.status,reason:best.fit.jointVocalPitchSemitones!==undefined?"Joint singer pitch change withheld: the native lead vocalist is immutable.":best.fit.reason,pitchSemitones:best.pitch,scores:best.fit.scores}};
+   harmony:{status:best.pitch?"measured":best.fit.status,reason:renderReview?renderReview.reason:best.fit.jointVocalPitchSemitones!==undefined?"Joint singer pitch change withheld: the native lead vocalist is immutable.":best.fit.reason,pitchSemitones:best.pitch,scores:best.fit.scores,...(renderReview?{renderedInstrumentPitchReview:renderReview}:{})}};
  }
  return unchanged;
 }

@@ -17,6 +17,9 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family*.ts'
       - 'lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-role-harmony.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-instrument-render-fit*.ts'
+      - 'lib/arena/src/lib/waveyard/studio/full-length-instrument-fit*.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-vocal-rest-review*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-recurring-harmony-source.ts'
       - 'lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony*.ts'
@@ -47,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [baseline, genre-contrast]
+        profile: [baseline, genre-contrast, instrument-contrast]
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:

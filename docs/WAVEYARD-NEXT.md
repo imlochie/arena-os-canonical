@@ -499,3 +499,30 @@ See [the sound-quality implementation map](WAVEYARD-SOUND-QUALITY-MAP.md) for th
   boundaries and one more quiet interior. Both retained an uncorroborated
   interval, so the result is a listening cue, not evidence of a lost lyric,
   a proof of groove, or a reason to retrim the vocal.
+
+- Single Instruments-donor transposition now requires actual rendered
+  full-song support on the retained bass and vocalist before applying a
+  nonzero pitch. The existing source-space chroma thresholds remain
+  unchanged; both halves must still improve bass support by 0.12 and retain
+  singer support within 0.03 after the physical render, with at least 95%
+  of baseline overlap. If the proposed placement changes, the candidate
+  must also improve its own untransposed placement. Fail closed to the
+  original pitch **and** placement. On a complete independent CC0
+  Instruments donor, the source scorer selected +4 semitones; actual
+  first-half bass support rose only 0.281→0.366 and second-half singer
+  support fell 0.320→0.274. The new gate rejects that move and retains the
+  original intact singer and rhythm. A separate generated matching-pitch
+  control still accepts a verified move. This is measured tonal evidence
+  and whole-song geometry, not a subjective listening-parity result.
+
+- The full-song CC0 workflow has a separate parallel Instruments-contrast
+  profile: the exact Stumble Bee / Slow Pogo recordings in both directions,
+  each through a complete Standard separation, native Other-only audition,
+  save/reopen and exact export. This specifically exercises the rendered
+  harmonic gate on actual production banks; it does not assume that
+  independent model-role outputs and co-normalized production banks choose
+  the same pitch. A refused role audition or an applied nonzero pitch
+  without verified rendered support fails this new profile. Existing six
+  full-song cases and their acceptance thresholds remain unchanged. The
+  source-only acquisition/identity/license pass was verified locally;
+  complete production execution is a hosted gate, not yet a listening test.

@@ -15,7 +15,7 @@ import { nodeNamedTestPassed, readNodeTestSummary, nodeTestRunAccepted } from ".
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const profile=process.env.WAVEYARD_CC0_ACCEPTANCE_PROFILE??"baseline";
-assert(profile==="baseline"||profile==="genre-contrast","Unknown acceptance profile");
+assert(profile==="baseline"||profile==="genre-contrast"||profile==="instrument-contrast","Unknown acceptance profile");
 const work = resolve(root, "generated-artifacts", "waveyard-full-song-cc0");
 const evidence = resolve(work, "evidence");
 const tsx = resolve(root, "scripts/node_modules/.bin/tsx");
@@ -95,11 +95,22 @@ async function acquireFmaTrack(spec:PinnedCc0Track){
 async function main() {
   type Acquired={id:string;path:string;sha256:string};
   let acquired:Acquired[],pairs:PairSpec[];
-  if(profile==="genre-contrast"){
+  if(profile==="genre-contrast"||profile==="instrument-contrast"){
     const genre=JSON.parse(readFileSync(resolve(root,"scripts/fixtures/waveyard-real-audio/genre-contrast-cc0.json"),"utf8")) as {tracks:PinnedCc0Track[];pairs:PairSpec[];profile:string};
-    assert.equal(genre.profile,profile);assert.equal(genre.tracks.length,3);
-    const verified=await Promise.all(genre.tracks.map(acquireFmaTrack));
-    acquired=verified;pairs=genre.pairs;
+    assert.equal(genre.profile,"genre-contrast");assert.equal(genre.tracks.length,3);
+    const slow=genre.tracks.find(t=>t.id==="loyalty-freak-slow-pogo");
+    assert(slow,"The existing pinned CC0 instrumental recording is required.");
+    const tracks=profile==="instrument-contrast"?[input,slow]:genre.tracks;
+    const verified=await Promise.all(tracks.map(acquireFmaTrack));
+    acquired=verified;
+    // Independent exact real-role investigation found a source-space +4
+    // proposal which did not retain vocal support after actual preparation.
+    // Re-run both orientations with the complete production Standard banks.
+    // Do not require that a different co-normalized bank proposes +4.
+    pairs=profile==="instrument-contrast"?[
+      {label:"instrument-pitch-contrast",donorId:input.id,bedId:slow.id},
+      {label:"instrument-pitch-reverse",donorId:slow.id,bedId:input.id}
+    ]:genre.pairs;
     write("source-provenance.json",{profile,tracks:verified,pairs});
   }else{
     const voice=await acquireFmaTrack(input);
@@ -199,7 +210,7 @@ async function main() {
     assert.equal(run(prefix+"full-source-analysis",["scripts/waveyard-mashup-analysis.ts",
       analysisReportPath,"0","full",donor.path,pairBed.path]).status,0);
     const manifest=resolve(work,prefix+"real-fixture.json");
-    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass","postpunk-hiphop":"other"} as Record<string,string>)[label];
+    const roleComparison=({"hiphop-beat":"drums","postpunk-beat":"bass-other","hiphop-postpunk":"drums-bass","postpunk-hiphop":"other","instrument-pitch-contrast":"other","instrument-pitch-reverse":"other"} as Record<string,string>)[label];
     writeFileSync(manifest,JSON.stringify({acceptanceProfile:"full-length-cc0",vocals:donor,bed:pairBed,analysisReportPath,...(roleComparison?{roleComparison}:{})}));
     const routeReportPath=resolve(evidence,prefix+"route-report.json");
     const route=run(prefix+"real-song-route",["--test","--test-reporter=tap","--test-force-exit",
@@ -232,7 +243,9 @@ async function main() {
       grooveOpening:routeEvidence?.grooveOpening?{status:routeEvidence.grooveOpening.status,lifecycleAccepted:routeEvidence.grooveOpening.lifecycleAccepted===true,
         evidence:routeEvidence.grooveOpening.body?.grooveOpeningEvidence??null}:null,
       roleComparison:routeEvidence?.roleComparison?{choice:routeEvidence.roleComparison.choice,status:routeEvidence.roleComparison.status,
-        reason:routeEvidence.roleComparison.reason??null,lifecycleAccepted:routeEvidence.roleComparison.lifecycleAccepted===true}:null,
+        reason:routeEvidence.roleComparison.reason??null,lifecycleAccepted:routeEvidence.roleComparison.lifecycleAccepted===true,
+        instrumentRenderReview:routeEvidence.roleComparison.harmony?.renderedInstrumentPitchReview??routeEvidence.roleComparison.body?.harmony?.renderedInstrumentPitchReview??null,
+        instrumentPitch:routeEvidence.roleComparison.selectedRoles?.find((r:any)=>r.role==="other")?.pitchSemitones??routeEvidence.roleComparison.body?.nativeRolePlan?.roles?.find((r:any)=>r.role==="other")?.pitchSemitones??null}:null,
       wholeVocalPocket:pocket?{status:pocket.status,reason:pocket.reason,verifiedWindows:pocket.verifiedWindows,attemptedWindows:pocket.attemptedWindows,
         coverage:pocket.coverage,entryFrame:pocket.entryFrame,proposedEntryFrame:pocket.proposedEntryFrame,finalEntryFrame:pocket.finalEntryFrame,
         independentWindowStatus:pocket.windowEvidence?.map((w:any)=>({
@@ -253,6 +266,9 @@ async function main() {
     "Both whole-vocal manual cue lifecycle controls must pass; see retained evidence.");
   if(profile==="genre-contrast")assert(results.find(p=>p.label==="hiphop-beat")?.backingRepeatCue?.lifecycleAccepted===true,"Alternate backing repeat source-range/Studio/export acceptance must pass.");
   if(profile==="genre-contrast")assert(results.some(p=>p.automaticVocalOutro?.selected===true&&p.automaticVocalOutro.lifecycleAccepted===true),"At least one actual genre-contrast arrangement must demonstrate the automatic ending through full render, save, cold reopen and export.");
+  if(profile==="instrument-contrast")assert(results.length===2&&results.every(p=>p.roleComparison?.choice==="other"&&p.roleComparison.status===200&&p.roleComparison.lifecycleAccepted===true&&
+    (p.roleComparison.instrumentPitch===0||p.roleComparison.instrumentRenderReview?.status==="accepted")),
+    "Both complete production Instruments directions must render/reopen/export; a nonzero pitch requires actual rendered fit evidence.");
   assert(separationAccepted&&results.length===pairs.length&&results.every(p=>p.routeAccepted),
     "Full real-song acceptance is not green across all complete pairings; see retained evidence.");
 }
