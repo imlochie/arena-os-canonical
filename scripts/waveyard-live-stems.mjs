@@ -3150,10 +3150,45 @@ try {
       assert.equal(await queued.getAttribute("data-discovery-tempo"),"unknown");
       assert.match(await queued.innerText(),/Tempo uncertain/);
       assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
+      // Real UI key-mode control and preview ranking must agree. A
+      // near-pitch candidate previously disappeared from the automatic list.
+      session.tracks[0].analysis={...session.tracks[0].analysis,musicalKey:"A minor",keyConfidence:.9};
+      session.tracks[1].analysis={...session.tracks[1].analysis,musicalKey:"D major",keyConfidence:.9,
+        isolatedDrumTempo:measured("b-drums")};
+      libraryRows.find(row=>row.id==="c").analysis={...libraryRows.find(row=>row.id==="c").analysis,musicalKey:"C major",keyConfidence:.9};
+      session.keyMatchMode="off";session.keyShifts={};
+      await page.reload({waitUntil:"domcontentloaded"});
+      await library.waitFor();
+      assert.equal(await queued.count(),0,"native mode does not advertise D major as A minor neighbor");
+      assert.equal(await library.getAttribute("data-discovery-key"),"supported");
+      await page.waitForFunction(()=>[...document.querySelectorAll('[data-role="current"] audio')].length===4);
+      const camelot=page.getByTestId("session-key-mode-camelot");
+      const waitModeSaved=mode=>page.waitForResponse(response=>response.url().endsWith(`/api/library/sessions/${sessionId}/state`)
+        &&response.request().method()==="PUT"&&response.request().postDataJSON()?.keyMatchMode===mode);
+      const camelotSaved=waitModeSaved("camelot");
+      await camelot.click();
+      await queued.waitFor();await camelotSaved;
+      assert.equal(await queued.getAttribute("data-discovery-key"),"adaptable");
+      assert.match(await queued.innerText(),/-2 st → C major · audition/);
+      assert.equal(await library.getAttribute("data-discovery-key"),"supported");
+      assert.equal(session.keyMatchMode,"camelot");
+      const keyWheelCell=wheel.getByTestId("camelot-key-8B");
+      await keyWheelCell.evaluate(button=>button.click());
+      await queued.waitFor({state:"detached"});
+      await wheel.getByRole("button",{name:"Back to current mix"}).click();await queued.waitFor();
+      const match=page.getByTestId("session-key-mode-match");
+      const matchSaved=waitModeSaved("match");
+      await match.click();
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-key-mode-match"]')?.getAttribute("aria-pressed")==="true");await matchSaved;
+      await library.waitFor();
+      assert.equal(await library.getAttribute("data-discovery-key"),"tentative");
+      assert.match(await library.innerText(),/A major · compatibility unverified/);
+      assert.equal(await queued.count(),0,"the tonic-matched major is not a supported minor neighbor");
+      assert.equal(session.keyMatchMode,"match");
       assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
       assert.equal(session.currentSessionTrackId,"a");
       assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
-      console.log("PASS: actual discovery UI uses measured current-stem evidence for queue and library, rejects historical bank, and preserves playback/queue.");
+      console.log("PASS: actual discovery UI binds current drum evidence, follows the active key-matching mode, distinguishes adapted and incompatible projected keys, and preserves playback/queue.");
       await context.close();await browser.close();process.exit(0);
     }
     await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });

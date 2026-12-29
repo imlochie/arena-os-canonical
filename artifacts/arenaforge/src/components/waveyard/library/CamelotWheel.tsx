@@ -11,6 +11,8 @@ import {
   type DiscoveryTrack,
 } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 
+import {resolveSessionKeyMatch,type SessionKeyMode} from "@workspace/arena/lib/waveyard/library/session-key-matching";
+
 type CamelotTrack = DiscoveryTrack;
 
 export default function CamelotWheel({
@@ -21,6 +23,8 @@ export default function CamelotWheel({
   tracks,
   libraryTracks,
   disabled = false,
+  keyMode = "off",
+  keyCorrectionAvailable = false,
   onSetNext,
   onAddNext,
 }: {
@@ -31,6 +35,8 @@ export default function CamelotWheel({
   tracks: CamelotTrack[];
   libraryTracks: CamelotTrack[];
   disabled?: boolean;
+  keyMode?: SessionKeyMode;
+  keyCorrectionAvailable?: boolean;
   onSetNext: (sessionTrackId: string) => Promise<void>;
   onAddNext: (trackId: string) => Promise<void>;
 }) {
@@ -46,10 +52,13 @@ export default function CamelotWheel({
   const supportedNext = nextCode !== null && hasDiscoveryConfidence(nextEvidence.keyConfidence);
   const focusCode = chosenCode ?? (supportedLead ? currentCode : null);
   const currentCompatible = useMemo(() => new Set(camelotCompatibleCodes(currentCode)), [currentCode]);
-  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode}),
-    [currentEvidence,tracks,currentTrackId,chosenCode]);
-  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode}),
-    [currentEvidence,libraryTracks,chosenCode]);
+  const projectKey = useMemo(() => keyCorrectionAvailable && (keyMode === "camelot" || keyMode === "match")
+    ? (sourceKey:string) => resolveSessionKeyMatch(keyMode,currentEvidence.key,sourceKey) : undefined,
+    [keyCorrectionAvailable,keyMode,currentEvidence.key]);
+  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode,projectKey}),
+    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey]);
+  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode,projectKey}),
+    [currentEvidence,libraryTracks,chosenCode,projectKey]);
   useEffect(() => setChosenCode(null), [currentTrackId]);
   const chooseKey=(code:CamelotCellCode|null)=>{
     setChosenCode(code);setSessionLimit(24);setLibraryLimit(24);
@@ -120,7 +129,8 @@ export default function CamelotWheel({
         {chosenCode
           ? `Browsing ${chosenCode}; ranked by tempo evidence. This is not a fit to the current mix.`
           : supportedLead
-            ? "Ranked by key and tempo evidence. Tap any key to browse."
+            ? projectKey ? "Ranked by key and tempo; includes modest shifts in your active key mode. Tap a key to browse originals."
+              : "Ranked by key and tempo evidence. Tap any key to browse."
             : "Current key is unconfirmed: tempo-first discovery. Tap any key to narrow results."}
       </p>
       {chosenCode !== null && <button type="button" className="wy-camelot-next" onClick={() => chooseKey(null)}>Back to current mix</button>}

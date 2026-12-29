@@ -105,3 +105,56 @@ test("discovery uses the actual selected drum analysis and does not inherit an o
  const conflicting={...raw,isolatedDrumTempo:{...raw.isolatedDrumTempo,bpm:99,beatGridMs:Array.from({length:32},(_,i)=>Math.round(i*60000/99))}};
  assert.equal(describeDiscoveryTempo(ref,discoverySourceEvidence(conflicting,{selectedDrumStemId:"selected"})).tempo,"unknown","materially conflicting source and isolate abstain");
 });
+
+test("active key matching reveals modest auditable shifts without calling them native fits",async()=>{
+ const {resolveSessionKeyMatch}=await import("./session-key-matching");
+ const rows=[candidate("native","A minor",.9,120,.9),candidate("adapt","D major",.9,120,.9),
+ candidate("far","F# major",.9,120,.9),candidate("uncertain","D major",.3,120,.9),
+ candidate("wide","D major",.9,166,.9),candidate("unknown",null,null,120,.9)];
+ const projectKey=(source:string)=>resolveSessionKeyMatch("camelot",lead.key,source);
+ const ranked=rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,projectKey});
+ assert.equal(ranked[0]!.id,"native");
+ const a=ranked.find(r=>r.id==="adapt")!;assert.equal(a.harmonic,"adaptable");assert.equal(a.projectedSemitones,-2);
+ assert.equal(a.projectedKey,"C major");assert.match(a.keyLabel,/-2 st → C major · audition/);
+ assert.equal(ranked.find(r=>r.id==="uncertain")!.projectedKey,undefined);
+ assert.ok(!ranked.some(r=>r.id==="far"));assert.equal(ranked.at(-1)!.id,"wide");
+ assert.ok(!rankCamelotDiscovery({lead,tracks:rows,chosenCode:null}).some(r=>r.id==="adapt"));
+ const manual=rankCamelotDiscovery({lead,tracks:rows,chosenCode:"8B",projectKey});
+ assert.ok(!manual.some(r=>r.id==="adapt"));assert.ok(manual.every(r=>r.projectedKey===undefined));
+ const weak=rankCamelotDiscovery({lead:{...lead,keyConfidence:.1},tracks:rows,chosenCode:null,projectKey});
+ assert.ok(weak.every(r=>r.projectedKey===undefined));
+});
+
+test("tonic matching cannot advertise original relative major as supported when projected mode differs",async()=>{
+ const {resolveSessionKeyMatch}=await import("./session-key-matching");
+ const rows=[candidate("relative","C major",.9,120,.9),candidate("native","A minor",.9,121,.9),
+  candidate("target","B minor",.9,120,.9),candidate("mode-mismatch","A major",.9,120,.9)];
+ const ranked=rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,projectKey:key=>resolveSessionKeyMatch("match",lead.key,key)});
+ assert.equal(ranked[0]!.id,"native");assert.equal(ranked.find(r=>r.id==="relative")!.harmonic,"tentative");
+ assert.match(ranked.find(r=>r.id==="relative")!.keyLabel,/A major · compatibility unverified/);
+ assert.equal(ranked.find(r=>r.id==="target")!.harmonic,"adaptable");
+ assert.ok(!ranked.some(r=>r.id==="mode-mismatch"));
+});
+
+test("every active key-mode projection respects the actual resulting key neighborhood",async()=>{
+ const {resolveSessionKeyMatch}=await import("./session-key-matching");
+ for(const leadCell of CAMELOT_CELLS)for(const mode of ["camelot","match"] as const){
+   const current={...lead,key:leadCell.key};
+   const tracks=CAMELOT_CELLS.map(cell=>candidate(cell.code,cell.key,.9,120,.9));
+   const neighbors=camelotCompatibleCodes(leadCell.code);
+   const rows=rankCamelotDiscovery({lead:current,tracks,chosenCode:null,projectKey:key=>resolveSessionKeyMatch(mode,current.key,key)});
+   for(const r of rows){
+    const expected=resolveSessionKeyMatch(mode,current.key,r.key);
+    assert.equal(r.projectedKey,expected.targetKey);
+    assert.equal(r.projectedSemitones,expected.semitones);
+    const compatible=neighbors.includes(camelotCodeForKey(expected.targetKey)!);
+    if(r.harmonic==="supported")assert.ok(compatible&&expected.semitones===0);
+    if(r.harmonic==="adaptable")assert.ok(compatible&&Math.abs(expected.semitones!)>0&&Math.abs(expected.semitones!)<=3);
+    if(!neighbors.includes(camelotCodeForKey(r.key)!))assert.equal(r.harmonic,"adaptable");
+   }
+   const expected=tracks.filter(t=>neighbors.includes(camelotCodeForKey(t.key)!)||(()=>{
+    const p=resolveSessionKeyMatch(mode,current.key,t.key);return !!p.semitones&&Math.abs(p.semitones)<=3&&neighbors.includes(camelotCodeForKey(p.targetKey)!);
+   })());
+   assert.equal(rows.length,expected.length,mode+" "+leadCell.key);
+ }
+});

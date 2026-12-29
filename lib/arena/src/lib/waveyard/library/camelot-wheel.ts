@@ -56,12 +56,15 @@ export type DiscoveryEvidence = {
 };
 export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
-export type DiscoveryKey = "supported" | "tentative" | "unknown";
+export type DiscoveryKey = "supported" | "adaptable" | "tentative" | "unknown";
+export type DiscoveryKeyProjection = { semitones: number | null; targetKey: MusicalKey | null };
 export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
   tempo: DiscoveryTempo;
   harmonic: DiscoveryKey;
   tempoLabel: string;
   keyLabel: string;
+  projectedKey?: MusicalKey;
+  projectedSemitones?: number;
 };
 
 export const hasDiscoveryConfidence = (value: number | null | undefined): boolean =>
@@ -91,6 +94,8 @@ export function describeDiscoveryTempo(lead: DiscoveryEvidence, candidate: Disco
 export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   lead: DiscoveryEvidence; tracks: readonly T[]; currentTrackId?: string;
   chosenCode: string | null;
+  /** Actual active player key resolver, supplied only when correction is enabled and available. */
+  projectKey?: (sourceKey: string) => DiscoveryKeyProjection;
 }): DiscoveryCandidate<T>[] {
   const currentCode = camelotCodeForKey(input.lead.key);
   const supportedLead = currentCode !== null && hasDiscoveryConfidence(input.lead.keyConfidence);
@@ -104,23 +109,48 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
     // A user-selected wheel neighborhood is strict. In the automatic
     // shortlist, an unknown key is exploratory rather than silently lost.
     if (input.chosenCode !== null && (code === null || !neighbors.has(code))) continue;
-    if (focus !== null && code !== null && !neighbors.has(code) && hasDiscoveryConfidence(track.keyConfidence)) continue;
-    const harmonic: DiscoveryKey = code !== null && neighbors.has(code)
-      ? hasDiscoveryConfidence(track.keyConfidence) && (input.chosenCode !== null || supportedLead)
-        ? "supported" : "tentative"
-      : code !== null && !hasDiscoveryConfidence(track.keyConfidence) ? "tentative" : "unknown";
-    const keyLabel = harmonic === "supported"
-      ? input.chosenCode !== null ? "Chosen key neighborhood" : "Supported key neighborhood"
-      : harmonic === "tentative" ? "Key estimate uncertain" : "Key relationship unknown";
+    const sourceSupported = code !== null && hasDiscoveryConfidence(track.keyConfidence);
+    const sourceNeighbor = code !== null && neighbors.has(code);
+    // Manual wheel browsing is deliberately a filter on the original key.
+    // Only the actual enabled player mode may provide an audition projection.
+    // A mode cannot change major into minor, nor guarantee a chord sequence.
+    const projection = input.chosenCode === null && supportedLead && sourceSupported && track.key
+      ? input.projectKey?.(track.key) : undefined;
+    const targetCode = projection ? camelotCodeForKey(projection.targetKey) : null;
+    const projectedShift = projection?.semitones;
+    const validProjection = targetCode !== null && typeof projectedShift === "number"
+      && Number.isInteger(projectedShift) && Math.abs(projectedShift) <= 6;
+    const targetNeighbor = validProjection && neighbors.has(targetCode!);
+    const boundedAdaptation = targetNeighbor && projectedShift !== 0 && Math.abs(projectedShift!) <= 3;
+    // Do not widen automatic discovery merely because key correction exists.
+    // At most three semitones is a useful conservative exploration candidate.
+    // A native neighbor shifted out of the neighborhood remains visible but
+    // must no longer be called a supported match.
+    if (focus !== null && sourceSupported && !sourceNeighbor && !boundedAdaptation) continue;
+    const harmonic: DiscoveryKey = boundedAdaptation ? "adaptable"
+      : sourceNeighbor && sourceSupported && (input.chosenCode !== null || supportedLead)
+        ? projection && (!validProjection || !targetNeighbor || projectedShift !== 0) ? "tentative" : "supported"
+        : (sourceNeighbor || (code !== null && !sourceSupported)) ? "tentative" : "unknown";
+    const pitchLabel = validProjection
+      ? `${projectedShift! > 0 ? "+" : ""}${projectedShift} st → ${projection!.targetKey}` : null;
+    const keyLabel = harmonic === "adaptable"
+      ? `Key mode: ${pitchLabel} · audition`
+      : harmonic === "supported"
+        ? input.chosenCode !== null ? "Chosen key neighborhood" : "Supported key neighborhood"
+        : harmonic === "tentative"
+          ? projection ? pitchLabel ? `Key mode: ${pitchLabel} · compatibility unverified` : "Key correction unverified"
+            : "Key estimate uncertain"
+          : "Key relationship unknown";
     const { tempo, label: tempoLabel } = describeDiscoveryTempo(input.lead, track);
-    // A verified key alone does not justify a large rate change. A supported
-    // near/half-double pace with an unknown key is an audition candidate,
-    // not less useful than a distant track mislabeled as a perfect match.
+    // Native supported candidates still win. A bounded pitch adaptation is
+    // not equal to a native fit, and cannot justify a large rate change.
     const tier = tempo === "wide" ? 7
       : harmonic === "supported" ? ({ close: 0, "half-double": 1, adapt: 2, unknown: 4 } as const)[tempo]
+      : harmonic === "adaptable" ? ({close:2.5,"half-double":3.5,adapt:5.5,unknown:6.5} as const)[tempo]
       : ({ close: 3, "half-double": 3, adapt: 5, unknown: 6 } as const)[tempo];
-    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel }, tier,
-      keyOrder: focus !== null && code === focus ? 0 : code !== null ? 1 : 2, index });
+    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,
+      ...(validProjection ? {projectedKey:projection!.targetKey!,projectedSemitones:projectedShift!}: {}) }, tier,
+      keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, index });
   }
   return result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.index - b.index).map(x => x.row);
 }

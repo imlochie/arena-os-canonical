@@ -7609,6 +7609,8 @@ export default function SessionExperience({
                 tracks={discoveryTracks}
                 libraryTracks={discoveryLibrary}
                 disabled={phase === "fading"}
+                keyMode={keyMode}
+                keyCorrectionAvailable={liveKeyMatchingAvailable}
                 onSetNext={setSessionTrackAsNext}
                 onAddNext={setLibraryTrackAsNext}
               />

@@ -2,6 +2,29 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-29 AEST: discovery follows the active key-matching mode
+
+The automatic shortlist previously filtered known non-neighbor original
+keys even if the selected live Camelot mode could adapt them by a small
+pitch shift. It could also rank the original relative major as supported
+when Match Key would shift it into a non-neighbor major at the lead tonic.
+The actual player's existing key resolver now supplies discovery projections
+only when live correction is enabled and both key estimates are confident.
+The automatic shortlist can include a resulting compatible key within
+three semitones, visibly marked as an audition adaptation, not a native
+or verified chord fit. Off/Preserve retain the original shortlist;
+manual wheel browsing still filters the original key. Changed backing,
+stale/unknown keys and uncertain confidence cannot borrow an adaptation.
+
+A real WebKit player regression switched Off → Camelot → Match Key:
+D major appeared with a -2 semitone C major audition proposal, the
+original relative-major C major was correctly downgraded under Match Key
+to an unverified A major, and manual browsing still filtered source
+keys. No playback or queue reorder occurred; both mode choices persisted.
+All 16 focused key/discovery tests passed, including every 24 × 24 key
+pair in both active modes; UI typecheck passed. This is a stronger
+discovery shortlist, not proof of harmonic or listening parity.
+
 ## 2026-12-29 AEST: ordinary Full Length frequency agreement and bounded isolated PCM recovery
 
 The same complete rights-verified CC0 Deep banks exposed an ordinary Full
