@@ -27,6 +27,7 @@ import {verifyNativeDeepRepeatPitch} from "./native-deep-vocal-harmony";
 import {validateNativeExtendedVocalEntry} from "./native-extended-vocal-entry-geometry";
 import {validateNativeVocalPitchProof} from "./native-vocal-pitch-proof";
 import {validatePhysicalDrumClockPlan} from "./native-drum-physical-clock";
+import {measurePhysicalDrumRestartEdge} from "./native-drum-physical-clock";
 import {validateNativeMelodicRestartPlan} from "./native-melodic-restart";
 import {validateNativeBassQuietRestartPlan} from "./native-bass-quiet-restart";
 import {measureNativeSilentEdges} from "./native-silent-edge";
@@ -179,7 +180,13 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
   throw Error("Deep backing must preserve all five original accompaniment lanes.");
  return roles;
 }
+function verifyTripletRestartSource(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]){
+ const e=plan.nativeMelodicRestart;if(e?.kind!=="measured-triplet-grid-v1")return;
+ const drum=stems.find(s=>s.role==="drums"&&s.sourceId===e.sourceId&&s.sourceChecksumSha256===e.sourceChecksumSha256&&s.stemChecksumSha256===e.drumChecksumSha256&&s.sampleRate===44100&&s.pcm.length===e.sourceFrames*2);
+ if(!drum||JSON.stringify(measurePhysicalDrumRestartEdge(drum.pcm))!==JSON.stringify(e.edge))throw Error("The verified triplet drum seam no longer matches its source.");
+}
 export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleRenderResult{
+ verifyTripletRestartSource(plan,stems);
  if(plan.deepVocalBalance?.status==="applied")throw Error("Deep vocal automation requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
@@ -204,6 +211,7 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
  * nonlinear limiter processing into each stem. Reserve true-peak headroom
  * and preserve the final source samples, including the end of the lead. */
 export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],onPrepared?:PreparedRoleObserver){
+ verifyTripletRestartSource(plan,stems);
  const balance=plan.deepVocalBalance;
  const changed=balance?.status==="applied";
  if(balance&&!plan.nativeDeepBacking||changed&&(!balance.points?.length||balance.points.length>1024||!Number.isFinite(balance.masterGain)||balance.masterGain!<=0||balance.masterGain!>1||

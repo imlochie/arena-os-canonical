@@ -133,6 +133,8 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-backing-repeat-cue.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-backing-repeat-offset.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-melodic-restart.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-melodic-cross-meter.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-melodic-triplet-restart.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-groove-opening.test.ts \
             ../lib/arena/src/lib/waveyard/library/session-logic.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-risk.test.ts \

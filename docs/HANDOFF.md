@@ -2,6 +2,36 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-30 AEST: cross-meter melodic group with exact drum continuation
+
+An out-of-domain ordinary fit may miss a physically supported near-unity
+2:3 or 3:2 group relationship. Fixed, independently active source bands
+of the actual retained drums, incoming bass and incoming Instruments must
+corroborate the same candidate in all four quarters. The exact selected
+roles and source clocks remain bound. Previously admissible ordinary rates
+are not changed; no reference recording enters the proposed arrangement.
+
+When the complete melodic donor is longer than the native lead and the
+existing constant physical restart is refused, an independently verified
+triplet source grid may support a contiguous quiet-edge drum prefix repeat.
+Require the original mix and isolated drums to independently establish
+triplet phase in fixed low and upper bands against straight-subdivision
+controls. Preserve the original non-affine beat geometry, choose the
+earliest physical-boundary-compatible safe restart, and require complete
+actual incoming role phase, pitch, dynamics and relative attack evidence.
+Grouped beat units retain the original per-native-beat phase tolerance.
+The native vocalist plays once, the complete two-role donor is retained,
+and all source identities and exact clip frame geometry remain explicit.
+
+A private already-separated real source comparison formerly refused the
+ordinary route. The revised ordinary API completed the full arrangement
+and kept five editable exact source clips; cold reopen and 44.1kHz export
+reproduced the preview within one 16-bit audio sample level on average.
+This is engineering evidence, not a listening or commercial parity
+claim. The reference endpoint is different; broader held-out listening
+and actual browser audition still need verification. Only numerical
+regression tests are published, not the private music or captures.
+
 ## 2026-12-30 AEST: separate release and echo ending audition
 
 A technically aligned final prefix can still interrupt an audible word.

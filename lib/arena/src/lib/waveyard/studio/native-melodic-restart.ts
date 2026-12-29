@@ -1,3 +1,4 @@
+import {validateNativeTripletMelodicRestart,type NativeTripletMelodicRestart} from "./native-melodic-triplet-restart";
 import {weightedPulseEnvelope,measureCoherentPulse,pulseWrap} from "./native-coherent-pulse";
 import {measureAliasTimelinePulse} from "./native-meter-alias";
 import {measurePhysicalDrumRestartEdge} from "./native-drum-physical-clock";
@@ -9,13 +10,15 @@ type Pulse=NonNullable<ReturnType<typeof measureCoherentPulse>>;
 type Edge=NonNullable<ReturnType<typeof measurePhysicalDrumRestartEdge>>;
 type Row={strength:number;errorMs:number};
 type RestartPulse={training:{strength:number;phaseDegrees:number};quarters:Row[];before:Row;head:Row;firstActive?:Row&{start:number};quietHead:boolean};
-export type NativeMelodicRestart={
+export type LegacyNativeMelodicRestart={
+ kind?:undefined;
  sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;sourceFrames:number;
  bpm:number;interceptMs:number;nativeFull:Pulse;nativeDouble:Pulse;originalDouble:Pulse;
  restartFrame:number;gapFrames:number;edge:Edge;headLevels:number[];
  fullPulse:RestartPulse;doublePulse:RestartPulse;
  physicalSubdivisionOnly?:{acceptedSemanticBpm:number;originalTimeline:RestartPulse};
 };
+export type NativeMelodicRestart=LegacyNativeMelodicRestart|NativeTripletMelodicRestart;
 const ms=(f:number)=>f/44.1;
 const finite=(x:number)=>Number.isFinite(x);
 // A measured subdivision is twice the physical source tempo, not a second song tempo.
@@ -55,6 +58,8 @@ const continuousDonor=(p:NativeRolePlacement,n:number)=>!p.native&&p.entryFrame>
 /** Only the native drums repeat. The singer plays once and the complete incoming
  * melodic pair shares source timing. This is checked again on every render. */
 export function validateNativeMelodicRestartPlan(plan:NativeRoleClockPlan,allowPitched=false):boolean{
+ if(plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1")return validateNativeTripletMelodicRestart(plan,allowPitched);
+ if(plan.nativeMelodicRestart?.kind!==undefined)return false;
  const e=plan.nativeMelodicRestart,v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),b=plan.roles.find(r=>r.role==="bass"),o=plan.roles.find(r=>r.role==="other"),n=plan.durationFrames;
  if(!e||!v||!d||!b||!o||plan.roles.length!==4||plan.nativeDeepBacking||plan.nativeBackingRestart||plan.nativeMeterAlias||plan.nativeDrumPhysicalClock||
   !v.native||!d.native||b.native||o.native||v.sourceId!==plan.leadSourceId||d.sourceId!==v.sourceId||b.sourceId===v.sourceId||o.sourceId!==b.sourceId||
@@ -121,14 +126,14 @@ export function fitNativeMelodicRestart(input:{plan:NativeRoleClockPlan;clocks:r
   for(let s=0;!raw&&restart+s+20000<full;s+=5000){const p=at(restart+s,restart+s+20000);if(p.strength>=.1&&Math.abs(p.errorMs)<=60&&level(s,s+20000)>-40){firstActive={start:s,...p};break;}}
   return {training,quarters,before,head,quietHead:!raw&&headLevels.every(v=>v<=-40),...(firstActive?{firstActive}:{})};
  };
- const nativeMelodicRestart:NativeMelodicRestart={sourceId:lead.sourceId,sourceChecksumSha256:lead.sourceChecksumSha256,drumChecksumSha256:nativeDrums.stemChecksumSha256,
+ const nativeMelodicRestart:LegacyNativeMelodicRestart={sourceId:lead.sourceId,sourceChecksumSha256:lead.sourceChecksumSha256,drumChecksumSha256:nativeDrums.stemChecksumSha256,
   sourceFrames:lead.frames,bpm,interceptMs:ref.interceptMs,nativeFull:m1,nativeDouble:m2,originalDouble:r2,restartFrame,gapFrames,edge,headLevels,fullPulse:measure(bpm),doublePulse:measure(bpm*2),...(!ordinary?{physicalSubdivisionOnly:{acceptedSemanticBpm:ref.bpm,originalTimeline:measure(bpm*2,nativeOriginal,true)}}:{})};
  const first={timelineStartFrame:0,durationFrames:lead.frames,sourceOffsetFrame:0,sourceDurationFrames:lead.frames,tempoMap:null};
  const result={...plan,masterBpm:bpm,nativeMelodicRestart,roles:plan.roles.map(r=>r.role==="drums"?{...r,nativeBackingRestartGapFrames:gapFrames,passes:[first,{timelineStartFrame:restartFrame,durationFrames:plan.durationFrames-restartFrame,sourceOffsetFrame:0,sourceDurationFrames:plan.durationFrames-restartFrame,tempoMap:null}]}:r)};
  return validateNativeMelodicRestartPlan(result)?result:refuse("held-out-phase","The proposed restart does not preserve independently held-out source rhythm and exact arrangement geometry.",{bpm,physicalSubdivisionOnly:!ordinary,restartFrame,gapFrames,fullPulse:nativeMelodicRestart.fullPulse,doublePulse:nativeMelodicRestart.doublePulse,originalTimeline:nativeMelodicRestart.physicalSubdivisionOnly?.originalTimeline});
 }
 export function nativeMelodicRestartGrid(plan:NativeRoleClockPlan):number[]|null{
- if(!validateNativeMelodicRestartPlan(plan,true))return null;
+ if(!validateNativeMelodicRestartPlan(plan,true)||plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1")return null;
  const e=plan.nativeMelodicRestart!,period=60000/e.bpm,grid:number[]=[];
  for(let k=Math.ceil(-e.interceptMs/period);e.interceptMs+k*period<=ms(plan.durationFrames);k++)grid.push(e.interceptMs+k*period);
  return grid;

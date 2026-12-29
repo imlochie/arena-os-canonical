@@ -1,3 +1,4 @@
+import {nativeTripletMelodicGroupGrid} from "./native-melodic-triplet-restart";
 import {detectSpectralAttacks} from "../worker-local/analysis-engine";
 import {downsampleToAnalysisPcm} from "./mashup";
 import {measureNativePhaseTransfer,type PhaseTransferReport} from "./native-role-phase-transfer";
@@ -49,12 +50,19 @@ function shape(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],select
 export function verifyMelodicGroupPhase(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[]){
  const s=shape(plan,clocks,selected);if(!s)return null;
  const {bass,lead,donor,b,o}=s;
- const leadGrid=plan.nativeMelodicRestart?nativeMelodicRestartGrid(plan):lead.beatGridMs;
- if(!leadGrid)return null;
+ const restart=plan.nativeMelodicRestart,grouped=restart?.kind==="measured-triplet-grid-v1";
+ if(grouped&&JSON.stringify(restart.sourceGridMs)!==JSON.stringify(lead.beatGridMs))return null;
+ const physical=grouped?nativeTripletMelodicGroupGrid(plan):plan.nativeMelodicRestart?nativeMelodicRestartGrid(plan):lead.beatGridMs;
+ if(!physical)return null;
+ const leadGrid=grouped?physical:plan.crossPulse?physical.filter((_,i)=>i%plan.crossPulse!.leadBeats===0):physical;
+ const donorGrid=plan.crossPulse?donor.beatGridMs.filter((_,i)=>i%plan.crossPulse!.donorBeats===0):donor.beatGridMs;
+ // Grouped beat coordinates span more milliseconds than a native beat. Keep
+ // the original per-native-beat error tolerance, not a looser group bound.
+ const phaseScale=plan.crossPulse?.leadBeats??1;
  const role=(pcm:Float32Array):PhaseRole|null=>{
   const attacks=detectSpectralAttacks(downsampleToAnalysisPcm(pcm));
-  const first=measureNativePhaseTransfer({sourceGrid:donor.beatGridMs,leadGrid,sourceDurationMs:ms(donor.frames),leadDurationMs:ms(plan.durationFrames),attacks,durationRatio:bass.durationRatio,entryMs:ms(bass.entryFrame)});
-  if(!first?.stable||first.sourceCoverage<.90)return null;
+  const first=measureNativePhaseTransfer({sourceGrid:donorGrid,leadGrid,sourceDurationMs:ms(donor.frames),leadDurationMs:ms(plan.durationFrames),attacks,durationRatio:bass.durationRatio,entryMs:ms(bass.entryFrame)});
+  if(!first?.stable||first.sourceCoverage<.90||first.quarter.some(q=>q.meanAbsoluteBeats>.1/phaseScale||q.p90AbsoluteBeats>.2/phaseScale))return null;
   const repeats:Repeat[]=[];
   for(const p of bass.passes.slice(1)){
    const candidates=attacks.filter(a=>a.confidence>=.5&&a.strength>=.15&&a.timestampMs>=0&&a.timestampMs<ms(p.sourceDurationFrames)).flatMap(a=>{
@@ -64,13 +72,13 @@ export function verifyMelodicGroupPhase(plan:NativeRoleClockPlan,clocks:readonly
    if(candidates.length<40)return null;
    const nearestBeat=Math.round(quantile(candidates,.5)),errors=candidates.map(x=>Math.abs(x-nearestBeat));
    const meanAbsoluteBeats=errors.reduce((a,b)=>a+b,0)/errors.length,p90AbsoluteBeats=quantile(errors,.9);
-   if(meanAbsoluteBeats>.1||p90AbsoluteBeats>.2)return null;
+   if(meanAbsoluteBeats>.1/phaseScale||p90AbsoluteBeats>.2/phaseScale)return null;
    repeats.push({events:candidates.length,meanAbsoluteBeats,p90AbsoluteBeats,nearestBeat});
   }
   return {first,repeats};
  };
  const bp=role(b.pcm),op=role(o.pcm);
- if(!bp||!op||Math.abs(bp.first.trainingOffsetBeats-op.first.trainingOffsetBeats)>.1||bp.repeats.some((r,i)=>r.nearestBeat!==op.repeats[i]?.nearestBeat))return null;
+ if(!bp||!op||Math.abs(bp.first.trainingOffsetBeats-op.first.trainingOffsetBeats)>.1/phaseScale||bp.repeats.some((r,i)=>r.nearestBeat!==op.repeats[i]?.nearestBeat))return null;
  return {bass:bp,other:op};
 }
 /** The Instruments band naturally loses a little energy during overlap-add.

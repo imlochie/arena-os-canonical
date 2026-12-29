@@ -56,6 +56,8 @@ import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
 import { planNativeRoleClock, fusedNativeBassPlan, NATIVE_ROLES, NATIVE_DEEP_ROLES, type NativePhysicalRole, type NativeRoleClock, type NativeRole } from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {measureSelectedVocalFrequency,createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
+import {fitNativeTripletMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-triplet-restart";
+import {measureNativeMelodicCrossMeter} from "@workspace/arena/lib/waveyard/studio/native-melodic-cross-meter";
 import {fitNativeDrumAttackPreparation} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
 import {measureDrumBandClock,drumBandClockPreserved} from "@workspace/arena/lib/waveyard/studio/drum-band-clock-evidence";
 import {fitNativeVariableDrum,type VerifiedClockOriginal} from "@workspace/arena/lib/waveyard/studio/native-variable-drum-fit";
@@ -1705,6 +1707,7 @@ const nativePhysicalSourceCache=new NativeAnalysisCache<PhysicalSourcePulse>(8);
 const nativePhysicalDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumPhysicalClock>>(4);
 const nativeSharedClockDrumCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitSharedClockDrumRestart>}>(4);
 const nativeMelodicOriginalCache=new NativeAnalysisCache<ReturnType<typeof weightedPulseEnvelope>>(4);
+const nativeMelodicCrossMeterCache=new NativeAnalysisCache<ReturnType<typeof measureNativeMelodicCrossMeter>>(4);
 const nativeMelodicRestartCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMelodicRestart>;refusal:NativeMelodicRestartRefusal|null}>(4);
 const nativeCoherentRhythmCache=new NativeAnalysisCache<ReturnType<typeof fitNativeCoherentRhythmGroup>>(2);
 const nativeRhythmSourceBudgetCache=new NativeAnalysisCache<NativeRhythmSourceBudget>(4);
@@ -2131,7 +2134,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const drumPcm=await stemPcm(drumAsset.storageKey,drumAsset.checksumSha256).catch(()=>null);
           if(!drumPcm || drumPcm.length!==verified.pcm.length)
             return Response.json({error:"Verified full-source drum timing is unavailable."},{status:422});
-          if(id===nativeLeadId&&coherentGroupRequested)nativeFullOriginal=verified.pcm;
+          if(id===nativeLeadId&&(coherentGroupRequested||melodicGroupRequested))nativeFullOriginal=verified.pcm;
           if(id===nativeLeadId&&melodicGroupRequested){
             const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["melodic-original-envelope-v1",id,verified.checksumSha256,verified.pcm.length/2]);
             nativeMelodicOriginal=nativeMelodicOriginalCache.remember(key,()=>weightedPulseEnvelope(verified.pcm),()=>true);
@@ -2240,6 +2243,24 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const backing={frameMs:a.frameMs,envelope:a.envelope.map((x,i)=>(x+b.envelope[i]!)/2)};
           crossPulse=proposeNativeCrossPulse({leadBpm:nativeClock.bpm,donorBpm:donorClock.bpm,usualRatio:ordinary.ratio,
             lead:backing,donor:onsetEnvelope(downsampleToAnalysisPcm(donorDrums.pcm))});
+        }
+        // A near-unity 2:3/3:2 melodic group may be independently apparent
+        // in fixed selected-role bands even when the broadband onset
+        // envelope hides it. This only opens the existing candidate clock;
+        // every later native restart, phase, pitch and actual preparation
+        // check remains mandatory. Previously supported rates are untouched.
+        if(!crossPulse&&melodicGroupRequested&&(ordinary.ratio<.75||ordinary.ratio>1.33)){
+          const retainedDrums=selected.find(r=>r.sourceId===nativeLeadId&&r.role==="drums");
+          const incomingBass=selected.find(r=>r.sourceId===donorClock.sourceId&&r.role==="bass");
+          const incomingOther=selected.find(r=>r.sourceId===donorClock.sourceId&&r.role==="other");
+          if(retainedDrums&&incomingBass&&incomingOther){
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+              ["selected-melodic-cross-meter-v1",clocks,[retainedDrums,incomingBass,incomingOther].map(verifiedRoleMetadata)]);
+            try{
+              const witness=nativeMelodicCrossMeterCache.remember(key,()=>measureNativeMelodicCrossMeter({lead:nativeClock,donor:donorClock,leadDrums:retainedDrums,donorBass:incomingBass,donorOther:incomingOther}),()=>true);
+              if(witness)crossPulse=witness.crossPulse;
+            }catch{/* Keep the baseline refusal if independent evidence fails. */}
+          }
         }
         // Bass + drums replaced on one source clock must stay together.
         // Verify the remaining original melodic rhythm, not an unselected
@@ -2374,11 +2395,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(melodicGroupRequested&&proposal.plan.durationFrames>nativeClock.frames&&nativeMelodicOriginal){
           const retained=selected.find(s=>s.sourceId===nativeLeadId&&s.role==="drums");
           if(!retained)return Response.json({error:"The complete native drum performance is unavailable."},{status:422});
-          const restartKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-melodic-restart-v2",proposal.plan,clocks,selected.map(verifiedRoleMetadata)]);
+          const restartKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-melodic-restart-v3",proposal.plan,clocks,selected.map(verifiedRoleMetadata)]);
           const base=proposal.plan;
           const restart=nativeMelodicRestartCache.remember(restartKey,()=>{
             let refusal:NativeMelodicRestartRefusal|null=null;
-            const plan=fitNativeMelodicRestart({plan:base,clocks,nativeDrums:retained,nativeOriginal:nativeMelodicOriginal!},reason=>{refusal=reason;});
+            let plan=fitNativeMelodicRestart({plan:base,clocks,nativeDrums:retained,nativeOriginal:nativeMelodicOriginal!},reason=>{refusal=reason;});
+            // An independently measured triplet source may not have a stable
+            // straight subdivision. Never replace an accepted legacy restart.
+            // Preserve the original non-affine grid and the complete singer
+            // and drum performance; the incoming pair must still independently
+            // verify all mapped attacks, pitches and prepared levels.
+            if(!plan&&base.crossPulse&&nativeFullOriginal){
+              try{plan=fitNativeTripletMelodicRestart({plan:base,clocks,nativeDrums:retained,nativeOriginal:{pcm:nativeFullOriginal,sourceChecksumSha256:nativeClock.sourceChecksumSha256}});}
+              catch{/* Keep the original refusal on an unavailable alternate. */}
+            }
             return {plan,refusal};
           },()=>true);
           if(!restart.plan)return Response.json({error:restart.refusal?.message??"The complete native drum restart did not independently verify musical timing and quiet source edges.",nativeMelodicRestartEvidence:restart.refusal},{status:422});

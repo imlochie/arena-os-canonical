@@ -460,6 +460,8 @@
     "./lib/waveyard/studio/composition-profile.test": "./src/lib/waveyard/studio/composition-profile.test.ts",
     "./lib/waveyard/studio/composed-bed-sections.test": "./src/lib/waveyard/studio/composed-bed-sections.test.ts",
     "./lib/waveyard/studio/native-cross-pulse": "./src/lib/waveyard/studio/native-cross-pulse.ts",
+    "./lib/waveyard/studio/native-melodic-cross-meter": "./src/lib/waveyard/studio/native-melodic-cross-meter.ts",
+    "./lib/waveyard/studio/native-melodic-triplet-restart": "./src/lib/waveyard/studio/native-melodic-triplet-restart.ts",
     "./lib/waveyard/studio/native-grid-subdivision": "./src/lib/waveyard/studio/native-grid-subdivision.ts",
     "./lib/waveyard/studio/native-role-phase-transfer": "./src/lib/waveyard/studio/native-role-phase-transfer.ts",
     "./lib/waveyard/studio/native-drum-entry": "./src/lib/waveyard/studio/native-drum-entry.ts",

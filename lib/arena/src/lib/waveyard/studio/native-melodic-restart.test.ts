@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {validateNativeMelodicRestartPlan,nativeMelodicRestartGrid} from "./native-melodic-restart";
+import {validateNativeMelodicRestartPlan,nativeMelodicRestartGrid,type LegacyNativeMelodicRestart} from "./native-melodic-restart";
 import {donorClipTempoMap} from "./local-tempo-map";
 import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
 // Metadata-only clock and proof controls. No audio is generated.
-function fixture(bpm=100,leadSeconds=100):NativeRoleClockPlan{
+type LegacyPlan=NativeRoleClockPlan&{nativeMelodicRestart:LegacyNativeMelodicRestart};
+function fixture(bpm=100,leadSeconds=100):LegacyPlan{
  const sr=44100,lead=sr*leadSeconds-2000,n=sr*(leadSeconds+45),period=60000/bpm,restartFrame=Math.round(Math.ceil(lead/44.1/period)*period*44.1),gapFrames=restartFrame-lead;
  // Near 100 sec must end just before a full pulse. Choose a bounded frame geometry.
  const source="a".repeat(64),drumHash="b".repeat(64),donor="c".repeat(64);
@@ -48,7 +49,7 @@ import {melodicSubdivisionClock} from "./native-melodic-restart";
 test("a verified physical subdivision preserves two-pulse restart cycles without claiming a semantic accent",()=>{
  const p=fixture(),e=p.nativeMelodicRestart!;
  const raw={...e.doublePulse,head:{strength:.2,errorMs:10},quietHead:false,firstActive:undefined};
- const extended:NativeRoleClockPlan={...p,nativeMelodicRestart:{...e,nativeFull:{...e.nativeFull,stable:false,train:.03},physicalSubdivisionOnly:{acceptedSemanticBpm:100,originalTimeline:raw}}};
+ const extended:LegacyPlan={...p,nativeMelodicRestart:{...e,nativeFull:{...e.nativeFull,stable:false,train:.03},physicalSubdivisionOnly:{acceptedSemanticBpm:100,originalTimeline:raw}}};
  assert.equal(validateNativeMelodicRestartPlan(extended),true);
  assert.deepEqual(nativeMelodicRestartGrid(extended),nativeMelodicRestartGrid(p));
  assert.equal(validateNativeMelodicRestartPlan({...extended,nativeMelodicRestart:{...extended.nativeMelodicRestart!,physicalSubdivisionOnly:undefined}}),false);
@@ -95,7 +96,7 @@ test("production restart planner accepts a physically corroborated pulse train a
  const reasons:NativeMelodicRestartRefusal[]=[];
  const nativeDrums={role:"drums" as const,sourceId:"lead",sourceChecksumSha256:lead.sourceChecksumSha256,stemChecksumSha256:lead.stemChecksumSha256,sampleRate:sr as 44100,pcm};
  const result=fitNativeMelodicRestart({plan,clocks:[clock],nativeDrums,nativeOriginal:weightedPulseEnvelope(original)},r=>reasons.push(r));
- assert.ok(result,JSON.stringify(reasons));assert.ok(result.nativeMelodicRestart!.physicalSubdivisionOnly);
+ assert.ok(result,JSON.stringify(reasons));assert.ok(result.nativeMelodicRestart&&result.nativeMelodicRestart.kind===undefined&&result.nativeMelodicRestart.physicalSubdivisionOnly);
  assert.deepEqual(result.roles.find(r=>r.role==="vocals"),plan.roles.find(r=>r.role==="vocals"));
  assert.deepEqual(result.roles.filter(r=>!r.native),plan.roles.filter(r=>!r.native));
  const role=result.roles.find(r=>r.role==="drums")!,proof=result.nativeMelodicRestart!;
