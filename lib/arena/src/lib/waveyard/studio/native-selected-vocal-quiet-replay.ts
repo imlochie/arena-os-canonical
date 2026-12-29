@@ -1,6 +1,6 @@
 import {prepareWholeRoleSource} from "./local-tempo-map";
 import {appendSelectedVocalOutro,measureSelectedVocalOutro} from "./native-selected-vocal-outro";
-import {renderQuietArrangement} from "./native-selected-vocal-quiet-arrangement";
+import {renderQuietArrangement} from "./native-selected-vocal-quiet-render";
 import {truePeakDb} from "../mixer/meters";
 import {parseSelectedVocalQuietReplayReceipt,type SelectedVocalQuietReplayReceipt,type SelectedVocalQuietReplayClip} from "./native-selected-vocal-quiet-replay-geometry";
 import type {NativeRole} from "./native-lead-role-clock";
