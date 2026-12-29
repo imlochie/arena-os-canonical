@@ -5,7 +5,8 @@ import {useEffect,useRef,useState} from "react";
 import {MANUAL_BACKING_REPEAT_MAX_MS,manualBackingRepeatCueFrames,nativeBackingRepeatCueGeometry} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
 import {MANUAL_VOCAL_CUE_MAX_MS,manualVocalCueFrames} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NativeDirectionAudition} from "./NativeDirectionAudition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,planAndRenderNativeAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;repeatCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
@@ -212,6 +213,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const plan=result?.nativeRolePlan;
  const harmonyNotice=plan?nativeHarmonyNotice(plan.roles,result?.harmony):null;
  const vocalTimingNotice=plan?nativeVocalTimingNotice(plan.roles):null;
+ const coverage=result?nativeVocalCoverageNotice(result):null;
  const recommendedOutro=(choice==="bed-vocal"||choice==="bed-vocal-deep"&&balance!=="deep-vocal")&&(vocalEnding==="repeat"||vocalEnding==="auto")?verifiedVocalOutroRecommendation(result):null;
  const repeatGeometry=plan?nativeBackingRepeatCueGeometry(plan,plan.nativeBackingRepeatCue?.sourceStartFrame??0):null;
  const recommendedBreakdown=choice==="bed-vocal"&&vocalEnding==="auto"?verifiedBreakdownOpeningRecommendation(result):null;
@@ -255,6 +257,9 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     onClick={()=>{if(detailsRef.current)detailsRef.current.open=true;void run("plan",currentChoice,true);}}>{busy?"Preparing blend…":"Audition my current stem choices"}</button>
    <small style={{display:"block"}}>Uses your current Studio stem picks: {NATIVE_CHOICES.find(p=>p.id===currentChoice)?.label}. Nothing is saved automatically.</small>
   </div>}
+  {currentChoice==="bed-vocal"&&choice==="bed-vocal"&&banks?.vocal.kind==="four"&&banks?.bed.kind==="four"&&balance!=="deep-vocal"&&
+   <NativeDirectionAudition key={`${vocalsId}:${bedId}:${banks.nativeBankFingerprint}:${balance}`} projectId={projectId} vocalId={vocalsId} bedId={bedId} vocalName={vocalName} bedName={bedName}
+    banks={banks} balance={balance} disabled={!enabled||Boolean(busy)} onBusyChange={value=>{setBusy(value?"audit":null);onBusyChange?.(value);}}/>}
   <details ref={detailsRef} data-testid="native-source-audition">
   <summary><b>Source-clock audition (experimental)</b></summary>
   <p>Keep one song on its own clock and fit only selected stems. Use two complete four-stem separations or the explicit six-lane Deep backing preset; uncertain timing is refused. Deep backing keeps its original levels and pitch; the incoming vocalist can be fitted only when independently corroborated. Optional vocal lift is verified separately. The normal alignment options above stay unchanged.</p>
@@ -323,6 +328,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    {plan.vocalRestartTiming&&<p data-testid="native-vocal-restart-timing">Measured vocal restart: {(plan.vocalRestartTiming.gapFrames/44.1).toFixed(0)} ms extra quiet space between passes to retain the original pulse phase. The first complete vocal and backing stay intact.</p>}
    {plan.groupBalance&&<p>{plan.groupBalance.reason}</p>}{plan.deepVocalBalance&&<p>{plan.deepVocalBalance.reason}{plan.deepVocalBalance.status==="applied"?" The saved Studio vocal automation is editable.":""}</p>}
    {harmonyNotice&&<div data-testid="native-harmony-notice" role={harmonyNotice.warning?"alert":"status"}><p><b>{harmonyNotice.title}</b>: {harmonyNotice.message}</p>{harmonyNotice.reason&&<p><small>{harmonyNotice.reason}</small></p>}</div>}
+   {coverage?.status==="sparse"&&<p role="status" data-testid="native-vocal-sparse-role">Sparse vocal-stem signal: {Math.round(coverage.fraction*100)}% of active original windows contain measured vocal-role energy. This could be a deliberately short vocal or separation residue, not proof that the song has no vocals. Audition the chosen bank.</p>}
    {vocalTimingNotice&&<div role="status" data-testid="native-vocal-timing-notice"><p><b>{vocalTimingNotice.title}</b>: {vocalTimingNotice.message}</p></div>}
    {nativeWholePocketNotices(result?.warnings).map(w=><p role="status" data-testid="native-whole-vocal-pocket-notice" key={w}>{w}</p>)}
    {plan.nativeDrumQuietTail&&<p role="status" data-testid="native-drum-quiet-tail">Preserved the lead's verified quiet ending by skipping only a {(plan.nativeDrumQuietTail.gapFrames/44.1).toFixed(0)} ms new drum repeat. The complete fitted drum performance and original lead length stay intact.</p>}

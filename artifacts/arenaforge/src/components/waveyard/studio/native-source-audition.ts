@@ -1,3 +1,4 @@
+import {boundNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
 import {breakdownOpeningCandidateFromProof,verifyNativeVocalBreakdownOpening,type NativeVocalBreakdownOpeningProof} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry";
 import {automaticVocalOutroProofMatches,type AutomaticVocalOutroProof} from "@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro-geometry";
 import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNativeBackingRepeatCue} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
@@ -154,7 +155,7 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];harmony?:NativeHarmonyEvidence;automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
 export function verifiedVocalOutroRecommendation(body:NativeAuditionPlanReply|null){
@@ -358,4 +359,81 @@ export function nativeVisualRoutingChoice(choice:NativeRoleChoice,change:{role:t
  const led="lead" in change?change.lead:current.lead;
  const picked="role" in change?ROLE_NAMES.filter(r=>current.fromBed.includes(r)!==(r===change.role)):current.fromBed;
  return NATIVE_CHOICES.find(p=>p.id!=="bed-vocal-deep"&&p.lead===led&&p.fromBed.length===picked.length&&picked.every(r=>p.fromBed.includes(r)))?.id??null;
+}
+
+/** Present actual decision geometry in either orientation. Duration ratio
+ * is not playback-speed ratio, and a repeated backing is not a repeat of
+ * the vocalist. Keep unmeasured compatibility separate from both facts. */
+/** Evidence about the exact chosen vocal role, not the original artist's
+ * voice. A sparse part can be intentional; never drop or substitute it. */
+export function nativeVocalCoverageNotice(reply:NativeAuditionPlanReply){
+ return boundNativeVocalRoleCoverage(reply.vocalRoleCoverage,reply.nativeRolePlan.roles.find(r=>r.role==="vocals"));
+}
+export function strongerVocalDirection(outcomes:readonly NativeDirectionOutcome[]){
+ if(outcomes.length!==2||outcomes[0]?.direction===outcomes[1]?.direction)return null;
+ const rows=outcomes.map(o=>({direction:o.direction,coverage:o.receipt?nativeVocalCoverageNotice(o.receipt.plan):null}));
+ const strong=rows.find(r=>r.coverage?.status==="substantial"),sparse=rows.find(r=>r.coverage?.status==="sparse");
+ return strong&&sparse?strong.direction:null;
+}
+
+export function nativeDirectionDecisionEvidence(reply:NativeAuditionPlanReply){
+ const plan=reply.nativeRolePlan,voice=plan.roles.find(r=>r.role==="vocals");
+ const clock=voice?.durationRatio;
+ const change=clock!==undefined&&Number.isFinite(clock)&&clock>0?(1/clock-1)*100:null;
+ const rate=change===null?null:change===0?"Original vocal speed":Math.abs(change)<.1?"Near original vocal speed (<0.1% change)":`Vocal delivery ${Number(Math.abs(change).toFixed(1))}% ${change>0?"faster":"slower"} than the source`;
+ const vocalRepeat=voice?.passes?.[1]?.timelineStartFrame??null;
+ const bed=plan.roles.filter(r=>r.native&&r.role!=="vocals"&&r.sourceId===plan.leadSourceId);
+ const starts=bed.map(r=>r.passes?.[1]?.timelineStartFrame??null);
+ const sourceOffsets=bed.map(r=>r.passes?.[1]?.sourceOffsetFrame??null);
+ const backingRepeat=bed.length===3&&starts[0]!==null&&starts.every(x=>x===starts[0])&&sourceOffsets[0]!==null&&sourceOffsets.every(x=>x===sourceOffsets[0])?{timelineFrame:starts[0]!,sourceFrame:sourceOffsets[0]!}:null;
+ const warnings=[...nativeWholePocketNotices(reply.warnings),...(reply.warnings??[]).filter(w=>typeof w==="string"&&(w.startsWith("Source groove context:")||w.startsWith("Vocal ending:")))];
+ return {rate,vocalRepeat,backingRepeat,coverage:nativeVocalCoverageNotice(reply),harmony:nativeHarmonyNotice(plan.roles,reply.harmony),timing:voice&&Array.isArray(voice.passes)?nativeVocalTimingNotice(plan.roles):null,warnings:[...new Set(warnings)]};
+}
+
+export type NativeDirectionReceipt={
+ direction:"forward"|"reverse";
+ payload:ReturnType<typeof nativeSourceAuditionPayload>;
+ plan:NativeAuditionPlanReply;
+ blob:Blob;
+};
+export type NativeDirectionOutcome={direction:"forward"|"reverse";receipt:NativeDirectionReceipt|null;error:string|null};
+/** The two directions deliberately use the same selected Standard bank
+ * identities, and one intact vocalist over the other complete backing.
+ * A failure in one direction must not replace its vocalist, bed, or bank
+ * with the other successful direction. No musical winner is inferred. */
+export async function compareNativeVocalDirections(input:{
+ url:string;vocalId:string;bedId:string;banks:NativeAuditionBanks;balance:Exclude<NativeBalanceChoice,"deep-vocal">;
+ signal:AbortSignal;request:typeof fetch;onOutcome?:(outcome:NativeDirectionOutcome)=>void;
+}){
+ const {url,vocalId,bedId,banks,balance,signal,request,onOutcome}=input;
+ verifyNativeAuditionBanks(banks,vocalId,bedId);
+ if(banks.vocal.kind!=="four"||banks.bed.kind!=="four"||!hash(banks.nativeBankFingerprint)||vocalId===bedId)
+  throw Error("Both directions require the same two complete four-stem banks.");
+ const expected=[{direction:"forward" as const,vocal:banks.vocal,bed:banks.bed},{direction:"reverse" as const,vocal:banks.bed,bed:banks.vocal}];
+ const out:NativeDirectionOutcome[]=[];
+ for(const x of expected){
+  signal.throwIfAborted();let outcome:NativeDirectionOutcome;
+  try{
+   const selection:NativeBankSelection={...(jobId(x.vocal.jobId)?{nativeVocalBankJobId:x.vocal.jobId}:{}),...(jobId(x.bed.jobId)?{nativeBedBankJobId:x.bed.jobId}:{})};
+   const verified=await getNativeAuditionBanks(url,x.vocal.sourceId,x.bed.sourceId,request,signal,selection);
+   if(verified.vocal.kind!=="four"||verified.bed.kind!=="four"||verified.vocal.fingerprint!==x.vocal.fingerprint||verified.bed.fingerprint!==x.bed.fingerprint||
+      !hash(verified.nativeBankFingerprint))throw Error("The selected separation bank changed. Refresh the comparison.");
+   const payload=nativeSourceAuditionPayload(x.vocal.sourceId,x.bed.sourceId,"bed-vocal",balance,verified.nativeBankFingerprint,"auto",selection,false,false,null,null,true);
+   const {plan,blob}=await planAndRenderNativeAudition({url,payload,signal,request});
+   outcome={direction:x.direction,receipt:{direction:x.direction,payload,plan,blob},error:null};
+  }catch(e){signal.throwIfAborted();outcome={direction:x.direction,receipt:null,error:e instanceof Error?e.message:"This direction is unavailable."};}
+  signal.throwIfAborted();out.push(outcome);onOutcome?.(outcome);
+ }
+ return out;
+}
+/** Keep only the exact native direction which produced the verified WAV.
+ * The server recomputes the plan receipt and rejects a stale bank or cue. */
+export async function keepNativeDirectionReceipt(input:{url:string;receipt:NativeDirectionReceipt;signal:AbortSignal;request:typeof fetch}){
+ const {url,receipt,signal,request}=input;
+ signal.throwIfAborted();verifyNativeAuditionPlan(receipt.plan,receipt.payload);
+ const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"save",...receipt.payload,nativePlanFingerprint:receipt.plan.nativePlanFingerprint})});
+ await requireAuditionReply(response,"The selected full-song direction could not be kept.");
+ const saved=await response.json();signal.throwIfAborted();
+ if(!saved.ok||saved.nativePlanFingerprint!==receipt.plan.nativePlanFingerprint)throw Error("The saved direction did not match its audition receipt.");
+ return saved;
 }

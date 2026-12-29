@@ -470,3 +470,71 @@ test("breakdown audition is bound to the automatic arrangement and exact measure
  assert.throws(()=>verifyNativeAuditionPlan({...bound,nativeRolePlan:base} as any,payload),/different measured backing breakdown/);
  assert.throws(()=>verifyNativeAuditionPlan(bound,nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true)),/different measured backing breakdown/);
 });
+
+test("native direction comparison uses exact selected banks, full-song automatic endings, and saves only the chosen rendered direction",async()=>{
+ const {compareNativeVocalDirections,keepNativeDirectionReceipt}=await import("./native-source-audition");
+ const banks=bankFixture("four"),a={...banks.vocal,jobId:"11111111-1111-4111-8111-111111111111"},b={...banks.bed,jobId:"22222222-2222-4222-8222-222222222222"};
+ const initial={vocal:a,bed:b,nativeBankFingerprint:"c".repeat(64)};
+ const reverse={vocal:b,bed:a,nativeBankFingerprint:"d".repeat(64)};
+ const seen:any[]=[],request:typeof fetch=async(_url,init)=>{
+  const body=JSON.parse(init!.body as string);seen.push(body);
+  const reversed=body.vocalsSourceId==="B",bank=reversed?reverse:initial,fp=(reversed?"e":"f").repeat(64),lead=body.instrumentalSourceId;
+  if(body.action==="native-banks")return Response.json(bank);
+  if(body.action==="plan")return Response.json({nativeBankFingerprint:bank.nativeBankFingerprint,nativePlanFingerprint:fp,nativeRolePlan:{leadSourceId:lead,masterBpm:100,durationFrames:3,roles:[{role:"vocals",sourceId:body.vocalsSourceId},{role:"drums",sourceId:lead},{role:"bass",sourceId:lead},{role:"other",sourceId:lead}]}});
+  if(body.action==="render")return previewReply(fp,lead,3);
+  if(body.action==="save")return Response.json({ok:true,nativePlanFingerprint:body.nativePlanFingerprint});
+  throw Error("Unexpected request");
+ };
+ const result=await compareNativeVocalDirections({url:"/test",vocalId:"A",bedId:"B",banks:initial,balance:"vocal-space",request,signal:new AbortController().signal});
+ assert.deepEqual(result.map(x=>[x.direction,x.receipt?.payload.vocalsSourceId,x.receipt?.payload.instrumentalSourceId,x.receipt?.blob.size]),[["forward","A","B",56],["reverse","B","A",56]]);
+ assert.deepEqual(seen.map(x=>x.action),["native-banks","plan","render","native-banks","plan","render"]);
+ assert.equal(seen[1].nativeVocalBankJobId,a.jobId);assert.equal(seen[1].nativeBedBankJobId,b.jobId);
+ assert.equal(seen[4].nativeVocalBankJobId,b.jobId);assert.equal(seen[4].nativeBedBankJobId,a.jobId);assert.equal(seen[4].nativeAutoVocalEnding,true);
+ assert.equal(seen[4].nativeBankFingerprint,reverse.nativeBankFingerprint);assert.deepEqual(seen[4].stemDecisions,{drums:"retain",bass:"retain",other:"retain"});
+ await keepNativeDirectionReceipt({url:"/test",receipt:result[1]!.receipt!,request,signal:new AbortController().signal});
+ assert.equal(seen.length,7);assert.equal(seen[6].action,"save");assert.equal(seen[6].nativePlanFingerprint,"e".repeat(64));assert.equal(seen[6].vocalsSourceId,"B");
+ const stale:typeof fetch=async()=>Response.json({ok:false,error:"The source or plan changed."},{status:409});
+ await assert.rejects(keepNativeDirectionReceipt({url:"/test",receipt:result[1]!.receipt!,request:stale,signal:new AbortController().signal}),/source or plan changed/);
+});
+
+test("native direction comparison refuses changed reverse bank and never invents a second full-song preview",async()=>{
+ const {compareNativeVocalDirections}=await import("./native-source-audition");
+ const banks=bankFixture("four"),seen:any[]=[],request:typeof fetch=async(_url,init)=>{
+  const body=JSON.parse(init!.body as string);seen.push(body);
+  if(body.action==="native-banks")return Response.json(body.vocalsSourceId==="A"?banks:{vocal:{...banks.bed,fingerprint:"0".repeat(64)},bed:banks.vocal,nativeBankFingerprint:"1".repeat(64)});
+  if(body.action==="plan")return Response.json({nativeBankFingerprint:banks.nativeBankFingerprint,nativePlanFingerprint:"d".repeat(64),nativeRolePlan:{leadSourceId:"B",masterBpm:100,durationFrames:2,roles:[{role:"vocals",sourceId:"A"},{role:"drums",sourceId:"B"},{role:"bass",sourceId:"B"},{role:"other",sourceId:"B"}]}});
+  if(body.action==="render")return previewReply("d".repeat(64),"B");
+  throw Error("Unexpected request");
+ };
+ const rows=await compareNativeVocalDirections({url:"/test",vocalId:"A",bedId:"B",banks,balance:"unity",request,signal:new AbortController().signal});
+ assert.ok(rows[0]?.receipt);assert.equal(rows[1]?.receipt,null);assert.match(rows[1]?.error??"",/bank changed/);
+ assert.deepEqual(seen.map(x=>x.action),["native-banks","plan","render","native-banks"]);
+ const abort=new AbortController();seen.length=0;await assert.rejects(compareNativeVocalDirections({url:"/test",vocalId:"A",bedId:"B",banks,balance:"unity",request,signal:abort.signal,onOutcome:()=>abort.abort()}));
+ assert.deepEqual(seen.map(x=>x.action),["native-banks","plan","render"]);
+});
+
+
+test("direction evidence distinguishes source delivery rate, complete backing repeat, and unverified musical fit",async()=>{
+ const {nativeDirectionDecisionEvidence}=await import("./native-source-audition");
+ const role=(role:string,native:boolean,durationRatio:number,passes:any[])=>({role,native,sourceId:native?"B":"A",durationRatio,pitchSemitones:0,passes});
+ const pass=(timelineStartFrame:number,sourceOffsetFrame=0)=>({timelineStartFrame,sourceOffsetFrame});
+ const backing=["drums","bass","other"].map(r=>role(r,true,1,[pass(0),pass(44100*183)]));
+ const plan={nativeRolePlan:{leadSourceId:"B",roles:[role("vocals",false,1.25,[pass(0)]),...backing]},warnings:["Whole-song vocal pocket: no strict evidence.","Backing repeat context: original intro returns.","Vocal ending: clipped repeat not verified."," unrelated warning"]};
+ const slow=nativeDirectionDecisionEvidence(plan as any);
+ assert.equal(slow.rate,"Vocal delivery 20% slower than the source");assert.equal(slow.vocalRepeat,null);
+ assert.deepEqual(slow.backingRepeat,{timelineFrame:44100*183,sourceFrame:0});assert.equal(slow.harmony?.warning,true);assert.ok(slow.timing);assert.equal(slow.warnings.length,3);
+ const fast=nativeDirectionDecisionEvidence({...plan,nativeRolePlan:{...plan.nativeRolePlan,roles:[role("vocals",false,.8,[pass(0),pass(44100*146)]),...backing.map(r=>({...r,passes:[pass(0)]}))]}} as any);
+ assert.equal(fast.rate,"Vocal delivery 25% faster than the source");assert.equal(fast.vocalRepeat,44100*146);assert.equal(fast.backingRepeat,null);
+ const split=nativeDirectionDecisionEvidence({...plan,nativeRolePlan:{...plan.nativeRolePlan,roles:[role("vocals",false,1,[pass(0)]),...backing.map((r,i)=>i===0?{...r,passes:[pass(0),pass(44100*183,44100)]}:r)]}} as any);
+ assert.equal(split.rate,"Original vocal speed");assert.equal(split.backingRepeat,null);
+});
+
+test("opposite direction suggestion uses only source-bound vocal presence; sparse or mixed evidence never chooses a musical winner",async()=>{
+ const {strongerVocalDirection,nativeVocalCoverageNotice}=await import("./native-source-audition");
+ const role=(id:string)=>({role:"vocals",sourceId:id,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),preparedSourceFrames:60*44100});
+ const reply=(id:string,represented:number)=>({nativeRolePlan:{roles:[role(id)]},vocalRoleCoverage:{version:"native-vocal-role-coverage-v1",sourceId:id,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),sourceFrames:60*44100,windowFrames:882,quarters:Array.from({length:4},()=>({windows:750,originalActive:750,represented}))}} as any);
+ const rows=(a:any,b:any)=>[{direction:"forward",receipt:{plan:a},error:null},{direction:"reverse",receipt:{plan:b},error:null}] as any;
+ assert.equal(strongerVocalDirection(rows(reply("A",550),reply("B",50))),"forward");assert.equal(strongerVocalDirection(rows(reply("A",50),reply("B",550))),"reverse");assert.equal(strongerVocalDirection(rows(reply("A",350),reply("B",50))),null);
+ const stale=reply("B",550);stale.vocalRoleCoverage.stemChecksumSha256="3".repeat(64);assert.equal(nativeVocalCoverageNotice(stale),null);assert.equal(strongerVocalDirection(rows(reply("A",50),stale)),null);
+ assert.equal(strongerVocalDirection(rows(reply("A",600),reply("B",550))),null);
+});

@@ -1,3 +1,4 @@
+import {measureNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
 import {chooseNativeVocalBreakdownOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening";
 import {verifyNativeVocalBreakdownOpening,type NativeVocalBreakdownOpeningProof} from "@workspace/arena/lib/waveyard/studio/native-vocal-breakdown-opening-geometry";
 import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNativeBackingRepeatCue} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue-geometry";
@@ -2082,6 +2083,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const inspectSubdivision=action==="plan"&&(body.nativeSourceSubdivisionContext===true||process.env.WAVEYARD_SOURCE_SUBDIVISION_CONTEXT==="1");
         const recoveredSourceClocks=new Set<string>();
         const selected:NativeRolePcm[]=[];
+        let vocalRoleCoverage:NativeVocalRoleCoverage|null=null;
         const deepVocalBalance=deepBacking&&body.nativeDeepVocalBalance===true;
         let deepReference:NativeRolePcm|null=null,deepSource:DeepVocalSourceEvidence|null=null;
         let nativeOriginalDrums:NativeRolePcm|null=null;
@@ -2165,6 +2167,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               return Response.json({error:"A selected stem does not match its complete verified original source."},{status:422});
             hashes[role]=asset.checksumSha256;
             selected.push({sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
+            if(action==="plan"&&role==="vocals")vocalRoleCoverage=measureNativeVocalRoleCoverage(verified.pcm,verified.checksumSha256,selected.at(-1)!);
           }
           if((coherentGroupRequested&&id!==nativeLeadId)||(deepBacking&&id===bedId)){
             // Audit the complete donor or native Deep backing against its exact original.
@@ -2578,6 +2581,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
           ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
+          ...(vocalRoleCoverage?{vocalRoleCoverage}:{}),
           ...(recommendedOutro?{recommendedVocalOutro:recommendedOutro}:{}),
           ...(automaticVocalOutro?{automaticVocalOutro}:{}),
           ...(recommendedBreakdownOpening?{recommendedBreakdownOpening}:{}),

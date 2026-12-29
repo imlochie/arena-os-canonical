@@ -1446,6 +1446,13 @@ test(
         assert.ok(p.roles.every((r:any)=>r.sourceId===(r.role==="vocals"?vocalsSource.id:bedSource.id)));
         const vocal=p.roles.find((r:any)=>r.role==="vocals");
         assert.equal(vocal.preparedSourceFrames,decodedVocalStem.frames);
+        if(vocal.preparedSourceFrames>=45*44100&&vocal.preparedSourceFrames<=900*44100){
+          const coverage=nativePlan.vocalRoleCoverage;assert.ok(coverage,"Native plan exposes full-source vocal-role energy coverage");
+          assert.equal(coverage.sourceId,vocal.sourceId);assert.equal(coverage.sourceChecksumSha256,vocal.sourceChecksumSha256);assert.equal(coverage.stemChecksumSha256,vocal.stemChecksumSha256);assert.equal(coverage.sourceFrames,vocal.preparedSourceFrames);
+          assert.equal(coverage.quarters.reduce((n:number,q:any)=>n+q.windows,0),Math.floor(vocal.preparedSourceFrames/882));
+          assert.ok(coverage.quarters.every((q:any)=>q.represented<=q.originalActive&&q.originalActive<=q.windows));
+        }
+
         assert.equal(vocal.passes[0].sourceOffsetFrame,0);
         assert.equal(vocal.passes[0].durationFrames,vocal.preparedOutputFrames,
           "The first vocal pass must retain the entire prepared performance");

@@ -21,6 +21,7 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/native-recurring-harmony-source.ts'
       - 'lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.ts'
+      - 'lib/arena/src/lib/waveyard/studio/native-vocal-role-coverage*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-manual-vocal-cue.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-backing-repeat-cue*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-backing-repeat-offset.test.ts'

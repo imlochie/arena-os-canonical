@@ -5077,7 +5077,7 @@ try {
       await page.unroute(matchRoute);
       const nativeBankFingerprint="d".repeat(64),repeatFingerprint="b".repeat(64),onceFingerprint="c".repeat(64),manualFingerprint="6".repeat(64);
       const nativeSaves=[],nativeRequests=[];
-      let repeatSectionFixture=false,automaticEndingFixture=false;
+      let repeatSectionFixture=false,automaticEndingFixture=false,directionFixture=false,directionIds=null;
       const fixtureFrames=4*44100,voiceFrames=3*44100;
       const repeatBedFrames=32*44100,repeatVoiceFrames=42*44100,repeatSectionFingerprint="5".repeat(64),repeatSectionOriginalFingerprint="a".repeat(64);
       const testRepeatSectionPlan=body=>{
@@ -5100,6 +5100,21 @@ try {
         const baseline=Array.from({length:4},()=>({active:30,full:6,rhythm:12,sparse:3})),candidate=baseline.map(x=>({...x,full:10,rhythm:18,sparse:1}));
         const proof={version:"native-vocal-breakdown-opening-v1",sourceId:vocal,stemChecksumSha256:"2".repeat(64),leadSourceId:lead,backingStemChecksums:["4","5","6"].map(x=>x.repeat(64)),priorEntryFrame:0,entryFrame:2*44100,activityOnsetFrame:13*44100,openingFrame:15*44100,baseline,candidate};
         return {nativeBankFingerprint,nativePlanFingerprint:shifted?breakdownFingerprint:once?automaticEndingFingerprint:explicitRepeatFingerprint,nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:total,roles,clockRefinement:{durationRatio:1,lead:clock,donor:clock,estimatedDriftMs:0},...(once?{nativeVocalPlayOnce:true}:{}),...(shifted?{nativeVocalBreakdownOpening:proof}:{})},...(once&&!shifted?{recommendedBreakdownOpening:proof,automaticVocalOutro:{version:"automatic-vocal-outro-v1",vocalEndFrame:n,outroFrames:tail,sourceCutFrame:tail,preparedCutFrame:tail,sourceEnd:quiet,preparedEnd:quiet,preparedCutBefore:active,preparedCutAfter:active,inspectedFrames:tail,activeBackingFrames:tail}}:{})};
+      };
+      const testDirectionPlan=body=>{
+        const vocal=body.vocalsSourceId,lead=body.instrumentalSourceId,reversed=vocal===directionIds.bed;
+        const n=(reversed?70:60)*44100,bedFrames=(reversed?60:70)*44100,total=70*44100,tail=10*44100;
+        const pass=(at,frames,tempoMap)=>({timelineStartFrame:at,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
+        const t=frames=>({points:[{sourceMs:0,outputMs:0},{sourceMs:frames/44.1,outputMs:frames/44.1}]});
+        const sourceHash=id=>(id===directionIds.vocal?"a":"b").repeat(64);
+        const stemHash=(id,role)=>((id===directionIds.vocal?["1","3","4","5"]:["2","6","7","8"])[["vocals","drums","bass","other"].indexOf(role)]).repeat(64);
+        const roles=[{role:"vocals",sourceId:vocal,native:false,sourceChecksumSha256:sourceHash(vocal),stemChecksumSha256:stemHash(vocal,"vocals"),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,n,t(n))],...(!reversed?{vocalPlayOnce:true}:{})},...["drums","bass","other"].map(role=>({role,sourceId:lead,native:true,sourceChecksumSha256:sourceHash(lead),stemChecksumSha256:stemHash(lead,role),preparedSourceFrames:bedFrames,preparedOutputFrames:bedFrames,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,bedFrames,null),...(reversed?[pass(bedFrames,tail,null)]:[])]}))];
+        const quiet={rmsDb:-60,peakDb:-48},active={rmsDb:-15,peakDb:-10};
+        const voice=roles[0],windows=n/882/4;
+        return {nativeBankFingerprint:(reversed?"9":"8").repeat(64),nativePlanFingerprint:(reversed?"4":"3").repeat(64),nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:total,roles,...(!reversed?{nativeVocalPlayOnce:true}:{})},
+          ...(!reversed?{automaticVocalOutro:{version:"automatic-vocal-outro-v1",vocalEndFrame:n,outroFrames:tail,sourceCutFrame:tail,preparedCutFrame:tail,sourceEnd:quiet,preparedEnd:quiet,preparedCutBefore:active,preparedCutAfter:active,inspectedFrames:tail,activeBackingFrames:tail}}:{}),
+          vocalRoleCoverage:{version:"native-vocal-role-coverage-v1",sourceId:voice.sourceId,sourceChecksumSha256:voice.sourceChecksumSha256,stemChecksumSha256:voice.stemChecksumSha256,sourceFrames:n,windowFrames:882,quarters:Array.from({length:4},()=>({windows,originalActive:windows,represented:reversed?70:600}))},
+          warnings:["Whole-song vocal pocket: strict timing evidence unavailable for this fixture."]};
       };
       const testNativeWav=(once,manual)=>{
         // Existing test-tone helper emits 22.05kHz: 8s of samples at 44.1kHz
@@ -5125,6 +5140,12 @@ try {
       await page.route(matchRoute,async route=>{
         const body=route.request().postDataJSON();
         if(body.action==="native-banks"){
+          if(directionFixture){
+            directionIds??={vocal:body.vocalsSourceId,bed:body.instrumentalSourceId};
+            const bank=id=>({sourceId:id,kind:"four",roles:["bass","drums","other","vocals"],fingerprint:(id===directionIds.vocal?"a":"b").repeat(64),jobId:id===directionIds.vocal?"33333333-3333-4333-8333-333333333333":"44444444-4444-4444-8444-444444444444"});
+            return route.fulfill({json:{vocal:bank(body.vocalsSourceId),bed:bank(body.instrumentalSourceId),nativeBankFingerprint:(body.vocalsSourceId===directionIds.vocal?"8":"9").repeat(64)}});
+          }
+
           const bank=id=>({sourceId:id,kind:"four",roles:["bass","drums","other","vocals"],fingerprint:"e".repeat(64)});
           const standard={...bank(body.instrumentalSourceId),jobId:standardBankJob,model:"stems_4"};
           const deep={...standard,jobId:deepBankJob,kind:"deep",roles:["bass","drums","guitar","other","piano","vocals"],fingerprint:"f".repeat(64),model:"deep_6s"};
@@ -5143,11 +5164,12 @@ try {
         if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
         if(body.nativeManualVocalEntryMs!==undefined&&(!body.nativeVocalPlayOnce||body.nativeManualVocalEntryMs>1000))return route.fulfill({status:422,json:{error:"Manual cue would cut vocalist."}});
         if(repeatSectionFixture&&body.nativeBackingRepeatStartMs!==undefined&&body.nativeBackingRepeatStartMs>22000)return route.fulfill({status:422,json:{error:"Backing section would exceed its original source."}});
-        const planned=automaticEndingFixture?testAutomaticEndingPlan(body):repeatSectionFixture?testRepeatSectionPlan(body):testNativePlan(body);
+        const planned=directionFixture?testDirectionPlan(body):automaticEndingFixture?testAutomaticEndingPlan(body):repeatSectionFixture?testRepeatSectionPlan(body):testNativePlan(body);
+
         if(body.action==="plan")return route.fulfill({json:planned});
         if(body.nativePlanFingerprint!==planned.nativePlanFingerprint)return route.fulfill({status:409,json:{error:"Wrong arrangement fingerprint."}});
         if(body.action==="render"){
-          const bytes=automaticEndingFixture?wav(84,body.nativeVocalBreakdownOpening?440:body.nativeAutoVocalEnding?330:220,.08,false,2):repeatSectionFixture?wav(84,body.nativeBackingRepeatStartMs!==undefined?330:220,.08,true,2):testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined);
+          const bytes=automaticEndingFixture?wav(directionFixture?140:84,body.nativeVocalBreakdownOpening?440:body.nativeAutoVocalEnding?330:220,.08,false,2):repeatSectionFixture?wav(84,body.nativeBackingRepeatStartMs!==undefined?330:220,.08,true,2):testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined);
           if(repeatSectionFixture||automaticEndingFixture){bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(44100*4,28);}
           return route.fulfill({contentType:"audio/wav",body:bytes,headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(planned.nativeRolePlan.durationFrames)}});
         }
@@ -5296,6 +5318,30 @@ try {
       await native.getByRole("button",{name:"Keep in Studio"}).click();await native.getByRole("button",{name:"Saved editable remix"}).waitFor();
       assert.equal(nativeSaves.length,6);assert.equal(nativeSaves[5].nativeVocalBreakdownOpening,true);assert.equal(nativeSaves[5].nativePlanFingerprint,breakdownFingerprint);
       console.log("PASS: measured breakdown alternate has same-position A/B and saves its exact selected receipt.");
+      directionFixture=true;
+      await page.reload({waitUntil:"domcontentloaded"});await page.getByRole("heading",{name:"Mixer console"}).waitFor();
+      await page.getByRole("tab",{name:"Analyze",exact:true}).click();
+      const directions=mashup.getByTestId("native-direction-audition"),forward=directions.getByTestId("native-direction-forward"),reverse=directions.getByTestId("native-direction-reverse");
+      const startDirections=nativeRequests.length;
+      await directions.getByRole("button",{name:"Audition both vocal directions"}).click();await forward.waitFor();await reverse.waitFor();
+      await directions.getByRole("button",{name:"Audition both vocal directions"}).waitFor();
+      assert.deepEqual(nativeRequests.slice(startDirections).map(x=>[x.action,x.vocalsSourceId,x.nativeAutoVocalEnding]),[["plan",directionIds.vocal,true],["render",directionIds.vocal,true],["plan",directionIds.bed,true],["render",directionIds.bed,true]]);
+      for(const card of [forward,reverse]){
+        const evidence=card.getByTestId("native-direction-musical-evidence");await evidence.locator("summary").click();
+        assert.match(await evidence.innerText(),/strict timing evidence unavailable/);
+      }
+      assert.match(await directions.getByTestId("native-direction-vocal-presence-suggestion").innerText(),/as vocals for a vocal-led blend/);
+      assert.match(await reverse.getByTestId("native-direction-sparse-vocal").innerText(),/8%/);
+      assert.equal(await forward.getByTestId("native-direction-sparse-vocal").count(),0);
+      assert.match(await reverse.innerText(),/All three original backing stems repeat together at 1:00/);
+      const firstDirection=forward.getByTestId("audio-native-direction-forward"),secondDirection=reverse.getByTestId("audio-native-direction-reverse");
+      await page.waitForFunction(()=>["forward","reverse"].every(id=>{const a=document.querySelector(`[data-testid="audio-native-direction-${id}"]`);return a?.readyState>=1&&Math.abs(a.duration-70)<.02;}));
+      await firstDirection.evaluate(a=>a.currentTime=17.2);await directions.getByRole("button",{name:"Hear other direction at same position"}).click();
+      await page.waitForFunction(()=>{const a=document.querySelector('[data-testid="audio-native-direction-forward"]'),b=document.querySelector('[data-testid="audio-native-direction-reverse"]');return a?.paused&&!b?.paused&&b.currentTime>=17.19&&b.currentTime<18.6;});
+      await reverse.getByRole("button",{name:"Keep this direction in Studio"}).click();await reverse.getByRole("button",{name:"Saved editable remix"}).waitFor();
+      assert.equal(nativeSaves.length,7);assert.equal(nativeSaves[6].vocalsSourceId,directionIds.bed);assert.equal(nativeSaves[6].instrumentalSourceId,directionIds.vocal);assert.equal(nativeSaves[6].nativePlanFingerprint,"4".repeat(64));
+      console.log("PASS: both complete native directions use the same selected banks, same-position A/B and the exact chosen receipt.");
+
 
 
     }finally{

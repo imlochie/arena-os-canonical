@@ -662,7 +662,7 @@ export function MashupStudio({
   };
 
   const keepOneCandidatePlaying = (playingId: CandidateAlignmentId) => {
-    document.querySelectorAll<HTMLAudioElement>('[data-testid^="audio-candidate-"], [data-testid="audio-native-source"]').forEach((audio) => {
+    document.querySelectorAll<HTMLAudioElement>('[data-testid^="audio-candidate-"], [data-testid="audio-native-source"], [data-testid="audio-native-vocal-reference"], [data-testid^="audio-native-direction-"]').forEach((audio) => {
       if (audio.dataset.testid !== `audio-candidate-${playingId}` && !audio.paused) audio.pause();
     });
   };

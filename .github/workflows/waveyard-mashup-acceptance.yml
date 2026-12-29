@@ -115,6 +115,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/donor-stem-integrity.test.ts \
             ../lib/arena/src/lib/waveyard/worker-local/render-helpers.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-vocal-role-coverage.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-bank-comparison.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/ordinary-deep-physical-rate.test.ts \
