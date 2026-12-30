@@ -1,3 +1,4 @@
+import {instrumentPocketQuietEdges,validateNativeInstrumentPocketPlan} from "./native-instrument-pocket";
 import {validateNativeInstrumentRatePlan} from "./native-instrument-rate";
 import {TRIPLET_DRUM_LEVEL_MODE} from "./native-triplet-drum-prepare";
 import {validateNativeTripletDrumClock,verifyNativeTripletRepeatEdges} from "./native-triplet-drum-geometry";
@@ -106,13 +107,14 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  const out=new Float32Array(frames*2);
  const gap=placement.restartGapFrames??0;
  if(!Number.isSafeInteger(gap)||gap<0||gap>17640||
-  gap>0&&(placement.role!=="vocals"&&placement.role!=="bass"&&placement.renderMode!==VARIABLE_DRUM_RENDER_MODE||placement.passes.length<2)||
+  gap>0&&(placement.role!=="vocals"&&placement.role!=="bass"&&placement.role!=="other"&&placement.renderMode!==VARIABLE_DRUM_RENDER_MODE||placement.passes.length<2)||
   placement.renderMode===VARIABLE_DRUM_RENDER_MODE&&placement.passes.length!==2||
   placement.role==="bass"&&gap>0&&(gap>6615||placement.passes.length!==2))
   throw Error("Invalid explicit donor restart gap.");
  if(placement.renderMode===VARIABLE_DRUM_RENDER_MODE&&gap>0){
   for(const start of [0,fitted.length-8820]){let sum=0,peak=0;for(let i=start;i<start+8820;i++){const v=fitted[i]!;sum+=v*v;peak=Math.max(peak,Math.abs(v));}if(Math.sqrt(sum/8820)>10**(-44/20)||peak>10**(-30/20))throw Error("Prepared variable drum restart edges are not quiet.");}
  }
+ if(placement.role==="other"&&gap>0&&(placement.passes.length!==2||!instrumentPocketQuietEdges(fitted)))throw Error("Prepared Instruments restart edges are not quiet.");
  if(placement.role==="bass"&&gap>0){
   const quiet=measureNativeSilentEdges([{role:"bass",pcm:fitted,protectedMs:[]}]);
   if(!quiet||quiet.leadingFrames<4410||quiet.trailingFrames<4410||quiet.leadingFrames+quiet.trailingFrames<gap)
@@ -137,6 +139,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if(!validateNativeInstrumentRatePlan(plan))throw Error("Invalid verified Instruments source rate.");
+ if(!validateNativeInstrumentPocketPlan(plan))throw Error("Invalid verified Instruments pocket geometry.");
  if(plan.nativeSelectedVocalFrequency!==undefined&&!validateSelectedVocalFrequencyPlan(plan))throw Error("Invalid selected-vocal frequency audition geometry.");
  if(plan.nativeVocalBreakdownOpening!==undefined&&!verifyNativeVocalBreakdownOpening(plan))throw Error("Invalid backing breakdown opening geometry.");
  if((plan.nativeTripletDrumClock!==undefined||plan.roles.some(r=>r.renderMode===TRIPLET_DRUM_LEVEL_MODE))&&!validateNativeTripletDrumClock(plan))throw Error("Invalid verified triplet drum clock.");

@@ -1,3 +1,4 @@
+import {fitNativeInstrumentPocket} from "@workspace/arena/lib/waveyard/studio/native-instrument-pocket";
 import {fitNativeRawTripletGridAlternative} from "@workspace/arena/lib/waveyard/studio/native-melodic-raw-grid";
 import {fitNativeInstrumentRate,measureInstrumentPhysicalWitness,type InstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
 import {fitNativeTripletDrumClock} from "@workspace/arena/lib/waveyard/studio/native-triplet-drum-clock";
@@ -2133,6 +2134,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const physicalOriginals:PhysicalSourcePulse[]=[];
         const deepRateWitnesses:DeepRateWitness[]=[];
         const instrumentRateWitnesses:InstrumentPhysicalWitness[]=[];
+        let instrumentDonorDrum:NativeRolePcm|null=null;
         const instrumentRateRequested=!deepBacking&&replacementRoles.length===1&&replacementRoles[0]==="other"&&roles.vocals===nativeLeadId;
         const variableOriginals:VerifiedClockOriginal[]=[];
         let nativeMelodicOriginal:ReturnType<typeof weightedPulseEnvelope>|null=null;
@@ -2163,6 +2165,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
           if(instrumentRateRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
+            if(id!==nativeLeadId)instrumentDonorDrum={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:drumAsset.checksumSha256,role:"drums",sampleRate:44100,pcm:drumPcm};
             try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["instrument-physical-rate-v1",clockKey]);
               const witness=nativeInstrumentRateCache.remember(key,()=>measureInstrumentPhysicalWitness({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,selectedBpm:metadata.bpm,original:verified.pcm,drums:drumPcm}),()=>true);
               if(witness)instrumentRateWitnesses.push(witness);
@@ -2578,7 +2581,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           if(instrumentRateRequested&&balanceMode==="none"&&result.harmony.status==="measured"){
             const a=instrumentRateWitnesses.find(x=>x.sourceId===nativeLeadId),b=instrumentRateWitnesses.find(x=>x.sourceId!==nativeLeadId);
-            if(a&&b)try{result.plan=fitNativeInstrumentRate(result.plan,selected,a,b);}catch{/* Keep the previously verified plan. */}
+            if(a&&b)try{result.plan=fitNativeInstrumentRate(result.plan,selected,a,b);if(instrumentDonorDrum)result.plan=fitNativeInstrumentPocket(result.plan,selected,instrumentDonorDrum);}catch{/* Keep the previously verified plan. */}
           }
           if(balanceMode!=="none")result.plan.groupBalance=deepBassDonor?fitNativeDeepBassBudget(result.plan,selected,deepBassOriginal):balanceMode==="vocal-space"?
             fitNativeVocalSpace(result.plan,selected,originals):fitNativeRoleGroupBalance(result.plan,selected,originals);
@@ -2768,7 +2771,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             subdivisionWarnings.push("Whole-song vocal pocket: measured local evidence covers "+Math.round(wholeVocalPocket.coverage*100)+"% of the inspected performance; no new reliable placement was applied. Audition for musical feel.");
         }
         if(plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1"&&plan.nativeMelodicRestart.gridOrigin==="original-source")subdivisionWarnings.push("The original-source triplet grid independently verifies the quiet drum restart and actual selected melodic phase where the separated-drum grid did not. Complete source performances, entry and fitted rate are retained.");
-        if(plan.nativeInstrumentRate)subdivisionWarnings.push("Independent original and isolated drum frequencies refine the Instruments clock. Actual prepared source attacks improve on held-out windows while retained vocal and bass support remain. Entry and repeat musical feel remain unverified.");
+        if(plan.nativeInstrumentPocket)subdivisionWarnings.push("The first Instruments entry and repeat are independently fitted against verified source percussion and actual retained harmonic support. The complete donor first pass and native roles are preserved; the quiet restart can breathe. Audition musical feel.");
+        if(plan.nativeInstrumentRate&&!plan.nativeInstrumentPocket)subdivisionWarnings.push("Independent original and isolated drum frequencies refine the Instruments clock. Actual prepared source attacks improve on held-out windows while retained vocal and bass support remain. Entry and repeat musical feel remain unverified.");
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");
         if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");
         if(plan.nativeMelodicGroupClock?.spectralClockRender)subdivisionWarnings.push("Bass and Instruments use a protected phase-continuous clock: measured full-source pitch, dynamics, spectral and paired-attack evidence passed. Audition for musical feel.");

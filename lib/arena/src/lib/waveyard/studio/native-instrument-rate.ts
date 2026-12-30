@@ -120,6 +120,15 @@ export function fitNativeInstrumentRate(plan:NativeRoleClockPlan,selected:readon
 }
 export function validateNativeInstrumentRatePlan(plan:NativeRoleClockPlan){
  const p=plan.nativeInstrumentRate;if(!p)return true;
+ if(plan.nativeInstrumentPocket){
+  // The existing rate proof describes the previous contiguous placement.
+  // Reconstruct that geometry for validation; the pocket proof independently
+  // validates the accepted new entry and repeat.
+  const r=plan.roles.find(x=>x.role==="other");if(!r)return false;
+  const {restartGapFrames:_,...withoutGap}=r,base=ratePlacement({...withoutGap,entryFrame:p.entryFrame},p.ratio,plan.durationFrames);if(!base)return false;
+  const {nativeInstrumentPocket:__,...original}=plan;
+  return validateNativeInstrumentRatePlan({...original,roles:plan.roles.map(x=>x===r?base:x)});
+ }
  const r=eligible(plan);if(!r||p.version!=="instrument-physical-rate-v1"||p.stemChecksumSha256!==r.stemChecksumSha256||p.entryFrame!==r.entryFrame||p.pitchSemitones!==r.pitchSemitones||
  p.previousRatio!==plan.clockRefinement?.durationRatio||p.ratio!==r.durationRatio||!instrumentTransferAccepted(p.transfer)||!instrumentRateHarmonyRetained(p.before,p.after))return false;
  const ratio=proposedRatio(plan,p.lead,p.donor);if(ratio!==p.ratio)return false;
