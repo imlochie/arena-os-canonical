@@ -1,6 +1,8 @@
 import type {NativeRoleClockPlan} from "./native-lead-role-clock";
 import type {NativeStructuredRhythmProof} from "./native-structured-rhythm-fit";
 import {nativeRhythmTextureAccepted} from "./native-rhythm-texture-geometry";
+import {DRUM_SOURCE_ATTACK_GAIN_MODE} from "./native-drum-source-attack-gain";
+import {structuredDrumGainAccepted} from "./native-structured-drum-gain-geometry";
 import {validNativeRhythmIntroSupport} from "./native-rhythm-intro-geometry";
 const sha=(x:string)=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const finite=(x:number)=>Number.isFinite(x);
@@ -9,7 +11,7 @@ const unit=(x:number)=>finite(x)&&x>=0&&x<=1+1e-8;
  * complete performance. It is not permitted to override a stronger existing
  * accepted clock or to claim a bass pitch through an unmeasured silent gap. */
 export function validateNativeStructuredRhythm(plan:NativeRoleClockPlan&{nativeStructuredRhythm?:NativeStructuredRhythmProof}):boolean{
- const e=plan.nativeStructuredRhythm;if(!e)return true;
+ const e=plan.nativeStructuredRhythm;if(!e)return !plan.roles.some(r=>r.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE);
  const v=plan.roles.find(r=>r.role==="vocals"),o=plan.roles.find(r=>r.role==="other"),d=plan.roles.find(r=>r.role==="drums"),b=plan.roles.find(r=>r.role==="bass");
  if(e.version!=="structured-rhythm-v1"||plan.roles.length!==4||!v||!o||!d||!b||!v.native||!o.native||d.native||b.native||
  plan.nativeCoherentRhythm||plan.nativeDeepBacking||plan.crossPulse||plan.nativeMeterAlias||plan.nativeDrumPhysicalClock||plan.nativeManualVocalCue||plan.nativeBackingRepeatCue||plan.nativeFusedBass||plan.nativeDeepPhysicalRate||plan.nativeVocalEnding||plan.nativeLocalVocal||plan.nativeVocalIntensity||plan.nativeMelodicGroupClock||plan.nativeRepeatedDrumPocket||plan.nativeDrumAttackProof||plan.nativeVariableDrumProof||plan.nativeDrumQuietTail||plan.nativeTripletDrumClock||
@@ -34,12 +36,13 @@ export function validateNativeStructuredRhythm(plan:NativeRoleClockPlan&{nativeS
  // unwarped complete/repeated native Instruments lane. A modified source
  // geometry, preparation or gain mode cannot borrow this proof.
  if(![v,o].every(r=>r.entryFrame===0&&r.durationRatio===1&&r.pitchSemitones===0&&r.preparedSourceFrames===v.preparedSourceFrames&&r.preparedOutputFrames===r.preparedSourceFrames&&Array.isArray(r.passes))||
-  plan.roles.some(r=>r.renderMode!==undefined||r.warpPoints!==undefined||r.quietPhraseRotation!==undefined||r.nativeRepeatStartFrame!==undefined||r.nativeBackingRestartGapFrames!==undefined||r.restartGapFrames!==undefined||r.vocalPlayOnce!==undefined)||
+  plan.roles.some(r=>r.renderMode!==undefined&&(r!==d||r.renderMode!==DRUM_SOURCE_ATTACK_GAIN_MODE)||r.warpPoints!==undefined||r.quietPhraseRotation!==undefined||r.nativeRepeatStartFrame!==undefined||r.nativeBackingRestartGapFrames!==undefined||r.restartGapFrames!==undefined||r.vocalPlayOnce!==undefined)||
   !Number.isSafeInteger(v.preparedSourceFrames)||v.preparedSourceFrames<45*44100||v.preparedSourceFrames>360*44100||
   !Number.isSafeInteger(d.preparedSourceFrames)||d.preparedSourceFrames<45*44100||d.preparedSourceFrames>360*44100||
   !Number.isSafeInteger(plan.durationFrames)||plan.durationFrames<=v.preparedSourceFrames||plan.durationFrames>3*v.preparedSourceFrames||
   v.passes.length!==1||o.passes.length!==Math.ceil(plan.durationFrames/o.preparedSourceFrames)||
   [v,o].some(r=>r.passes.some((p,i)=>p.timelineStartFrame!==i*r.preparedSourceFrames||p.durationFrames!==Math.min(r.preparedSourceFrames,plan.durationFrames-i*r.preparedSourceFrames)||p.sourceOffsetFrame!==0||p.sourceDurationFrames!==p.durationFrames||p.tempoMap!==null)))return false;
+ if(!structuredDrumGainAccepted(e.attackGain,d,e.texture,e.pairedErrorMs))return false;
  if(plan.groupBalance){const g=plan.groupBalance;if(g.anchorSourceId!==v.sourceId||g.fittedRoles.length!==2||!g.fittedRoles.includes("bass")||!g.fittedRoles.includes("drums")||g.volume.vocals!==g.volume.other||g.volume.bass!==g.volume.drums||Object.values(g.volume).some(x=>!finite(x)||x<.5||x>1))return false;}
  if(!Array.isArray(e.voiceQuarters)||e.voiceQuarters.length!==4)return false;
  const bridge=e.intro.lanes.find(l=>l.role==="bass"),span=v.preparedSourceFrames/44.1;

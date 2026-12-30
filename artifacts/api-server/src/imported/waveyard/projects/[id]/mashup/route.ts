@@ -2351,7 +2351,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             verifiedLeadOriginal:nativeFullOriginal!,originalLeadDrums:nativeOriginalDrums!,originalLeadBass:referenceBass},reason=>{coherentRefusal=reason;}),value=>value!==null);
           if(coherentFit)proposal={ok:true,plan:coherentFit.plan};
           else if(donorFullOriginal&&body.nativeBassRenderMode!=="fused-bass-v1"){
-            const structuredKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structured-rhythm-v1",key,donorClock.sourceChecksumSha256]);
+            const structuredKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structured-rhythm-v1-source-attack-gain-v1",key,donorClock.sourceChecksumSha256]);
             try{
               structuredFit=nativeStructuredRhythmCache.remember(structuredKey,()=>fitNativeStructuredRhythm({clocks,roleSourceIds:roles,leadSourceId:nativeLeadId,selected,
                 leadOriginal:{sourceId:nativeLeadId,checksum:nativeClock.sourceChecksumSha256,pcm:nativeFullOriginal!},
@@ -2863,6 +2863,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!source||source.sourceId!==l.nativeSourceId||source.stemChecksumSha256!==l.nativeStemChecksumSha256||source.sourceChecksumSha256!==l.nativeSourceChecksumSha256||source.pcm.length!==2*l.sourceFrames)throw Error("The verified native rhythm intro source is unavailable.");
           return source;
         });
+        if(plan.nativeStructuredRhythm?.attackGain)subdivisionWarnings.push("Source attack gain: recovered some weakened incoming drum transients within the verified original timing and paired Bass pocket. Audition the tonal difference; no stem was moved.");
         if(introLanes.length)subdivisionWarnings.push("The incoming rhythm pair uses independently verified original and isolated pulse families. A separate native lead-in keeps the original rhythm audible until the incoming role has measured audible activity. Listen to the entire transition before keeping.");
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
         if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)

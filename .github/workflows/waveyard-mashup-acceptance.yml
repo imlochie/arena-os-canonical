@@ -125,6 +125,11 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-lead-role-clock.test.ts \
             ../lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-drum-source-attack-gain.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-structured-rhythm-geometry.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-rhythm-intro-support.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/drum-band-clock-evidence.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-drum-attack-proof.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony.test.ts \

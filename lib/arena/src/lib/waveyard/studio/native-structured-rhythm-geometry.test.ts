@@ -43,3 +43,31 @@ test("structured proof binds all source roles, independently observed double pul
 test("an unmodified ordinary plan retains its existing guard path",()=>{
  const p=fixture();delete p.nativeStructuredRhythm;assert(validateNativeStructuredRhythm(p));
 });
+
+import {DRUM_SOURCE_ATTACK_GAIN_MODE,drumSourceAttackGainAccepted} from "./native-drum-source-attack-gain";
+import {preparedRoleModeMatchesStem} from "./local-tempo-map";
+import type {StructuredDrumGainProof} from "./native-structured-drum-gain-geometry";
+function gainFixture(){
+ const plan=fixture(),dr=plan.roles[1]!,base=plan.nativeStructuredRhythm!;
+ const quarter={source:18,beforeMatched:18,afterMatched:18,lostPreviouslyMatched:0,beforeTimingP90Ms:8,afterTimingP90Ms:8,beforeTextureP10:.9,afterTextureP10:.9,beforeBandLevelErrorP90Db:1.5,afterBandLevelErrorP90Db:1};
+ const proof:StructuredDrumGainProof={version:DRUM_SOURCE_ATTACK_GAIN_MODE,sourceId:dr.sourceId,sourceChecksum:dr.sourceChecksumSha256,stemChecksum:dr.stemChecksumSha256,levels:{version:DRUM_SOURCE_ATTACK_GAIN_MODE,sourceFrames:dr.preparedSourceFrames,preparedFrames:dr.preparedOutputFrames,ratio:dr.durationRatio,changes:35,quarters:Array.from({length:4},()=>({n:20,beforePeakP10:-2.1,afterPeakP10:-1.1,beforeTimingP90:4,afterTimingP90:4}))},bands:Array.from({length:2},()=>({bandRows:(["low","low-mid","mid","high"] as const).map(band=>({band,quarters:Array.from({length:4},()=>({...quarter}))})),rapidRows:[]})),baselineTexture:structuredClone(base.texture),baselinePairedErrorMs:base.pairedErrorMs.slice()};
+ dr.renderMode=DRUM_SOURCE_ATTACK_GAIN_MODE;base.attackGain=proof;return plan;
+}
+test("source attack gain is accepted only for an already verified selected rhythm group with its independent proof",()=>{
+ const p=gainFixture();assert(validateNativeStructuredRhythm(p));assert(drumSourceAttackGainAccepted(p.nativeStructuredRhythm!.attackGain!.levels));
+ assert(preparedRoleModeMatchesStem(DRUM_SOURCE_ATTACK_GAIN_MODE,"drums"));assert(!preparedRoleModeMatchesStem(DRUM_SOURCE_ATTACK_GAIN_MODE,"bass"));
+ const mutations:Array<(q:NativeRoleClockPlan)=>void>=[
+  q=>{delete q.nativeStructuredRhythm;},q=>{delete q.nativeStructuredRhythm!.attackGain;},q=>{delete q.roles[1]!.renderMode;},
+  q=>q.roles[2]!.renderMode=DRUM_SOURCE_ATTACK_GAIN_MODE,
+  q=>q.nativeStructuredRhythm!.attackGain!.stemChecksum=h("7"),
+  q=>q.nativeStructuredRhythm!.attackGain!.levels.ratio=1.09,
+  q=>q.nativeStructuredRhythm!.attackGain!.levels.quarters[0]!.n=8,
+  q=>q.nativeStructuredRhythm!.attackGain!.levels.quarters[0]!.afterTimingP90=5,
+  q=>q.nativeStructuredRhythm!.attackGain!.levels.changes=3,
+  q=>q.nativeStructuredRhythm!.attackGain!.bands[0]!.bandRows[0]!.quarters[0]!.lostPreviouslyMatched=1,
+  q=>q.nativeStructuredRhythm!.attackGain!.bands[0]!.bandRows.pop(),
+  q=>q.nativeStructuredRhythm!.texture.bands[3]!.heldout=.7,
+  q=>q.nativeStructuredRhythm!.pairedErrorMs[0]=7,
+ ];
+ for(const mutate of mutations){const q=structuredClone(p);mutate(q);assert.equal(validateNativeStructuredRhythm(q),false);}
+});

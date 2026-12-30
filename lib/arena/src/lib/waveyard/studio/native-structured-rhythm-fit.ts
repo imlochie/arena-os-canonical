@@ -1,3 +1,6 @@
+import type {StructuredDrumGainProof} from "./native-structured-drum-gain-geometry";
+import {DRUM_SOURCE_ATTACK_GAIN_MODE,restoreDrumSourceAttackGain,drumSourceAttackGainAccepted} from "./native-drum-source-attack-gain";
+import {measureDrumBandClock,drumBandClockPreserved} from "./drum-band-clock-evidence";
 import {validateNativeStructuredRhythm} from "./native-structured-rhythm-geometry";
 import {NATIVE_ROLES,type NativeRole,type NativeRoleClock,type NativeRolePlacement,type NativeRoleClockPlan} from "./native-lead-role-clock";
 import {measureRoleBandNovelty} from "./native-melodic-cross-meter";
@@ -19,7 +22,7 @@ type Source={sourceId:string;checksum:string;pcm:Float32Array};
 type VoiceWitness={confidentVoiceFrames:number;actualOverlap:number;nativeOverlap:number;nativeDissonance:number;actualDissonance:number;unshiftedDissonance:number};
 export type NativeStructuredRhythmProof={version:"structured-rhythm-v1";leadSourceChecksum:string;leadVocalChecksum:string;leadOtherChecksum:string;donorSourceChecksum:string;nativeDrumChecksum:string;nativeBassChecksum:string;donorDrumChecksum:string;donorBassChecksum:string;
  leadBpm:number;donorBpm:number;leadRawBpm:number;donorRawDoubleBpm:number;previousRatio:number;durationRatio:number;entryFrame:number;bassPitchSemitones:number;
- sourcePhase:Phase;texture:NativeRhythmTextureEvidence;pairedErrorMs:number[];pitchQuarters:{expectedMs:number;coverage:number;exact:number}[];voiceQuarters:VoiceWitness[];intro:NativeRhythmIntroSupport};
+ sourcePhase:Phase;texture:NativeRhythmTextureEvidence;pairedErrorMs:number[];pitchQuarters:{expectedMs:number;coverage:number;exact:number}[];voiceQuarters:VoiceWitness[];intro:NativeRhythmIntroSupport;attackGain?:StructuredDrumGainProof};
 type CandidatePlan=NativeRoleClockPlan&{nativeStructuredRhythm?:NativeStructuredRhythmProof};
 function env(p:Float32Array):Env|null{
  const e=measureRoleBandNovelty(p,[0,1,2,3]);if(!e)return null;return {...e,flux:e.flux.map(a=>{const s=a.slice().sort(),q=Math.max(.00001,s[Math.floor(s.length*.9)]!);return a.map(x=>Math.min(6,x/q));})};
@@ -73,7 +76,8 @@ export function fitNativeStructuredRhythm(input:{clocks:readonly NativeRoleClock
   if(fit.status!=="measured"||!fit.pitchSemitones||fit.salienceScores?.[0]?.pitchSemitones!==fit.pitchSemitones)continue;
   const full=fitNativeRoleHarmony({plan,clocks:[...clocks],roleSourceIds:roles,selected:[...selected],originalNativeBass:nativeBass.pcm,fixedPlacement:true});
   if(full.harmony.status!=="measured"||full.harmony.pitchSemitones!==fit.pitchSemitones)continue;
-  const drum=full.plan.roles.find(r=>r.role==="drums")!,fittedBass=full.plan.roles.find(r=>r.role==="bass")!,actualDrum=renderNativeRoleTrack(drum,dr,plan.durationFrames),actualBass=renderNativeRoleTrack(fittedBass,ba,plan.durationFrames);
+  let preparedDrum:Float32Array|undefined;
+  const drum=full.plan.roles.find(r=>r.role==="drums")!,fittedBass=full.plan.roles.find(r=>r.role==="bass")!,actualDrum=renderNativeRoleTrack(drum,dr,plan.durationFrames,(_r,pcm)=>{preparedDrum=pcm;}),actualBass=renderNativeRoleTrack(fittedBass,ba,plan.durationFrames);
   const texture=measureNativeRhythmTexturePocket(nativeDrums.pcm,actualDrum,period,span);if(!texture||!nativeRhythmTextureAccepted(texture))continue;
   const rd=pulseQuarterRange(weightedPulseEnvelope(actualDrum),l.bpm,span),rb=pulseQuarterRange(weightedPulseEnvelope(actualBass),l.bpm,span);
   const sd=pulseQuarterRange(weightedPulseEnvelope(dr.pcm),dp.bpm/2,(span-ms(entryFrame))/ratio),sb=pulseQuarterRange(weightedPulseEnvelope(ba.pcm),dp.bpm/2,(span-ms(entryFrame))/ratio);
@@ -100,6 +104,33 @@ export function fitNativeStructuredRhythm(input:{clocks:readonly NativeRoleClock
   })||corroborated<3)continue;
   const evidence:NativeStructuredRhythmProof={version:"structured-rhythm-v1",leadSourceChecksum:lead.sourceChecksumSha256,leadVocalChecksum:vo.stemChecksumSha256,leadOtherChecksum:ot.stemChecksumSha256,donorSourceChecksum:donor.sourceChecksumSha256,nativeDrumChecksum:nativeDrums.stemChecksumSha256,nativeBassChecksum:nativeBass.stemChecksumSha256,donorDrumChecksum:dr.stemChecksumSha256,donorBassChecksum:ba.stemChecksumSha256,leadBpm:l.bpm,donorBpm:dp.bpm/2,leadRawBpm:lr.bpm,donorRawDoubleBpm:raw.bpm,previousRatio:coarse,durationRatio:ratio,entryFrame,bassPitchSemitones:fittedBass.pitchSemitones,sourcePhase:q,texture,pairedErrorMs,pitchQuarters,voiceQuarters,intro};
   const result:CandidatePlan={...full.plan,nativeStructuredRhythm:evidence};if(!validateNativeStructuredRhythm(result))continue;
+  // After the base arrangement passed independently, a source-bound gain
+  // preparation may recover already-present drum attacks without changing
+  // its accepted entry, tempo, or paired Bass. Recheck actual band and group
+  // witnesses; an inconclusive result returns the intact v1 arrangement.
+  if(preparedDrum){
+   try{
+    const correction=restoreDrumSourceAttackGain(dr.pcm,preparedDrum,ratio);
+    if(correction&&drumSourceAttackGainAccepted(correction.evidence)){
+     const bands=measureDrumBandClock(dr.pcm,preparedDrum,correction.pcm,ratio);
+     if(bands&&drumBandClockPreserved(bands)){
+      const enhancedDrum:NativeRolePlacement={...drum,renderMode:DRUM_SOURCE_ATTACK_GAIN_MODE};
+      const corrected=renderNativeRoleTrack(enhancedDrum,dr,result.durationFrames);
+      const updatedTexture=measureNativeRhythmTexturePocket(nativeDrums.pcm,corrected,period,span);
+      const correctedPulse=pulseQuarterRange(weightedPulseEnvelope(corrected),l.bpm,span);
+      const updatedErrors=rb.map((v,i)=>pulseWrap((v.phaseDegrees-correctedPulse[i]!.phaseDegrees)-(sb[i]!.phaseDegrees-sd[i]!.phaseDegrees))/360*period);
+      const originalDrumIntro=intro.lanes.find(x=>x.role==="drums")??null;
+      const changedDrumIntro=measureNativeRhythmIntroLane({role:"drums",native:nativeDrums,donor:enhancedDrum,preparedTimeline:corrected,plan:result})??null;
+      if(updatedTexture&&JSON.stringify(originalDrumIntro)===JSON.stringify(changedDrumIntro)){
+       const attackGain:StructuredDrumGainProof={version:DRUM_SOURCE_ATTACK_GAIN_MODE,sourceId:dr.sourceId,sourceChecksum:dr.sourceChecksumSha256,stemChecksum:dr.stemChecksumSha256,levels:correction.evidence,bands,baselineTexture:texture,baselinePairedErrorMs:pairedErrorMs};
+       const updatedEvidence:NativeStructuredRhythmProof={...evidence,texture:updatedTexture,pairedErrorMs:updatedErrors,attackGain};
+       const updatedPlan:CandidatePlan={...result,roles:result.roles.map(x=>x===drum?enhancedDrum:x),nativeStructuredRhythm:updatedEvidence};
+       if(validateNativeStructuredRhythm(updatedPlan))return {plan:updatedPlan,harmony:full.harmony,evidence:updatedEvidence};
+      }
+     }
+    }
+   }catch{/* Preserve the verified original on an unavailable optional fit. */}
+  }
   return {plan:result,harmony:full.harmony,evidence};
  }
  return null;
