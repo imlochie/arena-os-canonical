@@ -247,6 +247,8 @@ export function createPreparationManager(
     now?: () => number;
     /** Controlled lifecycle boundary; production has no callback. */
     onReadyPublished?: () => Promise<void>;
+    /** Controlled lifecycle boundary; production has no callback. */
+    onRunSettled?: () => void;
   } = { envDir: resolveDeepEnvDir(), modelsDir: resolveModelsDir() },
 ): PreparationManager {
   const spec = deepModelSpec(options.modelId);
@@ -394,7 +396,10 @@ export function createPreparationManager(
 
     const promise = runPlan(plan, report, { signal: controller.signal, log }, epoch, controller).finally(async () => {
       try { await releaseLock(envDir, epoch); }
-      finally { if (state.active?.epoch === epoch) state.active = null; }
+      finally {
+        if (state.active?.epoch === epoch) state.active = null;
+        options.onRunSettled?.();
+      }
     });
     state.active = { epoch, cancel: () => controller.abort(), promise };
     // Track settlement INCLUDING cleanup; active is not cleared prematurely.

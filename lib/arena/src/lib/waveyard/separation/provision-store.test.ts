@@ -54,6 +54,17 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reje
   return { promise, resolve, reject };
 }
 
+async function waitSignal<T>(signal: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([signal, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(label)), ms);
+    })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 const noopRun = async (): Promise<RunOutcome> => ({ status: 0, stdout: "", stderr: "", error: null });
 
 /** A report where a compatible interpreter exists but Demucs and
@@ -72,6 +83,7 @@ function unpreparedReport(envDir: string, modelsDir: string): EnvironmentReport 
 /** The machine operations a test can replace. */
 type ManagerHooks = Partial<{
   onReadyPublished: () => Promise<void>;
+  onRunSettled: () => void;
   discover: () => Promise<EnvironmentReport>;
   venv: (python: string, dir: string, c: ProvisionContext) => Promise<string>;
   install: (python: string, c: ProvisionContext) => Promise<void>;
@@ -101,7 +113,7 @@ function makeManager(envDir: string, modelsDir: string, hooks: ManagerHooks = {}
     verifyEngine: hooks.verify ?? (async () => ({ demucsVersion: "4.0.1", torchVersion: "2.0.1+cpu", cuda: false })),
     runInferenceProbe: hooks.probe ?? (async () => ["vocals", "drums", "bass", "guitar", "piano", "other"] as const),
   };
-  return createPreparationManager({ envDir, modelsDir, runtime, onReadyPublished: hooks.onReadyPublished });
+  return createPreparationManager({ envDir, modelsDir, runtime, onReadyPublished: hooks.onReadyPublished, onRunSettled: hooks.onRunSettled });
 }
 
 test("a fresh machine reports not_prepared with an empty record", async () => {
@@ -240,36 +252,48 @@ test("a failing dependency install lands in failed with an actionable error", as
 
 test("cancellation lands in cancelled, not ready", async () => {
   const directory = await mkdtemp(join(tmpdir(), "wy-store-"));
+  const envDir = join(directory, "env"), modelsDir = join(directory, "models");
+  const entered = deferred<void>(), settled = deferred<void>();
+  let started = false, finished = false;
+  const manager = makeManager(envDir, modelsDir, {
+    install: (_python, c) => new Promise<void>((_resolve, reject) => {
+      const signal = c.signal;
+      if (!signal) { reject(new Error("Missing installer abort signal")); return; }
+      if (signal.aborted) { reject(new Error("aborted")); return; }
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      entered.resolve();
+    }),
+    onRunSettled: () => { finished = true; settled.resolve(); },
+  });
   try {
-    const envDir = join(directory, "env");
-    const modelsDir = join(directory, "models");
-    const gate = deferred<void>();
-    const manager = makeManager(envDir, modelsDir, {
-      install: (python, c) =>
-        c.signal?.aborted
-          ? Promise.reject(new Error("aborted"))
-          : new Promise<void>((_resolve, reject) => {
-              c.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-              void gate.promise.catch(() => undefined);
-            }),
-    });
-    await manager.start(["python-packages", "model-checkpoint"]);
-    let status: PreparationStatus = await manager.getStatus();
-    for (let i = 0; i < 100 && status.state !== "installing_dependencies"; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      status = await manager.getStatus();
-    }
-    const cancelled = await manager.cancel();
-    assert.equal(cancelled, true);
-    status = await manager.getStatus();
-    for (let i = 0; i < 200 && status.state !== "cancelled" && status.state !== "failed"; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      status = await manager.getStatus();
-    }
-    assert.ok(status.state === "cancelled" || status.state === "failed", "cancellation is terminal, never ready");
-    assert.notEqual(status.state, "ready");
+    const grants = (await manager.inspect()).plan.consent.map(item => item.id);
+    const outcome = await manager.start(grants);
+    started = outcome.outcome === "started";
+    assert.equal(outcome.outcome, "started", JSON.stringify(outcome));
+    const reached = await waitSignal(Promise.race([
+      entered.promise.then(() => true),
+      settled.promise.then(() => false)
+    ]), 1000, "installer did not enter within original wait budget");
+    assert.equal(reached, true, "preparation settled before the blocked installer entered");
+    assert.equal(await manager.cancel(), true, "active blocked installer must accept cancellation");
+    await waitSignal(settled.promise, 4000, "cancelled lifecycle did not settle within original wait budget");
+    const status = await manager.getStatus();
+    assert.equal(status.state, "cancelled", `expected cancelled, got ${status.state}: ${status.error?.code ?? ""} ${status.error?.message ?? ""}`);
+    assert.ok(!existsSync(join(envDir, "interpreter.json")), "cancellation publishes no pointer");
+    assert.ok(!existsSync(join(envDir, "preparation.lock")), "cancellation releases ownership");
+  } catch (error) {
+    const status = await manager.getStatus().catch(() => null);
+    console.error("Cancellation lifecycle diagnostic:", status?.state, status?.error, status?.log.slice(-8));
+    throw error;
   } finally {
-    await removeTree(directory);
+    if (started && !finished) {
+      try {
+        await manager.cancel();
+        await waitSignal(settled.promise, 4000, "cleanup did not settle");
+      } catch (error) { console.error("Cancellation fixture cleanup:", error); }
+    }
+    if (!started || finished) await removeTree(directory);
+    else console.error("Unsettled cancellation fixture retained:", directory);
   }
 });
 
