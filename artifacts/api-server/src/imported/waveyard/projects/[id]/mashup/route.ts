@@ -70,6 +70,7 @@ import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/l
 import {fitNativeTripletMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-triplet-restart";
 import {measureNativeMelodicCrossMeter} from "@workspace/arena/lib/waveyard/studio/native-melodic-cross-meter";
 import {fitNativeDrumAttackPreparation,fitNativeSelectiveHighDrumAttack} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {describeNativeDrumPulseConflict,eligibleNativeDrumPulseConflict} from "@workspace/arena/lib/waveyard/studio/native-drum-pulse-conflict";
 import {fitNativeTonalOutroFade} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro";
 import {nativeTonalOutroAutomation} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro-geometry";
 import {measureDrumBandClock,drumBandClockPreserved} from "@workspace/arena/lib/waveyard/studio/drum-band-clock-evidence";
@@ -1720,6 +1721,7 @@ const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNa
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeTonalOutroCache=new NativeAnalysisCache<ReturnType<typeof fitNativeTonalOutroFade>>(4);
+const nativeDrumPulseConflictCache=new NativeAnalysisCache<ReturnType<typeof describeNativeDrumPulseConflict>>(4);
 const nativeVariableDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVariableDrum>>(4);
 const nativeDeepRateCache=new NativeAnalysisCache<DeepRateWitness|null>(8);
 const nativeInstrumentRateCache=new NativeAnalysisCache<InstrumentPhysicalWitness|null>(8);
@@ -2732,6 +2734,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(physicalDrumRequested&&nativeOriginalDrums){const original=variableOriginals.find(o=>o.sourceId===nativeLeadId),drum=plan.roles.find(r=>r.role==="drums"&&!r.native),last=drum?.passes.at(-1);
           if(original&&drum?.passes.length===2&&last&&last.durationFrames>=5292&&last.durationFrames<=22050){const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-drum-quiet-tail-v1",base,original.checksum,nativeOriginalDrums.stemChecksumSha256,selected.map(verifiedRoleMetadata)]);
             try{plan=nativeDrumQuietTailCache.remember(key,()=>fitNativeDrumQuietTail({plan:base,selected,nativeDrums:nativeOriginalDrums!,leadOriginal:original}),()=>true);}catch{plan=base;}}
+        }
+        // A coarse alias can match a numerical BPM ratio while the actual
+        // source pulse lives in a different meter family. Never present that
+        // unsupported placement as a verified full-song replacement.
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&eligibleNativeDrumPulseConflict(plan)&&variableOriginals.length===2){
+          const leadOriginal=variableOriginals.find(x=>x.sourceId===nativeClock.sourceId),donorOriginal=variableOriginals.find(x=>x.sourceId===donorClock.sourceId);
+          if(leadOriginal?.checksum===nativeClock.sourceChecksumSha256&&donorOriginal?.checksum===donorClock.sourceChecksumSha256){
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-drum-pulse-conflict-v2",plan,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
+            // The original lead drums are a witness, not a selected role.
+            const leadWitnessClock={...nativeClock,stemChecksums:{...nativeClock.stemChecksums,drums:nativeOriginalDrums.stemChecksumSha256}};
+            try{
+              const conflict=nativeDrumPulseConflictCache.remember(key,()=>describeNativeDrumPulseConflict({plan,lead:leadWitnessClock,donor:donorClock,leadOriginal:leadOriginal.pcm,donorOriginal:donorOriginal.pcm,leadDrums:nativeOriginalDrums!,donorDrums}),()=>true);
+              if(conflict)return Response.json({error:conflict.reason,nativeDrumPulseConflict:conflict},{status:422});
+            }catch{/* Missing evidence cannot authorize a new clock or refusal. */}
+          }
         }
           variableOriginals.length=0;
         }
