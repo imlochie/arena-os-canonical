@@ -250,7 +250,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
   body.nativeRolePlan.nativeVocalBreakdownOpening!==undefined&&!verifyNativeVocalBreakdownOpening(body.nativeRolePlan))
   throw Error("The plan returned a different measured backing breakdown opening.");
  if(body.automaticVocalOutro!==undefined&&(!payload.nativeAutoVocalEnding||!automaticVocalOutroProofMatches(body.nativeRolePlan,body.automaticVocalOutro)))throw Error("The plan returned an unverified automatic vocal outro.");
- if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce||payload.nativeAutoVocalEnding&&(body.automaticVocalOutro||payload.nativeVocalBreakdownOpening))||
+ if((body.nativeRolePlan.nativeCompleteVocalOutro!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalCompletePassesOutro!==undefined))&&(body.automaticVocalOutro?.version!=="automatic-vocal-complete-passes-v2"||!payload.nativeAutoVocalEnding||!automaticVocalOutroProofMatches(body.nativeRolePlan,body.automaticVocalOutro)))throw Error("The plan returned an unverified complete vocal passes ending.");
+ if(Boolean(body.nativeRolePlan.nativeVocalPlayOnce)!==Boolean(payload.nativeVocalPlayOnce||payload.nativeAutoVocalEnding&&(body.automaticVocalOutro?.version==="automatic-vocal-outro-v1"||payload.nativeVocalBreakdownOpening))||
   (body.nativeRolePlan.nativeVocalPlayOnce!==undefined||body.nativeRolePlan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(body.nativeRolePlan))throw Error("The plan returned a different complete vocal ending.");
  if(Boolean(body.nativeRolePlan.nativeVocalGrooveOpening)!==Boolean(payload.nativeVocalGrooveOpening)||
   body.nativeRolePlan.nativeVocalGrooveOpening!==undefined&&!validateVocalGrooveOpening(body.nativeRolePlan))throw Error("The plan returned a different measured groove opening.");

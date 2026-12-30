@@ -359,6 +359,49 @@ those refusals; investigate a cohesive full donor backing with the native
 vocal separately rather than forcing a mismatched pair. Any change of
 routing must be labeled as an alternative, not the same swap.
 
+### 31 Dec supplementary full-vocal arrangement stress test
+
+SUP45 preregistered a different source-only pairing: Kelela Contact
+complete native backing, Flying Lotus Descent Into Madness incoming
+vocal. Both complete authorized original recordings and four-role Deep
+separation banks independently hash verified. This is not a matched
+Stem.fm reference. The ordinary automatic ending produced three complete
+vocal performances followed by a 41.03-second fourth partial repeat.
+The final repeat cut active material (actual prepared RMS −25.98 /
+−25.30 dB on either side). The complete source and prepared vocal end
+quietly (worst 20ms RMS −86.26 / −86.38 dB); the original backing has
+active rhythm and at least one melodic role for 80.4% of that 41.03s
+tail. No verified quiet phrase rest within the existing bounded
+800ms search; the old once-only automatic outro was restricted to two
+passes and did not apply.
+
+Implement an independently validated **complete-pass automatic outro**:
+only remove the final audible-cut partial repeat when at least two full
+performances are already retained unchanged, the source and actual
+prepared full vocal end quietly, and the intact backing carries a
+bounded active instrumental ending. The original source, all complete
+pass coordinates, pitch and timing, native accompaniment and faders
+remain untouched. Existing once-only policy, explicit repeat, quiet
+phrase trim, and manual arrangements remain distinct. Render independently
+rechecks the actual source and prepared ending and the checksum-current
+backing activity; reject forged geometry, incorrect source, a new
+partial intermediate pass or a silent accompaniment. UI receipt and
+renderer regression tests preserve explicit user choices.
+
+The actual ordinary new SUP45 plan keeps all three complete passes, then
+41.03s instrumental outro. All prior 8,805,114 frames are **PCM16
+sample-identical** to the previous master, full 10,614,575-frame
+duration unchanged. Save, cold reopen, independent edit/restore, full WAV
+export succeed (mean 0.355 PCM16 levels). This is a specific structural
+improvement, not a quality verdict: native timing estimates 84.721 BPM
+do not independently support a stable full pulse (original/isolated
+upper subdivision near 254 BPM is strongly corroborated); Flying Lotus
+source's proposed 129.199 BPM and tested subdivisions do not provide a
+stable shared physical clock. The accepted 0.7625x vocal duration and
+pitch/phrase alignment remain unverified. Do not send as a successful
+listening comparison. Preserve the earlier user-approved mixes and
+investigate an independently supported physical rhythm relationship.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

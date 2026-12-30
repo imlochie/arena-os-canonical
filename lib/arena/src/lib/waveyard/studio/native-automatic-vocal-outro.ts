@@ -3,7 +3,7 @@ import type {NativeRolePcm} from "./native-lead-role-render";
 import {chooseNativeVocalPlayOnce,nativeVocalOutroGeometry} from "./native-vocal-ending-geometry";
 import {measureNativeVocalEndingRisk} from "./native-vocal-ending-risk";
 import {prepareWholeRoleSource} from "./local-tempo-map";
-import {automaticVocalOutroProofMatches,validOutroLevel as valid,quietOutroLevel as quiet,activeOutroLevel as active,type Level,type AutomaticVocalOutroProof} from "./native-automatic-vocal-outro-geometry";
+import {automaticVocalOutroProofMatches,completeVocalOutroCandidate,validVocalCompletePassesPlacement,validOutroLevel as valid,quietOutroLevel as quiet,activeOutroLevel as active,type Level,type AutomaticVocalOutroProof,type AutomaticVocalOutroProofV2} from "./native-automatic-vocal-outro-geometry";
 export type {AutomaticVocalOutroProof} from "./native-automatic-vocal-outro-geometry";
 const SR=44100;
 /** This is an arrangement decision, not a melody or beat-fit claim. A truncated
@@ -28,14 +28,15 @@ const bound=(r:NativeRolePlacement,selected:readonly NativeRolePcm[])=>{
  return x.length===1?x[0]:null;
 };
 export function chooseAutomaticVocalOutro(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):{plan:NativeRoleClockPlan;proof:AutomaticVocalOutroProof}|null{
- if(plan.nativeDeepBacking||plan.nativeVocalEnding||plan.nativeManualVocalCue||plan.nativeBackingRepeatCue||plan.nativeVocalGrooveOpening||plan.nativeExtendedVocalEntry||plan.nativeVocalBackingTiming||plan.nativeVocalPlayOnce)return null;
- const geometry=nativeVocalOutroGeometry(plan),voice=plan.roles.find(r=>r.role==="vocals"),last=voice?.passes[1];
+ if(plan.nativeDeepBacking||plan.nativeVocalEnding||plan.nativeManualVocalCue||plan.nativeBackingRepeatCue||plan.nativeVocalGrooveOpening||plan.nativeExtendedVocalEntry||plan.nativeVocalBackingTiming||plan.nativeVocalPlayOnce||plan.nativeCompleteVocalOutro)return null;
+ const once=nativeVocalOutroGeometry(plan),complete=once?null:completeVocalOutroCandidate(plan);
+ const geometry=once??complete,voice=plan.roles.find(r=>r.role==="vocals"),last=voice?.passes.at(-1);
  if(!geometry||!voice||!last||geometry.outroFrames<8*SR||geometry.outroFrames>Math.min(60*SR,plan.durationFrames*.30))return null;
  const source=bound(voice,selected);if(!source||!measureNativeVocalEndingRisk(plan,source))return null;
  const sourceEnd=quietEnd(source.pcm);if(!sourceEnd)return null;
  const backing=["drums","bass","other"].map(role=>{const r=plan.roles.find(x=>x.role===role);return r&&{r,s:bound(r,selected),gain:plan.groupBalance?.volume[r.role]??1};});
  if(backing.some(x=>!x?.s))return null;
- const start=voice.entryFrame+voice.preparedOutputFrames,span=geometry.outroFrames;
+ const start=voice.entryFrame+(complete?.completePasses??1)*voice.preparedOutputFrames,span=geometry.outroFrames;
  let activeBackingFrames=0;
  for(let from=start;from<plan.durationFrames;from+=SR){const to=Math.min(plan.durationFrames,from+SR),rows=backing.map(x=>measure(x!.s!.pcm,from,to,x!.gain));if(rows.some(x=>!valid(x)))return null;
   // At least drums and one genuinely audible melodic role must carry most
@@ -48,7 +49,32 @@ export function chooseAutomaticVocalOutro(plan:NativeRoleClockPlan,selected:read
  const preparedEnd=quietEnd(prepared),cut=last.durationFrames,window=Math.round(.1*SR);
  const preparedCutBefore=measure(prepared,cut-window,cut),preparedCutAfter=measure(prepared,cut,cut+window);
  if(!preparedEnd||!preparedCutBefore||!preparedCutAfter||!active(preparedCutBefore)||!active(preparedCutAfter))return null;
+ const evidence={vocalEndFrame:start,outroFrames:span,sourceCutFrame:geometry.sourceCutFrame,preparedCutFrame:cut,sourceEnd,preparedEnd,preparedCutBefore,preparedCutAfter,inspectedFrames:span,activeBackingFrames};
+ if(complete){
+  const proof:AutomaticVocalOutroProofV2={version:"automatic-vocal-complete-passes-v2",completePasses:complete.completePasses,...evidence};
+  const next={...complete.plan,nativeCompleteVocalOutro:proof};
+  return automaticVocalOutroProofMatches(next,proof)?{plan:next,proof}:null;
+ }
  const next=chooseNativeVocalPlayOnce(plan);if(!next)return null;
- const proof:AutomaticVocalOutroProof={version:"automatic-vocal-outro-v1",vocalEndFrame:start,outroFrames:span,sourceCutFrame:geometry.sourceCutFrame,preparedCutFrame:cut,sourceEnd,preparedEnd,preparedCutBefore,preparedCutAfter,inspectedFrames:span,activeBackingFrames};
+ const proof:AutomaticVocalOutroProof={version:"automatic-vocal-outro-v1",...evidence};
  return automaticVocalOutroProofMatches(next,proof)?{plan:next,proof}:null;
+}
+
+/** Recheck the actual source and prepared end at every render, not merely
+ * the previously reported proof. The discarded prefix is not rendered. */
+export function verifyCompleteVocalOutroAudio(v:NativeRolePlacement,frames:number,source:Float32Array,prepared:Float32Array){
+ if(!validVocalCompletePassesPlacement(v,frames))return false;
+ const cut=frames-v.entryFrame-v.passes.length*v.preparedOutputFrames,sourceCut=Math.ceil(cut/v.durationRatio),window=Math.round(.1*SR);
+ return !!quietEnd(source)&&!!quietEnd(prepared)&&active(measure(source,sourceCut-window,sourceCut))&&active(measure(source,sourceCut,sourceCut+window))&&
+  active(measure(prepared,cut-window,cut))&&active(measure(prepared,cut,cut+window));
+}
+export function verifyCompleteVocalOutroBacking(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]){
+ const proof=plan.nativeCompleteVocalOutro;if(!proof)return !plan.roles.some(r=>r.vocalCompletePassesOutro!==undefined);
+ if(!automaticVocalOutroProofMatches(plan,proof))return false;
+ const backing=["drums","bass","other"].map(role=>{const r=plan.roles.find(x=>x.role===role);return r&&{s:bound(r,selected),gain:plan.groupBalance?.volume[r.role]??1};});
+ if(backing.some(x=>!x?.s))return false;
+ let count=0;for(let from=proof.vocalEndFrame;from<plan.durationFrames;from+=SR){const to=Math.min(plan.durationFrames,from+SR),rows=backing.map(x=>measure(x!.s!.pcm,from,to,x!.gain));if(rows.some(x=>!valid(x)))return false;
+  if(rows[0]!.rmsDb>=-40&&Math.max(rows[1]!.rmsDb,rows[2]!.rmsDb)>=-38)count+=to-from;
+ }
+ return count===proof.activeBackingFrames;
 }

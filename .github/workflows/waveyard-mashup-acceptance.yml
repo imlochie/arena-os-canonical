@@ -139,6 +139,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-recurring-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-vocal-harmony.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-automatic-vocal-outro.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-vocal-ending-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-backing-repeat-cue.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-backing-repeat-offset.test.ts \
@@ -155,6 +156,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family.test.ts \
             ../lib/arena/src/lib/waveyard/library/camelot-wheel.test.ts \
             ../lib/arena/src/lib/waveyard/library/discovery-vocal-role.test.ts \
+            ../artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/arrangement-intent.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-geometry.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-replay.test.ts \

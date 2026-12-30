@@ -694,3 +694,23 @@ test("percussion repair requires independent four-role witnesses and returns an 
  await assert.rejects(get({report:{...report,status:"no-corroborated-transfer"},bank}));
  assert.equal((await get({report:{...report,status:"no-corroborated-transfer",events:[]},bank:null})).bank,null);
 });
+
+test("automatic multi-pass ending must preserve every complete performance and match the response proof",()=>{
+ const fp="a".repeat(64),sr=44100,n=32*sr,tail=10*sr,count=3,total=n*count+tail;
+ const auto=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true);
+ const p=(frames:number,at=0,tempoMap:any=null)=>({timelineStartFrame:at,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap});
+ const vt={points:[{sourceMs:0,outputMs:0},{sourceMs:n/44.1,outputMs:n/44.1}]};
+ const voice={role:"vocals",sourceId:"A",native:false,sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,vocalCompletePassesOutro:count,passes:Array.from({length:count},(_,i)=>p(n,i*n,vt))};
+ const roles=[voice,...["drums","bass","other"].map((role,i)=>({role,sourceId:"B",native:true,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),preparedSourceFrames:total,preparedOutputFrames:total,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[p(total)]}))];
+ const q={rmsDb:-60,peakDb:-48},a={rmsDb:-15,peakDb:-10};
+ const proof={version:"automatic-vocal-complete-passes-v2",completePasses:count,vocalEndFrame:n*count,outroFrames:tail,sourceCutFrame:tail,preparedCutFrame:tail,sourceEnd:q,preparedEnd:q,preparedCutBefore:a,preparedCutAfter:a,inspectedFrames:tail,activeBackingFrames:tail};
+ const plan={leadSourceId:"B",masterBpm:120,durationFrames:total,nativeCompleteVocalOutro:proof,roles};
+ const reply={nativeRolePlan:plan,nativePlanFingerprint:fp,nativeBankFingerprint:fp,automaticVocalOutro:proof};
+ assert.doesNotThrow(()=>verifyNativeAuditionPlan(reply as any,auto));
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,automaticVocalOutro:undefined} as any,auto),/unverified complete vocal passes/);
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,automaticVocalOutro:{...proof,completePasses:2}} as any,auto),/unverified automatic vocal outro/);
+ const bad={...plan,roles:[{...voice,passes:voice.passes.slice(0,-1)},...roles.slice(1)]};
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,nativeRolePlan:bad} as any,auto),/unverified automatic vocal outro/);
+ const repeat=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp);
+ assert.throws(()=>verifyNativeAuditionPlan(reply as any,repeat),/unverified automatic vocal outro/);
+});

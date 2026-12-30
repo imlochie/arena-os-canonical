@@ -195,3 +195,37 @@ test("a persistent discrepancy never matures into a correction while the corrobo
  assert.equal(g.observe("bass",225,.31,false),"none");
  assert.equal(g.observe("bass",250,.31,true),"recover");
 });
+test("a persistent advancing staircase without a quorum fails at the last accepted cue despite crossings of the severe split threshold",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:2})),g=new AdvancingBankClockGuard<typeof lanes[number]>(2);
+ for(let n=0;n<=700;n+=20){
+  const step=Math.floor(n/40),offset=step%2===0?[0,.08,.16,.24]:[0,.08,.20,.28];
+  lanes.forEach((x,i)=>x.currentTime=2+step*.04+offset[i]!);const result=g.observe(n,lanes);
+  assert.equal(result.anchor,undefined);assert.equal(result.cue,2);assert.equal(result.status,n<650?"pending":"fail");
+ }
+});
+test("a transient no-quorum staircase cannot fail or authorize a correction, and an advancing majority clears the fault",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:2})),g=new AdvancingBankClockGuard<typeof lanes[number]>(2);
+ for(let n=0;n<=360;n+=20){
+  const step=Math.floor(n/40),offset=step%2===0?[0,.08,.16,.24]:[0,.08,.20,.28];
+  lanes.forEach((x,i)=>x.currentTime=2+step*.04+offset[i]!);assert.equal(g.observe(n,lanes).status,"pending");
+ }
+ // The held equal report is not a healthy new majority. Wait for actual advancement.
+ lanes.forEach(x=>x.currentTime=2.64);g.observe(400,lanes);
+ lanes.forEach(x=>x.currentTime=2.68);const settled=g.observe(440,lanes);
+ assert.equal(settled.status,"clear");assert.ok(settled.anchor);
+ // A new staircase cannot inherit the previous episode's spent budget.
+ for(let n=460;n<=1000;n+=20){
+  const step=Math.floor((n-460)/40),offset=step%2===0?[0,.08,.16,.24]:[0,.08,.20,.28];
+  lanes.forEach((x,i)=>x.currentTime=2.70+step*.04+offset[i]!);assert.notEqual(g.observe(n,lanes).status,"fail");
+ }
+});
+test("sub-150ms reports, incomplete banks and observation gaps cannot mature the prolonged no-authority fault",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:2})),g=new AdvancingBankClockGuard<typeof lanes[number]>(2);
+ for(let n=0;n<=1200;n+=20){lanes.forEach((x,i)=>x.currentTime=2+n/1000+(i%2)*.14);assert.notEqual(g.observe(n,lanes).status,"fail");}
+ const stair=(n:number)=>lanes.forEach((x,i)=>x.currentTime=3+n/1000+[0,.08,.16,.24][i]!);
+ for(let n=1220;n<=1700;n+=20){stair(n);assert.notEqual(g.observe(n,lanes).status,"fail");}
+ stair(2050);assert.equal(g.observe(2050,lanes).status,"pending");
+ for(let n=2070;n<=2500;n+=20){stair(n);assert.notEqual(g.observe(n,lanes).status,"fail");}
+ lanes[3]!.seeking=true;stair(2520);assert.notEqual(g.observe(2520,lanes).status,"fail");lanes[3]!.seeking=false;
+ for(let n=2540;n<=3000;n+=20){stair(n);assert.notEqual(g.observe(n,lanes).status,"fail");}
+});

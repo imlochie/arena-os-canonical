@@ -176,6 +176,11 @@ export class AdvancingBankClockGuard<T extends RunningMediaClock>{
  private lanes=new Map<T,LaneProgress>();
  private splitSince:number|null=null;
  private splitLast:number|null=null;
+ // Independent evidence for a prolonged unresolved staircase of decoder
+ // reports. Unlike a severe split, a brief sub-250ms step cannot repeatedly
+ // erase still-large disagreement while authority remains absent.
+ private authorityLostSince:number|null=null;
+ private authorityLostLast:number|null=null;
  private acceptedCue:number;
  constructor(acceptedCue:number){this.acceptedCue=acceptedCue;}
  get cue(){return this.acceptedCue;}
@@ -219,15 +224,29 @@ export class AdvancingBankClockGuard<T extends RunningMediaClock>{
   const anchor=best.length>=2&&best.length>elements.length/2?fresh.find(e=>best.includes(e)):undefined;
   if(anchor){
    this.acceptedCue=Math.max(this.acceptedCue,anchor.currentTime);this.splitSince=null;this.splitLast=null;
+   this.authorityLostSince=null;this.authorityLostLast=null;
    return {anchor,status:"clear",cue:this.cue};
   }
   // Decoder-block jitter alone is not ambiguous. Require real large
   // divergence and continuous, independently observed lack of authority.
   const reports=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&Number.isFinite(e.currentTime));
   const spread=reports.length>=3?Math.max(...reports.map(x=>x.currentTime))-Math.min(...reports.map(x=>x.currentTime)):0;
-  if(spread<.25){this.splitSince=null;this.splitLast=null;return {anchor:undefined,status:"pending",cue:this.cue};}
+  // Keep the original severe-split policy intact. The separate, longer
+  // watchdog needs a complete settled running bank and repeatedly substantial
+  // (>=150ms) disagreement. A healthy fresh majority is the only clock
+  // authority; low spread alone never advances/validates the saved cue.
+  // Missing or interrupted qualifying evidence cannot mature an old fault.
+  let sustainedLoss=false;
+  if(elements.length>=3&&candidates.length===elements.length&&spread>=.15){
+   if(this.authorityLostSince===null||this.authorityLostLast===null||now-this.authorityLostLast>200||now<this.authorityLostLast)this.authorityLostSince=now;
+   this.authorityLostLast=now;
+   sustainedLoss=now-this.authorityLostSince>=650;
+  }else if(candidates.length!==elements.length||this.authorityLostLast===null||now-this.authorityLostLast>200||now<this.authorityLostLast){
+   this.authorityLostSince=null;this.authorityLostLast=null;
+  }
+  if(spread<.25){this.splitSince=null;this.splitLast=null;return {anchor:undefined,status:sustainedLoss?"fail":"pending",cue:this.cue};}
   if(this.splitSince===null||this.splitLast===null||now-this.splitLast>200||now<this.splitLast)this.splitSince=now;
   this.splitLast=now;
-  return {anchor:undefined,status:now-this.splitSince>=300?"fail":"pending",cue:this.cue};
+  return {anchor:undefined,status:now-this.splitSince>=300||sustainedLoss?"fail":"pending",cue:this.cue};
  }
 }

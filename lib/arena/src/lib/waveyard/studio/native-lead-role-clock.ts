@@ -69,6 +69,8 @@ export type NativeRolePlacement={
  vocalEndingGapFrames?:number;
  /** Explicit user-selected complete-vocal-only arrangement. */
  vocalPlayOnce?:true;
+ /** Automatic terminal prefix removal, preserving every complete pass. */
+ vocalCompletePassesOutro?:number;
  drumQuietTailGapFrames?:number;
  nativeBackingRestartGapFrames?:number;
  /** Explicit selected alternative native repeat source origin. */
@@ -83,6 +85,7 @@ export type NativeRoleClockPlan={
  nativeSelectedVocalFrequency?:import("./native-selected-vocal-rate-geometry").SelectedVocalFrequencyWitness;
  nativeExtendedVocalEntry?:ExtendedVocalEntryEvidence;
  nativeVocalPlayOnce?:true;
+ nativeCompleteVocalOutro?:import("./native-automatic-vocal-outro-geometry").AutomaticVocalOutroProofV2;
  nativeManualVocalCue?:{entryMs:number;entryFrame:number};
  nativeBackingRepeatCue?:import("./native-backing-repeat-cue-geometry").NativeBackingRepeatCue;
  nativeVocalGrooveOpening?:import("./native-vocal-groove-opening-geometry").VocalGrooveOpeningProof;

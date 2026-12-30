@@ -35,7 +35,7 @@ export function validateNativeVocalEndingGeometry(plan:NativeRoleClockPlan){
  * Never permit a shortened first pass or silently omit another role. */
 export function validVocalPlayOncePlacement(v:NativeRolePlacement,frames:number){
  const p=v.passes[0],points=p?.tempoMap?.points;
- return v.vocalPlayOnce===true&&v.role==="vocals"&&!v.native&&v.passes.length===1&&!!p&&
+ return v.vocalCompletePassesOutro===undefined&&v.vocalPlayOnce===true&&v.role==="vocals"&&!v.native&&v.passes.length===1&&!!p&&
   Number.isSafeInteger(frames)&&Number.isSafeInteger(v.entryFrame)&&v.entryFrame>=0&&
   Number.isSafeInteger(v.preparedSourceFrames)&&v.preparedSourceFrames>0&&Number.isFinite(v.durationRatio)&&v.durationRatio>=.75&&v.durationRatio<=1.33&&
   v.preparedOutputFrames===Math.round(v.preparedSourceFrames*v.durationRatio)&&
@@ -49,12 +49,12 @@ export function validVocalPlayOncePlacement(v:NativeRolePlacement,frames:number)
 export function validateNativeVocalPlayOnce(plan:NativeRoleClockPlan){
  const v=plan.roles.find(r=>r.role==="vocals");
  const backing=plan.nativeDeepBacking?["bass","drums","other","guitar","piano"]:["bass","drums","other"];
- return plan.nativeVocalPlayOnce===true&&!!v&&plan.roles.length===backing.length+1&&new Set(plan.roles.map(r=>r.role)).size===backing.length+1&&
+ return plan.nativeCompleteVocalOutro===undefined&&plan.nativeVocalPlayOnce===true&&!!v&&plan.roles.length===backing.length+1&&new Set(plan.roles.map(r=>r.role)).size===backing.length+1&&
   !plan.deepVocalBalance&&!(plan.nativeDeepBacking&&plan.nativeVocalGrooveOpening)&&!plan.nativeVocalEnding&&!plan.nativeExtendedVocalEntry&&!plan.vocalRestartTiming&&!plan.nativeVocalBackingTiming&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&!plan.nativeLocalVocal&&
   v.sourceId!==plan.leadSourceId&&validVocalPlayOncePlacement(v,plan.durationFrames)&&
   backing.every(role=>{
    const r=plan.roles.find(r=>r.role===role),p=r?.passes[0];
-   return !!r&&r.native&&r.sourceId===plan.leadSourceId&&r.vocalPlayOnce===undefined&&r.durationRatio===1&&r.pitchSemitones===0&&r.entryFrame===0&&
+   return !!r&&r.native&&r.sourceId===plan.leadSourceId&&r.vocalPlayOnce===undefined&&r.vocalCompletePassesOutro===undefined&&r.durationRatio===1&&r.pitchSemitones===0&&r.entryFrame===0&&
     r.preparedSourceFrames===plan.durationFrames&&r.preparedOutputFrames===plan.durationFrames&&r.passes.length===1&&!!p&&p.timelineStartFrame===0&&p.sourceOffsetFrame===0&&
     p.sourceDurationFrames===plan.durationFrames&&p.durationFrames===plan.durationFrames&&p.tempoMap===null&&
     !r.renderMode&&!r.warpPoints&&!r.quietPhraseRotation&&r.restartGapFrames===undefined&&r.nativeBackingRestartGapFrames===undefined&&r.vocalEndingGapFrames===undefined&&r.drumQuietTailGapFrames===undefined;

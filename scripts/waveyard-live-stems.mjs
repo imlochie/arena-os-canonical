@@ -19,6 +19,7 @@ const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
 const directSixBankFault=process.argv.includes("--poisoned-six-role")&&!injectPreflightDrift;
 const injectAmbiguousBankClock=process.argv.includes("--inject-ambiguous-bank-clock");
+const injectNoAuthorityStaircase=process.argv.includes("--inject-no-authority-staircase");
 const injectStaleBankClock=process.argv.includes("--inject-stale-bank-clock");
 const injectPersistentStaleBankClock=process.argv.includes("--inject-persistent-stale-bank-clock");
 const transitionClockOnly=process.argv.includes("--transition-clock-only");
@@ -50,7 +51,7 @@ if (process.argv.includes("--session-controls-matrix")) {
   const skippedEngines = [];
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--transition-clock-only"],
+    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--transition-clock-only"],
     ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
@@ -3363,6 +3364,39 @@ try {
       const audio = document.querySelector('[data-role="current"] audio');
       return audio instanceof HTMLAudioElement && audio.currentTime > before + 0.15;
     }, clockBeforePause, { timeout: 5_000 });
+    if(injectNoAuthorityStaircase){
+    // Independently observe real waveform source coordinates under a reported staircase.
+    await page.evaluate(()=>window.__startupClockProbe.finish());
+    const staircase=await page.evaluate(async()=>{
+      const a=[...document.querySelectorAll('[data-role="current"] audio')],d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime"),rows=[],writes=[];
+      const meters=a.map((x,lane)=>{const src=window.audioProbe.sources.find(s=>s.probeMediaElement===x&&s.probeConnections?.length),gate=src.probeConnections.find(n=>n instanceof GainNode),bus=gate.probeConnections.find(n=>n instanceof GainNode),m=src.context.createAnalyser(),sink=src.context.createGain();m.fftSize=1024;sink.gain.value=0;bus.connect(m);m.connect(sink);sink.connect(src.context.destination);return {x,lane,m,bus,sink,c:src.context};});
+      const read=phase=>{const marks=meters.map(({x,lane,m,c})=>{const pcm=new Float32Array(1024);m.getFloatTimeDomainData(pcm);const rms=Math.sqrt(pcm.reduce((s,v)=>s+v*v,0)/pcm.length),z=[];for(let i=1;i<pcm.length;i++)if(pcm[i-1]<=0&&pcm[i]>0)z.push(i-1-pcm[i-1]/(pcm[i]-pcm[i-1]));const a=z[0],b=z.at(-1),hz=(z.length-1)*c.sampleRate/(b-a),t=z.length>=5?(hz-(400+lane*80))/250+(1023/2-(a+b)/2)/c.sampleRate:null;return {lane,t,rms,context:c.currentTime,actual:d.get.call(x),reported:x.currentTime,paused:x.paused};});rows.push({phase,at:performance.now(),marks,seek:Number(document.querySelector('[data-role="current"] input[data-testid^="seek-deck-"]')?.value)});};
+      try {
+        await new Promise(r=>setTimeout(r,70));for(let j=0;j<12;j++){read("native");await new Promise(r=>setTimeout(r,50));}
+        if(a.every(x=>!x.paused&&!x.seeking&&!x.ended)){
+          const base=d.get.call(a[0]),began=performance.now();
+          a.forEach((x,i)=>Object.defineProperty(x,"currentTime",{configurable:true,get(){const elapsed=performance.now()-began,step=Math.floor(elapsed/40),offset=(step%2===0?[0,.08,.16,.24]:[0,.08,.20,.28])[i];return base+step*.04+offset;},set(v){writes.push({i,v,at:performance.now()});d.set.call(x,v);}}));
+          for(let j=0;j<30;j++){read("controlled-staircase");await new Promise(r=>setTimeout(r,50));}
+        }
+        return {rows,writes,alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent),playing:document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")};
+      }finally{for(const {x,bus,m,sink} of meters){delete x.currentTime;bus.disconnect(m);m.disconnect();sink.disconnect();}}
+    });
+    console.log("STAIRCASE_SOURCE_PROOF",JSON.stringify(staircase));
+    const rows=staircase.rows.filter(x=>x.phase==="controlled-staircase"),native=staircase.rows.filter(x=>x.phase==="native");
+    assert.ok(native.length>=10&&native.every(r=>r.marks.every(x=>x.rms>=.003&&x.t!==null)&&Math.max(...r.marks.map(x=>x.t))-Math.min(...r.marks.map(x=>x.t))<=.075),"actual healthy baseline required");
+    assert.ok(rows.length>=20&&staircase.playing==="false"&&staircase.writes.length===0&&staircase.alerts.some(x=>/clock|stem/i.test(x??"")),"persistent no authority must pause without guessed seek");
+    const stopped=rows.find(x=>x.marks.every(m=>m.paused));
+    assert.ok(stopped&&stopped.at-rows[0].at>=500&&stopped.at-rows[0].at<=1200,"bounded prolonged uncertainty, not immediate threshold or unbounded play");
+    const before=rows.filter(x=>x.at<stopped.at&&x.marks.every(m=>m.rms>=.003&&m.t!==null));
+    assert.ok(before.length>=5&&before.every(r=>Math.max(...r.marks.map(x=>x.t))-Math.min(...r.marks.map(x=>x.t))<=.075),"report-only fault does not imply PCM split");
+    assert.ok(rows.at(-1).marks.every(x=>x.paused&&x.rms<.001),"all native output must be silent before retry");
+    const trusted=native.at(-1).marks.map(x=>x.actual);
+    await page.evaluate(()=>{const rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[]}));for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}window.__staircaseRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};});
+    await play.click();const cue=await verifySharedRecovery(Math.min(...trusted)-.25,Math.max(...trusted)+.25);
+    const retry=await page.evaluate(()=>window.__staircaseRetry.finish());assert.ok(retry.length===4&&retry.every(x=>x.loads===0&&x.plays.length===0),"poisoned exact retry must not reopen native decoders");
+    console.log("STAIRCASE_PROTECTION_PASS",JSON.stringify({stopMs:stopped.at-rows[0].at,acceptedCue:cue,retry}));
+    await context.close();await browser.close();process.exit(0);
+    }
     // Explicit browser-media fault control: one full-length retained lane
     // reaches EOF while the other real media elements remain in the song.
     // The normal pause/resume below resets the bounded recovery allowance
