@@ -1,3 +1,4 @@
+import {measureCoherentPulseBands} from "./native-coherent-pulse-batch";
 import {weightedPulseEnvelopeSet,measureCoherentPulse} from "./native-coherent-pulse";
 import {prepareWholeRoleSource,donorClipTempoMap,cropPreparedRole} from "./local-tempo-map";
 import {measureRenderedInstrumentSupport} from "./full-length-instrument-fit";
@@ -28,7 +29,8 @@ export function measureInstrumentPhysicalWitness(input:{sourceId:string;sourceCh
  const {original,drums,selectedBpm,...identity}=input;
  if(original.length!==drums.length||original.length%2||original.length<45*88200||original.length>300*88200||!finite(selectedBpm)||selectedBpm<40||selectedBpm>180)return null;
  const read=(pcm:Float32Array)=>{const e=weightedPulseEnvelopeSet(pcm);const measure=(k:keyof EnvelopeSet)=>measureCoherentPulse({...e[k],coarseBpm:selectedBpm*2});const broad=measure("all");if(!broad?.stable)return null;
-  const stable=bands.map(measure).filter(p=>p?.stable).map(p=>p!.bpm);return {bpm:broad.bpm,bands:stable};};
+  const bandFit=measureCoherentPulseBands({low:e.low,middle:e.middle,upper:e.upper},selectedBpm*2);
+  const stable=bands.map(k=>bandFit[k]).filter(p=>p?.stable).map(p=>p!.bpm);return {bpm:broad.bpm,bands:stable};};
  const raw=read(original),d=read(drums);if(!raw||!d)return null;
  const w={...identity,frames:original.length/2,selectedBpm,rawDoubleBpm:raw.bpm,drumDoubleBpm:d.bpm,rawBands:raw.bands,drumBands:d.bands};
  return validInstrumentWitness(w)?w:null;

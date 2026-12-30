@@ -1,6 +1,7 @@
+import {measureCoherentPulseBands} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse-batch";
 import {analyseStereoPcm,downsampleToAnalysisPcm,measuredIsolatedDrumPhaseGrid} from "@workspace/arena/lib/waveyard/studio/mashup";
 import {measurePulseEvidence,type PulseEvidence} from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
-import {weightedPulseEnvelopeSet,measureCoherentPulse} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
+import {weightedPulseEnvelopeSet} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
 import {corroborateSharedPulseGrid} from "@workspace/arena/lib/waveyard/studio/native-shared-pulse-clock";
 import {onsetEnvelope,detectSpectralAttacks,detectDrumTransients} from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
 import {recoverSpectralDrumPulse} from "@workspace/arena/lib/waveyard/worker-local/spectral-drum-pulse";
@@ -56,8 +57,8 @@ export function analyseNativeSourceClock(sourcePcm:Float32Array,drumPcm:Float32A
   const recovered=recoverSpectralDrumPulse(mono,onsets,detectDrumTransients(mono),drumAnalysis.bpm,Math.floor(durationMs));
   if(recovered){
    const source=weightedPulseEnvelopeSet(sourcePcm);
-   const broad=measureCoherentPulse({...source.all,coarseBpm:recovered.bpm});
-   const bands=(["low","middle","upper"] as const).map(key=>measureCoherentPulse({...source[key],coarseBpm:recovered.bpm}));
+   const fit=measureCoherentPulseBands(source,recovered.bpm),broad=fit.all;
+   const bands=(["low","middle","upper"] as const).map(key=>fit[key]);
    if(nativeSpectralFrequencyCorroborated(recovered.bpm,broad,bands)){
     return {ok:true,spectralDrumRecovery:true,metadata:{bpm:recovered.bpm,confidence:Math.min(recovered.bpmConfidence,recovered.beatConfidence),beatGridMs:recovered.beatGridMs,bpmCandidates:[recovered.bpm,recovered.bpm/2,recovered.bpm*2].filter(b=>b>=40&&b<=300)}};
    }

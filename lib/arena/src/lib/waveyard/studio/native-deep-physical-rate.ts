@@ -1,3 +1,4 @@
+import {measureCoherentPulseBands} from "./native-coherent-pulse-batch";
 import {describeSourcePulseCorroboration,measureCoherentPulse,pulseQuarterRange,pulseWrap,weightedPulseEnvelopeSet} from "./native-coherent-pulse";
 import type {NativeRoleClock} from "./native-lead-role-clock";
 import {normalizedDeepPhysicalRatio as normalized} from "./native-deep-physical-rate-geometry";
@@ -40,14 +41,13 @@ export function measureDeepRateWitness(input:{
  const source=weightedPulseEnvelopeSet(sourcePcm),drums=weightedPulseEnvelopeSet(drumPcm);
  const probe=(seedBpm:number)=>{
   const d=measureCoherentPulse({...drums.all,coarseBpm:seedBpm});if(!d?.stable)return null;
-  const raw=measureCoherentPulse({...source.all,coarseBpm:seedBpm});
-  const sourceByBand=Object.fromEntries(bands.map(b=>[b,measureCoherentPulse({...source[b],coarseBpm:seedBpm})])) as Record<Band,ReturnType<typeof measureCoherentPulse>>;
-  const s=describeSourcePulseCorroboration({drums:d,broadband:raw,bands:sourceByBand});
+  const sourceMeasures=measureCoherentPulseBands(source,seedBpm);
+  const s=describeSourcePulseCorroboration({drums:d,broadband:sourceMeasures.all,bands:{low:sourceMeasures.low,middle:sourceMeasures.middle,upper:sourceMeasures.upper}});
   if(s.status==="unverified")return null;
   const dq=pulseQuarterRange(drums.all,d.bpm,durationMs);
-  const drumBands:Band[]=[];
+  const drumBands:Band[]=[],drumMeasures=measureCoherentPulseBands({low:drums.low,middle:drums.middle,upper:drums.upper},seedBpm);
   for(const b of bands){
-   const m=measureCoherentPulse({...drums[b],coarseBpm:seedBpm});if(!m?.stable)continue;
+   const m=drumMeasures[b];if(!m?.stable)continue;
    if(Math.abs(m.bpm-d.bpm)>.12)return null;
    const q=pulseQuarterRange(drums[b],d.bpm,durationMs);
    if(q.every((v,i)=>v.strength>=.10&&Math.abs(pulseWrap(v.phaseDegrees-dq[i]!.phaseDegrees))<=40))drumBands.push(b);

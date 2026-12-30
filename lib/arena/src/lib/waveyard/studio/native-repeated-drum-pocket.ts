@@ -1,3 +1,4 @@
+import {measureCoherentPulseBands} from "./native-coherent-pulse-batch";
 import {fftInPlace} from "../worker-local/analysis-engine";
 import {weightedPulseEnvelopeSet,measureCoherentPulse} from "./native-coherent-pulse";
 import {prepareWholeRoleSource,cropPreparedRole} from "./local-tempo-map";
@@ -33,7 +34,8 @@ function witness(original:VerifiedOriginal,drum:NativeRolePcm,clock:NativeRoleCl
  const measure=(pcm:Float32Array)=>{
   const set=weightedPulseEnvelopeSet(pcm),m=(k:keyof typeof set)=>measureCoherentPulse({...set[k],coarseBpm:selectedBpm*2});
   const primary=m("all");if(!primary?.stable)return null;
-  const bands=(["low","middle","upper"] as const).map(m).filter(p=>p?.stable).map(p=>p!.bpm);
+  const bandFit=measureCoherentPulseBands({low:set.low,middle:set.middle,upper:set.upper},selectedBpm*2);
+  const bands=(["low","middle","upper"] as const).map(k=>bandFit[k]).filter(p=>p?.stable).map(p=>p!.bpm);
   return {primary:primary.bpm,bands};
  };
  const a=measure(original.pcm),b=measure(drum.pcm);if(!a||!b)return null;

@@ -1,3 +1,4 @@
+import {measureCoherentPulseBands} from "../studio/native-coherent-pulse-batch";
 import {measureCoherentPulse,pulseQuarterRange,pulseWrap,weightedAnalysisPulseEnvelopeSet} from "../studio/native-coherent-pulse";
 type Attack={timestampMs:number;strength:number;confidence:number};
 type Quarter={count:number;weight:number;error:number;coverage:number};
@@ -49,8 +50,9 @@ export function recoverSpectralDrumPulse(pcm:Float32Array,onsets:{envelope:Float
  const qs=pulseQuarterRange(bands.all,broad.bpm,durationMs);
  if(qs.some(q=>q.strength<.10))return null;
  let supportive=0;
+ const bandFit=measureCoherentPulseBands({low:bands.low,middle:bands.middle,upper:bands.upper},seed);
  for(const key of ["low","middle","upper"] as const){
-  const band=measureCoherentPulse({...bands[key],coarseBpm:seed});
+  const band=bandFit[key];
   if(!band?.stable)continue;
   if(Math.abs(band.bpm-broad.bpm)>.12)return null;
   const r=pulseQuarterRange(bands[key],broad.bpm,durationMs);
