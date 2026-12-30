@@ -1,10 +1,10 @@
+import type {NativeRhythmTextureEvidence} from "./native-rhythm-texture-geometry";
+export {nativeRhythmTextureAccepted,type NativeRhythmTextureBand,type NativeRhythmTextureEvidence} from "./native-rhythm-texture-geometry";
 import {analyseDrumTexture,type DrumTextureBand,type DrumTextureEvent} from "./drum-texture-context";
 import {downsampleToAnalysisPcm} from "./mashup";
 const BANDS=["low","low-mid","mid","high"] as const,N=24;
 type Attack={t:number;w:number};
 type Window={index:number;score:number;nativeCount:number;donorCount:number};
-export type NativeRhythmTextureBand={band:DrumTextureBand;train:number;heldout:number;trainWindows:number;heldoutWindows:number;firstHalfWindows:number;secondHalfWindows:number};
-export type NativeRhythmTextureEvidence={version:"rhythm-texture-pocket-v1";periodMs:number;spanMs:number;bands:NativeRhythmTextureBand[]};
 const mod=(x:number,d:number)=>(x%d+d)%d;
 const median=(x:number[])=>{if(!x.length)return -1;const a=x.slice().sort((a,b)=>a-b);return (a[(a.length-1)>>1]!+a[a.length>>1]!)/2;};
 function attacks(events:readonly DrumTextureEvent[],band:DrumTextureBand):Attack[]{
@@ -36,12 +36,4 @@ export function measureNativeRhythmTexturePocket(nativeDrums:Float32Array,actual
   return {band,train:median(train.map(r=>r.score)),heldout:median(heldout.map(r=>r.score)),trainWindows:train.length,heldoutWindows:heldout.length,firstHalfWindows:first.length,secondHalfWindows:rows.length-first.length};
  });
  return {version:"rhythm-texture-pocket-v1",periodMs,spanMs,bands};
-}
-export function nativeRhythmTextureAccepted(e:NativeRhythmTextureEvidence|null){
- if(!e||e.version!=="rhythm-texture-pocket-v1"||!Number.isFinite(e.periodMs)||e.periodMs<250||e.periodMs>1200||
- !Number.isFinite(e.spanMs)||e.spanMs<45000||e.spanMs>360000||!Array.isArray(e.bands)||e.bands.length!==4||BANDS.some(b=>e.bands.filter(x=>x.band===b).length!==1))return false;
- const good=(b:NativeRhythmTextureBand)=>[b.train,b.heldout].every(x=>Number.isFinite(x)&&x>=.60&&x<=1+1e-9)&&
-  [b.trainWindows,b.heldoutWindows,b.firstHalfWindows,b.secondHalfWindows].every(n=>Number.isSafeInteger(n)&&n>=4)&&
-  b.firstHalfWindows+b.secondHalfWindows===b.trainWindows+b.heldoutWindows;
- return e.bands.every(good);
 }

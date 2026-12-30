@@ -1,7 +1,7 @@
 import type {NativeRoleClockPlan} from "./native-lead-role-clock";
 import type {NativeStructuredRhythmProof} from "./native-structured-rhythm-fit";
-import {nativeRhythmTextureAccepted} from "./native-rhythm-texture-pocket";
-import {validNativeRhythmIntroSupport} from "./native-rhythm-intro-support";
+import {nativeRhythmTextureAccepted} from "./native-rhythm-texture-geometry";
+import {validNativeRhythmIntroSupport} from "./native-rhythm-intro-geometry";
 const sha=(x:string)=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const finite=(x:number)=>Number.isFinite(x);
 const unit=(x:number)=>finite(x)&&x>=0&&x<=1+1e-8;
