@@ -50,7 +50,7 @@ import {
   SessionSaveQueue,
 } from "@workspace/arena/lib/waveyard/library/session-save-queue";
 import Stem2Panel from "@/components/waveyard/stem2/Stem2Panel";
-import { discoverySourceEvidence, discoveryTempoConflict,type DiscoveryEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
+import { camelotCodeForKey, hasDiscoveryConfidence, discoverySourceEvidence, discoveryTempoConflict,type DiscoveryEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 import CamelotWheel from "./CamelotWheel";
 import SessionKeyMatchingControls from "./SessionKeyMatchingControls";
 import LiveStemSwapPicker, {
@@ -474,6 +474,8 @@ export function getPersistedSwapSetup(
       tempoMasterRate: 1,
       tempoMasterBpm: null,
       tempoMasterConfidence: null,
+      tempoMasterReference: null,
+      keyReferenceTitle: null,
       rhythmClockBeatGridMs: null,
       rhythmClockBeatConfidence: null,
       rhythmClockDownbeatGridMs: null,
@@ -624,6 +626,18 @@ export function getPersistedSwapSetup(
     ? drumDonorTempo?.confidence ?? null
     : recipientTempo.confidence;
   const donorTitle = drumDonor?.track.title ?? drumSwap?.donorTrack?.title ?? "Donor";
+  // Keep display provenance on the exact authority selected above. A unity
+  // rate does not imply the receiving track still supplies the rhythm.
+  const selectedRecipientDrumId = item.playback?.kind === "stems"
+    ? item.stems.find(stem => stem.stemType === "drums" && item.playback?.assetIds.includes(stem.id))?.id
+    : null;
+  const tempoMasterReference = drumTempoMasterActive && drumDonorTempo
+    ? { title: donorTitle, source: drumDonorTempo.evidenceSource, selectedDrumBound: true, donor: true }
+    : { title: item.track.title, source: recipientTempo.evidenceSource,
+        selectedDrumBound: !!selectedRecipientDrumId && item.analysis?.isolatedDrumTempo?.stemAssetId === selectedRecipientDrumId, donor: false };
+  const keyReferenceTitle = fullBedDonorTrackId !== null
+    ? bedDonorItem?.track.title ?? bedDonorSwap?.donorTrack?.title ?? library.find(track => track.id === fullBedDonorTrackId)?.title ?? null
+    : item.track.title;
   const tempoEvidenceNote = drumSwap && drumDonorTempo
     ? `Timing evidence: receiving side from ${recipientTempo.evidenceSource === "isolated-drums" ? "its current separated drums" : "the full mix"}; donor from ${drumDonorTempo.evidenceSource === "isolated-drums" ? "its current separated drums" : "the full mix"}.`
     : "";
@@ -889,6 +903,8 @@ export function getPersistedSwapSetup(
     tempoMasterRate,
     tempoMasterBpm,
     tempoMasterConfidence,
+    tempoMasterReference,
+    keyReferenceTitle,
     rhythmClockBeatGridMs,
     rhythmClockBeatConfidence,
     rhythmClockDownbeatGridMs,
@@ -5603,6 +5619,37 @@ export default function SessionExperience({
     manualTempo: !savedClock && currentItem !== null && currentSwapSetup.tempoMasterRate === 1
       && manualTempoCorrections[currentItem.track.id] !== undefined,
   }), [leadKeyUsable,leadEffectiveKey,leadKeyConfidence,savedClock,savedLead,currentSwapSetup,currentItem,manualTempoCorrections,currentTempoConflict]);
+  // This is a read-only explanation of the existing rank inputs, not a
+  // new musical analysis. Do not imply that a source estimate proves the
+  // actual mixture, or that an accepted variable clock is one fixed BPM.
+  const discoveryLeadLabel = savedLead && pairTrack
+    ? `${pairTrack.track.title} · kept blend with ${currentItem?.track.title}`
+    : `${currentItem?.track.title ?? "No active track"}${savedClock ? " · kept lead unavailable" : Object.keys(currentSwapSetup.swaps).length ? " · stem-swapped mix" : ""}`;
+  const tempoReference = currentSwapSetup.tempoMasterReference;
+  const tempoBpm = currentDiscoveryEvidence.bpm;
+  const tempoReferenceLabel = savedClock
+    ? savedLead ? "Kept lead clock · fixed BPM unverified" : "Kept lead clock unavailable · tempo unverified"
+    : currentTempoConflict
+      ? "Current source and separated-drum tempo estimates disagree · rhythm unverified"
+      : !tempoReference || !hasDiscoveryConfidence(currentDiscoveryEvidence.bpmConfidence)
+        || typeof tempoBpm !== "number" || !Number.isFinite(tempoBpm) || tempoBpm < 40 || tempoBpm > 300
+        ? "Tempo reference unverified"
+        : tempoReference.source === "isolated-drums" && !tempoReference.selectedDrumBound
+          ? `${tempoReference.title} · selected drum bank is not verified; tempo estimate unconfirmed`
+          : `${Math.round(tempoBpm * 10) / 10} BPM · ${tempoReference.title} ${tempoReference.source === "manual"
+            ? "(manually set, not measured)"
+            : tempoReference.source === "isolated-drums" ? "· selected drum analysis"
+            : tempoReference.donor ? "· source tempo estimate for replacement drums" : "· source tempo estimate"}`;
+  const keyReferenceSupported = camelotCodeForKey(currentDiscoveryEvidence.key) !== null
+    && hasDiscoveryConfidence(currentDiscoveryEvidence.keyConfidence);
+  const keyReferenceLabel = savedClock
+    ? "Kept blend key unverified"
+    : !keyReferenceSupported
+      ? currentSwapSetup.hasInstrumentalSwap
+        ? "Whole backing key unverified"
+        : "Key reference unverified"
+      : `${currentDiscoveryEvidence.key} · ${currentSwapSetup.keyReferenceTitle ?? "selected backing"} ${currentSwapSetup.fullBedDonorTrackId !== null
+        ? "complete backing estimate" : currentKeyShift !== 0 ? "source estimate with saved pitch shift" : "source key estimate"}`;
   const nextDiscoveryEvidence = useMemo(() => ({
     key: nextItem && nextKeyUsable && !nextItem.transition.leadClock
       ? nextSwapSetup.fullBedDonorTrackId !== null
@@ -7652,6 +7699,7 @@ export default function SessionExperience({
                 key={currentItem.id}
                 currentTrackId={currentItem.id}
                 currentEvidence={currentDiscoveryEvidence}
+                currentContext={{ leadLabel: discoveryLeadLabel, tempoLabel: tempoReferenceLabel, keyLabel: keyReferenceLabel }}
                 nextTrackId={nextItem?.id ?? null}
                 nextEvidence={nextDiscoveryEvidence}
                 tracks={discoveryTracks}

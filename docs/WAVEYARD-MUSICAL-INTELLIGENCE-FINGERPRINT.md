@@ -993,6 +993,216 @@ pocket acceptance, or subjective listening verdict; S65 remains
 unverified and the prior full arrangement remains independently
 available.
 
+## EXP-035 — a matching label is not necessarily the current audible blend
+
+31 December 2026, paused ordinary Stem.fm Popular UI, 434 songs shown.
+The existing player labelled Fred again.. & I. JORDAN's *Admit It (u don’t
+want 2)* (134 BPM, C-sharp minor) and A$AP Rocky's *Helicopter* (67 BPM,
+C-sharp minor). Expanded stem controls explicitly labelled all four roles
+`seed` (AAAA), although the player title still contained both tracks. At
+00:00, the displayed current window was 01:34. Changing only Balanced
+Mix → Full Tracks → Short & punchy → Balanced Mix changed the selected
+preset each time; the 01:34 window and all seed role labels remained.
+The pre-existing balanced preset and collapsed blob view were restored.
+
+In the same settled page, the Suggested header explicitly read
+`MATCHING LORD LIFT ME UP · YE`, not either displayed player track.
+Of 20 visible suggestion rows, 19 named rows with visible keys all
+showed C. Eighteen were 117–123 BPM and *Distance of Living* was 90 BPM;
+one 89 BPM row lacked a visible title/key. The immediate observed
+suggestions therefore cannot be attributed to the current pair without
+additional context. They may correspond to a persisted prior anchor,
+queue context, a stale display, or a separate recommendation surface.
+No current audible clock, full-track duration or ranking mechanism is
+established by this UI-only observation. No protected media were
+captured, downloaded, transferred, or listened to for this experiment.
+
+Implementation implication: retain independent current lead, exact
+active role source identities, next-transition preference, arrangement
+scope, and explicitly labelled recommendation anchor. Waveyard's
+current discovery code already binds current selected role and tempo
+metadata rather than a stale historical bank, and separates the current
+and next deck. Regression: switching view, transition preference, or
+inactive donor must not silently relabel a recommendation as applying
+to the current audible arrangement. A genuine actual anchor change
+must re-rank the fixed candidate pool; ambiguous context should say so.
+
+## EXP-036 — sparse selected Bass cannot certify a metrical family
+
+Exact existing authorised E.G.G.M.A.N. native vocalist, Drums and Other
+against Kelela *Contact* incoming Bass only (AABA), ordinary source-only
+SUP70 at revision `7d5c216`. Same original/drum identity as SUP39.
+Ordinary successful technical lifecycle accepted 1.27869174 duration
+ratio (effective donor 169.442 BPM vs native master 132.512), complete
+307.77 seconds / 13,572,769 frames through Keep, reopen, independent Bass
+fader/version restore and export. Mean preview/export difference .34462
+PCM16 levels. Harmony evidence unavailable; not a musical success.
+
+Both ordinary raw and isolated Drums detectors returned 84.721 BPM
+(raw confidence .448, drums .603; both beat-grid confidence 1). Fixed
+physical pulse evidence found stable independent raw and isolated
+Drums double subdivision about 254 BPM, consistent with earlier source
+126.99 estimate, and selected Bass middle-band at 254.01. All 48 fixed
+band observations across raw, isolated Drums and selected Bass, at the
+old 42.36/84.72/169.44/338.88 family, had no stable support. The accepted
+length differs from an independently measured family hypothesis by
+about 78 seconds, warranting investigation rather than acceptance.
+
+**Negative evidence:** selected Bass is genuinely sparse in early and
+late parts (quarter P90 RMS about -66/-44/-17/-45 dBFS). A preregistered
+stable note/role-owned attack test qualified only four events in Q3,
+none in the other quarters. Even selected Bass attacks distinct from
+isolated Drums had insufficient held-out normalized gain. Actual
+isolated Drums full-126.99 beat support was only .115/.064/.087/.079,
+although double timing was highly corroborated. Neither a unique full
+accent nor independent role-owned timing was verified across the complete
+performance. The narrow existing vocal-only alias helper correctly
+refused its different prerequisites; it was not broadened. Do not
+force a different clock, cut sparse material or implement a new automatic
+Bass refusal from this insufficient witness. No output was presented to
+the listener, and no new reference match was claimed.
+
+Implication: distinguish a conflicting physical source family advisory
+from an independently supported selected-role correction. A sparse
+role's deliberate silence must not itself be penalised, and common raw,
+drum and bass spectral activity may include separation bleed. A future
+correction needs independently supported source/target rhythm, qualified
+role-owned active-note or attack proof, actual prepared full and reprise
+geometry, and retained harmonic/rhythmic relationships; a negative or
+ambiguous result leaves ordinary decisions unchanged and the experiment
+unverified. The existing successful cases must remain reproducible.
+
+## EXP-037 — identical native time reports can all be wrong at startup
+
+Generated nonrepeating 44.1 kHz stereo chirps, ordinary default-Off native
+start in WebKit, exact revision `7d5c216`. These are original diagnostic
+signals, not protected music or an audition. Separate four-stem verified
+local bank, six-stem verified local bank, and an unverified-locally-available
+capability control. No fault injection, fake clock, extra replay or user
+preference change. Each actual media `play()` dispatch saw position zero.
+
+| Control | Full native source observations | Distinct impossible windows | Actual initial source advance beyond per-lane elapsed | Automatic stop / exact reads |
+| --- | ---: | ---: | --- | --- |
+| Local four-role | 341 | 157 | +1.005–1.022 s | None |
+| Local six-role | 322 | 154 | +1.025–1.166 s | None |
+| Unknown local capability four-role | 332 | 148 | +1.025–1.028 s | None |
+
+The all-lane readings remain approximately one second ahead throughout the
+4.5-second capture. In the four-role case, first full row at 227 ms after
+click reports 1.12 s from every HTML decoder; actual decoded chirp is at
+1.092–1.106 s after only .084–.087 s per-lane elapsed audio time. The old
+relative-bank clock guard never stops a unanimous but physically impossible
+origin. It is not enough to verify inter-lane phase or steady progress if
+all stems start from the wrong source coordinate. This is an objective
+startup defect, not proof that a particular listener's music was affected.
+The existing explicit verified-original-clock option had an independent
+sample-exact four- and six-role generated proof; it remains distinct from
+native starting behavior. The earlier graph-before-src experiment was
+rejected because of pre-dispatch audible leakage; do not replace the
+verified player with that proposal merely because its later phase looks good.
+
+Implementation direction: observe requested cue and monotonic dispatch time
+before native start, use a conservative upper bound on physically possible
+source progress, and consider a persistent all-lane impossible jump a
+strict fault at the original requested cue. Only the existing exact verified
+local-bank recovery can resume automatically; unknown source capability
+must stop safely. Preserve the user's original clock preference, never guess
+an offset, and verify actual regenerated samples and exact requested cue
+independently. Earlier strict browser controls that failed before their
+injected fault remain noncoverage, not passing tests. A rapid detection can
+still allow a small opening blip before stopping; do not claim sample-exact
+pre-dispatch silence solely from overlapping analyser snapshots.
+
+### EXP-035 implementation and generated verification
+
+The active discovery panel now explicitly states its lead, rhythm source
+and key source. A donor drum can supply rhythm even at a unity rate; a
+complete donor backing can supply the key estimate, and a partial backing
+is marked unverified. An invalid or accepted variable kept clock does not
+become a verified fixed BPM or whole-blend key. Manual key-cell browsing
+is explicitly not a fit to the current mix; a manually set tempo is
+labelled as such. Actual WebKit generated player regression verified
+current and next-deck changes, donor drum authority, complete backing,
+manual 124 BPM, original ranking order/eligibility, and no playback,
+queue or saved swap mutation. This is contextual explanation, not a new
+music recommendation model or parity claim.
+
+### EXP-037 implementation and generated verification
+
+An absolute native-start origin guard observes the requested cue and
+monotonic dispatch time, checks every running native role for an
+impossible source coordinate, allows the existing 150-ms forward
+quantisation bound, and requires two consistent observations before
+stopping. It is scoped to a visible, running, unity-rate four/six-role
+native start with unchanged request, source bank and seek epoch. It
+shares the existing strict recovery path; one accepted exact-local bank
+can restart at the requested cue using authenticated source-bound ranges,
+while an unverified local capability stops without requesting ranges.
+The original clock preference remains unchanged. It does not assert
+that ordinary currentTime is equivalent to decoded PCM, nor guarantee
+that the very brief wrong native opening was inaudible before recovery.
+
+Actual generated WebKit combined candidate independently reproduced the
+impossible native start before stopping all four or six decoders. The
+shared exact-local clock restarted from source frame zero: 77
+simultaneous nonoverlapping 2048-frame capture windows, 157,696 samples
+per role, maximum normalized sample error 1.84e-9, common offset zero.
+Four/six role cases used 24/36 bounded authenticated source range
+requests during the measured recovery; no native reopens or guessed
+seeks, and default preference remained Off. The unknown-local-capability
+control stopped instead with zero bound range reads. The earlier six
+injection controls still require actual native baseline coverage;
+neither a healthy/non-reproduced diagnostic nor this exact recovery
+proof silently substitutes for those controls. This generated transport
+verification is distinct from automatic musical arrangement quality.
+
+The combined candidate also reran the original explicit verified-clock
+four- and six-role startup, warm resume, seek, donor isolation and Studio
+handoff without native decoder seeks/starts. An isolated four-role
+candidate run had a 500-ms retained-channel test timeout after actual
+initial, resume and seek proof; the exact combined rerun passed at the
+unchanged threshold. This is not a claim that all hosted browser tests
+are green. The new deterministic absolute-origin tests are included in
+the hosted clock unit check, and actual fault diagnostics are separately
+runnable without disabling older native baseline requirements.
+
+## EXP-038 — do not transfer a single-role source clock to a compound swap
+
+SUP74 actual ordinary E.G.G.M.A.N. native Vocal/Drums and Black Taffy
+*Seep Draw* incoming Bass/Other (AABB), revision `7d5c216`, exact held
+complete local banks, failed before rendering (422). Conventional donor
+raw 123.047 BPM confidence .095 vs isolated Drums 178.206 confidence
+.062. The existing selected-Instruments-only independently corroborated
+122.010365 BPM witness had passed on an earlier distinct role selection,
+but the same diagnostic on the selected Bass did not. Every assessed
+Bass band was unstable; Bass upper strength in the first/last quarter
+was .0349/.0528. A valid selected Instruments source clock cannot itself
+justify moving its Bass or choosing a compound family. No manual fit or
+weaker acceptance was used.
+
+Four separate prospective source-bank screens (SUP71–73 and SUP75) were
+recorded separately from ordinary route attempts. People and Kordhell
+native backing with Lean On incoming drums had no qualified full target
+anchor; even the same-source Deep drum bank with better highs retained
+large body/attack-density differences. Lean On native with Tipsy drums
+lacked an independently qualified full donor clock in either complete
+bank, despite the Deep estimate's stronger drum-body/high balance.
+E.G.G.M.A.N. native with the held 385.13-second Admit It donor exceeded
+the prior bounded full-clock/texture screen and lacked stable full-band
+source corroboration. Neither an unattempted prospective candidate nor
+a refused ordinary route counts as a listening success or as an ordinary
+technical completion. The separate catalogue retains these negative
+results, every actual attempt, and the unchanged held-out pool.
+
+An independent S34 existing-route screen also tested source-associated
+native discarded-drum ghost attacks in retained roles. In fixed held-out
+quarters, only 2 of 57 qualified body events and 2 of 22 high events
+showed sufficient retained association, with zero displaced controls;
+only sparse distinct donor hits were present. This does not establish
+systematic ghost percussion or warrant automatic role subtraction/EQ.
+Previously verified complete-bank high-frequency differences and the
+listener's outstanding body/pocket feedback remain separate evidence.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

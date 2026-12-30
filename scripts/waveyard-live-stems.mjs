@@ -16,8 +16,9 @@ import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mj
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
 const faultRecoveryMode=process.argv.includes("--native-fault-donor")?"donor":process.argv.includes("--native-fault-refusal")?"refusal":process.argv.includes("--native-fault-cancel")?"cancel":process.argv.includes("--native-fault-unverified")?"unverified":process.argv.includes("--native-fault-recovery")||process.argv.includes("--native-fault-six")?"recover":null;
-const exactInitialMode=faultRecoveryMode?"fault":process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
-const exactInitialSix=process.argv.includes("--exact-initial-six")||process.argv.includes("--native-fault-six");
+const realStartFaultMode=process.argv.includes("--native-real-start-unverified")?"unverified":process.argv.includes("--native-real-start-fault")||process.argv.includes("--native-real-start-six")?"recover":null;
+const exactInitialMode=(faultRecoveryMode||realStartFaultMode)?"fault":process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
+const exactInitialSix=process.argv.includes("--exact-initial-six")||process.argv.includes("--native-fault-six")||process.argv.includes("--native-real-start-six");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
@@ -385,7 +386,7 @@ if (mashupEvaluationOnly) {
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
       assets.set(key, index===0&&sessionControlsOnly?markerWav(duration,i):wav(duration, 130 + index * 100 + i * 40));
-      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
     return { id, position: index, sourceAssetId: id === "a" ? "a-source" : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
@@ -3170,6 +3171,15 @@ try {
       const queued=wheel.getByRole("list",{name:"Suggested tracks in this session"}).getByRole("listitem").filter({hasText:"Test b"});
       const library=wheel.getByRole("list",{name:"Suggested tracks in your library"}).getByRole("listitem").filter({hasText:"Test c"});
       try{await queued.waitFor();await library.waitFor();}catch(error){console.log("DISCOVERY_FIXTURE_STATE",JSON.stringify({url:page.url(),title:await page.title(),body:(await page.locator("body").innerText().catch(()=>"(unreadable)")).slice(0,8000),wheel:await wheel.count(),queued:await queued.count(),library:await library.count()}));throw error;}
+      const reference=wheel.getByTestId("discovery-reference");
+      const leadRef=reference.getByTestId("discovery-lead-reference");
+      const rhythmRef=reference.getByTestId("discovery-tempo-reference");
+      const keyRef=reference.getByTestId("discovery-key-reference");
+      const modeRef=reference.getByTestId("discovery-mode");
+      assert.match(await modeRef.innerText(),/Suggestions for current mix/);
+      assert.equal(await leadRef.innerText(),"Lead: Test a");
+      assert.match(await rhythmRef.innerText(),/128 BPM · Test a · source tempo estimate/);
+      assert.match(await keyRef.innerText(),/Key reference unverified/);
       assert.equal(await queued.getAttribute("data-discovery-tempo"),"close");
       assert.match(await queued.innerText(),/measured drums/);
       assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
@@ -3202,6 +3212,7 @@ try {
       await library.waitFor();
       assert.equal(await queued.count(),0,"native mode does not advertise D major as A minor neighbor");
       assert.equal(await library.getAttribute("data-discovery-key"),"supported");
+      assert.match(await keyRef.innerText(),/A minor · Test a source key estimate/);
       await page.waitForFunction(()=>[...document.querySelectorAll('[data-role="current"] audio')].length===4);
       const camelot=page.getByTestId("session-key-mode-camelot");
       const waitModeSaved=mode=>page.waitForResponse(response=>response.url().endsWith(`/api/library/sessions/${sessionId}/state`)
@@ -3216,7 +3227,13 @@ try {
       const keyWheelCell=wheel.getByTestId("camelot-key-8B");
       await keyWheelCell.evaluate(button=>button.click());
       await queued.waitFor({state:"detached"});
+      assert.match(await modeRef.innerText(),/Browsing 8B · not a fit to this mix/);
+      assert.equal(await leadRef.innerText(),"Lead: Test a");
+      assert.match(await keyRef.innerText(),/A minor · Test a source key estimate/);
+      assert.equal(session.keyMatchMode,"camelot","manual discovery browsing does not change key control");
+      assert.deepEqual(session.swaps,[]);
       await wheel.getByRole("button",{name:"Back to current mix"}).click();await queued.waitFor();
+      assert.match(await modeRef.innerText(),/Suggestions for current mix/);
       const match=page.getByTestId("session-key-mode-match");
       const matchSaved=waitModeSaved("match");
       await match.click();
@@ -3229,7 +3246,59 @@ try {
       assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
       assert.equal(session.currentSessionTrackId,"a");
       assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
-      console.log("PASS: actual discovery UI binds current drum evidence, follows the active key-matching mode, distinguishes adapted and incompatible projected keys, and preserves playback/queue.");
+      // Reopen the same session with exact persisted role selections. The
+      // drum master can be the donor even at a unity playback-rate ratio.
+      // Browsing and these fixture state changes do not start playback.
+      session.keyMatchMode="off";session.keyShifts={};
+      session.tracks[0].analysis={...session.tracks[0].analysis,bpm:129.199};
+      const donorSwap=stemType=>({id:`discovery-${stemType}`,sessionTrackId:"a",stemType,
+        fromTrackId:"a",toTrackId:"b",fromStemAssetId:`a-${stemType}`,toStemAssetId:`b-${stemType}`,
+        atSeconds:0,createdAt:new Date().toISOString()});
+      session.swaps=[donorSwap("drums")];
+      await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
+      assert.equal(await leadRef.innerText(),"Lead: Test a · stem-swapped mix");
+      assert.match(await rhythmRef.innerText(),/129.2 BPM · Test b · selected drum analysis/);
+      assert.match(await keyRef.innerText(),/Whole backing key unverified/);
+      assert.match(await modeRef.innerText(),/Suggestions for current mix/);
+      assert.deepEqual(session.swaps.map(s=>s.stemType),["drums"]);
+      session.swaps=["drums","bass","other"].map(donorSwap);
+      await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
+      assert.equal(await leadRef.innerText(),"Lead: Test a · stem-swapped mix");
+      assert.match(await rhythmRef.innerText(),/129.2 BPM · Test b · selected drum analysis/);
+      assert.match(await keyRef.innerText(),/D major · Test b complete backing estimate/);
+      assert.deepEqual(session.swaps.map(s=>s.stemType),["drums","bass","other"]);
+      // A stale/invalid kept clock must never advertise a verified fixed BPM.
+      session.tracks[0].transition={...session.tracks[0].transition,leadClock:{trackId:"b",start:0,offsetMs:0,stretch:1,witness:null}};
+      await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
+      assert.match(await rhythmRef.innerText(),/Kept lead clock.*tempo unverified/);
+      assert.doesNotMatch(await rhythmRef.innerText(),/129.2 BPM/);
+      assert.match(await keyRef.innerText(),/Kept blend key unverified/);
+      // Load a different actual current deck from the persisted session.
+      session.tracks[0].transition={mode:"manual",crossfadeSeconds:2,keepStems:[]};
+      session.currentSessionTrackId="b";
+      await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
+      assert.equal(await leadRef.innerText(),"Lead: Test b");
+      assert.match(await rhythmRef.innerText(),/129.2 BPM · Test b · selected drum analysis/);
+      assert.match(await keyRef.innerText(),/D major · Test b source key estimate/);
+      assert.match(await modeRef.innerText(),/Suggestions for current mix/);
+      assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
+      assert.equal(session.currentSessionTrackId,"b");
+      assert.deepEqual(session.swaps.map(s=>s.stemType),["drums","bass","other"]);
+      // Use the existing actual tempo-correction control. Setting a number
+      // must not badge it as a measured drum or source clock.
+      await page.locator('[data-role="current"]').getByTestId("open-live-swap-vocals").click();
+      const correction=page.getByTestId("tempo-correction-b").filter({hasText:"Current track"});
+      await correction.locator("summary").click();
+      await correction.getByRole("spinbutton").fill("124");
+      await correction.getByRole("button",{name:"Apply",exact:true}).click();
+      await page.getByRole("button",{name:"Close source picker",exact:true}).click();
+      assert.match(await rhythmRef.innerText(),/124 BPM · Test b \(manually set, not measured\)/);
+      assert.doesNotMatch(await rhythmRef.innerText(),/selected drum analysis/);
+      assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
+      assert.equal(session.currentSessionTrackId,"b");
+      assert.deepEqual(session.swaps.map(s=>s.stemType),["drums","bass","other"]);
+      assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
+      console.log("PASS: actual discovery UI binds current drum evidence, follows the active key-matching mode, distinguishes adapted and incompatible projected keys, names current lead/rhythm/key authority through role and deck changes and a manual BPM edit, and preserves playback/queue.");
       await context.close();await browser.close();process.exit(0);
     }
     await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
@@ -3353,7 +3422,11 @@ try {
       return at;
     };
 
-    if(faultRecoveryMode){
+    if(realStartFaultMode){
+      const {runActualNativeStartup}=await import("./waveyard-native-real-start-fault.mjs");
+      await runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode:realStartFaultMode,session});
+      await context.close(); await browser.close(); process.exit(0);
+    }else if(faultRecoveryMode){
       const {runNativeFaultRecovery}=await import("./waveyard-native-fault-acceptance.mjs");
       const continueToEdit=await runNativeFaultRecovery({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},armRecoveryDelay:()=>{preflightReopenDelayArmed=true;},delayDonor:()=>{timedAssetId="b-vocals";timedAssetDelayMs=1200;},mode:faultRecoveryMode,session,sessionId});
       if(!continueToEdit){await context.close();await browser.close();process.exit(0);}

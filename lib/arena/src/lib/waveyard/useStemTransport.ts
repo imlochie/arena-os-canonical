@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitPausedBankReopen, awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
+import { NativeStartOriginGuard } from "./native-start-origin-guard";
 import { AdvancingBankClockGuard, PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor, selectRecoveryPeerAnchor, selectRetainedPeerClock, RecoveredPeerClockGuard, RunningChannelDriftGuard } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
@@ -424,6 +425,11 @@ export function useStemTransport(
   const lastUiUpdate = useRef(0);
   const playRequest = useRef(0);
   const laneRecoveryGeneration=useRef(0);
+  const nativeStartOriginTimer=useRef<ReturnType<typeof setInterval>|null>(null);
+  const cancelNativeStartOrigin=useCallback(()=>{
+    if(nativeStartOriginTimer.current!==null)clearInterval(nativeStartOriginTimer.current);
+    nativeStartOriginTimer.current=null;
+  },[]);
   // React can restart the animation effect on a position update. Keep
   // evidence and recovery budgets for the actual play/seek epoch, not the
   // lifetime of an individual render's callback.
@@ -892,6 +898,7 @@ export function useStemTransport(
   const seek = useCallback(
     (seconds: number) => {
       if (!Number.isFinite(seconds)) return;
+      cancelNativeStartOrigin();
       laneRecoveryGeneration.current+=1;
       const hadRecovered=recoveredLanes.current.size>0;
       const sampleRecovery=nativePcm.current?.ordinaryRecovery===true;
@@ -923,7 +930,7 @@ export function useStemTransport(
       setPosition(next);
       liveLayers.current?.sync(ids);
     },
-    [duration, ids, stopNativePcm,stopRecoveredLanes],
+    [duration, ids, stopNativePcm,stopRecoveredLanes,cancelNativeStartOrigin],
   );
 
   const currentPosition = useCallback(() => {
@@ -1054,6 +1061,7 @@ export function useStemTransport(
     clockId.current = null;
   }, []);
   const pause = useCallback(() => {
+    cancelNativeStartOrigin();
     automaticFaultRecovery.current=null;
     if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
     nativeSeekRestart.current = null;
@@ -1077,7 +1085,7 @@ export function useStemTransport(
     liveLayers.current?.pause();
     stopClock();
     setPlaying(false);
-  }, [stopClock, stopNativePcm,stopRecoveredLanes,observeNativeBankClock]);
+  }, [stopClock, stopNativePcm,stopRecoveredLanes,observeNativeBankClock,cancelNativeStartOrigin]);
 
   useEffect(() => {
     const previous = previousIds.current;
@@ -1131,7 +1139,43 @@ export function useStemTransport(
     setPlaying(elements.some((element) => !element.paused));
   }, []);
 
+  // Both an impossible absolute startup origin and unresolved relative
+  // native clocks use the same fail-closed, source-bound recovery path.
+  const stopUntrustedOrdinaryBank=useCallback((cue:number,expectedRequest:number,expectedEpoch:number,bankIds:readonly string[],originFault=false)=>{
+    if(!wantsPlayback.current||expectedRequest!==playRequest.current||expectedEpoch!==laneRecoveryGeneration.current||bankIds!==currentPlaybackIds.current)return;
+      // The existing authority guard, not an extra looser threshold, has
+      // declared this native bank untrustworthy. Preserve its exact accepted
+      // cue and stop every decoder. A complete verified local original may
+      // retry once on a shared sample clock without changing default-native
+      // preference, guessing a decoder offset, or reopening a partial bank.
+      const bank=exactOrdinaryRecoveryBank(ordinaryBanksRef.current,bankIds);
+      const key=bank?.localRangeAvailable===true?ordinaryRecoveryBankKey(bank):null;
+      const automatic=key!==null&&ordinaryFaultRecoveryAllowed.current&&wantsPlayback.current
+        &&!recoveryInFlight.current&&!nativePcm.current&&!recoveredLanes.current.size
+        &&context.current?.state==="running"
+        &&document.visibilityState==="visible"&&Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0
+        &&Number.isFinite(cue)&&cue>=0&&cue<duration-.5&&!attemptedOrdinaryFaultRecoveries.current.has(key);
+      rememberPoisonedOrdinaryBank(bankIds);
+      for(const id of bankIds){const element=media.current[id];if(element)poisonedMedia.current.add(element);}
+      forcedPauseCue.current=cue;
+      positionRef.current=cue;
+      setError(originFault?"The stem clocks no longer agree with the requested opening. Playback stopped at the requested source position. Activate Play stems to retry.":"The stem clocks no longer agree. Playback stopped at the last verified position. Activate Play stems to retry.");
+      pause();
+      if(automatic){
+        attemptedOrdinaryFaultRecoveries.current.add(key);
+        automaticFaultRecovery.current=key;
+        recoveryInFlight.current=true;
+        setNativePcmStatus("preparing");
+        setNativePcmNotice("Native stem clocks disagreed. Preparing verified local source recovery at the last accepted cue.");
+        void replayCurrent.current().finally(()=>{
+          if(automaticFaultRecovery.current===key)automaticFaultRecovery.current=null;
+          recoveryInFlight.current=false;
+        });
+      }
+  },[duration,pause,rememberPoisonedOrdinaryBank]);
+
   const play = useCallback(async () => {
+    cancelNativeStartOrigin();
     if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
     nativeSeekRestart.current = null;
     if (nativePcm.current) { stopNativePcm(true); liveLayers.current?.pause(); }
@@ -1343,12 +1387,54 @@ export function useStemTransport(
       // media-play-start.ts). Elements are also started independently so one
       // wedged stem cannot hold up the others.
       bankClockAuthority.current=null;
+      // Relative agreement cannot establish an absolute opening. A native
+      // decoder bank can unanimously jump ahead of the requested cue before
+      // its play promises settle. Observe the actual dispatch's elapsed
+      // upper bound; never infer PCM from DOM consensus or guess an offset.
+      const startupContext=context.current;
+      const startupEpoch=laneRecoveryGeneration.current;
+      const watchNativeOrigin=paused&&!!sessionOutput.current&&startupContext?.state==="running"
+        &&document.visibilityState==="visible"&&Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0
+        &&(playbackIds.length===4||playbackIds.length===6)&&playbackIds.every(id=>graphs.current[id]?.correctionNativeIds===null);
+      const originGuard=watchNativeOrigin&&startupContext
+        ?new NativeStartOriginGuard(start,performance.now(),startupContext.currentTime,playbackIds.length):null;
       const starts = elements.map((element) => startMediaWithin(element));
+      let failedNativeOrigin=false;
+      if(originGuard&&startupContext){
+        let ownTimer:ReturnType<typeof setInterval>|null=null;
+        const stopOwn=()=>{
+          if(ownTimer!==null)clearInterval(ownTimer);
+          if(nativeStartOriginTimer.current===ownTimer)nativeStartOriginTimer.current=null;
+        };
+        const inspectOrigin=()=>{
+          const status=originGuard.observe({
+            current:request===playRequest.current&&startupEpoch===laneRecoveryGeneration.current
+              &&playbackIds===currentPlaybackIds.current&&wantsPlayback.current&&context.current===startupContext
+              &&elements.every((e,i)=>media.current[playbackIds[i]!]===e)&&!nativePcm.current&&!recoveredLanes.current.size,
+            visible:document.visibilityState==="visible",running:startupContext.state==="running",
+            unity:Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0,
+            nowMs:performance.now(),contextSeconds:startupContext.currentTime,lanes:elements,
+          });
+          if(status==="stop"){
+            failedNativeOrigin=true;
+            stopOwn();
+            // No native opening was established at the requested source
+            // coordinate. Retire the whole bank at that exact intended cue.
+            stopUntrustedOrdinaryBank(start,request,startupEpoch,playbackIds,true);
+          }else if(status==="done")stopOwn();
+        };
+        ownTimer=setInterval(inspectOrigin,12);
+        nativeStartOriginTimer.current=ownTimer;
+        inspectOrigin();
+      }
       // Dispatch the prepared buffers with the primed lead. "playing" can
       // arrive after the opening attack. Still validate every outcome below.
-      const startedTogether = paused && playReadiness.hasSelection && canStartPreparedLayers(elements);
+      const startedTogether = !failedNativeOrigin&&paused && playReadiness.hasSelection && canStartPreparedLayers(elements);
       if (startedTogether) liveLayers.current?.sync(playbackIds);
       const results = await Promise.all(starts);
+      // Automatic startup recovery already owns the new play request. The
+      // retired native start must not reset its preparing/playing controls.
+      if(failedNativeOrigin)return;
       if (request !== playRequest.current) {
         settleSupersededRequest(elements);
         return;
@@ -1388,7 +1474,7 @@ export function useStemTransport(
       );
       pause();
     }
-  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm,stopRecoveredLanes,stopClock,rememberPoisonedOrdinaryBank]);
+  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm,stopRecoveredLanes,stopClock,rememberPoisonedOrdinaryBank,cancelNativeStartOrigin,stopUntrustedOrdinaryBank]);
   replayCurrent.current = play;
 
   useEffect(() => {
@@ -1499,35 +1585,7 @@ export function useStemTransport(
       });
     };
     const stopUntrustedBank=(cue:number)=>{
-      // The existing authority guard, not an extra looser threshold, has
-      // declared this native bank untrustworthy. Preserve its exact accepted
-      // cue and stop every decoder. A complete verified local original may
-      // retry once on a shared sample clock without changing default-native
-      // preference, guessing a decoder offset, or reopening a partial bank.
-      const bank=exactOrdinaryRecoveryBank(ordinaryBanksRef.current,playbackIds);
-      const key=bank?.localRangeAvailable===true?ordinaryRecoveryBankKey(bank):null;
-      const automatic=key!==null&&ordinaryFaultRecoveryAllowed.current&&wantsPlayback.current
-        &&!closed&&!recoveryInFlight.current&&!nativePcm.current&&!recoveredLanes.current.size
-        &&playbackIds===currentPlaybackIds.current&&context.current?.state==="running"
-        &&document.visibilityState==="visible"&&Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0
-        &&Number.isFinite(cue)&&cue>=0&&cue<duration-.5&&!attemptedOrdinaryFaultRecoveries.current.has(key);
-      rememberPoisonedOrdinaryBank(playbackIds);
-      for(const id of playbackIds){const element=media.current[id];if(element)poisonedMedia.current.add(element);}
-      forcedPauseCue.current=cue;
-      positionRef.current=cue;
-      setError("The stem clocks no longer agree. Playback stopped at the last verified position. Activate Play stems to retry.");
-      pause();
-      if(automatic){
-        attemptedOrdinaryFaultRecoveries.current.add(key);
-        automaticFaultRecovery.current=key;
-        recoveryInFlight.current=true;
-        setNativePcmStatus("preparing");
-        setNativePcmNotice("Native stem clocks disagreed. Preparing verified local source recovery at the last accepted cue.");
-        void replayCurrent.current().finally(()=>{
-          if(automaticFaultRecovery.current===key)automaticFaultRecovery.current=null;
-          recoveryInFlight.current=false;
-        });
-      }
+      if(!closed)stopUntrustedOrdinaryBank(cue,playRequest.current,laneRecoveryGeneration.current,playbackIds);
     };
     const endedListeners=playbackIds.flatMap(id=>{
       const element=media.current[id];if(!element)return [];
@@ -1666,11 +1724,12 @@ export function useStemTransport(
     },50);
     clockId.current = requestAnimationFrame(tick);
     return ()=>{closed=true;clearInterval(driftTimer);for(const {element,listener} of endedListeners)element.removeEventListener("ended",listener);stopClock();};
-  }, [playbackIds, loop, pause, play, playing, seek, stopClock,duration,observeNativeBankClock,rememberPoisonedOrdinaryBank]);
+  }, [playbackIds, loop, pause, play, playing, seek, stopClock,duration,observeNativeBankClock,stopUntrustedOrdinaryBank]);
 
   useEffect(
     () => () => {
       transportClosed.current!.close();
+      cancelNativeStartOrigin();
       if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
       nativeSeekRestart.current = null;
       stopNativePcm(false);stopRecoveredLanes();
@@ -1696,7 +1755,7 @@ export function useStemTransport(
       context.current = null;
       graphs.current = {};
     },
-    [stopClock, detachCorrectionGraph, stopNativePcm,stopRecoveredLanes],
+    [stopClock, detachCorrectionGraph, stopNativePcm,stopRecoveredLanes,cancelNativeStartOrigin],
   );
   /**
    * Frequency-domain tap for one stem (post gain/pan/inserts — the signal

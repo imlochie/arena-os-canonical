@@ -19,6 +19,7 @@ type CamelotTrack = DiscoveryTrack;
 export default function CamelotWheel({
   currentTrackId,
   currentEvidence,
+  currentContext,
   nextTrackId,
   nextEvidence,
   tracks,
@@ -31,6 +32,7 @@ export default function CamelotWheel({
 }: {
   currentTrackId: string;
   currentEvidence: DiscoveryEvidence;
+  currentContext: { leadLabel: string; tempoLabel: string; keyLabel: string };
   nextTrackId: string | null;
   nextEvidence: DiscoveryEvidence;
   tracks: CamelotTrack[];
@@ -85,6 +87,12 @@ export default function CamelotWheel({
         <span className={nextIsCompatible ? "wy-camelot-status compatible" : "wy-camelot-status"}>
           {keyStatus}
         </span>
+      </div>
+      <div className="wy-camelot-hint" data-testid="discovery-reference" aria-label="Discovery reference">
+        <p data-testid="discovery-mode"><b>{chosenCode ? `Browsing ${chosenCode} · not a fit to this mix` : "Suggestions for current mix"}</b></p>
+        <p data-testid="discovery-lead-reference">Lead: {currentContext.leadLabel}</p>
+        <p data-testid="discovery-tempo-reference">Rhythm: {currentContext.tempoLabel}</p>
+        <p data-testid="discovery-key-reference">Key: {currentContext.keyLabel}</p>
       </div>
       <label className="wy-camelot-hint">Audition focus <select aria-label="Discovery audition focus" value={roleFocus} onChange={e=>{setRoleFocus(e.target.value as DiscoveryRoleFocus);setSessionLimit(24);setLibraryLimit(24);}}>
         <option value="any">Any role</option><option value="vocal">Vocal donor</option><option value="backing">Backing source</option>
