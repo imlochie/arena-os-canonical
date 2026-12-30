@@ -1,3 +1,4 @@
+import {validateNativeMelodicPairRepeat} from "./native-melodic-pair-repeat-geometry";
 import {nativeTripletMelodicGroupGrid} from "./native-melodic-triplet-restart";
 import {detectSpectralAttacks} from "../worker-local/analysis-engine";
 import {downsampleToAnalysisPcm} from "./mashup";
@@ -26,6 +27,7 @@ const phase=(g:readonly number[],t:number)=>{
 const match=(r:NativeRolePlacement,s:NativeRolePcm)=>s.role===r.role&&s.sourceId===r.sourceId&&s.sourceChecksumSha256===r.sourceChecksumSha256&&s.stemChecksumSha256===r.stemChecksumSha256&&s.sampleRate===44100&&s.pcm.length===r.preparedSourceFrames*2;
 type Shape={bass:NativeRolePlacement;other:NativeRolePlacement;lead:NativeRoleClock;donor:NativeRoleClock;b:NativeRolePcm;o:NativeRolePcm};
 function shape(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[]):Shape|null{
+ if(!validateNativeMelodicPairRepeat(plan))return null;
  const voice=plan.roles.find(r=>r.role==="vocals"),drums=plan.roles.find(r=>r.role==="drums"),bass=plan.roles.find(r=>r.role==="bass"),other=plan.roles.find(r=>r.role==="other");
  const lead=clocks.find(c=>c.sourceId===plan.leadSourceId),donor=clocks.find(c=>c.sourceId===bass?.sourceId);
  if(!voice||!drums||!bass||!other||!lead||!donor||clocks.length!==2||plan.roles.length!==4||!voice.native||!drums.native||bass.native||other.native||
@@ -37,7 +39,7 @@ function shape(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],select
    bass.durationRatio!==other.durationRatio||bass.entryFrame!==other.entryFrame||bass.pitchSemitones!==other.pitchSemitones||bass.preparedSourceFrames!==donor.frames||other.preparedSourceFrames!==donor.frames||
    bass.preparedOutputFrames!==other.preparedOutputFrames||Math.round(donor.frames*bass.durationRatio)!==bass.preparedOutputFrames||
    JSON.stringify(bass.passes)!==JSON.stringify(other.passes)||bass.passes[0]?.sourceDurationFrames!==donor.frames||bass.passes[0]?.durationFrames!==bass.preparedOutputFrames||
-   bass.passes.some((p,i)=>p.sourceOffsetFrame!==0||p.timelineStartFrame!==(i===0?bass.entryFrame:bass.passes[i-1]!.timelineStartFrame+bass.passes[i-1]!.durationFrames)||p.durationFrames<=0||p.sourceDurationFrames>donor.frames||p.durationFrames>bass.preparedOutputFrames)||
+   bass.passes.some((p,i)=>p.sourceOffsetFrame!==0||p.timelineStartFrame!==(i===0?bass.entryFrame:bass.passes[i-1]!.timelineStartFrame+bass.passes[i-1]!.durationFrames+(plan.nativeMelodicPairRepeat?.gapFrames??0))||p.durationFrames<=0||p.sourceDurationFrames>donor.frames||p.durationFrames>bass.preparedOutputFrames)||
    bass.passes.at(-1)!.timelineStartFrame+bass.passes.at(-1)!.durationFrames!==plan.durationFrames)return null;
  const b=selected.find(s=>match(bass,s)),o=selected.find(s=>match(other,s));
  if(!b||!o||!selected.some(s=>match(voice,s))||!selected.some(s=>match(drums,s)))return null;

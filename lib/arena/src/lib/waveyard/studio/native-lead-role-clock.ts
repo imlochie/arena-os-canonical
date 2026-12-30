@@ -126,6 +126,7 @@ export type NativeRoleClockPlan={
  nativeTripletDrumClock?:import("./native-triplet-drum-geometry").NativeTripletDrumClockProof;
  nativeSharedClockDrumRestart?:SharedClockDrumRestart;
  nativeMelodicGroupClock?:NativeMelodicGroupClock;
+ nativeMelodicPairRepeat?:import("./native-melodic-pair-repeat-geometry").NativeMelodicPairRepeatProof;
  nativeMelodicRestart?:NativeMelodicRestart;
  roles:NativeRolePlacement[];
 };

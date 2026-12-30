@@ -532,6 +532,7 @@
     "./lib/waveyard/studio/native-automatic-vocal-outro": "./src/lib/waveyard/studio/native-automatic-vocal-outro.ts",
     "./lib/waveyard/studio/native-tonal-outro": "./src/lib/waveyard/studio/native-tonal-outro.ts",
     "./lib/waveyard/studio/native-tonal-outro-geometry": "./src/lib/waveyard/studio/native-tonal-outro-geometry.ts",
+    "./lib/waveyard/studio/native-melodic-pair-repeat-geometry": "./src/lib/waveyard/studio/native-melodic-pair-repeat-geometry.ts",
     "./lib/waveyard/studio/native-backing-repeat-cue-geometry": "./src/lib/waveyard/studio/native-backing-repeat-cue-geometry.ts",
     "./lib/waveyard/studio/native-backing-repeat-cue": "./src/lib/waveyard/studio/native-backing-repeat-cue.ts",
     "./lib/waveyard/studio/native-vocal-rest-review": "./src/lib/waveyard/studio/native-vocal-rest-review.ts",

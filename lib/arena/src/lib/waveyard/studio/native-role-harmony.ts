@@ -1,3 +1,4 @@
+import {fitNativeMelodicPairRepeat} from "./native-melodic-pair-repeat";
 import {reviewNativeInstrumentPitch} from "./native-instrument-render-fit";
 import {PROTECTED_SPECTRAL_CLOCK_MODE,validateNativeProtectedSpectralPlan} from "./protected-spectral-clock-geometry";
 import {detectBassPitchSegments,detectHarmonyTimeline,detectVocalPitchFrames,detectSpectralAttacks} from "../worker-local/analysis-engine";
@@ -60,26 +61,29 @@ export function placeNativeEvidence<T extends {startMs:number;endMs:number}>(win
  })).sort((a,b)=>a.startMs-b.startMs);
 }
 export function fitNativeRoleHarmony(input:{plan:NativeRoleClockPlan;clocks:NativeRoleClock[];roleSourceIds:Record<NativeRole,string>;selected:NativeRolePcm[];originalNativeBass?:Float32Array;fixedPlacement?:boolean;allowSourceEnvelope?:boolean}){
- const {plan,clocks,roleSourceIds,selected}=input;
+ let {plan}=input;const {clocks,roleSourceIds,selected}=input;
  const donor=plan.roles.filter(r=>!r.native);
  const find=(role:NativeRole)=>selected.find(s=>s.role===role)!.pcm;
  const unchanged={plan,harmony:{status:"unavailable",reason:"Independent harmonic fit requires one pitched replacement against native accompaniment.",pitchSemitones:0}};
  // Do not retune the two coherent tonal parts independently. Only an already
  // verified common clock and independently measured group harmony can move them.
  if(donor.length===2&&donor.some(r=>r.role==="bass")&&donor.some(r=>r.role==="other")){
-  const phase=verifyMelodicGroupPhase(plan,clocks,selected);
+  let phase=verifyMelodicGroupPhase(plan,clocks,selected);
+  if(!phase&&!input.fixedPlacement){try{const alternative=fitNativeMelodicPairRepeat(plan,clocks,selected);if(alternative!==plan){const measured=verifyMelodicGroupPhase(alternative,clocks,selected);if(measured){plan=alternative;phase=measured;}}}catch{/* Missing or failed independent evidence preserves the ordinary refusal. */}}
   if(!phase)return {...unchanged,harmony:{...unchanged.harmony,reason:"The complete melodic pair and its repeats do not independently verify their original rhythmic phase on the native lead."}};
   const fit=fitNativeMelodicGroupHarmony(plan,selected);
+  if(plan.nativeMelodicPairRepeat&&fit.harmony.pitchSemitones!==0)return {...unchanged,harmony:{...unchanged.harmony,reason:"The verified melodic repeat requires separate pitch-specific quiet-edge evidence."}};
   const withProof=(p:NativeRoleClockPlan,proof:NonNullable<ReturnType<typeof verifyPreparedMelodicGroupClock>>):NativeRoleClockPlan=>{
    const result:NativeRoleClockPlan={...p,roles:proof.spectralClockRender?p.roles.map(r=>r.role==="bass"||r.role==="other"?{...r,renderMode:PROTECTED_SPECTRAL_CLOCK_MODE}:r):proof.bassRenderMode?p.roles.map(r=>r.role==="bass"?{...r,renderMode:proof.bassRenderMode}:r):p.roles,nativeMelodicGroupClock:proof};
    if(proof.spectralClockRender&&!validateNativeProtectedSpectralPlan(result))throw Error("Protected spectral group evidence did not bind to the complete selected pair.");
    return result;
   };
-  let proof=verifyPreparedMelodicGroupClock(fit.plan,clocks,selected,phase,input.allowSourceEnvelope!==false);
+  let proof=verifyPreparedMelodicGroupClock(fit.plan,clocks,selected,phase,!plan.nativeMelodicPairRepeat&&input.allowSourceEnvelope!==false);
   if(!proof&&fit.harmony.pitchSemitones!==0){
    proof=verifyPreparedMelodicGroupClock(plan,clocks,selected,phase,input.allowSourceEnvelope!==false);
    if(proof)return {plan:withProof(plan,proof),harmony:{...fit.harmony,status:"unavailable",pitchSemitones:0,reason:"The paired pitch move did not verify actual source attacks and levels; the original donor pitches are retained."}};
   }
+  if(plan.nativeMelodicPairRepeat&&(proof?.bassRenderMode||proof?.spectralClockRender))proof=null;
   if(!proof)return {...unchanged,harmony:{...unchanged.harmony,reason:"The actual prepared Bass and Instruments did not independently verify paired attacks, pitch and quiet/active levels."}};
   return {...fit,plan:withProof(fit.plan,proof)};
  }

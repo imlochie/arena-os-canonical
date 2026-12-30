@@ -1,3 +1,4 @@
+import {validateNativeMelodicPairRepeat} from "@workspace/arena/lib/waveyard/studio/native-melodic-pair-repeat-geometry";
 import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
 import {validateNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/native-repeated-drum-pocket-geometry";
 import type {NativePercussionRepairReport} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
@@ -259,6 +260,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(body.nativeRolePlan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(body.nativeRolePlan))throw Error("The plan returned unverified vocal/backing timing.");
  if(!validateNativeStructuredRhythm(body.nativeRolePlan))throw Error("The plan returned unverified structured rhythm support.");
  if(!validateNativeRepeatedDrumPocket(body.nativeRolePlan))throw Error("The plan returned an unverified repeated drum pocket.");
+ if(!validateNativeMelodicPairRepeat(body.nativeRolePlan))throw Error("The plan returned an unverified coherent melodic reprise.");
  if(!validateNativeTonalOutroFade(body.nativeRolePlan))throw Error("The plan returned an unverified native tonal outro.");
  if((body.nativeRolePlan.nativeDrumAttackProof||body.nativeRolePlan.roles.some(r=>isDrumAttackRenderMode(r.renderMode)))&&!validateNativeDrumAttackPlan(body.nativeRolePlan))throw Error("The plan returned an unverified drum preparation.");
  if((body.nativeRolePlan.nativeVariableDrumProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-variable-clock-v1"))&&!validateNativeVariableDrumPlan(body.nativeRolePlan))throw Error("The plan returned an unverified variable drum clock.");
@@ -385,7 +387,7 @@ export function nativeVocalTimingNotice(roles:readonly {
  * generic affine tempo-map notice. Never infer a verified groove from an
  * absent diagnostic, and retain the explicit first-pass-only qualification. */
 export function nativeWholePocketNotices(warnings:readonly unknown[]|undefined){
- const prefixes=["Whole-song vocal pocket:","Long-song vocal pocket:","Independently observed local rhythm at the accepted vocal rate differs from the native backing","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:","Native tonal outro:"];
+ const prefixes=["Whole-song vocal pocket:","Long-song vocal pocket:","Independently observed local rhythm at the accepted vocal rate differs from the native backing","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:","Native tonal outro:","Coherent melodic reprise:"];
  return [...new Set((warnings??[]).filter((w):w is string=>typeof w==="string"&&prefixes.some(p=>w.startsWith(p))))];
 }
 export function nativeHarmonyNotice(roles:readonly {role:string;native:boolean;pitchSemitones:number}[],harmony?:NativeHarmonyEvidence){

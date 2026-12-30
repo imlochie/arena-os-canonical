@@ -1,3 +1,5 @@
+import {validateNativeMelodicPairRepeat} from "./native-melodic-pair-repeat-geometry";
+import {verifyNativeMelodicPairRepeatSources,verifyNativeMelodicPairRepeatPrepared} from "./native-melodic-pair-repeat";
 import {validateNativeStructuredRhythm} from "./native-structured-rhythm-geometry";
 import {addNativeRhythmIntro,measureNativeRhythmIntroLane} from "./native-rhythm-intro-support";
 import {validateNativeRepeatedDrumPocket,repeatedDrumQuietEdges} from "./native-repeated-drum-pocket-geometry";
@@ -179,7 +181,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
    throw Error("Source-envelope bass requires the verified coherent melodic pair.");
  }
  if(plan.nativeVocalPitchProof&&!validateNativeVocalPitchProof(plan))throw Error("Invalid verified vocal pitch proof.");
- if((plan.bassRestartTiming||plan.roles.some(r=>r.role==="bass"&&r.restartGapFrames))&&!validateNativeBassQuietRestartPlan(plan))throw Error("Invalid verified bass restart.");
+ if(plan.nativeMelodicPairRepeat?!validateNativeMelodicPairRepeat(plan)||!plan.nativeMelodicGroupClock:(plan.bassRestartTiming||plan.roles.some(r=>r.role==="bass"&&r.restartGapFrames))&&!validateNativeBassQuietRestartPlan(plan))throw Error("Invalid verified bass restart.");
  const roles=plan.nativeDeepBacking?NATIVE_DEEP_ROLES:NATIVE_ROLES;
  if(plan.roles.length!==roles.length||new Set(plan.roles.map(p=>p.role)).size!==roles.length||
   roles.some(role=>!plan.roles.some(p=>p.role===role)))throw Error("Exactly one selection per physical role is required.");
@@ -209,6 +211,7 @@ function verifyTripletRestartSource(plan:NativeRoleClockPlan,stems:readonly Nati
 }
 export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleRenderResult{
  verifyTripletRestartSource(plan,stems);
+ if(!verifyNativeMelodicPairRepeatSources(plan,stems))throw Error("The verified melodic pair repeat no longer matches its source edges.");
  if(plan.deepVocalBalance?.status==="applied"||plan.nativeTonalOutroFade)throw Error("Native role automation requires the exact static renderer.");
  if(plan.nativeStructuredRhythm)throw Error("Structured rhythm support requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
@@ -221,7 +224,7 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
   if(matches.length!==1)throw Error("Selected stem is missing or ambiguous.");
   if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
   if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-  tracks[role]=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");});
+  tracks[role]=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(!verifyNativeMelodicPairRepeatPrepared(plan,r,prepared))throw Error("The prepared melodic pair repeat no longer matches its measured quiet edges.");});
   const volume=plan.groupBalance?.volume[role]??1;
   if(!Number.isFinite(volume)||volume<0.5||volume>1)throw Error("Invalid group balance gain.");
   for(let i=0;i<sum.length;i++)sum[i]+=tracks[role][i]!*volume;
@@ -235,6 +238,7 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
  * and preserve the final source samples, including the end of the lead. */
 export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],onPrepared?:PreparedRoleObserver){
  verifyTripletRestartSource(plan,stems);
+ if(!verifyNativeMelodicPairRepeatSources(plan,stems))throw Error("The verified melodic pair repeat no longer matches its source edges.");
  if(!validateNativeStructuredRhythm(plan))throw Error("Invalid structured rhythm evidence.");
  const intro=plan.nativeStructuredRhythm?.intro.lanes??[];
  const balance=plan.deepVocalBalance;
@@ -255,7 +259,7 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    if(!p||matches.length!==1||p.native&&p.sourceId!==plan.leadSourceId)throw Error("Invalid selected role.");
    if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
    if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");if(fade&&!verifyFittedTonalOutroPreparedRole(plan,r,prepared))throw Error("The prepared melodic group no longer verifies the measured outro cut.");onPrepared?.(r,prepared);});
+   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");if(fade&&!verifyFittedTonalOutroPreparedRole(plan,r,prepared))throw Error("The prepared melodic group no longer verifies the measured outro cut.");if(!verifyNativeMelodicPairRepeatPrepared(plan,r,prepared))throw Error("The prepared melodic pair repeat no longer matches its measured quiet edges.");onPrepared?.(r,prepared);});
    const support=intro.find(l=>l.role===role);
    if(support){
      const native=stems.filter(s=>s.role===support.role&&s.sourceId===support.nativeSourceId);
