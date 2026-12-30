@@ -53,7 +53,6 @@ if (process.argv.includes("--session-controls-matrix")) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
     const args = [process.argv[1], "--session-controls-only", `--engine=${engine}`];
     if(control)args.push(control);
-    if(control==="--inject-preflight-drift")args.push("--inject-startup-drift");
     if (requireBrowserEngines) args.push("--require-browser-engines");
     const result = spawnSync(process.execPath, args, {
       stdio: ["inherit", "pipe", "pipe"],
@@ -3315,15 +3314,15 @@ try {
     // reaches EOF while the other real media elements remain in the song.
     // The normal pause/resume below resets the bounded recovery allowance
     // before the existing independent live-swap continuity test.
-    const controlledFaultAsset=injectStartupDrift?"a-other":"a-drums";
+    const controlledFaultAsset=injectStartupDrift||injectPreflightDrift?"a-other":"a-drums";
     // A real decoder can diverge before the deliberately injected fault.
     // Recovery is a legitimate playback state, not a native-clock failure.
     // Verify actual source-addressed PCM and audible output, then require
-    // one explicit complete-bank reopen before injecting the next fault.
-    // The controlled fault is never skipped and the test cannot silently
-    // retry an unverified or repeatedly divergent bank.
+    // one explicit complete-bank reopen. The controlled delayed reopen is a
+    // separate mandatory case from the single-lane fault on a fresh bank: a
+    // newly reopened decoder can otherwise split during the second injection,
+    // producing an ambiguous-bank fault rather than a single-lane fault.
     if(injectPreflightDrift){
-      assert.ok(injectStartupDrift,"preflight control must lead into the separate injected startup-drift assertion");
       await page.evaluate(()=>{
         const target=[...document.querySelectorAll('[data-role="current"] audio')].find(a=>window.audioProbe.assetUrl(a).endsWith("/a-vocals"));
         if(!target||target.paused||target.dataset.waveyardRecovery)throw Error("Expected a fresh native vocalist for the preflight fault");
@@ -3407,6 +3406,49 @@ try {
       console.log("SESSION_PREFLIGHT_BANK_REOPEN "+engineName+" "+JSON.stringify({cue,rows,delayedAssetResponses:preflightReopenDelayCount}));
       if(injectPreflightDrift)assert.ok(preflightReopenDelayCount===1&&rows.some(r=>(r.readyAt??0)>1500),"the controlled reopen must exercise the old 1.5s decoder deadline using a real delayed response");
       assert.ok(rows.length===4&&rows.every(r=>r.loads===1&&r.plays.length>=1&&Math.abs(r.plays[0]-cue)<=.075),"a completed spontaneous recovery must explicitly reopen every native lane at the accepted paused cue");
+      if(injectPreflightDrift){
+        // A common play() cue by itself is insufficient. Require the four
+        // actual, audible native decoders to advance together across a
+        // sustained sequence, with no new recovery, seeks, pause or restart.
+        // This case may not pass on the separate fail-closed split outcome.
+        const settled=await page.evaluate(async()=>{
+          const lanes=[...document.querySelectorAll('[data-role="current"] audio')];
+          if(lanes.length!==4||JSON.stringify(lanes.map(a=>window.audioProbe.assetUrl(a)).sort())!==JSON.stringify(["/api/assets/a-bass","/api/assets/a-drums","/api/assets/a-other","/api/assets/a-vocals"]))throw Error("Expected the four exact native media elements");
+          const desc=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime"),writes=[],meters=[];
+          for(const a of lanes){
+            Object.defineProperty(a,"currentTime",{configurable:true,get(){return desc.get.call(this);},set(v){writes.push({asset:window.audioProbe.assetUrl(a),at:performance.now(),v});desc.set.call(this,v);}});
+            const source=window.audioProbe.sources.find(s=>s.probeMediaElement===a&&s.probeConnections?.length),gate=source?.probeConnections.find(n=>n instanceof GainNode),bus=gate?.probeConnections.find(n=>n instanceof GainNode);
+            if(!source||!gate||!bus)throw Error("Missing native audio graph on reopened lane");
+            const meter=source.context.createAnalyser(),silent=source.context.createGain();silent.gain.value=0;meter.fftSize=1024;bus.connect(meter);meter.connect(silent);silent.connect(source.context.destination);
+            meters.push({asset:window.audioProbe.assetUrl(a),gate,bus,meter,silent,pcm:new Float32Array(1024)});
+          }
+          let began=performance.now(),first=null,last=null,best=0,complete=false;const snapshots=[];
+          try{
+            while(performance.now()-began<2000){
+              const at=performance.now(),times=lanes.map(a=>a.currentTime),spread=Math.max(...times)-Math.min(...times);
+              const rms=meters.map(m=>{m.meter.getFloatTimeDomainData(m.pcm);return Math.sqrt(m.pcm.reduce((s,v)=>s+v*v,0)/m.pcm.length);});
+              const native=lanes.every(a=>!a.paused&&!a.seeking&&!a.ended&&!a.dataset.waveyardRecovery)&&meters.every(m=>m.gate.gain.value>0);
+              const audible=rms.every(x=>x>=.003);
+              const row={at:at-began,times,spread,native,audible,rms};snapshots.push(row);
+              if(!native||writes.length)break;
+              if(audible&&spread<=.075){
+                if(!first||!last||at-began-last.at>150)first=row;
+                last=row;best=Math.max(best,row.at-first.at);
+                if(row.at-first.at>=300&&times.every((t,i)=>t-first.times[i]>=.20)){complete=true;break;}
+              }else{first=null;last=null;}
+              await new Promise(r=>setTimeout(r,20));
+            }
+            return {complete,best,snapshots,writes,alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent)};
+          }finally{
+            for(const a of lanes)delete a.currentTime;
+            for(const m of meters){m.bus.disconnect(m.meter);m.meter.disconnect();m.silent.disconnect();}
+          }
+        });
+        console.log("SESSION_PREFLIGHT_NATIVE_SETTLED "+engineName+" "+JSON.stringify(settled));
+        assert.ok(settled.complete&&settled.writes.length===0,"delayed complete-bank reopen must sustain four audible native clocks together without another seek or recovery");
+        await context.close();await browser.close();console.log("PASS: actual preflight PCM recovery and delayed complete-bank reopening sustain four audible native lanes at the accepted cue.");process.exit(0);
+      }
+
     }
     if(injectAmbiguousBankClock){
       // Inject two real decoder coordinate jumps, without overwriting the
@@ -3419,17 +3461,18 @@ try {
         for(let i=0;i<lanes.length;i++)Object.defineProperty(lanes[i],"currentTime",{configurable:true,get(){return desc.get.call(this);},set(v){writes.push({lane:window.audioProbe.assetUrl(this),v,at:performance.now()});desc.set.call(this,v);}});
         const began=performance.now();for(const a of lanes.slice(2))a.currentTime+=1.05;
         const injected=writes.splice(0);
-        const evidence={splitAt:null,clocks:[]};const interval=setInterval(()=>{
+        const evidence={splitAt:null,stoppedAt:null,clocks:[]};const sample=()=>{
           const clocks=lanes.map(a=>a.currentTime);evidence.clocks=clocks;
           if(evidence.splitAt===null&&lanes.every(a=>!a.seeking&&!a.ended&&!a.paused)&&Math.max(...clocks)-Math.min(...clocks)>=.5)evidence.splitAt=performance.now();
-        },10);
-        window.__ambiguousBankClock={finish(){clearInterval(interval);for(const a of lanes)delete a.currentTime;return {positions,injected,splitAt:evidence.splitAt===null?null:evidence.splitAt-began,elapsed:performance.now()-began,clocks:evidence.clocks,writes,paused:lanes.every(a=>a.paused),alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent)};}};
+          if(evidence.stoppedAt===null&&lanes.every(a=>a.paused)&&document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false")evidence.stoppedAt=performance.now();
+        };const interval=setInterval(sample,10);
+        window.__ambiguousBankClock={finish(){sample();clearInterval(interval);for(const a of lanes)delete a.currentTime;return {positions,injected,splitAt:evidence.splitAt===null?null:evidence.splitAt-began,stopAt:evidence.stoppedAt===null?null:evidence.stoppedAt-began,elapsed:performance.now()-began,clocks:evidence.clocks,writes,paused:lanes.every(a=>a.paused),alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent)};}};
         return {positions,injected};
       });
       let stopped=false;try{await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false"&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>a.paused),null,{timeout:1500});stopped=true;}catch{}
       const proof=await page.evaluate(()=>window.__ambiguousBankClock.finish());
       console.log("SESSION_AMBIGUOUS_BANK_CLOCK "+engineName+" "+JSON.stringify({fault,proof,stopped}));
-      assert.ok(stopped&&proof.paused&&proof.splitAt!==null&&proof.elapsed<=1500,"a real second clock cluster must stop rather than keep audibly split lanes");
+      assert.ok(proof.paused&&proof.splitAt!==null&&proof.stopAt!==null&&proof.stopAt<=1500,"a real second clock cluster must stop rather than keep audibly split lanes (browser-observed stop, not test-driver polling time)");
       assert.ok(proof.alerts.some(s=>/clock|stem/i.test(s??"")),"the unresolved bank must expose an actionable error");
       assert.equal(proof.writes.length,0,"do not seek either conflicting cluster");
       // Explicit Play must reopen every now-untrusted decoder, not resume

@@ -2821,12 +2821,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           harmony={status:"unavailable",pitchSemitones:0,reason:"The vocalist pitch is preserved. The changed repeated section requires separate harmonic evidence."};
           if(action==="plan"){try{repeatActivity=measureNativeBackingRepeatActivity(plan,selected);repeatHarmony=inspectNativeBackingRepeatHarmony(plan,selected);}catch{ /* An unavailable analysis must not change an explicit, valid source cue. */ }}
         }
-        if(physicalDrumRequested&&donorDrums){
-          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-tonal-outro-fade-v1",plan,selected.map(verifiedRoleMetadata)]);
+        if(physicalDrumRequested&&donorDrums||melodicGroupRequested){
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-tonal-outro-fade-v2",plan,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeTonalOutroCache.remember(key,()=>fitNativeTonalOutroFade(plan,selected),()=>true);}catch{/* Preserve the complete unmodified arrangement on uncertain ending evidence. */}
         }
         const subdivisionWarnings:string[]=[];
-        if(plan.nativeTonalOutroFade)subdivisionWarnings.push("Native tonal outro: the complete incoming drums are independently quiet at the end, while repeated Bass and Instruments would cut active notes. Fade only those two retained tonal tracks over four physical beat periods; all source timing, the complete singer and drum performance are unchanged.");
+        if(plan.nativeTonalOutroFade)subdivisionWarnings.push(plan.nativeTonalOutroFade.version==="fitted-tonal-outro-fade-v1"?"Native tonal outro: the completed original singer and drums are independently quiet, while the repeated incoming Bass and Instruments would cut active notes. Fade both linked fitted tonal tracks over four physical beat periods without changing their pitch, timing, source or the native performance.":"Native tonal outro: the complete incoming drums are independently quiet at the end, while repeated Bass and Instruments would cut active notes. Fade only those two retained tonal tracks over four physical beat periods; all source timing, the complete singer and drum performance are unchanged.");
         if(plan.nativeVocalBreakdownOpening)subdivisionWarnings.push("The full prepared vocal enters after the measured backing breakdown. Full backing and rhythm support improve in all four quarters; the original singer, backing and comparison faders are retained. Local rhythm phase and harmonic fit remain unverified.");
         if(automaticVocalOutro)subdivisionWarnings.push("Automatic ending keeps the complete vocalist once: the repeated prefix cut active vocal material, while the complete prepared vocal ends quietly and the original backing can carry the outro. Compare the repeated version if preferred.");
         if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
@@ -3027,8 +3027,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               remixTrackId:tracks.find(t=>t.name.startsWith("vocals "))!.id,parameter:"volume" as const,points:plan.deepVocalBalance.points!,
             }]:[];
             if(plan.nativeTonalOutroFade)for(const role of ["bass","other"] as const){
-              const track=tracks.find(t=>t.name===role+" (native)");
-              if(!track)throw Error("Exact native tonal outro track missing.");
+              const placement=plan.roles.find(r=>r.role===role);
+              const track=tracks.find(t=>t.name===role+(placement?.native?" (native)":" (fitted)"));
+              if(!placement||!track)throw Error("Exact native tonal outro track missing.");
               automation.push({remixTrackId:track.id,parameter:"volume",points:nativeTonalOutroAutomation(plan.nativeTonalOutroFade)});
             }
             for(const lane of introLanes){

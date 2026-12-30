@@ -51,3 +51,42 @@ test("active donor fill, natural tonal silence, wrong source, nonaffine or forge
  assert(!validateNativeTonalOutroFade({...f,nativeTonalOutroFade:{...f.nativeTonalOutroFade,startMs:12599}}));
  assert.throws(()=>renderNativeRoleStaticMaster(f,active),/no longer matches/);
 });
+function fittedFixture(){
+ const n=10*SR,ratio=.9,prepared=Math.round(n*ratio),repeat=frames-prepared,sourceRepeat=Math.round(repeat/ratio);
+ const roles=([ "vocals","drums","bass","other"] as const).map((role,i):NativeRolePlacement=>{
+  const native=role==="vocals"||role==="drums",size=native?frames:n,output=native?frames:prepared;
+  return {role,native,sourceId:native?"lead":"ensemble",sourceChecksumSha256:(native?"a":"b").repeat(64),stemChecksumSha256:String(i+1).repeat(64),preparedSourceFrames:size,preparedOutputFrames:output,pitchSemitones:0,durationRatio:native?1:ratio,entryFrame:0,
+   passes:native?[{timelineStartFrame:0,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,tempoMap:null}]:[
+    {timelineStartFrame:0,durationFrames:prepared,sourceOffsetFrame:0,sourceDurationFrames:n,tempoMap:donorClipTempoMap(n/44.1,prepared/44.1,ratio)!},
+    {timelineStartFrame:prepared,durationFrames:repeat,sourceOffsetFrame:0,sourceDurationFrames:sourceRepeat,tempoMap:donorClipTempoMap(sourceRepeat/44.1,repeat/44.1,ratio)!}]};
+ });
+ const plan:NativeRoleClockPlan={leadSourceId:"lead",durationFrames:frames,masterBpm:100,roles,nativeMelodicGroupClock:{pitchChecks:{bass:{verified:true},other:{verified:true}}} as NativeRoleClockPlan["nativeMelodicGroupClock"]};
+ const selected=roles.map((r,i):NativeRolePcm=>{
+  const pcm=new Float32Array(r.preparedSourceFrames*2);
+  for(let j=0;j<r.preparedSourceFrames;j++){const x=r.native&&j>=11*SR?0:.13*Math.sin(j*(i+1)*.018);pcm[j*2]=x;pcm[j*2+1]=x;}
+  return {role:r.role,sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemChecksumSha256:r.stemChecksumSha256,sampleRate:SR,pcm};
+ });
+ return {plan,selected};
+}
+test("verified fitted ensemble fades only its partial reprise after the complete native voice and drums are silent",()=>{
+ const {plan,selected}=fittedFixture(),f=fitNativeTonalOutroFade(plan,selected),p=f.nativeTonalOutroFade;
+ assert(p&&p.version==="fitted-tonal-outro-fade-v1");assert.equal(p.startMs,12600);assert.equal(p.endMs,15000);
+ assert.equal(p.preparedCutFrame,6*SR);assert.equal(p.sourceCutFrame,Math.round(6*SR/.9));assert.deepEqual(f.roles,plan.roles);
+ assert(validateNativeTonalOutroFade(f));assert(verifyTonalOutroSources(f,selected));
+ const before=renderNativeRoleStaticMaster(plan,selected),after=renderNativeRoleStaticMaster(f,selected);
+ const start=Math.floor(p.startMs*44.1)*2;assert.equal(before.masterGain,after.masterGain);assert.deepEqual(before.pcm.subarray(0,start),after.pcm.subarray(0,start));
+ const power=(x:Float32Array)=>x.reduce((s,v)=>s+v*v,0)/x.length;
+ assert(power(after.pcm.subarray(-8820))<power(before.pcm.subarray(-8820))*.01);assert.equal(before.pcm.length,after.pcm.length);
+ const forged={...p,tonalRoles:p.tonalRoles.map(x=>({...x,preparedAfter:{rmsDb:x.preparedAfter.rmsDb+1,peakDb:x.preparedAfter.peakDb+1}}))};
+ assert.throws(()=>renderNativeRoleStaticMaster({...f,nativeTonalOutroFade:forged},selected),/no longer verifies/);
+});
+test("fitted outro refuses active final syllable or drum hit, unverified pair, mismatched source and nonaffine/unaligned repeat",()=>{
+ const {plan,selected}=fittedFixture();
+ for(const role of ["vocals","drums"]){
+  const active=selected.map(s=>s.role===role?{...s,pcm:Float32Array.from(s.pcm,(x,i)=>i>=14.1*SR*2&&i<14.2*SR*2?.12:x)}:s);
+  assert.equal(fitNativeTonalOutroFade(plan,active),plan);
+ }
+ const noProof={...plan,nativeMelodicGroupClock:undefined};assert.equal(fitNativeTonalOutroFade(noProof,selected),noProof);
+ const shifted={...plan,roles:plan.roles.map(r=>r.role==="other"?{...r,passes:[r.passes[0]!,{...r.passes[1]!,sourceOffsetFrame:1}]}:r)};assert.equal(fitNativeTonalOutroFade(shifted,selected),shifted);
+ assert.equal(fitNativeTonalOutroFade(plan,selected.map(s=>s.role==="bass"?{...s,stemChecksumSha256:"f".repeat(64)}:s)),plan);
+});

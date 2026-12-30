@@ -28,7 +28,7 @@ import {FUSED_VOCAL_RENDER_MODE,fusedVocalTransformEligible,validateFusedVocalPl
 import {VARIABLE_DRUM_RENDER_MODE,validVariableClockPoints,validateNativeVariableDrumPlan} from "./variable-drum-geometry";
 import {nativeVolumeEvaluator} from "./native-volume-curve";
 import {validateNativeTonalOutroFade,nativeTonalOutroAutomation} from "./native-tonal-outro-geometry";
-import {verifyTonalOutroSources,verifyTonalOutroPreparedDrum} from "./native-tonal-outro";
+import {verifyTonalOutroSources,verifyTonalOutroPreparedDrum,verifyFittedTonalOutroPreparedRole} from "./native-tonal-outro";
 import {truePeakDb} from "../mixer/meters";
 import {finishMashupMix,type MashupMixResult} from "./mashup-mix-bus";
 import type {NativeRoleClockPlan,NativePhysicalRole,NativeRolePlacement} from "./native-lead-role-clock";
@@ -255,7 +255,7 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    if(!p||matches.length!==1||p.native&&p.sourceId!==plan.leadSourceId)throw Error("Invalid selected role.");
    if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
    if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");onPrepared?.(r,prepared);});
+   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");if(fade&&!verifyFittedTonalOutroPreparedRole(plan,r,prepared))throw Error("The prepared melodic group no longer verifies the measured outro cut.");onPrepared?.(r,prepared);});
    const support=intro.find(l=>l.role===role);
    if(support){
      const native=stems.filter(s=>s.role===support.role&&s.sourceId===support.nativeSourceId);
