@@ -13,19 +13,32 @@ export type FittedTonalOutroFadeProof={
  nativeQuiet:{role:"vocals"|"drums";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;quiet:OutroLevel}[];
  tonalRoles:{role:"bass"|"other";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;before:OutroLevel;after:OutroLevel;preparedBefore:OutroLevel;preparedAfter:OutroLevel}[];
 };
-export type NativeTonalOutroFadeProof=RetainedTonalOutroFadeProof|FittedTonalOutroFadeProof;
+export type QuietShortTonalRepriseProof={
+ version:"quiet-short-tonal-reprise-v1";startMs:number;endMs:number;sourceCutFrame:number;
+ donorSourceId:string;donorSourceChecksumSha256:string;donorDrumChecksumSha256:string;
+ donorSourceQuiet:OutroLevel;donorPreparedQuiet:OutroLevel;
+ nativeQuiet:{role:"vocals"|"bass"|"other";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;quiet:OutroLevel}[];
+ tonalRoles:{role:"bass"|"other";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;repeat:OutroLevel}[];
+};
+export type NativeTonalOutroFadeProof=RetainedTonalOutroFadeProof|FittedTonalOutroFadeProof|QuietShortTonalRepriseProof;
 export const validOutroLevel=(x:OutroLevel|undefined)=>!!x&&Number.isFinite(x.rmsDb)&&Number.isFinite(x.peakDb)&&x.rmsDb<=x.peakDb+1e-6;
 export const quietOutroLevel=(x:OutroLevel|undefined)=>validOutroLevel(x)&&x!.rmsDb<=-45&&x!.peakDb<=-30;
+export const quietShortOutroLevel=(x:OutroLevel|undefined)=>validOutroLevel(x)&&x!.rmsDb<=-50&&x!.peakDb<=-35;
 export const activeOutroLevel=(x:OutroLevel|undefined)=>validOutroLevel(x)&&x!.rmsDb>=-32&&x!.peakDb>=-22;
 /** Only the complete original singer + longer, complete fitted drum
  * performance, with two exactly linked native tonal passes. No new entry,
  * re-pitch, special repeat, gain choice or cut is implied by this geometry. */
-export function nativeTonalOutroFadeGeometry(plan:NativeRoleClockPlan){
+export function nativeTonalOutroFadeGeometry(plan:NativeRoleClockPlan,short=false){
  const v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),b=plan.roles.find(r=>r.role==="bass"),o=plan.roles.find(r=>r.role==="other");
  if(!v||!d||!b||!o||plan.roles.length!==4||!v.native||d.native||!b.native||!o.native||
  v.sourceId!==plan.leadSourceId||b.sourceId!==plan.leadSourceId||o.sourceId!==plan.leadSourceId||d.sourceId===plan.leadSourceId||
  plan.nativeDeepBacking||plan.deepVocalBalance||plan.nativeStructuredRhythm||plan.nativeBackingRepeatCue||plan.nativeVocalPlayOnce||plan.nativeVariableDrumProof||plan.nativeDrumQuietTail||
- plan.groupBalance&&(plan.groupBalance.status!=="unchanged"||plan.groupBalance.appliedDifferenceDb!==0||plan.roles.some(r=>plan.groupBalance!.volume[r.role]!==1)))return null;
+ plan.groupBalance&&(!short?(plan.groupBalance.status!=="unchanged"||plan.groupBalance.appliedDifferenceDb!==0||plan.roles.some(r=>plan.groupBalance!.volume[r.role]!==1)):
+  // The short-reprise automation only changes unity native tonal lanes.
+  // Existing independent drum attenuation is preserved, not multiplied
+  // into tonal automation, and silence is verified on the unattenuated PCM.
+  (plan.groupBalance.anchorSourceId!==plan.leadSourceId||!["applied","unchanged"].includes(plan.groupBalance.status)||!Array.isArray(plan.groupBalance.fittedRoles)||plan.groupBalance.fittedRoles.length!==1||plan.groupBalance.fittedRoles[0]!=="drums"||
+   [v,b,o].some(r=>plan.groupBalance!.volume[r.role]!==1)||!Number.isFinite(plan.groupBalance.volume.drums)||plan.groupBalance.volume.drums<.5||plan.groupBalance.volume.drums>1)))return null;
  const native=[v,b,o];
  if(native.some(r=>r.sourceChecksumSha256!==v.sourceChecksumSha256||r.preparedSourceFrames!==v.preparedSourceFrames||r.preparedOutputFrames!==v.preparedSourceFrames||r.durationRatio!==1||r.pitchSemitones!==0||r.entryFrame!==0||r.renderMode||r.warpPoints||r.quietPhraseRotation||r.nativeRepeatStartFrame||r.nativeBackingRestartGapFrames))return null;
  const lead=v.preparedSourceFrames,tail=plan.durationFrames-lead;
@@ -39,6 +52,14 @@ export function nativeTonalOutroFadeGeometry(plan:NativeRoleClockPlan){
  Math.abs(points.at(-1)!.sourceMs-d.preparedSourceFrames/44.1)>.05||Math.abs(points.at(-1)!.outputMs-d.preparedOutputFrames/44.1)>.05||
  points.some((x,i)=>!Number.isFinite(x.sourceMs)||!Number.isFinite(x.outputMs)||Math.abs(x.outputMs-x.sourceMs*d.durationRatio)>.05||i>0&&(x.sourceMs<=points[i-1]!.sourceMs||x.outputMs<=points[i-1]!.outputMs)))return null;
  if(!Number.isFinite(plan.masterBpm)||plan.masterBpm<45||plan.masterBpm>220)return null;
+ // When the complete incoming drums end only a fractional short reprise
+ // later, preserve exact clip geometry and fade only the retained tonal
+ // tracks before the repeat, and only after separately proving silence.
+ if(short){
+  const endMs=Math.floor(lead/44.1),startMs=endMs-1000;
+  if(tail<5292||tail>66150||lead<2*SR||startMs<0)return null;
+  return {startMs,endMs,sourceCutFrame:tail,drums:d,tonal:[b,o] as const};
+ }
  // Four physical beat periods, without claiming a downbeat or bar grid.
  const durationMs=Math.round(240000/plan.masterBpm),endMs=Math.floor(plan.durationFrames/44.1),startMs=endMs-durationMs;
  if(durationMs<2000||durationMs>4000||startMs*44.1<lead+SR||tail<durationMs*44.1+SR)return null;
@@ -85,6 +106,15 @@ export function validateNativeTonalOutroFade(plan:NativeRoleClockPlan):boolean{
  const p=plan.nativeTonalOutroFade;
  if(!p)return true;
  if(p.version==="fitted-tonal-outro-fade-v1")return validateFittedTonalOutroFade(plan,p);
+ if(p.version==="quiet-short-tonal-reprise-v1"){
+  const g=nativeTonalOutroFadeGeometry(plan,true),voice=plan.roles.find(r=>r.role==="vocals");
+  return !!g&&!!voice&&p.startMs===g.startMs&&p.endMs===g.endMs&&p.sourceCutFrame===g.sourceCutFrame&&
+   p.donorSourceId===g.drums.sourceId&&p.donorSourceChecksumSha256===g.drums.sourceChecksumSha256&&p.donorDrumChecksumSha256===g.drums.stemChecksumSha256&&
+   quietShortOutroLevel(p.donorSourceQuiet)&&quietShortOutroLevel(p.donorPreparedQuiet)&&
+   Array.isArray(p.nativeQuiet)&&p.nativeQuiet.length===3&&[voice,...g.tonal].every((r,i)=>matchesRole(r,p.nativeQuiet[i])&&quietShortOutroLevel(p.nativeQuiet[i]!.quiet))&&
+   Array.isArray(p.tonalRoles)&&p.tonalRoles.length===2&&g.tonal.every((r,i)=>matchesRole(r,p.tonalRoles[i])&&validOutroLevel(p.tonalRoles[i]!.repeat))&&
+   p.tonalRoles.some(x=>activeOutroLevel(x.repeat));
+ }
  const g=nativeTonalOutroFadeGeometry(plan);
  return !!g&&p.version==="native-tonal-outro-fade-v1"&&p.startMs===g.startMs&&p.endMs===g.endMs&&p.sourceCutFrame===g.sourceCutFrame&&
  p.donorSourceId===g.drums.sourceId&&p.donorSourceChecksumSha256===g.drums.sourceChecksumSha256&&p.donorDrumChecksumSha256===g.drums.stemChecksumSha256&&

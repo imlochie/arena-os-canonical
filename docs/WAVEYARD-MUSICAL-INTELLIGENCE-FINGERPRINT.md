@@ -778,6 +778,123 @@ recommend the weaker bank, no remix created. Pure source diagnostic
 retained a gain-only negative control and UI receipt verification
 rejects fabricated metrics and missing exact jobs.
 
+## EXP-031 — retained role pocket is not discarded drum alignment
+
+Development-only exact authorized source case: E.G.G.M.A.N. (native
+vocals/Bass/Other) with New Gold Dream (incoming complete drums).
+Normal reference search displayed 133 BPM and C# minor for the first
+title, 123 BPM and B minor for one of several New Gold Dream entries;
+the precise latter reference recording was not established. No reference
+playback or comparison captured. Waveyard ordinary full-length fit
+used the exact four-role banks, 132.512 BPM, ratio 0.92857250664,
+complete incoming drums, complete native first pass plus an unchanged
+native Bass/Other reprise, 384.483 seconds. Save/cold reopen, independent
+Bass edit/restore and export matched length and mean 0.349 PCM16 units.
+This is not a successful listening judgment.
+
+Source-only hypothesis: moving a complete, quiet-backed reprise to the
+next two-beat boundary might improve pocket. The candidate was locked
+to one independently measured 133.00426 BPM pulse and a 207.642 ms
+delay; no search, no new render. Actual prepared donor PCM was kept
+constant. Measured role-relative phases through source-identical
+8-second windows away from the seam. Some matched full-pulse
+drum-vs-discarded-original-drums observations improved from about
+198 to 32 ms, but the retained Bass full-pulse sample had only three
+distinct held-out time windows; six out of nine correlated broadband/
+middle/upper observations worsened by >10 ms. This is not nine
+independent regressions. One of three windows improved. The double
+subdivision gave mixed Bass evidence and Other improved in some
+windows. A whole-source variable tempo path had no independently
+qualified map. Do not accept the proposed restart or force a fit.
+
+Independent companion study People × Hate or Glory, a user-rejected
+drums-only combination: previously locked whole-source ratio 1.040406,
+entry 42.017 ms, quiet native restart gap 212.742 ms. Retained Bass
+double-subdivision relation to its own first pass improved, but
+absolute Bass distance worsened by a median 21.82 ms; retained Other
+full-pulse absolute distance worsened 46.10 ms while first-pass
+relation improved. The measures disagree: do not equate one phase
+distance with musical preference or promote either candidate.
+
+Independent conservative no-harm regression for the extended
+physical drums-only clock path: after existing source/whole-render
+proof succeeds, compare actual donor and the same source-coordinate
+retained Bass/Other on both prepared arrangements. Require fixed,
+disjoint held-out windows and both middle/upper donor bands; count
+each window once. A veto requires at least four qualified windows,
+75% material deterioration and median ≥25 ms degradation in both
+absolute phase distance and departure from that arrangement's first
+pass. Also protect a demonstrably stable nonzero pocket: when both bands in
+at least 75% of four or more distinct windows previously reproduce the
+first-pass relationship within 20 ms and then depart by 60 ms or more,
+veto even if absolute phase becomes closer to zero. A fixed quarter-beat
+112.78 ms perturbation of the complete original E.G.G.M.A.N. drums'
+own repeated arrangement, without changing any retained role, supplied
+a real source control: 4/4 full-pulse Bass, 7/7 double-pulse Bass and
+10/10 double-pulse Other windows lost the established relationship.
+Absolute phase distance *improved* for Bass, exposing why zero phase is
+not a universal target. Median relationship deterioration was about
+112 ms. Same-source control is an analysis-only injected fault, not
+a new mashup or human preference judgment. Inconclusive evidence cannot
+manufacture a correction. This is
+a new protective guard, not a musical quality score, does not change
+existing persisted plans, and does not make a zero offset a universal
+target. Synthetic tests show explicit sustained shifted reprise is
+refused, unchanged syncopation/whole-beat repeat is not, and a single
+band cannot qualify. Exact existing S55/S41 exploratory replays did
+not cross the conservative veto threshold; neither is newly approved.
+Both remain unresolved listening cases. Confidence: high on geometry,
+low on subjective groove, no external comparison or parity claim.
+
+## EXP-032 — an ended song should not restart for less than a second
+
+New preregistered development-only role arrangement: New Gold Dream
+(native vocalist, Bass, Other) with Fred again.. Admit It (incoming
+drums). Exact archived authorized four-role banks, ordinary full length,
+default vocal-space, 123.047 BPM with fitted donor ratio 1.0769218266.
+Normal reference search had listed 123 BPM for New Gold Dream and
+134 for Admit It, exact recording versions not established. No matched
+external audio or listening verdict. First ordinary route produced
+18,290,509 frames (414.75 seconds), including just 30,541 frames
+(692.54 ms) after the complete native source ended. Its full-save
+workflow passed. Actual complete native Vocal/Bass/Other tails were
+below -90 dBFS for a second, incoming prepared drums were below
+-57 dBFS in the final 10 ms block maximum, yet the auto-reprise began
+with Bass RMS -27.56 dBFS, Other -35.52 dBFS, peaks -16.95/-16.12.
+This is not a necessary repeat under an active singer or drum phrase:
+it reintroduces unrelated activity after both performances end.
+
+Independent correction: only for exact ordinary complete retained
+performances and one complete affine incoming drums performance, a
+120–1,500 ms tonal reprise where original vocalist, native tonal
+tails and actual prepared/unprepared donor are verified quiet in
+every final 100 ms block; the tonal prefix must be actually active.
+Retain all original clip geometry, pitch, donor timing, singer,
+existing independent drum gain and master. Reversible tonal volume
+automation falls to zero through the last quiet native second and
+remains zero across the fractional reprise. Do not alter any active
+source ending or remove a longer intended repeat. Existing longer
+native and fitted tonal fades retain their prior scope. Source and
+prepared-sample proofs are rechecked at render, and the accepted
+automation is persisted rather than baked into source stems.
+
+Actual ordinary-route candidate kept exactly 18,290,509 frames and
+the existing independent -6 dB donor drum fader. All 18,215,857
+sample frames before the final quiet fade were byte-identical to
+the original preview, same peak. At the undesired 0.693 s reprise,
+mix RMS fell from -27.81 to -67.80 dBFS (40.0 dB), peak from -15.58
+to -51.93 dBFS. Every original stem and all six clips remain
+editable, including the suppressed tonal clips. Keep, database-backed
+cold reopen, independent Bass pan edit/restore and WAV export passed,
+mean preview/export discrepancy 0.348 PCM16 units. This is an exact
+audio-measured ending improvement on one new pair; groove and
+harmonic intelligence still await listening. Both original and
+candidate retained as development evidence, not a new strict matched
+Stem.fm win. Independent existing Helicopter × Lean On long tonal
+fade control ran the complete workflow again; full preview was
+byte-identical to the archived version, with the same 0.350 PCM16
+mean preview/export difference and preserved exact existing fade.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

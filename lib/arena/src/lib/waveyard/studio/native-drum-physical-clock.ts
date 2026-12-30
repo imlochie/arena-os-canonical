@@ -1,4 +1,5 @@
-import {weightedPulseEnvelope,measureCoherentPulse,pulseWrap} from "./native-coherent-pulse";
+import {weightedPulseEnvelope,weightedPulseEnvelopeSet,measureCoherentPulse,pulseWrap} from "./native-coherent-pulse";
+import {measureRetainedPocketRegression} from "./native-retained-pocket";
 import {measureAliasTimelinePulse} from "./native-meter-alias";
 import {prepareWholeRoleSource,taperPreparedRoleRange,donorClipTempoMap} from "./local-tempo-map";
 import type {NativeRoleClock,NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
@@ -55,12 +56,13 @@ export function analysePhysicalDrumClock(input:Input){
   if(out.length!==frames*2)return null;
   const extent={sourceFrames:donorFrames,preparedFrames:frames,timelineStartFrame:0,clipFrames:frames,pitchSemitones:0,taper:true};
   if(!taperPreparedRoleRange(out,extent,0,frames))return null;
-  return {frames,env:weightedPulseEnvelope(out)};
+  return {frames,bands:weightedPulseEnvelopeSet(out)};
  };
  const current=prepare(baselineRatio),next=prepare(ratio);if(!current||!next)return {reason:"actual prepared clock mismatch",evidence};
+ const currentEnv={frames:current.frames,env:current.bands.all},nextEnv={frames:next.frames,env:next.bands.all};
  const phase=measureAliasTimelinePulse,mod=(a:number,b:number)=>(a%b+b)%b;
- const lp=phase(ld,[0],bpm*2,0,leadSpan/2),dp=phase(next.env,[0],bpm*2,0,leadSpan/2);
- const lf=phase(ld,[0],bpm,0,leadSpan/2),df=phase(next.env,[0],bpm,0,leadSpan/2);
+ const lp=phase(ld,[0],bpm*2,0,leadSpan/2),dp=phase(nextEnv.env,[0],bpm*2,0,leadSpan/2);
+ const lf=phase(ld,[0],bpm,0,leadSpan/2),df=phase(nextEnv.env,[0],bpm,0,leadSpan/2);
  if(Math.min(lp.strength,dp.strength,lf.strength,df.strength)<.10)return {reason:"weak first half entry phase",evidence};
  const baseEntry=mod(dp.phaseDegrees-lp.phaseDegrees,360)/360*period/2;
  const err=(e:number)=>Math.abs(pulseWrap(df.phaseDegrees-lf.phaseDegrees-360*e/period));
@@ -80,14 +82,19 @@ export function analysePhysicalDrumClock(input:Input){
     .filter(([a,b])=>b!-a!>5000).map(([a,b])=>row(a!,b!));
    return {quarters,seams};
  };
- const before=score(current,baselineEntryFrame,leadFrames),after=score(next,entryFrame,restartFrame);
+ const before=score(currentEnv,baselineEntryFrame,leadFrames),after=score(nextEnv,entryFrame,restartFrame);
  const support=(r:Row)=>r.nativeFullStrength>=.10&&r.nativeDoubleStrength>=.10&&r.donorFullStrength>=.10&&r.donorDoubleStrength>=.10&&r.bassHalfStrength>=.07;
  const result={evidence,leadBpm:bpm,donorBpm:d.bpm/2,ratio,entryFrame,durationFrames,preparedFrames:next.frames,restartFrame,gapFrames:gap,tailBass,tailOther,before,after};
  if(before.quarters.filter(q=>Math.abs(q.fullErrorMs)>70||Math.abs(q.doubleErrorMs)>50).length<2||
    !after.quarters.every(q=>support(q)&&Math.abs(q.fullErrorMs)<=50&&Math.abs(q.doubleErrorMs)<=35)||
    !after.seams.every(q=>support(q)&&Math.abs(q.fullErrorMs)<=60&&Math.abs(q.doubleErrorMs)<=50))
   return {reason:"actual complete phase proof refused",...result};
- return {reason:"eligible physical drum clock",...result};
+ const retainedPocket=measureRetainedPocketRegression({bpm,nativeFrames:leadFrames,
+  nativeBass:weightedPulseEnvelopeSet(input.nativeBass),nativeOther:weightedPulseEnvelopeSet(input.nativeOther),
+  baseline:{bands:current.bands,entryFrame:baselineEntryFrame,restartFrame:leadFrames,endFrame:baselineEntryFrame+current.frames},
+  candidate:{bands:next.bands,entryFrame,restartFrame,endFrame:durationFrames}});
+ if(retainedPocket.status==="regression")return {reason:"retained melodic pocket regression",retainedPocket,...result};
+ return {reason:"eligible physical drum clock",retainedPocket,...result};
 }
 
 

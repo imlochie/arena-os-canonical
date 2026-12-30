@@ -1212,7 +1212,7 @@ function SessionDeck({
   const canUseOriginalClock=webKitOriginalClock&&!preview&&!savedBlend&&Math.abs(playbackRate*tempoMasterRate-1)<=1e-6&&keyShiftSemitones===0;
   const preferOriginalClock=verifiedOriginalClock&&canUseOriginalClock;
   const exactLocalIds=useMemo(()=>new Set(preferOriginalClock?ordinaryRecoveryBanks.filter(bank=>bank.localRangeAvailable===true).flatMap(bank=>bank.stems.map(stem=>stem.id)):[]),[ordinaryRecoveryBanks,preferOriginalClock]);
-  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks,preferOriginalClock);
+  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks,preferOriginalClock,active&&canUseOriginalClock&&!stagingTarget&&!performanceDisabled&&!parked);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const lead = preview ?? savedBlend;
   const comparing = !!lead;
@@ -1889,7 +1889,7 @@ function SessionDeck({
     >
       {mediaNodes}
       {active&&webKitOriginalClock&&ordinaryRecoveryBanks.some(bank=>bank.localRangeAvailable===true)&&<button type="button" className="button secondary" data-testid="verified-original-clock" aria-pressed={verifiedOriginalClock} disabled={transport.playing||transport.starting||!canUseOriginalClock} onClick={()=>onVerifiedOriginalClock(!verifiedOriginalClock)} title="Use the verified shared sample clock for local stems at their original tempo and key.">Verified original clock: {verifiedOriginalClock?"On":"Off"}</button>}
-      {(item?.mixCorrectionAssetId||transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing") && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? item?.mixCorrectionAssetId?"Source reconstruction uses a shared sample clock.":"Original stems use a verified shared sample clock." : transport.nativePcmStatus === "preparing" ? "Preparing the original stem clock." : transport.nativePcmNotice}</p>}
+      {(item?.mixCorrectionAssetId||transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing") && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? item?.mixCorrectionAssetId?"Source reconstruction uses a shared sample clock.":(transport.nativePcmNotice??"Original stems use a verified shared sample clock.") : transport.nativePcmStatus === "preparing" ? (transport.nativePcmNotice??"Preparing the original stem clock.") : transport.nativePcmNotice}</p>}
       {savedBlend && previewError && <p role="alert">{previewError}</p>}
       {loadingLayers && <p className="wy-deck-note" role="status">Preparing live layers — the current audio keeps playing.</p>}
       {stagingTarget?.playback?.kind === "source" && (

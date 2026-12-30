@@ -160,10 +160,25 @@ jobs:
             exit 1
           fi
 
+          # Native media and verified local PCM are distinct acceptance routes.
+          # Report both even if the ordinary native matrix fails; retain every
+          # nonzero status in the final job result. No fault test substitutes
+          # for or relaxes the legacy native clock/latency assertions.
+          failed=0
+          echo "::group::verified-local-fault-recovery"
+          for control in recovery six refusal cancel unverified donor; do
+            echo "NATIVE_LOCAL_FAULT_CONTROL $control"
+            if ! node scripts/waveyard-live-stems.mjs --session-controls-only --engine=webkit --native-fault-"$control"; then
+              echo "::error::Verified local fault recovery control failed: $control"
+              failed=1
+            fi
+          done
+          echo "::endgroup::"
+
           echo "::group::studio-persistence-only"
           if ! node scripts/waveyard-live-stems.mjs --studio-persistence-only; then
             echo "::error::--studio-persistence-only failed (first diagnostic below)."
-            exit 1
+            failed=1
           fi
           echo "::endgroup::"
 
@@ -174,7 +189,7 @@ jobs:
             echo "::error::Cross-browser live-stem timing matrix failed; see the failing engine(s) named above."
             echo "--- vite log ---"
             cat "$RUNNER_TEMP/waveyard-vite.log" || true
-            exit 1
+            failed=1
           fi
           echo "::endgroup::"
 
@@ -186,10 +201,11 @@ jobs:
             grep -E 'SESSION_RESUME_STATE|SESSION_CONTROLS_PLAY_STATE' "$RUNNER_TEMP/waveyard-session-controls.log" \
               | tail -4 | while IFS= read -r line; do
                 echo "::warning::${line:0:900}"
-              done
+              done || true
             echo "::error::Firefox or WebKit session controls were not fully verified; see the failing engine or incomplete-coverage diagnostic above."
             echo "--- vite log ---"
             cat "$RUNNER_TEMP/waveyard-vite.log" || true
-            exit 1
+            failed=1
           fi
           echo "::endgroup::"
+          exit "$failed"

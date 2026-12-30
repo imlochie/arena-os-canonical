@@ -90,3 +90,49 @@ test("fitted outro refuses active final syllable or drum hit, unverified pair, m
  const shifted={...plan,roles:plan.roles.map(r=>r.role==="other"?{...r,passes:[r.passes[0]!,{...r.passes[1]!,sourceOffsetFrame:1}]}:r)};assert.equal(fitNativeTonalOutroFade(shifted,selected),shifted);
  assert.equal(fitNativeTonalOutroFade(plan,selected.map(s=>s.role==="bass"?{...s,stemChecksumSha256:"f".repeat(64)}:s)),plan);
 });
+function shortRepriseFixture(){
+ const {plan,selected}=fixture(),end=lead+Math.round(.7*SR);plan.durationFrames=end;
+ for(const r of plan.roles){
+  const s=selected.find(x=>x.role===r.role)!;
+  if(r.role==="drums"){
+   r.preparedSourceFrames=r.preparedOutputFrames=end;
+   r.passes=[{timelineStartFrame:0,durationFrames:end,sourceOffsetFrame:0,sourceDurationFrames:end,tempoMap:donorClipTempoMap(end/44.1,end/44.1,1)!}];
+   s.pcm=s.pcm.slice(0,end*2);s.pcm.fill(0,Math.round(8.8*SR)*2);
+  }else{
+   s.pcm.fill(0,Math.round(8.8*SR)*2);
+   if(r.role!=="vocals")r.passes[1]={...r.passes[1]!,durationFrames:end-lead,sourceDurationFrames:end-lead};
+  }
+ }
+ return {plan,selected};
+}
+test("short silent ending does not start a new audible tonal fragment; editable clip geometry is preserved",()=>{
+ const {plan,selected}=shortRepriseFixture(),f=fitNativeTonalOutroFade(plan,selected),p=f.nativeTonalOutroFade;
+ assert(p&&p.version==="quiet-short-tonal-reprise-v1");assert.equal(p.startMs,9000);assert.equal(p.endMs,10000);
+ assert.deepEqual(f.roles,plan.roles);
+ assert(validateNativeTonalOutroFade(f)&&verifyTonalOutroSources(f,selected));
+ const before=renderNativeRoleStaticMaster(plan,selected),after=renderNativeRoleStaticMaster(f,selected);
+ assert.deepEqual(before.pcm.subarray(0,9000*44.1*2),after.pcm.subarray(0,9000*44.1*2));
+ assert.equal(before.pcm.length,after.pcm.length);
+ assert(after.pcm.subarray(lead*2).every(x=>Math.abs(x)<1e-7));
+ assert(before.pcm.subarray(lead*2).some(x=>Math.abs(x)>.05));
+});
+test("short reprise must remain if any source performance is active in the protected ending",()=>{
+ for(const role of ["vocals","drums","bass","other"]){
+  const {plan,selected}=shortRepriseFixture();
+  selected.find(s=>s.role===role)!.pcm.fill(.1,Math.round(9.2*SR)*2,Math.round(9.25*SR)*2);
+  assert.equal(fitNativeTonalOutroFade(plan,selected),plan);
+ }
+ const {plan,selected}=shortRepriseFixture(),f=fitNativeTonalOutroFade(plan,selected);
+ assert(f.nativeTonalOutroFade?.version==="quiet-short-tonal-reprise-v1");
+ assert(!validateNativeTonalOutroFade({...f,nativeTonalOutroFade:{...f.nativeTonalOutroFade,endMs:10001}}));
+ const active=selected.map(s=>s.role==="drums"?{...s,pcm:Float32Array.from(s.pcm,(v,i)=>i>lead*2&&i<lead*2+8820?.03:v)}:s);
+ assert.throws(()=>renderNativeRoleStaticMaster(f,active),/no longer matches/);
+});
+test("short reprise preserves independent incoming drum attenuation and refuses nonunity tonal faders",()=>{
+ const {plan,selected}=shortRepriseFixture();
+ plan.groupBalance={status:"applied",anchorSourceId:plan.leadSourceId,fittedRoles:["drums"],volume:{vocals:1,drums:.6,bass:1,other:1},appliedDifferenceDb:-4.44,reason:"test"} as NativeRoleClockPlan["groupBalance"];
+ const f=fitNativeTonalOutroFade(plan,selected);assert(f.nativeTonalOutroFade?.version==="quiet-short-tonal-reprise-v1");
+ assert.deepEqual(f.groupBalance,plan.groupBalance);
+ const altered=structuredClone(plan);altered.groupBalance!.volume.bass=.8;
+ assert.equal(fitNativeTonalOutroFade(altered,selected),altered);
+});

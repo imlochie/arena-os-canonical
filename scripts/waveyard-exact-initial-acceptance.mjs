@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Generated diagnostic only. Tap the independent role buses into one
 // silent worklet capture; every sample shares the same AudioContext frame.
-async function synchronousExactWitness(page,types,markerSample) {
+export async function synchronousExactWitness(page,types,markerSample) {
   const proof=await page.evaluate(async(required)=>{
     const lanes=[...document.querySelectorAll('[data-role="current"] audio')],graphs=lanes.map((lane,i)=>{
       const src=window.audioProbe.sources.find(x=>x.probeMediaElement===lane&&x.probeConnections?.length);

@@ -15,8 +15,9 @@ import {
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
-const exactInitialMode=process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
-const exactInitialSix=process.argv.includes("--exact-initial-six");
+const faultRecoveryMode=process.argv.includes("--native-fault-donor")?"donor":process.argv.includes("--native-fault-refusal")?"refusal":process.argv.includes("--native-fault-cancel")?"cancel":process.argv.includes("--native-fault-unverified")?"unverified":process.argv.includes("--native-fault-recovery")||process.argv.includes("--native-fault-six")?"recover":null;
+const exactInitialMode=faultRecoveryMode?"fault":process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
+const exactInitialSix=process.argv.includes("--exact-initial-six")||process.argv.includes("--native-fault-six");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
@@ -384,7 +385,7 @@ if (mashupEvaluationOnly) {
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
       assets.set(key, index===0&&sessionControlsOnly?markerWav(duration,i):wav(duration, 130 + index * 100 + i * 40));
-      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
     return { id, position: index, sourceAssetId: id === "a" ? "a-source" : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
@@ -1285,7 +1286,7 @@ try {
       return route.fulfill({ status: 404 });
     }
     const recoveryKey=new URL(route.request().url()).searchParams.get("nativeRecovery");
-    if(recoveryKey&&rejectRecoveryRange&&id==="a-other")return route.fulfill({status:422,body:"test verified source unavailable"});
+    if(recoveryKey&&rejectRecoveryRange&&id==="a-other"){requestTrace.responseStatus=422;return route.fulfill({status:422,body:"test verified source unavailable"});}
     if(recoveryKey){const b=JSON.parse(recoveryKey);assert.equal(b.id,id);assert.equal(b.sourceAssetId,"a-source");assert.equal(b.separationJobId,"a-job");assert.equal(b.role,id.slice(2));assert.equal(b.frames,60*44100);assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));}
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = range ? Number(range[1]) : 0, end = range?.[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
@@ -3233,7 +3234,7 @@ try {
     }
     await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
     let exactTraceStart=0;
-    if(exactInitialMode&&!["unverified","optout"].includes(exactInitialMode)){
+    if(exactInitialMode&&!["unverified","optout","fault"].includes(exactInitialMode)){
       const preference=page.getByTestId("verified-original-clock");
       await preference.waitFor({timeout:10000});assert.equal(await preference.getAttribute("aria-pressed"),"false","verified clock is explicitly opt-in, not default");
       await preference.press("Enter");await page.waitForFunction(()=>document.querySelector('[data-testid="verified-original-clock"]')?.getAttribute("aria-pressed")==="true");
@@ -3247,7 +3248,7 @@ try {
       return audio.length === required && audio.every(element =>
         (exact||element.readyState === 4) && window.audioProbe.assetUrl(element).includes("/api/assets/a-"),
       );
-    }, {required:types.length,exact:!!exactInitialMode&&!["unverified","optout","rate","key"].includes(exactInitialMode)}, { timeout: 15_000 });
+    }, {required:types.length,exact:!!exactInitialMode&&!["unverified","optout","rate","key","fault"].includes(exactInitialMode)}, { timeout: 15_000 });
     const currentDeck = page.locator('[data-role="current"]');
     if(transitionClockOnly){
       // Both source decks have measured beats, but only one has actual
@@ -3352,7 +3353,11 @@ try {
       return at;
     };
 
-    if(exactInitialMode){
+    if(faultRecoveryMode){
+      const {runNativeFaultRecovery}=await import("./waveyard-native-fault-acceptance.mjs");
+      const continueToEdit=await runNativeFaultRecovery({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},armRecoveryDelay:()=>{preflightReopenDelayArmed=true;},delayDonor:()=>{timedAssetId="b-vocals";timedAssetDelayMs=1200;},mode:faultRecoveryMode,session,sessionId});
+      if(!continueToEdit){await context.close();await browser.close();process.exit(0);}
+    }else if(exactInitialMode){
       const continueToEdit=await runExactInitialAcceptance({page,currentDeck,play,types,session,sessionId,assetRequestTrace,traceStart:exactTraceStart,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},setSessionRateInPage,mode:exactInitialMode,mobileBrowserEmulation});
       if(!continueToEdit){await context.close();await browser.close();process.exit(0);}
     }else{

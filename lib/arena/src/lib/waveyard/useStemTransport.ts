@@ -339,6 +339,7 @@ export function useStemTransport(
   preferNativePcm = false,
   ordinaryRecoveryBanks:readonly OrdinaryRecoveryBank[] = [],
   preferOrdinaryInitialPcm = false,
+  allowOrdinaryFaultRecovery = false,
 ) {
   // Polling may construct a fresh array for identical assets. Treat equal IDs
   // as the same deck so renders do not restart its audio clock or effects.
@@ -356,6 +357,11 @@ export function useStemTransport(
   preferNativePcmRef.current = preferNativePcm;
   const ordinaryBanksRef=useRef(ordinaryRecoveryBanks);ordinaryBanksRef.current=ordinaryRecoveryBanks;
   const ordinaryInitialPreference=useRef(preferOrdinaryInitialPcm);ordinaryInitialPreference.current=preferOrdinaryInitialPcm;
+  const ordinaryFaultRecoveryAllowed=useRef(allowOrdinaryFaultRecovery);ordinaryFaultRecoveryAllowed.current=allowOrdinaryFaultRecovery;
+  // A real native authority failure may use at most one automatic retry per
+  // exact immutable local cohort. This does not mutate first-play preference.
+  const attemptedOrdinaryFaultRecoveries=useRef(new Set<string>());
+  const automaticFaultRecovery=useRef<string|null>(null);
   const poisonedOrdinaryBanks=useRef(new Map<string,OrdinaryRecoveryBank|null>());
   // A first-play admitted local bank remains source-bound for subsequent unity
   // starts. This is not poison: explicit tempo/key transforms may still use
@@ -1048,6 +1054,7 @@ export function useStemTransport(
     clockId.current = null;
   }, []);
   const pause = useCallback(() => {
+    automaticFaultRecovery.current=null;
     if (nativeSeekRestart.current !== null) clearTimeout(nativeSeekRestart.current);
     nativeSeekRestart.current = null;
     const recovered=recoveredLanes.current.size>0;
@@ -1151,6 +1158,12 @@ export function useStemTransport(
       const pinned=ordinaryPoisonRequired?poisonedOrdinaryBanks.current.get(bankKey):initialExactRequired?admittedOrdinaryBanks.current.get(bankKey):null;
       const ordinaryRecovery=pinned&&currentRecovery&&(!initialExactRequired||currentRecovery.localRangeAvailable===true)
         &&ordinaryRecoveryBankKey(pinned)===ordinaryRecoveryBankKey(currentRecovery)?pinned:null;
+      const faultRetry=automaticFaultRecovery.current!==null&&ordinaryPoisonRequired&&ordinaryRecovery?.localRangeAvailable===true
+        &&automaticFaultRecovery.current===ordinaryRecoveryBankKey(ordinaryRecovery);
+      // A pending automatic retry must not become an unqualified native or
+      // transformed start if selection/source identity changes during setup.
+      if(automaticFaultRecovery.current!==null&&(!faultRetry||!ordinaryFaultRecoveryAllowed.current||!unity))
+        throw Error("Verified local stem recovery is no longer available. Activate Play stems to retry.");
       const elements = playbackIds.map((id) => {
         const element = media.current[id];
         if (!element) throw new Error(`Stem ${id} is not loaded. Reopen this track and retry.`);
@@ -1255,10 +1268,12 @@ export function useStemTransport(
       positionRef.current = start;
       setPosition(start);
       if ((ordinaryRecovery||exactNativePcmBank(playbackIds)) && Math.abs(playbackRate.current - 1) <= 1e-6 && keyShiftSemitones.current === 0 && context.current) {
-        setNativePcmStatus("preparing"); setNativePcmNotice(null);
+        setNativePcmStatus("preparing"); setNativePcmNotice(faultRetry?"Native stem clocks disagreed. Preparing verified local source recovery at the last accepted cue.":null);
         for (const element of elements) { element.pause(); if(!ordinaryRecovery)element.currentTime = start; }
         await liveLayers.current?.preparePausedStart(playbackIds);
         if (request !== playRequest.current) return;
+        const faultBankStillCurrent=()=>{const b=exactOrdinaryRecoveryBank(ordinaryBanksRef.current,playbackIds);return !faultRetry||(ordinaryFaultRecoveryAllowed.current&&Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0&&b?.localRangeAvailable===true&&ordinaryRecoveryBankKey(b)===automaticFaultRecovery.current);};
+        if(!faultBankStillCurrent())throw Error("Verified local stem recovery is no longer available. Activate Play stems to retry.");
         const audio = context.current;
         const settlePcm = (error: unknown | null, frame: number) => {
           if (nativePcm.current?.clock !== clock) return;
@@ -1281,9 +1296,12 @@ export function useStemTransport(
         try {
           await clock.start(lanes, start,ordinaryRecovery??undefined);
           if (request !== playRequest.current || nativePcm.current?.clock !== clock) { clock.stop(); return; }
+          if(!faultBankStillCurrent())throw Error("Verified local stem recovery is no longer available. Activate Play stems to retry.");
           liveLayers.current?.sync(playbackIds);
           if(!ordinaryRecovery)for(const element of elements)poisonedMedia.current.delete(element);
-          setNativePcmStatus("shared"); setStarting(false); setPlaying(true);
+          setNativePcmStatus("shared");
+          if(faultRetry)setNativePcmNotice("Recovered from native stem clock disagreement using verified local samples. Original clock preference unchanged.");
+          setStarting(false); setPlaying(true);
           return;
         } catch (cause) {
           if (request !== playRequest.current || nativePcm.current?.clock !== clock) return;
@@ -1481,12 +1499,35 @@ export function useStemTransport(
       });
     };
     const stopUntrustedBank=(cue:number)=>{
+      // The existing authority guard, not an extra looser threshold, has
+      // declared this native bank untrustworthy. Preserve its exact accepted
+      // cue and stop every decoder. A complete verified local original may
+      // retry once on a shared sample clock without changing default-native
+      // preference, guessing a decoder offset, or reopening a partial bank.
+      const bank=exactOrdinaryRecoveryBank(ordinaryBanksRef.current,playbackIds);
+      const key=bank?.localRangeAvailable===true?ordinaryRecoveryBankKey(bank):null;
+      const automatic=key!==null&&ordinaryFaultRecoveryAllowed.current&&wantsPlayback.current
+        &&!closed&&!recoveryInFlight.current&&!nativePcm.current&&!recoveredLanes.current.size
+        &&playbackIds===currentPlaybackIds.current&&context.current?.state==="running"
+        &&document.visibilityState==="visible"&&Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0
+        &&Number.isFinite(cue)&&cue>=0&&cue<duration-.5&&!attemptedOrdinaryFaultRecoveries.current.has(key);
       rememberPoisonedOrdinaryBank(playbackIds);
       for(const id of playbackIds){const element=media.current[id];if(element)poisonedMedia.current.add(element);}
       forcedPauseCue.current=cue;
       positionRef.current=cue;
       setError("The stem clocks no longer agree. Playback stopped at the last verified position. Activate Play stems to retry.");
       pause();
+      if(automatic){
+        attemptedOrdinaryFaultRecoveries.current.add(key);
+        automaticFaultRecovery.current=key;
+        recoveryInFlight.current=true;
+        setNativePcmStatus("preparing");
+        setNativePcmNotice("Native stem clocks disagreed. Preparing verified local source recovery at the last accepted cue.");
+        void replayCurrent.current().finally(()=>{
+          if(automaticFaultRecovery.current===key)automaticFaultRecovery.current=null;
+          recoveryInFlight.current=false;
+        });
+      }
     };
     const endedListeners=playbackIds.flatMap(id=>{
       const element=media.current[id];if(!element)return [];
