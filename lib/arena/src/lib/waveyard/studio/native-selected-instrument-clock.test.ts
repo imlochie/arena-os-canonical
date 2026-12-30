@@ -4,6 +4,7 @@ import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock
 import {donorClipTempoMap} from "./local-tempo-map";
 import {describeSelectedInstrumentClockUnsupportedGeometry,selectedInstrumentRepeatGap,selectedInstrumentPhaseAccepted,selectedInstrumentHarmonyRetained,selectedInstrumentTransferPreserved,validateNativeSelectedInstrumentClockPlan,type NativeSelectedInstrumentClockProof} from "./native-selected-instrument-clock-geometry";
 import {validateNativeInstrumentPocketPlan} from "./native-instrument-pocket";
+import {nativeHarmonyPlacementCandidates} from "./native-role-harmony";
 
 const score=(first:number,second:number)=>({first,second,mean:(first+second)/2,firstMs:85000,secondMs:80000});
 const support={bass:score(.33,.42),vocal:score(.46,.48),activeMs:180000};
@@ -62,4 +63,44 @@ test("selected-role refusal identifies only exact unsupported whole-donor native
  assert.equal(describeSelectedInstrumentClockUnsupportedGeometry(tampered,source,target),null);
  const shorter=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"A",drums:"A",bass:"A",other:"B"},clocks:[a,clock("B",110,100)],extendForCompleteDonor:true});assert(shorter.ok);
  assert.equal(describeSelectedInstrumentClockUnsupportedGeometry(shorter.plan,source,target),null);
+});
+
+test("only exact witness-bound selected Other retains a measured near-unity ratio",()=>{
+ const clock=(id:string,bpm:number,sec:number):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:(id==="A"?"a":"b").repeat(64),stemChecksums:{vocals:"1".repeat(64),drums:"d".repeat(64),bass:"3".repeat(64),other:"4".repeat(64)},frames:sec*44100,sampleRate:44100,bpm,confidence:.92,beatGridMs:Array.from({length:Math.floor(sec*bpm/60)},(_,i)=>i*60000/bpm)});
+ const a=clock("A",123,272),b=clock("B",122.02,191),hits=Array.from({length:4},()=>({events:80,support:.44})),targetHits=hits.map(x=>({n:x.events,support:x.support}));
+ const source={sourceId:"B",sourceChecksumSha256:b.sourceChecksumSha256,stemChecksumSha256:b.stemChecksums.other!,frames:b.frames,bpm:b.bpm,originMs:0,sourceHits:hits,roleHits:hits,maxSourcePhaseMs:12,maxRolePhaseMs:9,maxCrossPhaseMs:8};
+ const target={sourceId:"A",sourceChecksumSha256:a.sourceChecksumSha256,drumChecksumSha256:a.stemChecksums.drums!,frames:a.frames,bpm:a.bpm,originMs:0,doubleCrossMs:[12,15,8,11],drumHits:targetHits,rawDoubleHits:targetHits};
+ const ordinary={leadSourceId:"A",roleSourceIds:{vocals:"A",drums:"A",bass:"A",other:"B"},clocks:[a,b],extendForCompleteDonor:true};
+ const base=planNativeRoleClock(ordinary);assert(base.ok);
+ assert.equal(base.plan.roles.find(x=>x.role==="other")!.durationRatio,1);
+ const selectedInstrumentNearUnityWitness={source,target},p=planNativeRoleClock({...ordinary,selectedInstrumentNearUnityWitness});assert(p.ok);
+ const ratio=b.bpm/a.bpm,r=p.plan.roles.find(x=>x.role==="other")!;
+ assert.equal(r.durationRatio,ratio);assert.equal(r.preparedOutputFrames,Math.round(b.frames*ratio));
+ assert.equal(p.plan.masterBpm,a.bpm);assert.equal(p.plan.durationFrames,a.frames);assert.equal(p.plan.clockRefinement,undefined);
+ assert.deepEqual(p.plan.roles.filter(x=>x.native),base.plan.roles.filter(x=>x.native));
+ assert.equal(r.passes.length,2);assert.equal(r.passes[0]!.sourceOffsetFrame,0);assert.equal(r.passes[0]!.sourceDurationFrames,b.frames);
+ assert.equal(r.passes[0]!.durationFrames,r.preparedOutputFrames);
+ for(const pass of r.passes){const last=pass.tempoMap!.points.at(-1)!;assert.ok(Math.abs(last.outputMs-pass.durationFrames/44.1)<.05);assert.ok(Math.abs(last.sourceMs-pass.sourceDurationFrames/44.1)<.05);}
+ for(const altered of [
+  {...ordinary,selectedInstrumentNearUnityWitness:{source:{...source,sourceChecksumSha256:"e".repeat(64)},target}},
+  {...ordinary,selectedInstrumentNearUnityWitness:{source:{...source,stemChecksumSha256:"e".repeat(64)},target}},
+  {...ordinary,selectedInstrumentNearUnityWitness:{source:{...source,frames:b.frames+1},target}},
+  {...ordinary,selectedInstrumentNearUnityWitness:{source:{...source,originMs:12},target}},
+  {...ordinary,selectedInstrumentNearUnityWitness:{source,target:{...target,drumChecksumSha256:"e".repeat(64)}}},
+  {...ordinary,selectedInstrumentNearUnityWitness:{source,target:{...target,bpm:a.bpm+.03}}},
+  {...ordinary,selectedInstrumentNearUnityWitness:{source,target:{...target,sourceId:"B"}}},
+  {...ordinary,selectedInstrumentNearUnityWitness,roleSourceIds:{...ordinary.roleSourceIds,bass:"B"}},
+  {...ordinary,selectedInstrumentNearUnityWitness,roleSourceIds:{vocals:"B",drums:"A",bass:"A",other:"A"}},
+  {...ordinary,selectedInstrumentNearUnityWitness,groupEntryMs:0},
+  {...ordinary,selectedInstrumentNearUnityWitness,nativeDeepBacking:true},
+ ])assert(!planNativeRoleClock(altered).ok);
+ const harmonic={plan:p.plan,clocks:[a,b],roleSourceIds:ordinary.roleSourceIds,extended:false,donorCount:1,entryFrame:r.entryFrame,periodMs:60000/a.bpm};
+ const fixed=nativeHarmonyPlacementCandidates({...harmonic,fixedPlacement:true});
+ assert.deepEqual(fixed,[p.plan]);assert.equal(fixed[0]!.roles.find(x=>x.role==="other")!.durationRatio,ratio);
+ const generic=nativeHarmonyPlacementCandidates(harmonic);assert.equal(generic.length,4);
+ assert(generic.every(x=>x.roles.find(x=>x.role==="other")!.durationRatio===1));
+ assert(new Set(generic.map(x=>x.roles.find(y=>y.role==="other")!.entryFrame)).size===4);
+ const ordinaryWider={...ordinary,clocks:[a,clock("B",120,191)]};
+ const wide=planNativeRoleClock(ordinaryWider);assert(wide.ok);
+ assert(wide.plan.roles.find(x=>x.role==="other")!.durationRatio!==1);
 });

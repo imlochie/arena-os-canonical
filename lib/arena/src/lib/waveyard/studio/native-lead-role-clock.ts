@@ -7,6 +7,7 @@ import {validateNativeDeepPhysicalRate,type NativeDeepPhysicalRate} from "./nati
  */
 import {warpRatioForTempoCandidates} from "./mashup";
 import {refineNearUnityNativeRatio,refineSelectedNativeRatio} from "./native-clock-refinement";
+import {validSelectedInstrumentSourceWitness,validSelectedInstrumentTargetWitness,type SelectedInstrumentRoleWitness,type SelectedInstrumentTargetWitness} from "./native-selected-instrument-clock-geometry";
 import type {NativeCoherentRhythmEvidence} from "./native-coherent-rhythm-group";
 import type {NativeFusedBassEvidence} from "./native-fused-bass-fit";
 import type {NativeMeterAliasEvidence} from "./native-meter-alias";
@@ -169,6 +170,9 @@ export function planNativeRoleClock(input:{
  nativeDeepBacking?:boolean;
  /** Independently measured rate only; never grants an entry-phase claim. */
  nativeDeepPhysicalRate?:NativeDeepPhysicalRate;
+ /** Internal source-bound near-unity exception only for a sole incoming Other.
+  * This sets candidate geometry; actual preparation/pocket/harmony proof is separate. */
+ selectedInstrumentNearUnityWitness?:{source:SelectedInstrumentRoleWitness;target:SelectedInstrumentTargetWitness};
  clocks:readonly NativeRoleClock[];
  /** Optional verified role phase adjustment only for the fitted source group.
   * Explicit role-level or pitch decisions are made by downstream evidence.
@@ -232,10 +236,26 @@ export function planNativeRoleClock(input:{
  const coarse=evidence?.durationRatio??octaveSnapCorrection??octave.ratio;
  const physicalRate=input.nativeDeepPhysicalRate;
  if(physicalRate&&(!input.nativeDeepBacking||evidence||input.groupEntryMs!==undefined||!validateNativeDeepPhysicalRate(physicalRate,lead,donor,coarse)))return fail("Physical vocal rate does not match the exact complete source clocks.");
- const timingRefinement=physicalRate?null:coarse===1&&!evidence
+ let selectedInstrumentRatio:number|null=null;
+ if(input.selectedInstrumentNearUnityWitness!==undefined){
+  const {source,target}=input.selectedInstrumentNearUnityWitness;
+  // Never replace a generic accepted octave, manual entry, role group or
+  // native backing clock. The two existing witnesses establish this one
+  // measured rate, but not its actual prepared phase or musical fit.
+  if(input.nativeDeepBacking||physicalRate||evidence||input.groupEntryMs!==undefined||nativeMelody||input.clocks.length!==2||
+   !nativeSinger||input.roleSourceIds.drums!==lead.sourceId||input.roleSourceIds.bass!==lead.sourceId||input.roleSourceIds.other!==donor.sourceId||
+   !validSelectedInstrumentSourceWitness(source)||!validSelectedInstrumentTargetWitness(target)||
+   source.sourceId!==donor.sourceId||source.sourceChecksumSha256!==donor.sourceChecksumSha256||source.stemChecksumSha256!==donor.stemChecksums.other||source.frames!==donor.frames||
+   target.sourceId!==lead.sourceId||target.sourceChecksumSha256!==lead.sourceChecksumSha256||target.drumChecksumSha256!==lead.stemChecksums.drums||target.frames!==lead.frames||
+   source.bpm!==donor.bpm||target.bpm!==lead.bpm||source.originMs!==donor.beatGridMs[0]||target.originMs!==lead.beatGridMs[0]||
+   coarse!==1||raw===1||Math.abs(raw-1)>.01)
+   return fail("The near-unity selected Instruments measurement does not match the exact source, native rhythm and selected role.");
+  selectedInstrumentRatio=raw;
+ }
+ const timingRefinement=physicalRate||selectedInstrumentRatio!==null?null:coarse===1&&!evidence
    ? (!nativeSinger?refineNearUnityNativeRatio({...inputs,usualRatio:coarse}):null)
    : refineSelectedNativeRatio({...inputs,usualRatio:coarse,...(evidence?{family:evidence.leadBeats/evidence.donorBeats}:{})});
- const ratio=physicalRate?.durationRatio??timingRefinement?.durationRatio??coarse;
+ const ratio=selectedInstrumentRatio??physicalRate?.durationRatio??timingRefinement?.durationRatio??coarse;
  if(!Number.isFinite(ratio))return fail("No finite replacement rate could be independently verified.");
  if(ratio<.75||ratio>1.33)return fail(`The detected source clocks (${lead.bpm.toFixed(2)} BPM lead, ${donor.bpm.toFixed(2)} BPM incoming) require a ${ratio.toFixed(3)}x duration ratio outside the verified 0.75–1.33 range. No supported alternate pulse relationship was verified for this selection. Try another completed separation or pair; no audio was changed.`);
  const leadBeatMs=timingRefinement?.lead.periodMs??60000/lead.bpm;

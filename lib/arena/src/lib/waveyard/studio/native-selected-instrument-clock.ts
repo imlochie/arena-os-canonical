@@ -45,7 +45,12 @@ function phaseProof(target:Env,prepared:Env,p:NativeRolePass,bpm:number,repeat:b
  * are unchanged. A physically justified quiet restart is allowed only if
  * actual prepared role phase AND actual Bass/vocal harmonic support pass.
  * Otherwise the caller must keep the original automatic refusal. */
-export function fitNativeSelectedInstrumentClock(input:{plan:NativeRoleClockPlan;selected:readonly NativeRolePcm[];source:SelectedInstrumentRoleWitness;target:SelectedInstrumentTargetWitness}):NativeRoleClockPlan|null{
+/** Report an actual measured phase refusal, never a reusable acceptance receipt. */
+export type SelectedInstrumentPreparedPhaseFailure={stage:"actual-prepared-first-reprise-phase-not-verified";ratio:number;preparedFrames:number;entryFrame:number;sampleRate:44100;
+ source:Pick<SelectedInstrumentRoleWitness,"sourceId"|"sourceChecksumSha256"|"stemChecksumSha256"|"frames"|"bpm">;
+ target:Pick<SelectedInstrumentTargetWitness,"sourceId"|"sourceChecksumSha256"|"drumChecksumSha256"|"frames"|"bpm">;
+ preparedBpm:number;first:SelectedInstrumentPhaseSummary|null;reprise:SelectedInstrumentPhaseSummary|null};
+export function fitNativeSelectedInstrumentClock(input:{plan:NativeRoleClockPlan;selected:readonly NativeRolePcm[];source:SelectedInstrumentRoleWitness;target:SelectedInstrumentTargetWitness;onPhaseRefusal?:(failure:SelectedInstrumentPreparedPhaseFailure)=>void}):NativeRoleClockPlan|null{
  const {plan,selected,source,target}=input,r=plan.roles.find(v=>v.role==="other"),d=plan.roles.find(v=>v.role==="drums");
  if(!r||!d||r.native||!d.native||!validSelectedInstrumentSourceWitness(source)||!validSelectedInstrumentTargetWitness(target)||plan.nativeSelectedInstrumentClock||
   plan.roles.length!==4||plan.roles.filter(x=>x.native).length!==3||plan.durationFrames!==target.frames||plan.masterBpm!==target.bpm||
@@ -68,7 +73,13 @@ export function fitNativeSelectedInstrumentClock(input:{plan:NativeRoleClockPlan
  const bands=measureCoherentPulseBands(b,target.bpm),stable=[bands.low,bands.middle,bands.upper].filter(v=>v?.stable).map(v=>v!.bpm);
  if(!actual?.stable||Math.abs(actual.bpm-target.bpm)>.12||stable.length<2||stable.some(x=>Math.abs(x-target.bpm)>.12))return null;
  const first=phaseProof(a,b,changed.passes[0]!,target.bpm,false),repeat=phaseProof(a,b,changed.passes[1]!,target.bpm,true);
- if(!first||!repeat||!selectedInstrumentPhaseAccepted(first,false,60000/target.bpm)||!selectedInstrumentPhaseAccepted(repeat,true,60000/target.bpm))return null;
+ if(!first||!repeat||!selectedInstrumentPhaseAccepted(first,false,60000/target.bpm)||!selectedInstrumentPhaseAccepted(repeat,true,60000/target.bpm)){
+  input.onPhaseRefusal?.({stage:"actual-prepared-first-reprise-phase-not-verified",ratio:r.durationRatio,preparedFrames:r.preparedOutputFrames,entryFrame:r.entryFrame,sampleRate:44100,
+   source:{sourceId:source.sourceId,sourceChecksumSha256:source.sourceChecksumSha256,stemChecksumSha256:source.stemChecksumSha256,frames:source.frames,bpm:source.bpm},
+   target:{sourceId:target.sourceId,sourceChecksumSha256:target.sourceChecksumSha256,drumChecksumSha256:target.drumChecksumSha256,frames:target.frames,bpm:target.bpm},
+   preparedBpm:actual.bpm,first,reprise:repeat});
+  return null;
+ }
  const oldTrack=track(r,prepared,plan.durationFrames),newTrack=track(changed,prepared,plan.durationFrames);if(!oldTrack||!newTrack)return null;
  const bassNotes=detectBassPitchSegments(downsampleToAnalysisPcm(bass)),vocal=salience(voice),durationMs=ms(plan.durationFrames);
  const before=measureRenderedInstrumentSupport({source:salience(oldTrack),retainedBass:bassNotes,vocal,durationMs}),after=measureRenderedInstrumentSupport({source:salience(newTrack),retainedBass:bassNotes,vocal,durationMs});

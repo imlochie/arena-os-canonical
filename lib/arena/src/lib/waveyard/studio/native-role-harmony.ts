@@ -60,6 +60,12 @@ export function placeNativeEvidence<T extends {startMs:number;endMs:number}>(win
    return to>from?[{...w,startMs:ms(p.timelineStartFrame-p.sourceOffsetFrame)+from,endMs:ms(p.timelineStartFrame-p.sourceOffsetFrame)+to}]:[];
  })).sort((a,b)=>a.startMs-b.startMs);
 }
+/** Enumerate the existing harmony entry alternatives; an independently
+ * measured placement can opt out without losing its original rate/map. */
+export function nativeHarmonyPlacementCandidates(input:{plan:NativeRoleClockPlan;clocks:NativeRoleClock[];roleSourceIds:Record<NativeRole,string>;fixedPlacement?:boolean;extended:boolean;donorCount:number;entryFrame:number;periodMs:number}){
+ const {plan,clocks,roleSourceIds}=input;
+ return input.fixedPlacement||input.extended||input.donorCount>1?[plan]:Array.from({length:4},(_,i)=>planNativeRoleClock({leadSourceId:plan.leadSourceId,roleSourceIds,clocks,groupEntryMs:ms(input.entryFrame)+i*input.periodMs})).flatMap(x=>x.ok?[x.plan]:[]);
+}
 export function fitNativeRoleHarmony(input:{plan:NativeRoleClockPlan;clocks:NativeRoleClock[];roleSourceIds:Record<NativeRole,string>;selected:NativeRolePcm[];originalNativeBass?:Float32Array;fixedPlacement?:boolean;allowSourceEnvelope?:boolean}){
  let {plan}=input;const {clocks,roleSourceIds,selected}=input;
  const donor=plan.roles.filter(r=>!r.native);
@@ -139,7 +145,7 @@ export function fitNativeRoleHarmony(input:{plan:NativeRoleClockPlan;clocks:Nati
  // A phase search cannot be allowed to change the validated extended timeline.
  // Do not rerun a phase-shifting search for two coherently selected donor
  // rhythm lanes. Their existing shared attack clock is a performance.
- const candidates=input.fixedPlacement||extended||donor.length>1?[plan]:Array.from({length:4},(_,i)=>planNativeRoleClock({leadSourceId:plan.leadSourceId,roleSourceIds,clocks,groupEntryMs:ms(target.entryFrame)+i*period})).flatMap(x=>x.ok?[x.plan]:[]);
+ const candidates=nativeHarmonyPlacementCandidates({plan,clocks,roleSourceIds,fixedPlacement:input.fixedPlacement,extended,donorCount:donor.length,entryFrame:target.entryFrame,periodMs:period});
  if(!candidates.length)return unchanged;
  if(target.role==="bass"){
   const notes=detectBassPitchSegments(downsampleToAnalysisPcm(find("bass")));

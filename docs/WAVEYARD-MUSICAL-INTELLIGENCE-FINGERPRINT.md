@@ -1357,6 +1357,75 @@ selection, or subjective assessment was changed; no audio delivered.
 The replay is not a new distinct route. Previous and held-out counts
 remain honest.
 
+## EXP-044 — a measured near-unity Other clock still needs real prepared phase
+
+The existing authorised full Empire of the Sun *We Are The People*
+archive matches the held LAB05/28/29 original bytes and decoded PCM.
+A new offline production Deep4 CPU worker (pinned local model verified)
+completed an independent four-role bank, each canonical 44.1k stereo
+PCM16, 12,005,376 frames. Exact source and all four separated hashes and
+completed job metadata were checked; selected drum texture persisted
+full and four quarter observations. This is an additional development
+bank, not a replacement for LAB05's prior listener-approved arrangement
+or proof of the live reference's exact master.
+
+New ordinary SUP79 on `5ad3fcb`: Empire native singer/Drums/Bass ×
+Black Taffy *Seep Draw* incoming Instruments (AAAB). Exact full banks
+and role identities prelocked. Existing independent selected Other
+witness 122.010365 BPM, native full target witness 122.973560 BPM
+(origin28.441ms). Native raw/Drum double phase cross
+6.36/9.35/10.76/10.56ms, native full Drum attack support
+.474/.431/.433/.433 across 192/320/323/314 events, raw double support
+.800/.874/.826/.515. Expected exact rate 0.992167464.
+
+Ordinary product originally refused despite these credible source
+witnesses. Exact base geometry reconstruction showed a generic near-unity
+snap to 1.0: selected donor 8,445,952f prepared instead of measured
+8,379,799f, adding 66,153f (1.500068s) to a complete donor. The selected
+Instruments helper requires the measured ratio and refused structurally.
+The first private measured-rate candidate revealed a second structural
+overwrite: the default single-role harmony entry search replanned the
+already verified geometry, dropping the exact rate and restoring the
+unity snap. Neither refusal demonstrated an acoustic fit failure.
+
+The narrow selected-Instruments path now uses the exact measured
+near-unity ratio only when both existing source and native target
+witnesses match the complete actual source/role IDs, checksums, frame
+counts, BPM and origins, sole incoming Other with untouched native
+singer/Drums/Bass, no alternate or manual entry. Ordinary generic
+near-unity and other-role behavior are unchanged. The existing harmony
+fitter's fixed-placement path retains those exact measured source-clock
+decisions; it still measures harmonic evidence and the same final
+prepared/reprise validator must pass. The generic harmony entry search
+still enumerates its original alternatives.
+
+Final exact same ordinary SUP79 request on the isolated candidate
+returned HTTP422 at the actual prepared phase gate, not structural
+geometry. The source-bound refusal receipt reported ratio
+0.99216746395, 8,379,799 prepared frames, entry17,224f and measured
+prepared122.964089 BPM. Private production preparation reconstruction
+confirmed full native geometry untouched, selected pitch zero, source
+and prepared quiet edges, gap11,761f, matched source transfer 22
+(including11 held-out), median/P90 0ms, correlation .8801. Two
+independent prepared spectral bands corroborated the target rate.
+Reprise 9/9 qualified windows, median29.65ms/P90 46.55ms/max62.62ms
+passes existing criteria. First complete pass 19/23 windows,
+median25.17ms/P90 122.72ms/max176.42ms fails existing criteria, most
+severely around 9–25s and 121–129s. No retained-harmony re-evaluation
+claim because the actual phase gate refuses first.
+
+This is an independently verified rate and reporting correction, not
+an accepted arrangement or listening improvement. No phase threshold,
+source truncation, hidden timing cue, musical acceptance predicate or
+actual renderer changed. Refusals and positive prior controls remain
+visible, and the same-case replan is not a new distinct attempt. Final
+actual source-bound phase-stage refusal and existing SUP53 ordinary
+positive selected-Instruments regression each passed native PostgreSQL
+test 1/1. SUP53's known preview is byte-identical (8,982,976 frames);
+Keep/cold reopen five exact clips and export same length, mean .35104
+PCM16 sample delta. This replay did not repeat the separate version-edit
+test. Seventeen focused placement/harmony/receipt regressions and production API typechecking passed.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock
