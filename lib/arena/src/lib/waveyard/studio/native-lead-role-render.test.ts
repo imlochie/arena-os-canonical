@@ -47,7 +47,7 @@ test("group fader attenuates the audible sum, never source PCM or role timing",(
  assert.deepEqual(raw.tracks.other,other);
 });
 
-test("explicit measured vocal gap is exactly silent and cannot be used on a rhythm role",()=>{
+test("explicit measured vocal gap is exactly silent; a drum gap requires its own verified plan",()=>{
  const a=mk("A",120,44100*2),b=mk("B",120,44100);
  const r=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"B",drums:"A",bass:"A",other:"A"},clocks:[a,b]});
  assert(r.ok);const vocal=r.plan.roles.find(p=>p.role==="vocals")!,gap=4410;
@@ -56,7 +56,16 @@ test("explicit measured vocal gap is exactly silent and cannot be used on a rhyt
  const placement={...vocal,restartGapFrames:gap,passes:[vocal.passes[0]!,next]};
  assert.equal(renderNativeRoleTrack(placement,source,a.frames).length,a.frames*2);
  assert.throws(()=>renderNativeRoleTrack({...placement,restartGapFrames:gap+1},source,a.frames),/repeat/);
- assert.throws(()=>renderNativeRoleTrack({...placement,role:"drums"},{...source,role:"drums"},a.frames),/gap/);
+ // The low-level drum renderer needs quiet edges for an independent
+ // repeated-drum diagnostic. The final master must additionally refuse
+ // a donor drum restart without its source-bound rhythm proof.
+ const drumPcm=new Float32Array(b.frames*2).fill(.3);
+ assert.throws(()=>renderNativeRoleTrack({...placement,role:"drums"},{...source,role:"drums",pcm:drumPcm},a.frames),/restart edges/);
+ const drumPlan=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"A",drums:"B",bass:"A",other:"A"},clocks:[a,b]});
+ assert(drumPlan.ok);
+ const d=drumPlan.plan.roles.find(p=>p.role==="drums")!;
+ const unsupported={...drumPlan.plan,roles:drumPlan.plan.roles.map(p=>p===d?{...d,restartGapFrames:gap,passes:placement.passes}:p)};
+ assert.throws(()=>renderNativeRoleStaticMaster(unsupported,[]),/verified repeated drum pocket/);
 });
 
 test("meter alias permits only its measured full backing restart gap, not a cut or unrelated role",()=>{

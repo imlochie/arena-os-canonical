@@ -1,3 +1,4 @@
+import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
 import {validateNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/native-repeated-drum-pocket-geometry";
 import type {NativePercussionRepairReport} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
 import {FUSED_INSTRUMENT_SPECTRAL_MODE,validateNativeInstrumentSpectralPlan} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-geometry";
@@ -248,6 +249,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if((body.nativeRolePlan.nativeDrumQuietTail||body.nativeRolePlan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified drum ending.");
  if((body.nativeRolePlan.nativeVocalEnding||body.nativeRolePlan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(body.nativeRolePlan))throw Error("The plan returned an unverified vocal ending.");
  if(body.nativeRolePlan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(body.nativeRolePlan))throw Error("The plan returned unverified vocal/backing timing.");
+ if(!validateNativeStructuredRhythm(body.nativeRolePlan))throw Error("The plan returned unverified structured rhythm support.");
  if(!validateNativeRepeatedDrumPocket(body.nativeRolePlan))throw Error("The plan returned an unverified repeated drum pocket.");
  if((body.nativeRolePlan.nativeDrumAttackProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-attack-aligned-v1"))&&!validateNativeDrumAttackPlan(body.nativeRolePlan))throw Error("The plan returned an unverified drum preparation.");
  if((body.nativeRolePlan.nativeVariableDrumProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-variable-clock-v1"))&&!validateNativeVariableDrumPlan(body.nativeRolePlan))throw Error("The plan returned an unverified variable drum clock.");

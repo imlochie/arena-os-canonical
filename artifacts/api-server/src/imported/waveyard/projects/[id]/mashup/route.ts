@@ -1,3 +1,6 @@
+import {fitNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-fit";
+import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
+import {nativeRhythmIntroAutomation} from "@workspace/arena/lib/waveyard/studio/native-rhythm-intro-support";
 import {fitNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/native-repeated-drum-pocket";
 import {deriveNativePercussionBank} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
 import {PERCUSSION_REPAIR_JOB_TYPE,publishNativePercussionBank} from "./native-percussion-bank-publication";
@@ -1722,6 +1725,7 @@ const nativeSharedClockDrumCache=new NativeAnalysisCache<{plan:ReturnType<typeof
 const nativeMelodicOriginalCache=new NativeAnalysisCache<ReturnType<typeof weightedPulseEnvelope>>(4);
 const nativeMelodicCrossMeterCache=new NativeAnalysisCache<ReturnType<typeof measureNativeMelodicCrossMeter>>(4);
 const nativeMelodicRestartCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeMelodicRestart>;refusal:NativeMelodicRestartRefusal|null}>(4);
+const nativeStructuredRhythmCache=new NativeAnalysisCache<ReturnType<typeof fitNativeStructuredRhythm>>(2);
 const nativeCoherentRhythmCache=new NativeAnalysisCache<ReturnType<typeof fitNativeCoherentRhythmGroup>>(2);
 const nativeRhythmSourceBudgetCache=new NativeAnalysisCache<NativeRhythmSourceBudget>(4);
 const nativeFusedBassCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeFusedBass>}>(2);
@@ -2157,6 +2161,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let deepReference:NativeRolePcm|null=null,deepSource:DeepVocalSourceEvidence|null=null;
         let nativeOriginalDrums:NativeRolePcm|null=null;
         let nativeFullOriginal:Float32Array|null=null;
+        let donorFullOriginal:Float32Array|null=null;
         let nativeRhythmSourceBudget:NativeRhythmSourceBudget|undefined;
         const coherentGroupRequested=!deepBacking&&roles.vocals===nativeLeadId&&roles.other===nativeLeadId&&roles.drums!==nativeLeadId&&roles.bass===roles.drums;
         const physicalDrumRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===1&&replacementRoles[0]==="drums";
@@ -2181,6 +2186,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!drumPcm || drumPcm.length!==verified.pcm.length)
             return Response.json({error:"Verified full-source drum timing is unavailable."},{status:422});
           if(id===nativeLeadId&&(coherentGroupRequested||melodicGroupRequested))nativeFullOriginal=verified.pcm;
+          if(id!==nativeLeadId&&coherentGroupRequested)donorFullOriginal=verified.pcm;
           if(id===nativeLeadId&&melodicGroupRequested){
             const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["melodic-original-envelope-v1",id,verified.checksumSha256,verified.pcm.length/2]);
             nativeMelodicOriginal=nativeMelodicOriginalCache.remember(key,()=>weightedPulseEnvelope(verified.pcm),()=>true);
@@ -2331,6 +2337,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const deepPhysicalRate=deepBacking&&ordinary.ratio!==1?selectNativeDeepPhysicalRate({lead:nativeClock,donor:donorClock,witnesses:deepRateWitnesses,previousRatio:ordinary.ratio}):null;
         let proposal=planNativeRoleClock({leadSourceId:nativeLeadId,roleSourceIds:roles,clocks,nativeDeepBacking:deepBacking,extendForCompleteDonor:true,...(deepPhysicalRate?{nativeDeepPhysicalRate:deepPhysicalRate}:{}),...(crossPulse?{crossPulse}:{}),...(nativeMelodyPulse?{nativeMelodyPulse}:{})});
         let coherentFit:ReturnType<typeof fitNativeCoherentRhythmGroup>=null;
+        let structuredFit:ReturnType<typeof fitNativeStructuredRhythm>=null;
+        let structuredNativeBass:NativeRolePcm|null=null;
         let coherentRefusal:string|undefined;
         // A weak retained melody onset is not enough to accept a drum+bass
         // exchange. Only the narrow independently rendered group proof may
@@ -2342,6 +2350,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           coherentFit=nativeCoherentRhythmCache.remember(key,()=>fitNativeCoherentRhythmGroup({clocks,roleSourceIds:roles,leadSourceId:nativeLeadId,selected,
             verifiedLeadOriginal:nativeFullOriginal!,originalLeadDrums:nativeOriginalDrums!,originalLeadBass:referenceBass},reason=>{coherentRefusal=reason;}),value=>value!==null);
           if(coherentFit)proposal={ok:true,plan:coherentFit.plan};
+          else if(donorFullOriginal&&body.nativeBassRenderMode!=="fused-bass-v1"){
+            const structuredKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structured-rhythm-v1",key,donorClock.sourceChecksumSha256]);
+            try{
+              structuredFit=nativeStructuredRhythmCache.remember(structuredKey,()=>fitNativeStructuredRhythm({clocks,roleSourceIds:roles,leadSourceId:nativeLeadId,selected,
+                leadOriginal:{sourceId:nativeLeadId,checksum:nativeClock.sourceChecksumSha256,pcm:nativeFullOriginal!},
+                donorOriginal:{sourceId:donorClock.sourceId,checksum:donorClock.sourceChecksumSha256,pcm:donorFullOriginal!},
+                nativeDrums:nativeOriginalDrums!,nativeBass:referenceBass}),value=>value!==null&&validateNativeStructuredRhythm(value.plan));
+              if(structuredFit){proposal={ok:true,plan:structuredFit.plan};structuredNativeBass=referenceBass;}
+            }catch{/* An unavailable independent proof cannot override the original refusal. */}
+          }
         }
         // If the ordinary ratio is out of domain, an independently measured
         // retained bass half-pulse can disambiguate an alternate native meter.
@@ -2600,7 +2618,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             verifiedOriginalBass?[originalBassAsset!.id,originalBassAsset!.checksumSha256,verifiedOriginalBass.length/2]:null,
             instrumentRateWitnesses,originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
         const fit=deepBacking?{plan:proposal.plan,harmony:{status:"unavailable",reason:"Deep guitar and piano harmonic fit is not yet verified; original pitch and backing levels retained.",pitchSemitones:0}}:nativeRoleFitCache.remember(fitKey,()=>{
-          let result=coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
+          let result=structuredFit?{...structuredFit,plan:{...structuredFit.plan}}:coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
             ...(verifiedOriginalBass?{originalNativeBass:verifiedOriginalBass}:{})});
           // If the existing selected-drum triplet grid refuses the actual
           // melodic pair's phase, reconsider only the full original source
@@ -2658,7 +2676,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             ()=>fitNativeDeepVocalBalance(plan,selected,deepReference,deepSource),value=>value.status!=="unverified");
           plan={...plan,deepVocalBalance:balance};
         }
-        if(body.nativeBassRenderMode!=="legacy"){
+        if(body.nativeBassRenderMode!=="legacy"&&!plan.nativeStructuredRhythm){
           const {groupBalance:legacyBalance,...transformPlan}=plan;
           const eligible=harmony.status==="measured"&&harmony.pitchSemitones!==0&&fusedNativeBassPlan(transformPlan);
           let candidate:ReturnType<typeof fitNativeFusedBass>=null;
@@ -2838,6 +2856,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           return Response.json({error:"The final vocal preparation no longer verifies its measured groove opening. Try the ordinary vocal-once arrangement."},{status:422});
         if(body.nativeVocalPlayOnce===true&&!validateNativeVocalPlayOnce(plan))
           return Response.json({error:"The requested full vocal and instrumental outro could not be preserved."},{status:422});
+        if(!validateNativeStructuredRhythm(plan))return Response.json({error:"The selected rhythm support no longer verifies its exact source geometry."},{status:422});
+        const introLanes=plan.nativeStructuredRhythm?.intro.lanes??[];
+        const introSources=introLanes.map(l=>{
+          const source=l.role==="bass"?structuredNativeBass:nativeOriginalDrums;
+          if(!source||source.sourceId!==l.nativeSourceId||source.stemChecksumSha256!==l.nativeStemChecksumSha256||source.sourceChecksumSha256!==l.nativeSourceChecksumSha256||source.pcm.length!==2*l.sourceFrames)throw Error("The verified native rhythm intro source is unavailable.");
+          return source;
+        });
+        if(introLanes.length)subdivisionWarnings.push("The incoming rhythm pair uses independently verified original and isolated pulse families. A separate native lead-in keeps the original rhythm audible until the incoming role has measured audible activity. Listen to the entire transition before keeping.");
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
         if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)
           return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});
@@ -2880,11 +2906,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         // Save needs only the same verified fixed master gain, not a second
         // full audio synthesis. Never cache PCM; the plan and all current
         // source/stem checksums bind this derived scalar to the preview.
-        const nativeMasterKey=verifiedNativeMasterGainKey({userId:user.id,projectId},nativePlanFingerprint,selected.map(verifiedRoleMetadata));
+        const nativeMasterKey=verifiedNativeMasterGainKey({userId:user.id,projectId},nativePlanFingerprint,[...selected,...introSources].map(verifiedRoleMetadata));
         const previousMaster=cachedNativeMasterGain(nativeMasterGainCache,nativeMasterKey,plan.durationFrames);
         const nativeMasterGainReused=action==="save"&&previousMaster!==null;
         let restReview:NativeVocalRestReview|null=null;
-        const rendered=nativeMasterGainReused?null:renderNativeRoleStaticMaster(plan,selected,(r,pcm)=>{
+        const rendered=nativeMasterGainReused?null:renderNativeRoleStaticMaster(plan,[...selected,...introSources],(r,pcm)=>{
           if(action==="render"&&r.role==="vocals"){
             const source=selected.find(s=>s.role==="vocals");
             if(source)try{restReview=measureNativeVocalRestReview(plan,r,source,pcm);}catch{/* Optional review must never block a verified render. */}
@@ -2915,10 +2941,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               name:"Native source-clock mashup (experimental)",masterVolume:nativeMasterGain,
               loopStartMs:0,loopEndMs:null,tempoBpm:plan.masterBpm,timeSignatureNumerator:4,
               timeSignatureDenominator:4,gridDivision:"beat",snapEnabled:false,targetKey:null}).returning();
-            const tracks=await tx.insert(remixTracks).values(plan.roles.map((r,sortOrder)=>({
-              remixSessionId:remix.id,stemAssetId:assetFor(r).id,name:r.role+" ("+(r.native?"native":"fitted")+")",sortOrder,volume:plan.groupBalance?.volume[r.role]??1,pan:0,
+            const supportRoles:typeof plan.roles=introLanes.map(l=>({
+              role:l.role,sourceId:l.nativeSourceId,sourceChecksumSha256:l.nativeSourceChecksumSha256,stemChecksumSha256:l.nativeStemChecksumSha256,
+              preparedSourceFrames:l.sourceFrames,preparedOutputFrames:l.sourceFrames,native:true,durationRatio:1,pitchSemitones:0,entryFrame:0,
+              passes:[{timelineStartFrame:0,durationFrames:l.cutoffFrames,sourceOffsetFrame:0,sourceDurationFrames:l.cutoffFrames,tempoMap:null}],
+            }));
+            const savedRoles=[...plan.roles,...supportRoles];
+            const tracks=await tx.insert(remixTracks).values(savedRoles.map((r,sortOrder)=>({
+              remixSessionId:remix.id,stemAssetId:assetFor(r).id,name:r.role+" ("+(supportRoles.includes(r)?"native intro support":r.native?"native":"fitted")+")",sortOrder,volume:supportRoles.includes(r)?plan.groupBalance?.volume.vocals??1:plan.groupBalance?.volume[r.role]??1,pan:0,
             }))).returning();
-            const bound=plan.roles.flatMap(r=>r.passes.map(pass=>{
+            const bound=savedRoles.flatMap(r=>r.passes.map(pass=>{
               const stem=assetFor(r),track=tracks.find(t=>t.stemAssetId===stem.id)!;
               const timelineStartMs=Math.round(pass.timelineStartFrame/44.1);
               const durationMs=Math.round((pass.timelineStartFrame+pass.durationFrames)/44.1)-timelineStartMs;
@@ -2926,7 +2958,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               if(!map||durationMs<=0)throw Error("Exact native role clip cannot be persisted.");
               return {r,pass,stem,track,map:{...map,uniformStretchRatio:r.durationRatio,
                 preparedRole:{sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,
-                  timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:!r.native||r.passes.length>1,
+                  timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:supportRoles.includes(r)||!r.native||r.passes.length>1,
                   ...(r.nativeRepeatStartFrame!==undefined&&pass.sourceOffsetFrame>0?{nativeRepeatStartFrame:pass.sourceOffsetFrame}:{}),
                   ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{}),...(r.quietPhraseRotation?{quietPhraseRotation:r.quietPhraseRotation}:{})}},
                 clip:{id:randomUUID(),remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs,durationMs,sourceOffsetMs:0,
@@ -2948,6 +2980,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             const automation=plan.deepVocalBalance?.status==="applied"?[{
               remixTrackId:tracks.find(t=>t.name.startsWith("vocals "))!.id,parameter:"volume" as const,points:plan.deepVocalBalance.points!,
             }]:[];
+            for(const lane of introLanes){
+              const track=tracks.find(t=>t.name===lane.role+" (native intro support)");
+              if(!track)throw Error("Exact native rhythm support track is missing.");
+              automation.push({remixTrackId:track.id,parameter:"volume",points:nativeRhythmIntroAutomation(lane,plan.groupBalance?.volume.vocals??1)});
+            }
             if(automation.length)await tx.insert(remixAutomationPoints).values(automation.flatMap(lane=>lane.points.map(point=>({
               remixSessionId:remix.id,remixTrackId:lane.remixTrackId,parameter:lane.parameter,timelineMs:point.timelineMs,value:point.value,
             }))));

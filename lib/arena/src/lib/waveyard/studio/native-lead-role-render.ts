@@ -1,3 +1,5 @@
+import {validateNativeStructuredRhythm} from "./native-structured-rhythm-geometry";
+import {addNativeRhythmIntro,measureNativeRhythmIntroLane} from "./native-rhythm-intro-support";
 import {validateNativeRepeatedDrumPocket,repeatedDrumQuietEdges} from "./native-repeated-drum-pocket-geometry";
 import {FUSED_INSTRUMENT_SPECTRAL_MODE,fusedInstrumentSpectralEligible,validateNativeInstrumentSpectralPlan} from "./native-instrument-spectral-geometry";
 import {instrumentPocketQuietEdges,validateNativeInstrumentPocketPlan} from "./native-instrument-pocket";
@@ -203,6 +205,7 @@ function verifyTripletRestartSource(plan:NativeRoleClockPlan,stems:readonly Nati
 export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleRenderResult{
  verifyTripletRestartSource(plan,stems);
  if(plan.deepVocalBalance?.status==="applied")throw Error("Deep vocal automation requires the exact static renderer.");
+ if(plan.nativeStructuredRhythm)throw Error("Structured rhythm support requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
  const tracks={} as Record<NativePhysicalRole,Float32Array>;const sum=new Float32Array(plan.durationFrames*2);
@@ -227,6 +230,8 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
  * and preserve the final source samples, including the end of the lead. */
 export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],onPrepared?:PreparedRoleObserver){
  verifyTripletRestartSource(plan,stems);
+ if(!validateNativeStructuredRhythm(plan))throw Error("Invalid structured rhythm evidence.");
+ const intro=plan.nativeStructuredRhythm?.intro.lanes??[];
  const balance=plan.deepVocalBalance;
  const changed=balance?.status==="applied";
  if(balance&&!plan.nativeDeepBacking||changed&&(!balance.points?.length||balance.points.length>1024||!Number.isFinite(balance.masterGain)||balance.masterGain!<=0||balance.masterGain!>1||
@@ -242,11 +247,19 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
    if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
    const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");onPrepared?.(r,prepared);});
+   const support=intro.find(l=>l.role===role);
+   if(support){
+     const native=stems.filter(s=>s.role===support.role&&s.sourceId===support.nativeSourceId);
+     if(native.length!==1)throw Error("Native rhythm intro source is unavailable.");
+     const actual=measureNativeRhythmIntroLane({role:support.role,native:native[0]!,donor:p,preparedTimeline:pcm,plan});
+     if(!actual||JSON.stringify(actual)!==JSON.stringify(support))throw Error("Native rhythm intro no longer matches the measured donor silence.");
+   }
    const volume=plan.groupBalance?.volume[role]??1;
    if(!Number.isFinite(volume)||volume<0.5||volume>1)throw Error("Invalid group balance gain.");
    if(role==="vocals"&&evaluate){for(let i=0;i<sum.length;i+=2){const g=evaluate(i/2/44.1);sum[i]+=pcm[i]!*g;sum[i+1]+=pcm[i+1]!*g;}}
    else for(let i=0;i<sum.length;i++)sum[i]+=pcm[i]!*volume;
  }
+ for(const lane of intro){const native=stems.find(s=>s.role===lane.role&&s.sourceId===lane.nativeSourceId)!;addNativeRhythmIntro(sum,lane,native,plan.groupBalance?.volume.vocals??1);}
  const peakDb=truePeakDb(sum,44100);
  // Match the precision stored by the existing worker's volume filter.
  const masterGain=changed?balance.masterGain!:Math.floor(Math.min(1,.95/10**(peakDb/20))*1e6)/1e6;

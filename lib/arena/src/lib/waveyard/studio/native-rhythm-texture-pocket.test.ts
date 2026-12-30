@@ -1,0 +1,4 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {nativeRhythmTextureAccepted,type NativeRhythmTextureEvidence} from "./native-rhythm-texture-pocket";
+const sample=():NativeRhythmTextureEvidence=>({version:"rhythm-texture-pocket-v1",periodMs:666,spanMs:180000,bands:(["low","low-mid","mid","high"] as const).map(band=>({band,train:.75,heldout:.70,trainWindows:10,heldoutWindows:9,firstHalfWindows:9,secondHalfWindows:10}))});
+test("all four independent textured attack classes need supported training and heldout evidence in both halves",()=>{const x=sample();assert(nativeRhythmTextureAccepted(x));for(const field of ["heldout","train","firstHalfWindows","heldoutWindows"] as const){const p=sample();p.bands[1]![field]=.1;assert(!nativeRhythmTextureAccepted(p));}const q=sample();q.bands[0]!.band="high";assert(!nativeRhythmTextureAccepted(q));});
