@@ -1,3 +1,4 @@
+import {FUSED_INSTRUMENT_SPECTRAL_MODE,fusedInstrumentSpectralEligible,validateNativeInstrumentSpectralPlan} from "./native-instrument-spectral-geometry";
 import {instrumentPocketQuietEdges,validateNativeInstrumentPocketPlan} from "./native-instrument-pocket";
 import {validateNativeInstrumentRatePlan} from "./native-instrument-rate";
 import {TRIPLET_DRUM_LEVEL_MODE} from "./native-triplet-drum-prepare";
@@ -65,6 +66,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  if(placement.renderMode!==undefined&&(placement.native||!preparedRoleModeMatchesStem(placement.renderMode,placement.role)||
   placement.renderMode===VARIABLE_DRUM_RENDER_MODE&&(placement.pitchSemitones!==0||!placement.warpPoints||!validVariableClockPoints(placement.warpPoints,placement.preparedSourceFrames,placement.preparedOutputFrames))||
   placement.renderMode===DRUM_ATTACK_RENDER_MODE&&!drumAttackTransformEligible(placement.durationRatio,placement.pitchSemitones)||
+  placement.renderMode===FUSED_INSTRUMENT_SPECTRAL_MODE&&!fusedInstrumentSpectralEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===FUSED_VOCAL_RENDER_MODE&&!fusedVocalTransformEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE&&!vocalIntensityClockEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE&&!protectedSpectralClockEligible(placement.durationRatio,placement.pitchSemitones)))throw Error(placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?"Protected spectral role requires fitted bass or Instruments.":placement.renderMode===DRUM_ATTACK_RENDER_MODE||placement.renderMode===VARIABLE_DRUM_RENDER_MODE?"Prepared role version is only valid for fitted drums.":placement.renderMode===FUSED_VOCAL_RENDER_MODE||placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE?"Prepared role version is only valid for fitted vocals.":"Prepared role version is only valid for fitted bass.");
@@ -140,6 +142,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if(!validateNativeInstrumentRatePlan(plan))throw Error("Invalid verified Instruments source rate.");
  if(!validateNativeInstrumentPocketPlan(plan))throw Error("Invalid verified Instruments pocket geometry.");
+ if(!validateNativeInstrumentSpectralPlan(plan))throw Error("Invalid verified Instruments spectral transform.");
  if(plan.nativeSelectedVocalFrequency!==undefined&&!validateSelectedVocalFrequencyPlan(plan))throw Error("Invalid selected-vocal frequency audition geometry.");
  if(plan.nativeVocalBreakdownOpening!==undefined&&!verifyNativeVocalBreakdownOpening(plan))throw Error("Invalid backing breakdown opening geometry.");
  if((plan.nativeTripletDrumClock!==undefined||plan.roles.some(r=>r.renderMode===TRIPLET_DRUM_LEVEL_MODE))&&!validateNativeTripletDrumClock(plan))throw Error("Invalid verified triplet drum clock.");
@@ -158,7 +161,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if((plan.nativeVocalIntensity||plan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(plan))throw Error("Invalid verified vocal intensity clock.");
  if((plan.nativeFusedVocal||plan.roles.some(r=>r.renderMode===FUSED_VOCAL_RENDER_MODE))&&!validateFusedVocalPlan(plan))throw Error("Invalid verified fused vocal preparation.");
  if((plan.nativeMelodicGroupClock?.spectralClockRender||plan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(!validateNativeProtectedSpectralPlan(plan)||!fusedBassLevelsAccepted(plan.nativeMelodicGroupClock!.bassLevels)||!pairedAttackQuartersAccepted(plan.nativeMelodicGroupClock!.actualPairedAttacks)))throw Error("Invalid verified protected spectral group preparation.");
- const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==TRIPLET_DRUM_LEVEL_MODE&&r.renderMode!==DRUM_ATTACK_RENDER_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
+ const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==TRIPLET_DRUM_LEVEL_MODE&&r.renderMode!==DRUM_ATTACK_RENDER_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  if(modes.some(r=>r.renderMode==="fused-bass-v1")&&!fusedNativeBassPlan(plan))throw Error("Fused bass requires a coherent selected rhythm pair.");
  if(modes.some(r=>r.renderMode==="bass-source-envelope-v1"||r.renderMode==="bass-source-envelope-v2")||plan.nativeMelodicGroupClock?.bassRenderMode){
   const b=modes[0],o=plan.roles.find(r=>r.role==="other"),v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),proof=plan.nativeMelodicGroupClock;

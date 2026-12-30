@@ -97,6 +97,7 @@ export type NativeRoleClockPlan={
  nativeDeepBacking?:true;
  nativeDeepPhysicalRate?:NativeDeepPhysicalRate;
  nativeInstrumentRate?:import("./native-instrument-rate").NativeInstrumentRateProof;
+ nativeInstrumentSpectral?:import("./native-instrument-spectral-geometry").NativeInstrumentSpectralProof;
  nativeInstrumentPocket?:import("./native-instrument-pocket").NativeInstrumentPocketProof;
  nativeBackingRestart?:NativeDeepBackingRestart;
  nativeDeepHarmony?:NativeDeepHarmony;

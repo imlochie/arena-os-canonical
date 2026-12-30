@@ -125,8 +125,8 @@ export function validateNativeInstrumentRatePlan(plan:NativeRoleClockPlan){
   // Reconstruct that geometry for validation; the pocket proof independently
   // validates the accepted new entry and repeat.
   const r=plan.roles.find(x=>x.role==="other");if(!r)return false;
-  const {restartGapFrames:_,...withoutGap}=r,base=ratePlacement({...withoutGap,entryFrame:p.entryFrame},p.ratio,plan.durationFrames);if(!base)return false;
-  const {nativeInstrumentPocket:__,...original}=plan;
+  const {restartGapFrames:_,renderMode:mode,...withoutGap}=r;if(mode!==undefined&&(mode!=="fused-instrument-spectral-v1"||!plan.nativeInstrumentSpectral))return false;const base=ratePlacement({...withoutGap,entryFrame:p.entryFrame},p.ratio,plan.durationFrames);if(!base)return false;
+  const {nativeInstrumentPocket:__,nativeInstrumentSpectral:___,...original}=plan;
   return validateNativeInstrumentRatePlan({...original,roles:plan.roles.map(x=>x===r?base:x)});
  }
  const r=eligible(plan);if(!r||p.version!=="instrument-physical-rate-v1"||p.stemChecksumSha256!==r.stemChecksumSha256||p.entryFrame!==r.entryFrame||p.pitchSemitones!==r.pitchSemitones||

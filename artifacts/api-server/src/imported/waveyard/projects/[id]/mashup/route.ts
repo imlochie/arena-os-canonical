@@ -1,3 +1,4 @@
+import {fitNativeInstrumentSpectral} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-fit";
 import {fitNativeInstrumentPocket} from "@workspace/arena/lib/waveyard/studio/native-instrument-pocket";
 import {fitNativeRawTripletGridAlternative} from "@workspace/arena/lib/waveyard/studio/native-melodic-raw-grid";
 import {fitNativeInstrumentRate,measureInstrumentPhysicalWitness,type InstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
@@ -2581,7 +2582,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           if(instrumentRateRequested&&balanceMode==="none"&&result.harmony.status==="measured"){
             const a=instrumentRateWitnesses.find(x=>x.sourceId===nativeLeadId),b=instrumentRateWitnesses.find(x=>x.sourceId!==nativeLeadId);
-            if(a&&b)try{result.plan=fitNativeInstrumentRate(result.plan,selected,a,b);if(instrumentDonorDrum)result.plan=fitNativeInstrumentPocket(result.plan,selected,instrumentDonorDrum);}catch{/* Keep the previously verified plan. */}
+            if(a&&b)try{result.plan=fitNativeInstrumentRate(result.plan,selected,a,b);if(instrumentDonorDrum)result.plan=fitNativeInstrumentPocket(result.plan,selected,instrumentDonorDrum);if(result.plan.nativeInstrumentPocket)result.plan=fitNativeInstrumentSpectral(result.plan,selected);}catch{/* Keep the previously verified plan. */}
           }
           if(balanceMode!=="none")result.plan.groupBalance=deepBassDonor?fitNativeDeepBassBudget(result.plan,selected,deepBassOriginal):balanceMode==="vocal-space"?
             fitNativeVocalSpace(result.plan,selected,originals):fitNativeRoleGroupBalance(result.plan,selected,originals);
@@ -2771,6 +2772,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             subdivisionWarnings.push("Whole-song vocal pocket: measured local evidence covers "+Math.round(wholeVocalPocket.coverage*100)+"% of the inspected performance; no new reliable placement was applied. Audition for musical feel.");
         }
         if(plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1"&&plan.nativeMelodicRestart.gridOrigin==="original-source")subdivisionWarnings.push("The original-source triplet grid independently verifies the quiet drum restart and actual selected melodic phase where the separated-drum grid did not. Complete source performances, entry and fitted rate are retained.");
+        if(plan.nativeInstrumentSpectral)subdivisionWarnings.push("The Instruments use a single phase-preserving time/pitch transform. Source pitch, sustained spectra, loudness, attack timing and retained harmonic support are independently verified; placement is unchanged.");
         if(plan.nativeInstrumentPocket)subdivisionWarnings.push("The first Instruments entry and repeat are independently fitted against verified source percussion and actual retained harmonic support. The complete donor first pass and native roles are preserved; the quiet restart can breathe. Audition musical feel.");
         if(plan.nativeInstrumentRate&&!plan.nativeInstrumentPocket)subdivisionWarnings.push("Independent original and isolated drum frequencies refine the Instruments clock. Actual prepared source attacks improve on held-out windows while retained vocal and bass support remain. Entry and repeat musical feel remain unverified.");
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");

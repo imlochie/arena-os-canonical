@@ -54,7 +54,7 @@ function placement(r:NativeRolePlacement,frames:number,entry:number,gap:number):
 }
 function eligible(p:NativeRoleClockPlan){
  const r=p.roles.find(x=>x.role==="other"),proof=p.nativeInstrumentRate,d=p.roles.find(x=>x.role==="drums");
- if(!r||!proof||!d||r.native||!d.native||p.roles.length!==4||p.roles.some(x=>x!==r&&!x.native)||!p.clockRefinement||r.passes.length!==2||r.renderMode||r.warpPoints||r.quietPhraseRotation||p.nativeDeepBacking||p.crossPulse||p.groupBalance||!sha(r.stemChecksumSha256)||!sha(r.sourceChecksumSha256))return null;
+ if(!r||!proof||!d||r.native||!d.native||p.roles.length!==4||p.roles.some(x=>x!==r&&!x.native)||!p.clockRefinement||r.passes.length!==2||r.renderMode!==undefined&&(r.renderMode!=="fused-instrument-spectral-v1"||!p.nativeInstrumentSpectral)||r.warpPoints||r.quietPhraseRotation||p.nativeDeepBacking||p.crossPulse||p.groupBalance||!sha(r.stemChecksumSha256)||!sha(r.sourceChecksumSha256))return null;
  return {r,proof,d};
 }
 const sal=(pcm:Float32Array)=>{const bank=measureVocalBackingPitchBank(pcm,44100,"melody");return bank.windows.map(w=>({startMs:Math.max(0,w.atMs-bank.hopMs/2),endMs:Math.min(bank.durationMs,w.atMs+bank.hopMs/2),relativeChroma:w.chroma.map(x=>x/Math.max(...w.chroma,1e-9))}));};

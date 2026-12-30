@@ -1,0 +1,7 @@
+# Fused instrument preparation
+
+A verified non-native Instruments pocket with both speed and pitch adjustment can now use a single stereo-coherent spectral clock, followed by exact-length resampling. It is an optional guarded preparation mode, not a replacement for the existing source-time clock or general-purpose pitch processing.
+
+Eligibility binds the exact prepared source, pitch, duration ratio, first entry and repeat gap. Acceptance requires independent source-transfer timing, harmonic retention, pitch, level and stable spectral evidence. Unsupported candidates preserve the existing renderer. Saved and reopened clips retain the accepted mode and exact geometry; browser audition and export use the shared renderer.
+
+Validation: 19 focused tests, 47 browser contract tests, API and browser typechecks. In a private full-song four-role fixture, the ordinary plan/render/save/cold-reopen/export route passed. Direct and route previews were byte-identical, retained the previously approved entry/repeat timing and full length (10,175,488 frames), and export mean absolute PCM16 delta was 0.352 sample levels with no clipping. Four spectral witness quarter scores improved from 0.723/0.906/0.735/0.758 to 0.962/0.965/0.971/0.925. Two previously verified render controls reproduced their exact original preview hashes. Fixtures and private media are not included. Subjective musical quality of the new mode remains awaiting listening confirmation.
