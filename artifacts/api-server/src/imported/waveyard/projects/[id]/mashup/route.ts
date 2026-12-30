@@ -6,6 +6,7 @@ import {fitNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/
 import {deriveNativePercussionBank} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
 import {PERCUSSION_REPAIR_JOB_TYPE,publishNativePercussionBank} from "./native-percussion-bank-publication";
 import {fitNativeInstrumentSpectral} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-fit";
+import {fitNativeSelectedInstrumentClock} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock";
 import {fitNativeInstrumentPocket} from "@workspace/arena/lib/waveyard/studio/native-instrument-pocket";
 import {fitNativeRawTripletGridAlternative} from "@workspace/arena/lib/waveyard/studio/native-melodic-raw-grid";
 import {fitNativeInstrumentRate,measureInstrumentPhysicalWitness,type InstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
@@ -163,7 +164,7 @@ import { measureFullLengthDeliveryFit } from "@workspace/arena/lib/waveyard/stud
 import { makeInstantMixContract } from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
 import {InstantMixRecipeCache,instantMixRecipeKey,ordinaryPreviewFingerprint,type InstantMixRecipe} from "./instant-mix-cache";
 import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,type NativeMasterGainMetadata} from "./native-analysis-cache";
-import {analyseNativeSourceClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
+import {analyseNativeSourceClock,analyseSelectedInstrumentSourceClock,analyseSelectedInstrumentTargetClock,type SelectedInstrumentSourceClock,type SelectedInstrumentTargetClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
 import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch, nativePhysicalBankRows} from "./native-bank-identity";
 import { deliverySpaceVolumePoints, applyDeliverySpacePoints, deliveryMelodicBank } from "@workspace/arena/lib/waveyard/studio/delivery-space";
 import { bedProfileFromComposition } from "@workspace/arena/lib/waveyard/studio/composition-profile";
@@ -1707,8 +1708,11 @@ async function applyNativeMeterAliasTiming(projectId:string,profile:MashupSource
 }
 
 const nativeSourceClockCache=new NativeAnalysisCache<NativeClockAssessment>(12);
+const selectedInstrumentClockCache=new NativeAnalysisCache<SelectedInstrumentSourceClock|null>(4);
+const selectedInstrumentTargetCache=new NativeAnalysisCache<SelectedInstrumentTargetClock|null>(4);
 const nativeSubdivisionCache=new NativeAnalysisCache<BoundRecurringSubdivisionEvidence|null>(12);
 const nativeRoleFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRoleHarmony>>(4);
+const selectedInstrumentFitCache=new NativeAnalysisCache<ReturnType<typeof fitNativeSelectedInstrumentClock>>(4);
 const nativeInstrumentAlternativeCache=new NativeAnalysisCache<ReturnType<typeof recommendNativeInstrumentAlternative>>(4);
 const nativeMasterGainCache=new NativeAnalysisCache<NativeMasterGainMetadata>(6);
 const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fitExtendedVocalEntry>>(4);
@@ -2179,6 +2183,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const deepRateWitnesses:DeepRateWitness[]=[];
         const instrumentRateWitnesses:InstrumentPhysicalWitness[]=[];
         let instrumentDonorDrum:NativeRolePcm|null=null;
+        let selectedInstrumentClock:{sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;value:SelectedInstrumentSourceClock}|null=null;
+        let selectedInstrumentTarget:{sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;value:SelectedInstrumentTargetClock}|null=null;
+        let selectedInstrumentTargetInput:(Parameters<typeof analyseSelectedInstrumentTargetClock>[0]&{cacheKey:string})|null=null;
         const instrumentRateRequested=!deepBacking&&replacementRoles.length===1&&replacementRoles[0]==="other"&&roles.vocals===nativeLeadId;
         const variableOriginals:VerifiedClockOriginal[]=[];
         let nativeMelodicOriginal:ReturnType<typeof weightedPulseEnvelope>|null=null;
@@ -2204,11 +2211,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(id===nativeLeadId&&(coherentGroupRequested||replacementRoles.length===1&&replacementRoles[0]==="drums"))nativeOriginalDrums={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:drumAsset.checksumSha256,role:"drums",sampleRate:44100,pcm:drumPcm};
           const clockKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",
             ["shared-source-clock-v3",id,verified.checksumSha256,drumAsset.id,drumAsset.checksumSha256,44100,verified.pcm.length/2]);
-          const assessed=nativeSourceClockCache.remember(clockKey,
+          let assessed=nativeSourceClockCache.remember(clockKey,
             ()=>analyseNativeSourceClock(verified.pcm,drumPcm),value=>value.ok&&validNativeClockMetadata(value.metadata));
+          // Only the incoming Instruments role is heard in this configuration.
+          // Its own verified recurrent pulse may establish that role's clock;
+          // the unselected drum's weak conflicting estimate cannot set it.
+          // Never use this hypothesis on the native lead, Bass, vocals or a
+          // compound donor. Exact role preparation is independently checked.
+          if(!assessed.ok&&instrumentRateRequested&&id!==nativeLeadId){
+            const asset=bank.allStems.find(s=>s.stemType==="other");
+            const pcm=asset?await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null):null;
+            if(asset&&pcm&&pcm.length===verified.pcm.length){
+              const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["selected-instrument-clock-v1",clockKey,asset.id,asset.checksumSha256]);
+              const value=selectedInstrumentClockCache.remember(key,()=>analyseSelectedInstrumentSourceClock(verified.pcm,pcm),r=>!!r&&validNativeClockMetadata(r.metadata));
+              if(value){
+                selectedInstrumentClock={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:asset.checksumSha256,value};
+                assessed={ok:true,metadata:value.metadata};
+              }
+            }
+          }
           if(!assessed.ok)return Response.json({error:assessed.reason},{status:422});
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
+          if(instrumentRateRequested&&id===nativeLeadId){
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["selected-instrument-target-clock-v1",clockKey,metadata.bpm]);
+            selectedInstrumentTargetInput={cacheKey:key,sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,original:verified.pcm,drums:drumPcm,selected:metadata};
+          }
           if(instrumentRateRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
             if(id!==nativeLeadId)instrumentDonorDrum={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:drumAsset.checksumSha256,role:"drums",sampleRate:44100,pcm:drumPcm};
             try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["instrument-physical-rate-v1",clockKey]);
@@ -2304,6 +2332,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           clocks.push({...clock,stemChecksums:hashes});
         }
+        if(selectedInstrumentClock){
+          const t=selectedInstrumentTargetInput;
+          if(t){
+            const value=selectedInstrumentTargetCache.remember(t.cacheKey,()=>analyseSelectedInstrumentTargetClock(t),r=>!!r&&validNativeClockMetadata(r.metadata));
+            if(value)selectedInstrumentTarget={sourceId:t.sourceId,sourceChecksumSha256:t.sourceChecksumSha256,drumChecksumSha256:t.drumChecksumSha256,value};
+          }
+          if(!selectedInstrumentTarget)return Response.json({error:"The isolated Instruments role has a corroborated source pulse, but the retained original rhythm does not independently verify its full target clock."},{status:422});
+          const index=clocks.findIndex(c=>c.sourceId===nativeLeadId);
+          if(index<0)return Response.json({error:"The retained native source clock is unavailable."},{status:422});
+          clocks[index]={...clocks[index]!,...selectedInstrumentTarget.value.metadata};
+        }
+        selectedInstrumentTargetInput=null;
         const nativeClock=clocks.find(c=>c.sourceId===nativeLeadId)!;
         const donorClock=clocks.find(c=>c.sourceId!==nativeLeadId)!;
         const ordinary=warpRatioForTempoCandidates(donorClock.bpmCandidates,nativeClock.bpmCandidates,donorClock.bpm,nativeClock.bpm);
@@ -2633,7 +2673,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const fitKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
           [proposal.plan,clocks,roles,selected.map(verifiedRoleMetadata),balanceMode,
             verifiedOriginalBass?[originalBassAsset!.id,originalBassAsset!.checksumSha256,verifiedOriginalBass.length/2]:null,
-            instrumentRateWitnesses,originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
+            instrumentRateWitnesses,selectedInstrumentClock,selectedInstrumentTarget,originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
         const fit=deepBacking?{plan:proposal.plan,harmony:{status:"unavailable",reason:"Deep guitar and piano harmonic fit is not yet verified; original pitch and backing levels retained.",pitchSemitones:0}}:nativeRoleFitCache.remember(fitKey,()=>{
           let result=structuredFit?{...structuredFit,plan:{...structuredFit.plan}}:coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
             ...(verifiedOriginalBass?{originalNativeBass:verifiedOriginalBass}:{})});
@@ -2850,7 +2890,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-tonal-outro-fade-v2",plan,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeTonalOutroCache.remember(key,()=>fitNativeTonalOutroFade(plan,selected),()=>true);}catch{/* Preserve the complete unmodified arrangement on uncertain ending evidence. */}
         }
+        if(selectedInstrumentClock){
+          const s=selectedInstrumentClock,t=selectedInstrumentTarget;
+          if(!t||harmony.status!=="measured")return Response.json({error:"The selected Instruments clock requires independently verified target rhythm and measured harmonic evidence."},{status:422});
+          const p=s.value.proof,originalPlan=plan;
+          const source={sourceId:s.sourceId,sourceChecksumSha256:s.sourceChecksumSha256,stemChecksumSha256:s.stemChecksumSha256,frames:donorClock.frames,bpm:s.value.metadata.bpm,originMs:s.value.metadata.beatGridMs[0]!,sourceHits:p.sourceHits,roleHits:p.drumHits,maxSourcePhaseMs:p.maxSourcePhaseMs,maxRolePhaseMs:p.maxDrumPhaseMs,maxCrossPhaseMs:p.maxCrossPhaseMs};
+          const target={sourceId:t.sourceId,sourceChecksumSha256:t.sourceChecksumSha256,drumChecksumSha256:t.drumChecksumSha256,frames:nativeClock.frames,...t.value.proof};
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["selected-instrument-actual-clock-v1",originalPlan,source,target,selected.map(verifiedRoleMetadata)]);
+          const verified=selectedInstrumentFitCache.remember(key,()=>fitNativeSelectedInstrumentClock({plan:originalPlan,selected,source,target}),v=>!!v);
+          if(!verified)return Response.json({error:"The selected Instruments pulse is credible, but the actual prepared role and quiet reprise did not independently verify their complete target pocket and retained harmonic support."},{status:422});
+          plan=verified;
+        }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeSelectedInstrumentClock)subdivisionWarnings.push("Selected Instruments: independently measured original and isolated selected Instruments support the physical role clock; actual prepared entry and quiet reprise agree with the retained drum pulse and preserve measured Bass/vocal harmonic support. The complete incoming first pass and native performance are unchanged. Audition musical feel.");
         // Loss in an exact complete bank precedes any selected-role stretch.
         // Do not pad the retained mix with a mixed reconstruction residual:
         // that can reintroduce the very drums/vocal the user discarded.

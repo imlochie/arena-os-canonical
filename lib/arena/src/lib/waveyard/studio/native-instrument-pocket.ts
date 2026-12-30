@@ -1,3 +1,4 @@
+import {validateNativeSelectedInstrumentClockPlan} from "./native-selected-instrument-clock-geometry";
 import {validateNativeMelodicPairRepeat} from "./native-melodic-pair-repeat-geometry";
 /** Independently fit the first and repeated Instruments entry, preserving
  * every native role and the complete first fitted donor. Source percussion
@@ -99,7 +100,7 @@ export function fitNativeInstrumentPocket(plan:NativeRoleClockPlan,selected:read
  return best??plan;
 }
 export function validateNativeInstrumentPocketPlan(plan:NativeRoleClockPlan):boolean{
- const p=plan.nativeInstrumentPocket;if(!p)return plan.nativeMelodicPairRepeat?validateNativeMelodicPairRepeat(plan):!plan.roles.some(x=>x.role==="other"&&!x.native&&x.restartGapFrames);
+ const p=plan.nativeInstrumentPocket;if(!p&&plan.nativeSelectedInstrumentClock)return validateNativeSelectedInstrumentClockPlan(plan);if(!p)return plan.nativeMelodicPairRepeat?validateNativeMelodicPairRepeat(plan):!plan.roles.some(x=>x.role==="other"&&!x.native&&x.restartGapFrames);
  const e=eligible(plan);if(!e)return false;const {r,proof}=e;
  if(p.version!=="instrument-independent-pocket-v1"||!sha(p.donorDrumChecksum)||p.donorDrumChecksum!==proof.donor.drumChecksumSha256||p.stemChecksum!==r.stemChecksumSha256||p.sourceChecksum!==r.sourceChecksumSha256||p.entryFrame!==r.entryFrame||p.gapFrames!==(r.restartGapFrames??0)||p.baselineEntryFrame!==proof.entryFrame||
  Math.round(p.firstAfter.entryMs*44.1)!==p.entryFrame||Math.round((p.repeatAfter.entryMs-p.firstAfter.entryMs)*44.1)!==p.gapFrames||Math.round(p.firstBefore.entryMs*44.1)!==p.baselineEntryFrame||Math.round(p.repeatBefore.entryMs*44.1)!==p.baselineEntryFrame||

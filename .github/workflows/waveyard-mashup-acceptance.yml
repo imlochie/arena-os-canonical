@@ -165,6 +165,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/library/kept-lead-geometry.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-replay.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-selected-vocal-quiet-replay.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-selected-instrument-clock.test.ts \
             ../lib/arena/src/lib/waveyard/studio/selected-vocal-quiet-replay-persistence.test.ts \
             2>&1 | tee "$evidence/studio-suites.txt"
           # tee masks the exit status, so read the summary back explicitly.

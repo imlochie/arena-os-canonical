@@ -1,10 +1,11 @@
 import {measureCoherentPulseBands} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse-batch";
 import {analyseStereoPcm,downsampleToAnalysisPcm,measuredIsolatedDrumPhaseGrid} from "@workspace/arena/lib/waveyard/studio/mashup";
 import {measurePulseEvidence,type PulseEvidence} from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
-import {weightedPulseEnvelopeSet} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
+import {weightedPulseEnvelopeSet,measureCoherentPulse,pulseQuarterRange,pulseWrap} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
 import {corroborateSharedPulseGrid} from "@workspace/arena/lib/waveyard/studio/native-shared-pulse-clock";
 import {onsetEnvelope,detectSpectralAttacks,detectDrumTransients} from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
 import {recoverSpectralDrumPulse} from "@workspace/arena/lib/waveyard/worker-local/spectral-drum-pulse";
+import {measureInstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
 import type {NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 
 export type NativeClockMetadata=Pick<NativeRoleClock,"bpm"|"confidence"|"beatGridMs"|"bpmCandidates">;
@@ -79,4 +80,72 @@ export function analyseNativeSourceClock(sourcePcm:Float32Array,drumPcm:Float32A
   }
  }
  return {ok:true,metadata:{bpm:analysis.bpm,confidence:analysis.beatConfidence,beatGridMs:grid,bpmCandidates:analysis.bpmCandidates}};
+}
+
+export type SelectedInstrumentSourceClock={
+ metadata:NativeClockMetadata;
+ proof:NonNullable<ReturnType<typeof corroborateSharedPulseGrid>>;
+};
+/** A selected Instruments-only donor can carry its clock in the musical
+ * phrase rather than the unselected percussion. This is not eligibility
+ * for another role or a full bank. Call only after the ordinary source
+ * clock refuses, and bind the original and actual selected Other bytes.
+ * Both independently observed waveforms must corroborate the SAME coarse
+ * source family, fixed spectral band, held-out quarters and actual attacks. */
+export function analyseSelectedInstrumentSourceClock(original:Float32Array,selectedOther:Float32Array):SelectedInstrumentSourceClock|null{
+ const frames=original.length/2,durationMs=frames/44.1;
+ if(original.length!==selectedOther.length||original===selectedOther||!Number.isSafeInteger(frames)||frames<44100*90||frames>44100*300)return null;
+ const raw=analyseStereoPcm(original),role=analyseStereoPcm(selectedOther);
+ if(!raw.bpm||raw.bpm<60||raw.bpm>180||(raw.beatConfidence??0)<.7||(role.beatConfidence??0)<.7)return null;
+ const s=weightedPulseEnvelopeSet(original),o=weightedPulseEnvelopeSet(selectedOther);
+ const p=corroborateSharedPulseGrid({source:s,drums:o,sourceAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(original)),
+  drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(selectedOther)),coarseBpm:raw.bpm,durationMs});
+ if(!p)return null;
+ // An independently measured shared musical role can resolve quantization,
+ // but may not introduce a different octave/meter or an arbitrary rate.
+ if(Math.abs(p.bpm/raw.bpm-1)>.02)return null;
+ // At least two fixed independent bands from BOTH exact waveforms agree
+ // on the physical frequency; a stable conflicting band is a veto.
+ const agreed=(e:typeof s)=>{const measurements=measureCoherentPulseBands(e,p.bpm),bands=[measurements.low,measurements.middle,measurements.upper].filter(x=>x?.stable);
+  return bands.length>=2&&bands.every(x=>Math.abs(x!.bpm-p.bpm)<=.12);};
+ if(!agreed(s)||!agreed(o))return null;
+ return {metadata:{bpm:p.bpm,confidence:Math.min(raw.beatConfidence!,role.beatConfidence!),beatGridMs:p.beatGridMs,
+   bpmCandidates:[p.bpm,p.bpm/2,p.bpm*2].filter(b=>b>=40&&b<=300)},proof:p};
+}
+
+export type SelectedInstrumentTargetClock={
+ metadata:NativeClockMetadata;
+ proof:{bpm:number;originMs:number;doubleCrossMs:number[];drumHits:{n:number;support:number}[];rawDoubleHits:{n:number;support:number}[]};
+};
+/** The native backing is immutable. Only refine its physical fit reference
+ * when a separately corroborated, selected Instruments-only donor needed
+ * a role clock. The original and isolated drums agree on the double pulse;
+ * the isolated drum's unique full accent establishes the full pulse. */
+export function analyseSelectedInstrumentTargetClock(input:{sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;original:Float32Array;drums:Float32Array;selected:NativeClockMetadata}):SelectedInstrumentTargetClock|null{
+ const {original,drums,selected}=input,frames=original.length/2,durationMs=frames/44.1;
+ if(!Number.isSafeInteger(frames)||frames<44100*90||frames>44100*300||drums.length!==original.length||selected.confidence<.7)return null;
+ const w=measureInstrumentPhysicalWitness({sourceId:input.sourceId,sourceChecksumSha256:input.sourceChecksumSha256,drumChecksumSha256:input.drumChecksumSha256,selectedBpm:selected.bpm,original,drums});
+ if(!w)return null;
+ const bpm=(w.rawDoubleBpm+w.drumDoubleBpm)/4,period=60000/bpm;
+ if(Math.abs(bpm/selected.bpm-1)>.02)return null;
+ const raw=weightedPulseEnvelopeSet(original),dr=weightedPulseEnvelopeSet(drums),anchor=measureCoherentPulse({...dr.all,coarseBpm:bpm});
+ if(!anchor?.stable||Math.abs(anchor.bpm-bpm)>.12)return null;
+ const q=pulseQuarterRange(dr.all,bpm,durationMs),a=pulseQuarterRange(raw.all,bpm*2,durationMs),b=pulseQuarterRange(dr.all,bpm*2,durationMs);
+ const angular=(x:number[])=>Math.atan2(x.reduce((s,v)=>s+Math.sin(v*Math.PI/180),0),x.reduce((s,v)=>s+Math.cos(v*Math.PI/180),0))*180/Math.PI;
+ const train=(x:typeof q)=>angular(x.slice(0,2).map(v=>v.phaseDegrees));
+ const phase=train(q),aPhase=train(a),bPhase=train(b),mod=(x:number,p:number)=>(x%p+p)%p;
+ const magnitude=(x:number,y:number,p:number)=>Math.abs(pulseWrap(x-y))*p/360;
+ const cross=a.map((x,i)=>magnitude(x.phaseDegrees,b[i]!.phaseDegrees,period/2));
+ if(q.some(v=>v.strength<.1||magnitude(v.phaseDegrees,phase,period)>30)||
+   a.some(v=>v.strength<.1||magnitude(v.phaseDegrees,aPhase,period/2)>30)||
+   b.some(v=>v.strength<.1||magnitude(v.phaseDegrees,bPhase,period/2)>30)||cross.some(v=>v>25))return null;
+ const originMs=mod(-phase/360*period,period),rawOrigin=mod(-aPhase/360*period/2,period/2);
+ const hits=(pcm:Float32Array,p:number,origin:number)=>{const events=detectSpectralAttacks(downsampleToAnalysisPcm(pcm));return Array.from({length:4},(_,i)=>{
+  const xs=events.filter(e=>e.timestampMs>=i*durationMs/4&&e.timestampMs<(i+1)*durationMs/4&&e.confidence>=.5&&e.strength>=.15);
+  return {n:xs.length,support:xs.filter(e=>Math.abs(pulseWrap((e.timestampMs-origin)/p*360))<=.08*360).length/Math.max(1,xs.length)};
+ });};
+ const drumHits=hits(drums,period,originMs),rawDoubleHits=hits(original,period/2,rawOrigin);
+ if([...drumHits,...rawDoubleHits].some(x=>x.n<40||x.support<.22))return null;
+ const beatGridMs=Array.from({length:Math.floor((durationMs-originMs)/period)+1},(_,i)=>originMs+i*period);
+ return {metadata:{bpm,confidence:selected.confidence,beatGridMs,bpmCandidates:[bpm,bpm/2,bpm*2].filter(b=>b>=40&&b<=300)},proof:{bpm,originMs,doubleCrossMs:cross,drumHits,rawDoubleHits}};
 }

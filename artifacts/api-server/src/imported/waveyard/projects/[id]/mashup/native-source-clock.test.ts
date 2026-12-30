@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {incompatibleWeakClock,corroboratedWeakClock,nativeSpectralFrequencyCorroborated} from "./native-source-clock";
+import {incompatibleWeakClock,corroboratedWeakClock,nativeSpectralFrequencyCorroborated,analyseSelectedInstrumentSourceClock,analyseSelectedInstrumentTargetClock} from "./native-source-clock";
 
 test("conflicting weak tempo families require independent recurrence, not a confident projected grid",()=>{
  const a={bpm:156.605,bpmConfidence:.13},b={bpm:136,bpmConfidence:.029};
@@ -26,4 +26,12 @@ test("native spectral drum tempo requires independently corroborated source band
  assert.equal(nativeSpectralFrequencyCorroborated(90,reliable(90.03),[reliable(89.95),reliable(91.2),null]),false);
  assert.equal(nativeSpectralFrequencyCorroborated(90,reliable(90.03),[null,null,null]),false);
  assert.equal(nativeSpectralFrequencyCorroborated(90,{bpm:90,stable:false},[reliable(90)]),false);
+});
+
+test("selected role cannot borrow an unrelated bank clock, short material or a copied original",()=>{
+ const small=new Float32Array(44100*2),different=new Float32Array(44100*2);
+ assert.equal(analyseSelectedInstrumentSourceClock(small,small),null);
+ assert.equal(analyseSelectedInstrumentSourceClock(small,different),null);
+ assert.equal(analyseSelectedInstrumentSourceClock(small,new Float32Array(2)),null);
+ assert.equal(analyseSelectedInstrumentTargetClock({sourceId:"lead",sourceChecksumSha256:"a".repeat(64),drumChecksumSha256:"b".repeat(64),original:small,drums:different,selected:{bpm:120,confidence:.9,beatGridMs:[0,500],bpmCandidates:[60,120,240]}}),null);
 });

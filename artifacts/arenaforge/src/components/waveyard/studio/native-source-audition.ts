@@ -1,3 +1,4 @@
+import {validateNativeSelectedInstrumentClockPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock-geometry";
 import {validateNativeMelodicPairRepeat} from "@workspace/arena/lib/waveyard/studio/native-melodic-pair-repeat-geometry";
 import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
 import {validateNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/native-repeated-drum-pocket-geometry";
@@ -269,6 +270,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if((body.nativeRolePlan.nativeVocalIntensity||body.nativeRolePlan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(body.nativeRolePlan))throw Error("The plan returned an unverified vocal intensity clock.");
  if((body.nativeRolePlan.nativeFusedVocal||body.nativeRolePlan.roles.some(r=>r.renderMode==="fused-vocal-v1"))&&!validateFusedVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified fused vocal preparation.");
  if((body.nativeRolePlan.nativeMelodicGroupClock?.spectralClockRender||body.nativeRolePlan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(payload.nativeBassRenderMode==="legacy"||!validateNativeProtectedSpectralPlan(body.nativeRolePlan)))throw Error("The plan returned an unverified protected spectral group.");
+ if(!validateNativeSelectedInstrumentClockPlan(body.nativeRolePlan))throw Error("The plan returned an unverified selected Instruments clock.");
  if(!validateNativeInstrumentSpectralPlan(body.nativeRolePlan))throw Error("The plan returned an unverified Instruments spectral preparation.");
  const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="triplet-drum-level-anchored-v1"&&!isDrumAttackRenderMode(r.renderMode)&&r.renderMode!=="drum-source-attack-gain-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1"&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  const fused=prepared[0];

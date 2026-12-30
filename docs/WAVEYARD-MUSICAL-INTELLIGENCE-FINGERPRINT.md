@@ -591,6 +591,53 @@ test; accessible keyboard control passed. Old strict matrix controls
 remain unchanged. This is a verified playback option, not a new
 mashup listening win or a universally reliable transformed clock.
 
+### EXP-032 follow-up: selected Instruments clock, not the discarded drummer
+
+Selected-role-only development observations (not a matched Stem.fm study).
+SUP53 was preregistered with an existing four-role native lead, E.G.G.M.A.N.,
+and newly separated Black Taffy / Seep Draw Instruments only; native vocals,
+drums and bass retained. Both exact authorized local original recordings and
+the complete production Deep4 banks were present. Ordinary full-length and
+default vocal-space mode, no hidden musical controls. Baseline refused
+because the donor original and its isolated, **unselected** drums disagreed
+on weak tempo families. The exact selected Instruments and original
+independently corroborated a 122.010 BPM pulse, two recurring spectral bands,
+all four quarters and 390 beats; phase difference at most 6.13 ms. This does
+not establish a clock for the discarded bass, voice or drums.
+
+Changing only that source estimate was insufficient: the retained lead's
+coarse 132.512 BPM caused measured full-pulse error of 131 ms (median) in
+actual fitted audio. Independently confirming the native drum's full accent
+and original/drum double pulse gave 133.00426 BPM instead (no retained
+audio is stretched or shifted). Actual selected audio at ratio 0.917342
+then preserved 22 source windows including 11 independent held-out windows
+with zero median/P90 transfer lag. The uninterrupted first performance
+measured 15.1 ms median / 41.7 ms P90 against native drums over 19 of 21
+qualified disjoint windows, with all four quarters represented. However,
+the naive reprise had approximately 210 ms median full-pulse displacement.
+The quiet edges independently allowed the next target beat to begin the
+reprise; 10,874 frames (246.58 ms) of space retained the entire first donor
+and reduced actual repeat phase to 8.42 ms median / 37.72 ms P90 over all
+three qualified repeat windows. Compared with the continuous-repeat
+preparation, measured bass harmonic support was 0.289 to 0.291 and vocal
+support 0.347 to 0.346; coverage loss was under 0.2%. No change to source
+pitch, native role samples, or final arrangement length.
+
+Only a checksum-bound selected donor and independently verified target
+may enter this fallback after ordinary source refusal. Actual prepared
+pulse, transfer, quiet edges, first/repeat phase and retained harmony
+must all pass. Geometry is revalidated at preview, by the player and in
+the render path; any unsupported claim or role combination refuses.
+Actual database-backed preview, Keep, reopen and export ran the complete
+8,982,976-frame arrangement. This is a measurable arrangement improvement,
+not a reported subjective listening win. Separate preregistered SUP54 kept
+Hate or Glory's native rhythm and selected the same incoming Instruments;
+the target's independent full physical clock was not established and the
+ordinary route refused. No clock from SUP53 is reused for SUP54. Confidence:
+high in the measured SUP53 geometry; insufficient generalisation or
+perceptual evidence for listening parity. A wider class of target rhythms
+requires a separately justified mechanism, not relaxed thresholds.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

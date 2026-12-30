@@ -81,6 +81,7 @@ import type {BoundDrumAttackProof} from "./native-drum-attack-proof";
 import type {BoundVariableDrumProof} from "./variable-drum-geometry";
 import type {ExtendedVocalEntryEvidence} from "./native-extended-vocal-entry-geometry";
 export type NativeRoleClockPlan={
+ nativeSelectedInstrumentClock?:import("./native-selected-instrument-clock-geometry").NativeSelectedInstrumentClockProof;
  nativeStructuredRhythm?:import("./native-structured-rhythm-fit").NativeStructuredRhythmProof;
  nativeSelectedVocalFrequency?:import("./native-selected-vocal-rate-geometry").SelectedVocalFrequencyWitness;
  nativeExtendedVocalEntry?:ExtendedVocalEntryEvidence;

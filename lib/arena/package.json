@@ -503,6 +503,8 @@
     "./lib/waveyard/studio/native-instrument-spectral-geometry": "./src/lib/waveyard/studio/native-instrument-spectral-geometry.ts",
     "./lib/waveyard/studio/native-instrument-spectral-fit": "./src/lib/waveyard/studio/native-instrument-spectral-fit.ts",
     "./lib/waveyard/studio/native-instrument-pocket": "./src/lib/waveyard/studio/native-instrument-pocket.ts",
+    "./lib/waveyard/studio/native-selected-instrument-clock": "./src/lib/waveyard/studio/native-selected-instrument-clock.ts",
+    "./lib/waveyard/studio/native-selected-instrument-clock-geometry": "./src/lib/waveyard/studio/native-selected-instrument-clock-geometry.ts",
     "./lib/waveyard/studio/native-instrument-rate": "./src/lib/waveyard/studio/native-instrument-rate.ts",
     "./lib/waveyard/studio/native-coherent-pulse": "./src/lib/waveyard/studio/native-coherent-pulse.ts",
     "./lib/waveyard/studio/native-deep-physical-rate": "./src/lib/waveyard/studio/native-deep-physical-rate.ts",
