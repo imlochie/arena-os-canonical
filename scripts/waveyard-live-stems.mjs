@@ -18,6 +18,8 @@ const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-pee
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
 const injectAmbiguousBankClock=process.argv.includes("--inject-ambiguous-bank-clock");
+const injectStaleBankClock=process.argv.includes("--inject-stale-bank-clock");
+const injectPersistentStaleBankClock=process.argv.includes("--inject-persistent-stale-bank-clock");
 const transitionClockOnly=process.argv.includes("--transition-clock-only");
 const discoveryBankOnly=process.argv.includes("--discovery-bank-only");
 const outputProtectionOnly = process.argv.includes("--session-output-recovery-only");
@@ -47,7 +49,7 @@ if (process.argv.includes("--session-controls-matrix")) {
   const skippedEngines = [];
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--transition-clock-only"],
+    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--transition-clock-only"],
     ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
@@ -3450,6 +3452,57 @@ try {
       }
 
     }
+    if(injectStaleBankClock||injectPersistentStaleBankClock){
+      // A controlled report-only fault, separately from the actual delayed
+      // bank reopen. The real four decoders and their audio continue. Three
+      // held equal currentTime reports must never seek the advancing fourth.
+      await page.waitForFunction(()=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')],p=lanes.map(a=>a.currentTime);
+        return lanes.length===4&&lanes.every(a=>!a.paused&&!a.ended&&!a.seeking&&!a.dataset.waveyardRecovery)&&Math.max(...p)-Math.min(...p)<=.075;
+      },null,{timeout:3000});
+      const proof=await page.evaluate(async(persistent)=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')],desc=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");
+        const target=lanes.find(a=>window.audioProbe.assetUrl(a).endsWith("/a-bass")),initial=lanes.map(a=>desc.get.call(a)),held=initial[lanes.indexOf(target)],writes=[],rows=[];
+        if(!target||!lanes.every(a=>!a.paused&&!a.ended&&!a.seeking))throw Error("Expected a real running native bank");
+        for(const a of lanes)Object.defineProperty(a,"currentTime",{configurable:true,get(){return a===target?desc.get.call(a):held;},set(v){writes.push({asset:window.audioProbe.assetUrl(a),before:desc.get.call(a),requested:v,ms:performance.now()});desc.set.call(a,v);}});
+        const began=performance.now();
+        let actual,paused,stopAt=null;
+        try{
+          while(performance.now()-began<(persistent?1000:365)){
+            const at=performance.now()-began;actual=lanes.map(a=>desc.get.call(a));const reported=lanes.map(a=>a.currentTime);
+            rows.push({at,actual,reported,paused:lanes.map(a=>a.paused)});
+            if(lanes.every(a=>a.paused)&&document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false"){stopAt=at;break;}
+            await new Promise(r=>setTimeout(r,10));
+          }
+          actual=lanes.map(a=>desc.get.call(a));paused=lanes.map(a=>a.paused);
+        }finally{for(const a of lanes)delete a.currentTime;}
+        return {held,initial,actual,paused,writes,rows,stopAt,alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent),reportedSpread:Math.max(...rows.map(r=>Math.max(...r.reported)-Math.min(...r.reported)))};
+      },injectPersistentStaleBankClock);
+      console.log("SESSION_STALE_BANK_CLOCK "+engineName+" "+JSON.stringify(proof));
+      assert.ok(proof.reportedSpread>=.25,"the held-peer fault must create a substantial apparent split");
+      assert.equal(proof.writes.length,0,"stationary majority must never seek an advancing decoder");
+      if(injectPersistentStaleBankClock){
+        assert.ok(proof.stopAt!==null&&proof.stopAt<=1000&&proof.paused.every(Boolean)&&proof.alerts.some(s=>/clock|stem/i.test(s??"")),"prolonged untrusted stale majority must fail closed at a trusted cue");
+        await page.evaluate(()=>{
+          const rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[]}));
+          for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}
+          window.__staleRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};
+        });
+        await play.click();
+        await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="true"&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>!a.paused&&!a.dataset.waveyardRecovery),null,{timeout:10000});
+        const reopened=await page.evaluate(()=>window.__staleRetry.finish());const accepted=reopened[0]?.plays[0];
+        console.log("SESSION_STALE_BANK_RETRY "+engineName+" "+JSON.stringify({reopened,accepted}));
+        assert.ok(Number.isFinite(accepted)&&accepted>=Math.min(...proof.initial)-.25&&accepted<=Math.max(...proof.initial)+.25,"retry must use the trusted cue from before the frozen majority, not the advanced isolated decoder");
+        assert.ok(reopened.length===4&&reopened.every(r=>r.loads===1&&r.plays.length>=1&&Math.abs(r.plays[0]-accepted)<=.075),"explicit retry must reopen all four poisoned decoders at one cue");
+        await context.close();await browser.close();console.log("PASS: persistent stale clock majority stops without peer seeks and reopens the whole bank at the last advancing quorum.");process.exit(0);
+      }
+      assert.ok(proof.actual.every((t,i)=>t-proof.initial[i]>=.20)&&proof.paused.every(x=>!x),"all four real decoders continue through the false stale-clock majority");
+      await page.waitForFunction(()=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')],p=lanes.map(a=>a.currentTime);
+        return lanes.length===4&&lanes.every(a=>!a.paused&&!a.ended&&!a.seeking&&!a.dataset.waveyardRecovery)&&Math.max(...p)-Math.min(...p)<=.075;
+      },null,{timeout:3000});
+      await context.close();await browser.close();console.log("PASS: three held clock reports cannot seek or stop the advancing real decoder; native bank remains intact.");process.exit(0);
+    }
     if(injectAmbiguousBankClock){
       // Inject two real decoder coordinate jumps, without overwriting the
       // remaining peer clocks. A split bank with no majority may not choose
@@ -3502,11 +3555,12 @@ try {
         for(const p of peers)Object.defineProperty(p.a,"currentTime",{configurable:true,get(){return descriptor.get.call(this);},set(v){p.writes.push(v);descriptor.set.call(this,v);}});
         const source=window.audioProbe.sources.find(s=>s.probeMediaElement===target&&s.probeConnections?.length),gate=source.probeConnections.find(n=>n instanceof GainNode),bus=gate.probeConnections.find(n=>n instanceof GainNode);
         const meter=source.context.createAnalyser(),silence=source.context.createGain();meter.fftSize=1024;silence.gain.value=0;bus.connect(meter);meter.connect(silence);silence.connect(source.context.destination);
-        const pcm=new Float32Array(1024),began=performance.now(),prior=target.currentTime;const observed={result:null};let silentSince=null,maxSilentMs=0,settledDivergenceAt=null;
+        const pcm=new Float32Array(1024),began=performance.now(),prior=target.currentTime;const observed={result:null};let silentSince=null,maxSilentMs=0,settledDivergenceAt=null;const diagnostic=[];
         const sample=()=>{
           for(const p of peers)p.interrupted ||= p.a.paused||p.a.ended||p.a.currentTime<p.initial-.075;
           meter.getFloatTimeDomainData(pcm);const rms=Math.sqrt(pcm.reduce((s,v)=>s+v*v,0)/pcm.length),at=performance.now();
           if(rms<.003){if(silentSince===null)silentSince=at;maxSilentMs=Math.max(maxSilentMs,at-silentSince);}else silentSince=null;
+          if(diagnostic.length<300)diagnostic.push({at:at-began,target:{time:target.currentTime,seeking:target.seeking,paused:target.paused,ended:target.ended,duration:target.duration,rate:target.playbackRate,ready:target.readyState,recovery:target.dataset.waveyardRecovery??null,gate:gate.gain.value},peers:peers.map(p=>({time:p.a.currentTime,seeking:p.a.seeking,paused:p.a.paused,ended:p.a.ended})),visibility:document.visibilityState,context:source.context.state});
           if(settledDivergenceAt===null&&!target.seeking&&!target.paused){
             const times=peers.map(p=>p.a.currentTime);
             if(Math.max(...times)-Math.min(...times)<=.075&&times.every(t=>Math.abs(target.currentTime-t)>=.25))settledDivergenceAt=at;
@@ -3520,7 +3574,7 @@ try {
           const exact=Array.from({length:16},(_,i)=>{const v=Math.round(2000*Math.sin((start+i)*250*Math.PI*2/rate));return Math.abs(plane[offset+i]-(v<0?v/32768:v/32767))<1e-6;}).every(Boolean);
           if(!observed.result)observed.result={elapsed:performance.now()-began,confirmedDivergenceMs:settledDivergenceAt===null?null:performance.now()-settledDivergenceAt,time:frame/rate+now-origin,peerTimes:peers.map(p=>p.a.currentTime),rms,exact};
         };
-        const interval=setInterval(sample,10);window.__startupDriftProbe={observed,finish(){sample();clearInterval(interval);bus.disconnect(meter);meter.disconnect();silence.disconnect();const p=peers.map(x=>({initial:x.initial,current:x.a.currentTime,writes:x.writes,interrupted:x.interrupted}));for(const x of peers)delete x.a.currentTime;return {result:observed.result,peers:p,maxSilentMs,decoder:{paused:target.paused,time:target.currentTime,recovery:target.dataset.waveyardRecovery}};}};
+        const interval=setInterval(sample,10);window.__startupDriftProbe={observed,finish(){sample();clearInterval(interval);bus.disconnect(meter);meter.disconnect();silence.disconnect();const p=peers.map(x=>({initial:x.initial,current:x.a.currentTime,writes:x.writes,interrupted:x.interrupted}));for(const x of peers)delete x.a.currentTime;return {result:observed.result,peers:p,maxSilentMs,settledDivergenceMs:settledDivergenceAt===null?null:settledDivergenceAt-began,...(!observed.result?{diagnostic}:{}),decoder:{paused:target.paused,time:target.currentTime,recovery:target.dataset.waveyardRecovery}};}};
         target.currentTime=prior+1.05;return {prior,requested:prior+1.05};
       });
       try{await page.waitForFunction(()=>window.__startupDriftProbe.observed.result!==null,null,{timeout:2500,polling:20});}catch(error){console.error("SESSION_STARTUP_DRIFT_FAILURE "+JSON.stringify(await page.evaluate(()=>window.__startupDriftProbe.finish())));throw error;}

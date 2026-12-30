@@ -157,3 +157,41 @@ test("a single outlier, decoder-sized reporting variation, incomplete seeking, a
  assert.equal(g.observe(800,lanes(1,1,2,2)),"pending");
  assert.equal(g.observe(900,lanes(1,1,1,2)),"clear");
 });
+
+import {AdvancingBankClockGuard} from "./paused-channel-recovery.ts";
+test("equal stationary decoders cannot authorize a seek on an advancing peer or overwrite the trusted cue",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:1.74149})),g=new AdvancingBankClockGuard<typeof lanes[number]>(1.74149);
+ assert.equal(g.observe(0,lanes).anchor,undefined);
+ for(const x of lanes)x.currentTime+=.093;
+ assert.equal(g.observe(100,lanes).anchor,lanes[0]);const accepted=g.cue;
+ // Three peers now hold their old reported values; bass advances.
+ lanes[2]!.currentTime+=.093;g.observe(150,lanes);
+ lanes[2]!.currentTime+=.093;g.observe(200,lanes);
+ lanes[2]!.currentTime+=.929;const pending=g.observe(250,lanes);
+ assert.equal(pending.anchor,undefined);assert.equal(pending.cue,accepted);assert.equal(pending.status,"pending");
+ for(let t=300;t<=550;t+=50){lanes[2]!.currentTime+=.05;const a=g.observe(t,lanes);assert.equal(a.anchor,undefined);if(t===550)assert.equal(a.status,"fail");}
+ assert.equal(g.cue,accepted);
+});
+test("a real one-lane jump is not progress; three advancing peers independently retain authority",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:0})),g=new AdvancingBankClockGuard<typeof lanes[number]>(0);
+ g.observe(0,lanes);
+ for(const x of lanes)x.currentTime=.093;assert.equal(g.observe(100,lanes).anchor,lanes[0]);
+ for(const x of lanes)x.currentTime+=.093;lanes[3]!.currentTime+=1.05;
+ const a=g.observe(200,lanes);assert.equal(a.anchor,lanes[0]);assert.equal(a.cue,.186);
+ g.invalidate(lanes[3]!);assert.equal(g.observe(210,lanes).anchor,lanes[0]);
+});
+test("blocked observations do not prove stale disagreement; decoder-quantum disagreement does not fail closed",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:0})),g=new AdvancingBankClockGuard<typeof lanes[number]>(0);
+ g.observe(0,lanes);
+ for(let t=50;t<1000;t+=50){lanes.forEach((x,i)=>x.currentTime=t/1000+(i%2)*.093);assert.notEqual(g.observe(t,lanes).status,"fail");}
+ lanes[0]!.currentTime+=1;lanes[1]!.currentTime+=1;
+ g.observe(1000,lanes);assert.equal(g.observe(1500,lanes).status,"pending");
+});
+test("a persistent discrepancy never matures into a correction while the corroborated cue is held",()=>{
+ const g=new RunningChannelDriftGuard();
+ assert.equal(g.observe("bass",0,.15,true),"none");
+ assert.equal(g.observe("bass",75,.15,false),"none");
+ assert.equal(g.observe("bass",150,.22,false),"none");
+ assert.equal(g.observe("bass",225,.31,false),"none");
+ assert.equal(g.observe("bass",250,.31,true),"recover");
+});

@@ -90,7 +90,7 @@ export class RecoveredPeerClockGuard {
 export class RunningChannelDriftGuard {
  private observed=new Map<string,{since:number;last:number;sign:number;count:number}>();
  private correctedAt=new Map<string,number>();
- observe(id:string,now:number,deltaSeconds:number|null):"none"|"seek"|"recover"{
+ observe(id:string,now:number,deltaSeconds:number|null,advancingAuthority=true):"none"|"seek"|"recover"{
   const previous=this.observed.get(id);
   // Decoder currentTime updates arrive in blocks. A brief missing quorum
   // doesn't disprove a measured split, but stale evidence never acts.
@@ -102,7 +102,7 @@ export class RunningChannelDriftGuard {
   const sign=Math.sign(deltaSeconds);
   if(!previous||previous.sign!==sign||now-previous.last>200){this.observed.set(id,{since:now,last:now,sign,count:1});return "none";}
   previous.count++;previous.last=now;
-  if(now-previous.since<150||previous.count<3)return "none";
+  if(now-previous.since<150||previous.count<3||!advancingAuthority)return "none";
   const last=this.correctedAt.get(id);
   if(last!==undefined&&now-last<350)return "none";
   if(Math.abs(deltaSeconds)>=.25||last!==undefined&&Math.abs(deltaSeconds)>=.15)return "recover";
@@ -161,5 +161,73 @@ export class AmbiguousBankClockGuard {
   if(this.since===null||this.last===null||now-this.last>200||now<this.last)this.since=now;
   this.last=now;
   return now-this.since>=300?"fail":"pending";
+ }
+}
+
+/** Clock agreement alone is insufficient: WebKit can retain three equal
+ * currentTime reports while a fourth decoder really advances. An advancing
+ * majority must corroborate any running coordinate used for a correction,
+ * persisted playhead, or scheduled recovery. Treat a decoder-sized forward
+ * quantisation step as possible progress, but not a seek/jump or frozen
+ * clock. The independent timer and RAF share this observer per play epoch. */
+type RunningMediaClock={paused:boolean;seeking:boolean;ended:boolean;currentTime:number};
+type LaneProgress={sampleAt:number;samplePosition:number;progressAt:number;progressPosition:number;freshAt:number|null};
+export class AdvancingBankClockGuard<T extends RunningMediaClock>{
+ private lanes=new Map<T,LaneProgress>();
+ private splitSince:number|null=null;
+ private splitLast:number|null=null;
+ private acceptedCue:number;
+ constructor(acceptedCue:number){this.acceptedCue=acceptedCue;}
+ get cue(){return this.acceptedCue;}
+ // Explicit correction or seek cannot constitute a decoder's own progress.
+ invalidate(element:T){this.lanes.delete(element);}
+ observe(now:number,elements:readonly(T|null|undefined)[],rate=1):{anchor:T|undefined;status:"clear"|"pending"|"fail";cue:number}{
+  if(!Number.isFinite(now)||!Number.isFinite(rate)||rate<=0)return {anchor:undefined,status:"pending",cue:this.cue};
+  const candidates=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&!e.seeking&&Number.isFinite(e.currentTime)&&e.currentTime>=0);
+  const active=new Set(candidates);
+  for(const e of this.lanes.keys())if(!active.has(e))this.lanes.delete(e);
+  const fresh:T[]=[];
+  for(const e of candidates){
+   const current=e.currentTime,prior=this.lanes.get(e);
+   const reset=()=>{this.lanes.set(e,{sampleAt:now,samplePosition:current,progressAt:now,progressPosition:current,freshAt:null});};
+   if(!prior||now<prior.sampleAt||now-prior.sampleAt>200){reset();continue;}
+   const elapsed=now-prior.sampleAt,delta=current-prior.samplePosition;
+   // A currentTime value can advance in blocks (WebKit ~93ms).
+   // >150ms beyond the plausible elapsed source rate is not continuous
+   // playback evidence. Check even between two calls at the same timestamp.
+   if(delta<-.015||delta>elapsed/1000*rate+.15){reset();continue;}
+   prior.samplePosition=current;prior.sampleAt=now;
+   const span=now-prior.progressAt,advance=current-prior.progressPosition;
+   if(span>200){prior.progressAt=now;prior.progressPosition=current;prior.freshAt=null;}
+   else if(advance>=.035*Math.min(1,rate)&&span>=10){
+    if(advance<=span/1000*rate+.15)prior.freshAt=now;
+    else prior.freshAt=null;
+    prior.progressAt=now;prior.progressPosition=current;
+   }
+   // This horizon is shorter than the 150ms drift-correction confirmation.
+   // A stationary majority cannot mature a newly observed correction.
+   if(prior.freshAt!==null&&now-prior.freshAt<=125)fresh.push(e);
+  }
+  // Preserve the original denominator, including unavailable/held lanes;
+  // the recovered lane can be omitted by the caller once it is PCM-owned.
+  const sorted=[...fresh].sort((a,b)=>a.currentTime-b.currentTime);
+  let best:T[]=[];
+  for(let i=0;i<sorted.length;i++){
+   const group=sorted.slice(i).filter(e=>e.currentTime-sorted[i]!.currentTime<=.075);
+   if(group.length>best.length)best=group;
+  }
+  const anchor=best.length>=2&&best.length>elements.length/2?fresh.find(e=>best.includes(e)):undefined;
+  if(anchor){
+   this.acceptedCue=Math.max(this.acceptedCue,anchor.currentTime);this.splitSince=null;this.splitLast=null;
+   return {anchor,status:"clear",cue:this.cue};
+  }
+  // Decoder-block jitter alone is not ambiguous. Require real large
+  // divergence and continuous, independently observed lack of authority.
+  const reports=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&Number.isFinite(e.currentTime));
+  const spread=reports.length>=3?Math.max(...reports.map(x=>x.currentTime))-Math.min(...reports.map(x=>x.currentTime)):0;
+  if(spread<.25){this.splitSince=null;this.splitLast=null;return {anchor:undefined,status:"pending",cue:this.cue};}
+  if(this.splitSince===null||this.splitLast===null||now-this.splitLast>200||now<this.splitLast)this.splitSince=now;
+  this.splitLast=now;
+  return {anchor:undefined,status:now-this.splitSince>=300?"fail":"pending",cue:this.cue};
  }
 }
