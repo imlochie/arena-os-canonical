@@ -131,6 +131,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/native-poisoned-bank-recovery.test.ts \
             ../lib/arena/src/lib/waveyard/native-pcm-ordinary-recovery.test.ts \
             ../artifacts/api-server/src/imported/assets/recovery-range.test.ts \
+            ../artifacts/api-server/src/imported/assets/recovery-initial-auth.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-role-contrast.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-source-attack-gain.test.ts \

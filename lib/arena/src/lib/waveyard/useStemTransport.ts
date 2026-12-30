@@ -338,6 +338,7 @@ export function useStemTransport(
   nativeCorrectionBanks: readonly NativeCorrectionBank[] = [],
   preferNativePcm = false,
   ordinaryRecoveryBanks:readonly OrdinaryRecoveryBank[] = [],
+  preferOrdinaryInitialPcm = false,
 ) {
   // Polling may construct a fresh array for identical assets. Treat equal IDs
   // as the same deck so renders do not restart its audio clock or effects.
@@ -354,7 +355,12 @@ export function useStemTransport(
   const preferNativePcmRef = useRef(preferNativePcm);
   preferNativePcmRef.current = preferNativePcm;
   const ordinaryBanksRef=useRef(ordinaryRecoveryBanks);ordinaryBanksRef.current=ordinaryRecoveryBanks;
+  const ordinaryInitialPreference=useRef(preferOrdinaryInitialPcm);ordinaryInitialPreference.current=preferOrdinaryInitialPcm;
   const poisonedOrdinaryBanks=useRef(new Map<string,OrdinaryRecoveryBank|null>());
+  // A first-play admitted local bank remains source-bound for subsequent unity
+  // starts. This is not poison: explicit tempo/key transforms may still use
+  // the ordinary native route if no real decoder fault has occurred.
+  const admittedOrdinaryBanks=useRef(new Map<string,OrdinaryRecoveryBank>());
   const rememberPoisonedOrdinaryBank=useCallback((ids:readonly string[])=>{
     if(ids.length!==4&&ids.length!==6)return;
     const key=JSON.stringify([...ids].sort());
@@ -905,7 +911,7 @@ export function useStemTransport(
       positionRef.current = next;
       for (const id of ids) {
         const element = media.current[id];
-        if (element && !poisonedOrdinaryBanks.current.has(JSON.stringify([...currentPlaybackIds.current].sort())) && Math.abs(element.currentTime - next) > 0.015)
+        if (element && !poisonedOrdinaryBanks.current.has(JSON.stringify([...currentPlaybackIds.current].sort())) && !(admittedOrdinaryBanks.current.has(JSON.stringify([...currentPlaybackIds.current].sort()))&&Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0) && Math.abs(element.currentTime - next) > 0.015)
           element.currentTime = next;
       }
       setPosition(next);
@@ -1134,14 +1140,24 @@ export function useStemTransport(
       const bankKey=JSON.stringify([...playbackIds].sort());
       const poisoned=poisonedOrdinaryBanks.current.has(bankKey)||playbackIds.some(id=>{const e=media.current[id];return !!e&&poisonedMedia.current.has(e);});
       const correction=exactNativePcmBank(playbackIds);
-      const ordinaryRequired=poisoned&&!correction&&(playbackIds.length===4||playbackIds.length===6);
-      if(ordinaryRequired)rememberPoisonedOrdinaryBank(playbackIds);
-      const pinned=ordinaryRequired?poisonedOrdinaryBanks.current.get(bankKey):null;
-      const currentRecovery=ordinaryRequired?exactOrdinaryRecoveryBank(ordinaryBanksRef.current,playbackIds):null;
-      const ordinaryRecovery=pinned&&currentRecovery&&ordinaryRecoveryBankKey(pinned)===ordinaryRecoveryBankKey(currentRecovery)?pinned:null;
+      const ordinaryPoisonRequired=poisoned&&!correction&&(playbackIds.length===4||playbackIds.length===6);
+      if(ordinaryPoisonRequired)rememberPoisonedOrdinaryBank(playbackIds);
+      const currentRecovery=!correction?exactOrdinaryRecoveryBank(ordinaryBanksRef.current,playbackIds):null;
+      const unity=Math.abs(playbackRate.current-1)<=1e-6&&keyShiftSemitones.current===0;
+      const admitted=admittedOrdinaryBanks.current.get(bankKey);
+      const initialExactRequired=!ordinaryPoisonRequired&&!correction&&ordinaryInitialPreference.current&&unity&&(!!admitted||currentRecovery?.localRangeAvailable===true);
+      if(initialExactRequired&&!admitted&&currentRecovery)admittedOrdinaryBanks.current.set(bankKey,structuredClone(currentRecovery));
+      const ordinaryRequired=ordinaryPoisonRequired||initialExactRequired;
+      const pinned=ordinaryPoisonRequired?poisonedOrdinaryBanks.current.get(bankKey):initialExactRequired?admittedOrdinaryBanks.current.get(bankKey):null;
+      const ordinaryRecovery=pinned&&currentRecovery&&(!initialExactRequired||currentRecovery.localRangeAvailable===true)
+        &&ordinaryRecoveryBankKey(pinned)===ordinaryRecoveryBankKey(currentRecovery)?pinned:null;
       const elements = playbackIds.map((id) => {
         const element = media.current[id];
         if (!element) throw new Error(`Stem ${id} is not loaded. Reopen this track and retry.`);
+        // The eligible exact-current bank leaves its HTML anchor without a
+        // source. Only an intentional native route should attach original
+        // media bytes, otherwise the decoder competes with exact range reads.
+        if(!ordinaryRequired&&currentRecovery?.localRangeAvailable===true&&!element.getAttribute("src")){element.preload="auto";element.src="/api/assets/"+encodeURIComponent(id);}
         if (element.error&&!ordinaryRequired) throw new Error(`Stem ${id} could not be loaded. Check its source file and retry.`);
         applyMediaPlaybackRate(element, playbackRate.current, pitchPreserving.current);
         return element;
@@ -1201,10 +1217,10 @@ export function useStemTransport(
       // in-flight correction and must not change any accepted source IDs.
       if(ordinaryRequired){
         stopClock();setPlaying(false);
-        for(const element of elements){element.pause();poisonedMedia.current.add(element);}
+        for(const element of elements){element.pause();if(ordinaryPoisonRequired)poisonedMedia.current.add(element);}
         if(!ordinaryRecovery||Math.abs(playbackRate.current-1)>1e-6||keyShiftSemitones.current!==0||!context.current){
           forcedPauseCue.current=positionRef.current;
-          throw Error("The retained stem bank cannot safely recover at this rate/key or with unverified source bytes. Restore original tempo/key and retry.");
+          throw Error(ordinaryPoisonRequired?"The retained stem bank cannot safely recover at this rate/key or with unverified source bytes. Restore original tempo/key and retry.":"The exact original stem bank is unavailable or changed. Activate Play stems to retry.");
         }
       }else if(poisoned){
         stopClock();setPlaying(false);
@@ -1272,7 +1288,7 @@ export function useStemTransport(
         } catch (cause) {
           if (request !== playRequest.current || nativePcm.current?.clock !== clock) return;
           stopNativePcm(false);
-          if(ordinaryRecovery){forcedPauseCue.current=start;throw Error("Exact original stem recovery failed. Activate Play stems to retry. "+(cause instanceof Error?cause.message:""));}
+          if(ordinaryRecovery){forcedPauseCue.current=start;throw Error((ordinaryPoisonRequired?"Exact original stem recovery failed. Activate Play stems to retry. ":"Exact original stem clock could not be prepared. Activate Play stems to retry. ")+(cause instanceof Error?cause.message:""));}
           setNativePcmStatus("fallback");
           setNativePcmNotice(cause instanceof Error ? "Source correction disabled: " + cause.message : "Source correction disabled: shared PCM clock unavailable.");
         }

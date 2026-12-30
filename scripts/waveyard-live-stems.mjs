@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {runExactInitialAcceptance} from "./waveyard-exact-initial-acceptance.mjs";
 import { runAutomaticFadeAcceptance, runLoudAutomaticFadeAcceptance } from "./waveyard-auto-fades.mjs";
 import {
   assertLiveStemTimingBudget,
@@ -14,6 +15,8 @@ import {
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
+const exactInitialMode=process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
+const exactInitialSix=process.argv.includes("--exact-initial-six");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
@@ -53,6 +56,7 @@ if (process.argv.includes("--session-controls-matrix")) {
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
     ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--inject-intermittent-spread"],["webkit","--transition-clock-only"],
+    ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
     ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
@@ -180,7 +184,7 @@ const crossTabStemMixOnly = process.argv.includes("--cross-tab-stem-mix-only");
 let donorSwapSequence = 0;
 let failNextDonorRestore = false;
 const donorRestoreRequests = [];
-const types = ["vocals", "drums", "bass", "other",...(process.argv.includes("--poisoned-six-role")?["guitar","piano"]:[])];
+const types = ["vocals", "drums", "bass", "other",...(process.argv.includes("--poisoned-six-role")||exactInitialSix?["guitar","piano"]:[])];
 let parallelDonorResponses = null;
 const parallelDonorRequestOrder = [];
 const parallelDonorResponseOrder = [];
@@ -380,7 +384,7 @@ if (mashupEvaluationOnly) {
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
       assets.set(key, index===0&&sessionControlsOnly?markerWav(duration,i):wav(duration, 130 + index * 100 + i * 40));
-      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
     return { id, position: index, sourceAssetId: id === "a" ? "a-source" : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
@@ -402,7 +406,7 @@ const externalStemKeys = types.map(stem => {
   assets.set(key, wav(4, 530 + types.indexOf(stem) * 40));
   return { id: key, stemType: stem, engine: "synthetic-test", ...(timingOnly ? { durationSeconds: 4 } : {}) };
 });
-const webkitAudioFixtures = engineName === "webkit" && mobileBrowserEmulation
+const webkitAudioFixtures = !exactInitialMode && engineName === "webkit" && mobileBrowserEmulation
   ? Object.fromEntries([...assets.entries()].map(([id, data]) => [
       `/api/assets/${id}`,
       `data:audio/wav;base64,${downsampleFixtureWav(data).toString("base64")}`,
@@ -1101,6 +1105,7 @@ try {
             ? when
             : this.currentTime;
           node.recipientTimeAtStart = document.querySelector('[data-role="current"] audio')?.currentTime ?? null;
+          if(node.buffer&&[8,12].includes(node.buffer.numberOfChannels)&&node.buffer.length>1024)node.initialPlaneWitness={channels:node.buffer.numberOfChannels,rate:node.buffer.sampleRate,at:when,frames:node.buffer.length,first:Array.from({length:node.buffer.numberOfChannels},(_,ch)=>[0,16,1024].map(i=>node.buffer.getChannelData(ch)[i]))};
           return start(when, offset, ...args);
         };
         node.stop = (...args) => { node.stopCount = (node.stopCount ?? 0) + 1; return stop(...args); };
@@ -1226,6 +1231,7 @@ try {
     const requestTrace = {
       id,
       resourceType: route.request().resourceType(),
+      nativeExactRange:new URL(route.request().url()).searchParams.has("nativeRecovery"),
       range: route.request().headers().range ?? null,
       pageUrl: requestPageUrl,
       isMainTestPage,
@@ -3226,12 +3232,22 @@ try {
       await context.close();await browser.close();process.exit(0);
     }
     await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });
-    await page.waitForFunction(required => {
+    let exactTraceStart=0;
+    if(exactInitialMode&&!["unverified","optout"].includes(exactInitialMode)){
+      const preference=page.getByTestId("verified-original-clock");
+      await preference.waitFor({timeout:10000});assert.equal(await preference.getAttribute("aria-pressed"),"false","verified clock is explicitly opt-in, not default");
+      await preference.press("Enter");await page.waitForFunction(()=>document.querySelector('[data-testid="verified-original-clock"]')?.getAttribute("aria-pressed")==="true");
+      if(exactInitialMode==="key"){session.keyShifts={a:{trackId:"a",semitones:2}};session.keyMatchMode="preserve";}
+      exactTraceStart=assetRequestTrace.length;
+      await page.reload({waitUntil:"domcontentloaded"});await preference.waitFor({timeout:10000});assert.equal(await preference.getAttribute("aria-pressed"),"true","explicit preference survives fresh session");
+      if(exactInitialMode==="rate")await setSessionRateInPage(page,1.2);
+    }
+    await page.waitForFunction(({required,exact}) => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === required && audio.every(element =>
-        element.readyState === 4 && window.audioProbe.assetUrl(element).includes("/api/assets/a-"),
+        (exact||element.readyState === 4) && window.audioProbe.assetUrl(element).includes("/api/assets/a-"),
       );
-    }, types.length, { timeout: 15_000 });
+    }, {required:types.length,exact:!!exactInitialMode&&!["unverified","optout","rate","key"].includes(exactInitialMode)}, { timeout: 15_000 });
     const currentDeck = page.locator('[data-role="current"]');
     if(transitionClockOnly){
       // Both source decks have measured beats, but only one has actual
@@ -3268,6 +3284,7 @@ try {
       console.log("PASS: missing actual downbeats refuse Bar without starting media; Beat remains measured and 1.20x Auto advances at the rate-aware cue.");
       await context.close();await browser.close();process.exit(0);
     }
+    if(!exactInitialMode){
     const discovery = page.getByTestId("session-camelot-wheel");
     await discovery.waitFor();
     assert.match(await discovery.innerText(), /Current key is unconfirmed: tempo-first discovery/);
@@ -3291,6 +3308,7 @@ try {
     assert.equal(session.tracks.length, 3, `${engineName}: adding a song updates the session queue`);
     assert.equal(session.tracks[2].track.id, "d", `${engineName}: the added song is saved at the queue end`);
 
+    }
     const play = page.getByTestId("session-play");
       const capture=()=>page.evaluate(async(requiredCount)=>{
         const lanes=[...document.querySelectorAll('[data-role="current"] audio')], meters=lanes.map(a=>{
@@ -3313,12 +3331,14 @@ try {
         }finally{for(const m of meters){m.bus.disconnect(m.meter);m.meter.disconnect();m.silent.disconnect();}}
       },types.length);
 
-    const verifySharedRecovery=async(minCue,maxCue,exactCue)=>{
+    const verifySharedRecovery=async(minCue,maxCue,exactCue,firstBaseline)=>{
       await page.waitForFunction(()=>document.querySelector('[data-testid="native-pcm-status"][data-clock="shared"]')&&document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="true",null,{timeout:10000});
       const proof=await capture(),valid=proof.rows.filter(r=>r.every(x=>x.full&&x.t!==null&&x.rms>=.003&&x.paused&&x.gate===0));
       assert.ok(valid.length>=6&&proof.nodes.length&&proof.nodes.every(n=>n.rate===44100&&n.channels===types.length*2),"exact common source and all native signals are required");
       assert.ok(valid.every(r=>Math.max(...r.map(x=>x.t))-Math.min(...r.map(x=>x.t))<=.075)&&valid.at(-1).every((x,i)=>x.t-valid[0][i].t>=.20),"actual source waveforms must stay aligned and advance");
-      const first=proof.nodes[0],matches=[];
+      const initial=firstBaseline===undefined?null:await page.evaluate(({base,width})=>window.audioProbe.buffers.slice(base).map(n=>n.initialPlaneWitness).filter(n=>n?.channels===width).sort((a,b)=>a.at-b.at)[0]??null,{base:firstBaseline,width:types.length*2});
+      if(firstBaseline!==undefined)assert.ok(initial,"initial exact sample witness must survive release");
+      const first=initial??proof.nodes[0],matches=[];
       for(let frame=exactCue===undefined?Math.max(0,Math.floor(minCue*44100)):Math.round(exactCue*44100);frame<=(exactCue===undefined?Math.ceil(maxCue*44100):Math.round(exactCue*44100));frame++){
         let ok=true;for(let ch=0;ch<first.first.length&&ok;ch++)for(const [j,offset] of [0,16,1024].entries()){
           const v=markerSample(frame+offset,Math.floor(ch/2));if(Math.abs(first.first[ch][j]-(v<0?v/32768:v/32767))>=1e-6){ok=false;break;}}
@@ -3332,6 +3352,10 @@ try {
       return at;
     };
 
+    if(exactInitialMode){
+      const continueToEdit=await runExactInitialAcceptance({page,currentDeck,play,types,session,sessionId,assetRequestTrace,traceStart:exactTraceStart,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},setSessionRateInPage,mode:exactInitialMode,mobileBrowserEmulation});
+      if(!continueToEdit){await context.close();await browser.close();process.exit(0);}
+    }else{
     await page.evaluate(()=>{
       const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");
       const elements=[...document.querySelectorAll('[data-role="current"] audio')],writes=[];
@@ -3972,15 +3996,16 @@ try {
     await page.waitForTimeout(150);
     assert.equal(session.currentSessionTrackId,"a",`${engineName}: isolated EOF cannot advance the recipient`);
     assert.ok(await currentDeck.locator("audio").evaluateAll(elements=>elements.length===4&&elements.every(audio=>window.audioProbe.assetUrl(audio).includes("/a-"))));
-    await currentDeck.getByTestId("quick-isolate-vocals").click();
+    }
+    if(exactInitialSix)await currentDeck.getByTestId("quick-isolate-vocals").press("Enter");else await currentDeck.getByTestId("quick-isolate-vocals").click();
     try {
-      await page.waitForFunction(() => {
+      await page.waitForFunction(roles => {
         const gain = type => window.audioProbe.currentStemGain(type);
-        return gain("vocals") > 0.9 && ["drums", "bass", "other"].every(type => {
+        return gain("vocals") > 0.9 && roles.every(type => {
           const value = gain(type);
           return typeof value === "number" && value < 0.01;
         });
-      }, null, { timeout: 5_000, polling: 100 });
+      }, types.filter(x=>x!=="vocals"), { timeout: 5_000, polling: 100 });
     } catch (error) {
       console.error(`SESSION_CONTROLS_ISOLATE_STATE ${engineName} ${JSON.stringify(await page.evaluate(() => ({
         pressed: document.querySelector('[data-testid="quick-isolate-vocals"]')?.getAttribute("aria-pressed"),
@@ -3996,10 +4021,8 @@ try {
       })))}`);
       throw error;
     }
-    await currentDeck.getByTestId("quick-restore-mix").click();
-    await page.waitForFunction(() =>
-      ["vocals", "drums", "bass", "other"].every(type => window.audioProbe.currentStemGain(type) > 0.9),
-    null, { timeout: 5_000, polling: 100 });
+    if(exactInitialSix)await currentDeck.getByTestId("quick-restore-mix").press("Enter");else await currentDeck.getByTestId("quick-restore-mix").click();
+    await page.waitForFunction(roles=>roles.every(type => window.audioProbe.currentStemGain(type) > 0.9),types,{ timeout: 5_000, polling: 100 });
 
     // A retained lane may have recovered using exact PCM after a decoder
     // split. Measure actual lane output and advancing exact sample windows,
@@ -4053,7 +4076,7 @@ try {
     const clocksBeforeSwap = await currentDeck.locator("audio").evaluateAll(elements =>
       elements.map(audio => window.__retainedLaneProof.read(audio)),
     );
-    await currentDeck.getByTestId("open-live-swap-vocals").click();
+    if(exactInitialSix)await currentDeck.getByTestId("open-live-swap-vocals").press("Enter");else await currentDeck.getByTestId("open-live-swap-vocals").click();
     const donorChoice = currentDeck.getByTestId("live-swap-candidate-vocals-b");
     await donorChoice.waitFor({ timeout: 10_000 });
     const beforeReviewSwaps = structuredClone(session.swaps);
@@ -4086,7 +4109,7 @@ try {
     });
     // The constant-tone control has no source-verified vocal phrase.
     // Clicking it must stage review, not silently pretend it is a musical fit.
-    await donorChoice.click();
+    if(exactInitialSix)await donorChoice.press("Enter");else await donorChoice.click();
     const manualEntry = currentDeck.getByTestId("staged-donor-entry-slider");
     await manualEntry.waitFor({ timeout: 10_000 });
     assert.deepEqual(session.swaps, beforeReviewSwaps, "unverified vocal entry does not save automatically");
@@ -4096,7 +4119,7 @@ try {
     const swapSaved = page.waitForResponse(response =>
       response.url().endsWith("/swaps") && response.request().method() === "POST",
     );
-    await manualApply.click();
+    if(exactInitialSix)await manualApply.press("Enter");else await manualApply.click();
     assert.ok((await swapSaved).ok(), `${engineName}: saving the live donor succeeds`);
     await currentDeck.getByTestId("restore-live-swap-vocals").waitFor({ timeout: 15_000 });
     try {
@@ -4137,7 +4160,7 @@ try {
       await page.waitForFunction(before=>{
         const originals=before.filter(item=>!item.source.endsWith("/a-vocals"));
         const current=[...document.querySelectorAll('[data-role="current"] audio')];
-        return originals.length===3&&originals.every(item=>current.some(audio=>
+        return originals.length===before.length-1&&originals.every(item=>current.some(audio=>
           window.audioProbe.assetUrl(audio)===item.source&&(()=>{const p=window.__retainedLaneProof.read(audio);return !p.paused&&p.exact&&p.time>item.time;})()));
       },clocksBeforeSwap,{timeout:500,polling:25});
     }catch(error){
@@ -4156,7 +4179,7 @@ try {
     }
     const continuity=await page.evaluate(()=>window.__unchangedStemContinuity.finish());
     console.log("SESSION_UNCHANGED_STEM_CONTINUITY "+engineName+" "+JSON.stringify(continuity));
-    assert.equal(continuity.length,3);
+    assert.equal(continuity.length,types.length-1);
     assert.ok(continuity.every(item=>item.maxPausedMs<=400),
       `${engineName}: a retained channel was interrupted longer than the bounded recovery window: ${JSON.stringify(continuity)}`);
     const swapAudioState = await currentDeck.locator("audio").evaluateAll(elements =>
@@ -4166,24 +4189,24 @@ try {
       .filter(item => !item.source.endsWith("/a-vocals"))
       .map(before => ({ before, after: swapAudioState.find(item => item.source === before.source) }))
       .filter(item => item.after);
-    assert.ok(continuingOriginals.length === 3 && continuingOriginals.every(({ before, after }) =>
+    assert.ok(continuingOriginals.length === types.length-1 && continuingOriginals.every(({ before, after }) =>
       after && !after.paused && after.exact && after.time > before.time),
     `${engineName}: the other three current stems remain audible and advance through the swap: ${JSON.stringify(continuingOriginals)}`);
 
     await page.evaluate(()=>window.__retainedLaneProof.close());
-    await page.getByRole("button", { name: "Current only" }).click();
+    if(exactInitialSix)await page.getByRole("button", { name: "Current only" }).press("Enter");else await page.getByRole("button", { name: "Current only" }).click();
     const handoffResponse = page.waitForResponse(response =>
       response.url().endsWith(`/api/library/sessions/${sessionId}/studio-handoff`)
         && response.request().method() === "POST",
     );
-    await page.getByTestId("session-handoff").click();
+    if(exactInitialSix)await page.getByTestId("session-handoff").press("Enter");else await page.getByTestId("session-handoff").click();
     assert.equal((await handoffResponse).status(), 201, `${engineName}: the Studio handoff succeeds`);
     const studioLink = page.getByTestId("link-open-studio");
     await studioLink.waitFor({ timeout: 10_000 });
     assert.deepEqual(lastStudioHandoffSelection, ["a"], `${engineName}: handoff carries the selected current track only`);
     assert.equal(sessionControlsPreservedSwapCount, 1,
       `${engineName}: the session's live vocal donor is included in the Studio arrangement`);
-    await studioLink.click();
+    if(exactInitialSix)await studioLink.press("Enter");else await studioLink.click();
     try{
       await page.getByRole("heading", { name: "Mixer console" }).waitFor({ timeout: 15_000 });
     }catch(error){
@@ -4192,12 +4215,12 @@ try {
       }))));
       throw error;
     }
-    await page.waitForFunction(() =>
-      document.querySelectorAll(".timeline-track").length === 4
+    await page.waitForFunction(required =>
+      document.querySelectorAll(".timeline-track").length === required
         && [...document.querySelectorAll("#studio-editor audio")].some(audio =>
           window.audioProbe.assetUrl(audio).endsWith("/b-vocals")),
-    null, { timeout: 20_000 });
-    assert.equal(studioRemixData.tracks.length, 4, `${engineName}: Studio has four tracks for the selected song`);
+    types.length, { timeout: 20_000 });
+    assert.equal(studioRemixData.tracks.length, types.length, `${engineName}: Studio has four tracks for the selected song`);
     const studioVocalTrack = studioRemixData.tracks.find(track => track.name.includes("vocals"));
     assert.equal(studioVocalTrack?.stemAssetId, "b-vocals",
       `${engineName}: Studio references the donor audio rather than the replaced original vocal`);
@@ -4208,7 +4231,7 @@ try {
       `${engineName}: the handoff opens the Studio presentation`);
     assert.deepEqual(await page.evaluate(() => window.audioProbe.pageErrors), [],
       `${engineName}: session controls and the handoff do not raise browser errors`);
-    console.log(`PASS: ${engineName} play/pause freezes and resumes real audio; queue addition, isolation, live donor audio, and Studio handoff state verified.`);
+    console.log(`PASS: ${engineName} play/pause freezes and resumes real audio; ${exactInitialMode?"":"queue addition, "}isolation, live donor audio, and Studio handoff state verified.`);
   } else if (timingOnly) {
     session.tracks = pitchAcceptanceTrackSnapshot;
     session.swaps = [];

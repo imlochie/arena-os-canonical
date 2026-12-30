@@ -22,8 +22,8 @@ export async function readVerifiedNativeRecoveryRange(path:string,binding:Recove
   const header=Buffer.alloc(44);await readAllAt(file,header,0,signal);
   if(canonicalStemPcmGeometry(header,size)?.frames!==binding.frames)throw Error("Native recovery source geometry changed.");
   if(!verified.has(key)){
-   const hash=createHash("sha256");
-   for(let at=0;at<size;at+=1048576){const block=Buffer.alloc(Math.min(1048576,size-at));await readAllAt(file,block,at,signal);hash.update(block);}
+   const hash=createHash("sha256"),scratch=Buffer.alloc(Math.min(1048576,size));
+   for(let at=0;at<size;at+=scratch.length){const block=scratch.subarray(0,Math.min(scratch.length,size-at));await readAllAt(file,block,at,signal);hash.update(block);}
    if(hash.digest("hex")!==binding.checksumSha256||await identity()!==key)throw Error("Native recovery source checksum changed.");
    verified.set(key,true);if(verified.size>32)verified.delete(verified.keys().next().value!);
   }

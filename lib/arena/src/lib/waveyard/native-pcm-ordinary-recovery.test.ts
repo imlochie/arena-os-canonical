@@ -19,3 +19,28 @@ for(const count of [4,6]){
  }finally{clock.stop();}
  });
 }
+for(const count of [4,6]){
+ test(`long ordinary ${count}-role first play admits only bounded range windows and bounded sample buffers`,async()=>{
+  const duration=900,totalFrames=R*duration,totalBytes=44+totalFrames*4;
+  const roles=["vocals","drums","bass","other","guitar","piano"].slice(0,count),bank:OrdinaryRecoveryBank={sourceAssetId:"source",localRangeAvailable:true,stems:roles.map((role,i)=>({id:role,role,sourceAssetId:"source",separationJobId:"long",frames:totalFrames,checksumSha256:String(i).repeat(64)}))};
+  const header=wav(1,1).subarray(0,44),h=new DataView(header.buffer,header.byteOffset,header.byteLength);h.setUint32(4,totalBytes-8,true);h.setUint32(40,totalFrames*4,true);
+  let bytes=0,largest=0;const scheduled:{node:any,at:number}[]=[],node=(ctx:any)=>({context:ctx,connect(){},disconnect(){}});
+  const ctx:any={state:"running",currentTime:0,createChannelSplitter(){return node(ctx)},createChannelMerger(){return node(ctx)},createBuffer(channels:number,length:number,sampleRate:number){const planes=Array.from({length:channels},()=>new Float32Array(length));return {numberOfChannels:channels,length,sampleRate,getChannelData:(i:number)=>planes[i]};},createBufferSource(){const src:any={...node(ctx),buffer:null,onended:null,start(at:number){scheduled.push({at,node:src});},stop(){}};return src;}};
+  const fetcher:typeof fetch=async(url,init)=>{const u=new URL(String(url),"http://local"),i=roles.indexOf(u.pathname.split("/").at(-1)!);assert(i>=0);const binding=recoveryBindingKey(bank.stems[i]!);const range=new Headers(init?.headers).get("range")!,[start,end]=range.slice(6).split("-").map(Number) as [number,number];assert.equal(u.searchParams.get("nativeRecovery"),binding);const n=end-start+1;assert.ok(n<=R*2*4&&end<totalBytes);bytes+=n;largest=Math.max(largest,n);return new Response(start===0?header:new Uint8Array(n),{status:206,headers:{"Content-Range":`bytes ${start}-${end}/${totalBytes}`,"X-Waveyard-Native-Recovery":binding}});};
+  const lanes=roles.map(id=>({id,url:"/api/assets/"+id,input:node(ctx) as unknown as AudioNode}));const clock=new NativePcmBankClock(ctx,()=>assert.fail("bounded fixture should not fault"),()=>{},fetcher);
+  try{
+   const origin=await clock.start(lanes,890.000,bank);assert.equal(origin.startFrame,R*890);assert.equal(clock.scheduledSourceCount,2);
+   assert.equal(bytes,count*(44+R*4*4));assert.equal(largest,R*2*4);
+   // Real timer prepares a third lookahead window, then releases elapsed
+   // windows; never allocate anything proportional to the 900s extent.
+   ctx.currentTime=origin.contextTime+.5;await new Promise(r=>setTimeout(r,180));
+   assert.ok(clock.scheduledSourceCount<=3&&clock.scheduledSourceCount>=2);
+   for(const s of scheduled)if(s.at+2<origin.contextTime+2.1&&s.node.onended)s.node.onended();
+   ctx.currentTime=origin.contextTime+2.1;await new Promise(r=>setTimeout(r,180));
+   assert.ok(clock.scheduledSourceCount<=3);
+   const active=scheduled.filter(s=>s.node.buffer!==null);
+   assert.ok(active.reduce((sum,s)=>sum+s.node.buffer.length*s.node.buffer.numberOfChannels*4,0)<=3*R*2*count*2*4);
+   assert.ok(bytes<count*R*4*10);
+  }finally{clock.stop();}
+ });
+}

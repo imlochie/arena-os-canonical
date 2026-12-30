@@ -492,6 +492,22 @@ remain pinned. Managed preparation now explicitly provides setuptools
 and installation checks. This is a reproduced engine dependency issue,
 not a different model or a musical verdict.
 
+The exact Tipsy production Deep4 run then completed on CPU (402.6s)
+with all four complete 7,555,072-frame stems, canonical role checksums and
+no model substitution. The original low end deficit improved from
+-4.666/-3.453 dB to -0.962/-0.752 dB in the two original halves.
+The actual same-source database/route bank audit selected the independent
+Deep job as the measured alternate; the same People-drum arrangement
+preserved explicit source jobs, independently edited/restored Bass pan,
+and exported at the exact new preview length. In 17 equal timeline
+windows of the first native pass, the audible output's RMS-normalized
+35–140 Hz band increased by a median 2.09 dB, while 2–8 kHz decreased
+1.88 dB relative to broadband. This is a concrete spectral improvement
+in low end, not proof of subjectively stronger percussion or equal
+source timing: the new bank also changed the fitted donor duration
+slightly. People remains sparse at 21% of the native drum impact rate.
+Do not send that rejected configuration as a listening win.
+
 The ordinary product now provides a read-only rhythm bank audit for
 either source, not only the backing picker. A verified alternate
 recommendation can select the complete alternate only if the exact
@@ -519,6 +535,61 @@ study with fixed control shifts did not establish robust multi-band
 held-out coverage in any of five independent source recordings.
 Do not relax the previous phase proof or replace rate on these
 unverified local observations.
+
+SUP52 selected a new native Deep Tipsy backing with Contact percussion
+from a fixed source-only ranking across five untried donor choices
+(relative impact density, spectral body/high tone, tempo and complete
+length). Contact had no strong source texture contrast and approximately
+1.166x native low-impact density. Actual ordinary 11,092,678-frame
+preview, editable independent Bass pan and restoration, exact-length
+export (.358 PCM16 levels) pass without a new source texture warning.
+The independently refined accepted rate is 1.04504. In 16 of 19
+qualified 12-second windows the measured third-subdivision phase is
+within a median 28ms, maximum 52ms; full and doubled beat did not qualify.
+An independent training-only +35ms delay reduced held-out third-pulse
+median from 28.8 to 12.2ms, but 11/49 band observations regressed by
+more than 10ms and relative retained-bass phase worsened from 12.7
+to 47.5ms. Reject this seemingly better timing correction: the bass
+relationship matters more than minimizing one drum-to-drum phase.
+Preserve the ordinary version for further matched musical evaluation;
+no listening success or full beat ordinal established.
+
+## Opt-in verified original sample clock
+
+A synchronous four-channel generated AudioWorklet diagnostic exposed
+real native output discontinuities even when DOM clocks reported equal:
+one run matched 118/147 source windows across all roles, including seven
+nearly silent Other windows. This does not identify the actual playback
+coordinates in an earlier hosted snapshot. A separate user-controlled
+verified original clock now exists on eligible local WebKit unity banks.
+It defaults Off, persists only an explicit local preference, and leaves
+noneligible/remote and preselected nonunity/key/saved-lead playback on
+the existing native route. It is not a global replacement for transformed
+playback. User can opt out from the same player control before starting.
+
+The exact local source range capability is authenticated and validates
+asset/source/job/role/whole-file SHA, canonical header and frame bounds
+before delivering bounded reads. Actual fresh production-mode database
+fixtures verified four and six role banks, rejected missing-token,
+wrong owner, wrong checksum and mutated same-size files, and accepted
+restored exact bytes. Generated 900s admission avoids full source
+materialization; at most three scheduled multichannel buffers, six-role
+Float32 payload 12.7 MB (other overhead excluded). No claim of physical
+laptop disk or memory performance.
+
+Final actual generated WebKit opted-in four and six public controls
+passed exact synchronous source samples (integrated rerun 77 x 2048
+frames per bank, maximum absolute sample error 1.83e-9, common frame
+offset zero), pause, resume, seek, individual isolation, donor change
+without interrupting retained roles, and independent editable Studio
+handoff. Separate preselected 1.2x tempo, +2 pitch and eligible opt-out
+tests preserve ordinary native URLs/preload and actual audible native
+playback. Touch emulation is not a physical iPhone. The separately
+observed native transformed-after-shared fault remains unresolved;
+six-role pointer isolation was impeded by a sticky header in a prior
+test; accessible keyboard control passed. Old strict matrix controls
+remain unchanged. This is a verified playback option, not a new
+mashup listening win or a universally reliable transformed clock.
 
 ## Highest-information next queue
 

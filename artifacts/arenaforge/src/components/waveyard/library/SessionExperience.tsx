@@ -182,7 +182,7 @@ interface SessionTrackItem {
   queueItemId: string | null;
   track: { id: string; title: string; artist: string; durationSeconds: number };
   sourceAssetId: string | null;
-  stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number; checksumSha256?:string;separationJobId?:string;pcmGeometry?:{frames:number;sampleRate:number;channels:number} }>;
+  stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number; checksumSha256?:string;separationJobId?:string;localExactPcmRange?:true;pcmGeometry?:{frames:number;sampleRate:number;channels:number} }>;
   mixCorrectionAssetId: string | null;
   playback: { assetIds: string[]; kind: "stems" | "source" } | null;
   playbackPreference: "source" | "stems" | null;
@@ -1090,6 +1090,8 @@ function SessionDeck({
   onEnded,
   audioAssetPool,
   mixCorrectionEnabled,
+  verifiedOriginalClock,
+  onVerifiedOriginalClock,
 }: {
   preview?: LeadPreview;
   savedBlend?: LeadPreview | null;
@@ -1163,6 +1165,8 @@ function SessionDeck({
   onEnded: (deckIndex: number, itemId: string) => void;
   audioAssetPool: SessionAudioAssetPool;
   mixCorrectionEnabled: boolean;
+  verifiedOriginalClock:boolean;
+  onVerifiedOriginalClock:(enabled:boolean)=>void;
 }) {
   const assetIds = useMemo(() => item?.playback?.assetIds ?? [], [item?.playback]);
   const duration = item?.track.durationSeconds ?? 0;
@@ -1198,7 +1202,17 @@ function SessionDeck({
   // pause the source that is currently audible.
   const nativeCorrectionBanks = useMemo(() => [item, stagingTarget].flatMap(nativeCorrectionBankFor), [item, stagingTarget]);
   const ordinaryRecoveryBanks = useMemo(() => [item,stagingTarget].flatMap(track=>{const bank=ordinaryRecoveryBankFor(track);return bank?[bank]:[];}),[item,stagingTarget]);
-  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks);
+  // A verified local ordinary bank is delivered through bounded PCM ranges.
+  // Keep HTML elements as independent native fallback controls/graph anchors,
+  // but do not eagerly fetch complete role blobs just to hold their metadata.
+  const webKitOriginalClock=useMemo(()=>typeof navigator!=="undefined"&&/AppleWebKit/i.test(navigator.userAgent)&&!/(Chrome|Chromium|Edg|OPR|CriOS|FxiOS)/i.test(navigator.userAgent),[]);
+  // Conservative opt-in: the exact first-play route is proven only for
+  // local unmodified WebKit banks. A preselected tempo/key/lead transform
+  // keeps the original native media preparation and playback policy.
+  const canUseOriginalClock=webKitOriginalClock&&!preview&&!savedBlend&&Math.abs(playbackRate*tempoMasterRate-1)<=1e-6&&keyShiftSemitones===0;
+  const preferOriginalClock=verifiedOriginalClock&&canUseOriginalClock;
+  const exactLocalIds=useMemo(()=>new Set(preferOriginalClock?ordinaryRecoveryBanks.filter(bank=>bank.localRangeAvailable===true).flatMap(bank=>bank.stems.map(stem=>stem.id)):[]),[ordinaryRecoveryBanks,preferOriginalClock]);
+  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks,preferOriginalClock);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const lead = preview ?? savedBlend;
   const comparing = !!lead;
@@ -1318,9 +1332,9 @@ function SessionDeck({
 
     const controller = new AbortController();
     let stale = false;
-    const shouldShare = activeRef.current
+    const shouldShare = (activeRef.current
       ? [...new Set([...stagedIds, ...reservedMediaIds])]
-      : transportIds;
+      : transportIds).filter(id=>!exactLocalIds.has(id)||stagedIds.includes(id));
     const acquire = (id: string, replace = false) => {
       if (!replace && (mediaAssetLeases.current.has(id) || reservedMediaStreamingFallbacks.current.has(id))) return;
       void audioAssetPool.acquireMediaUrl(`/api/assets/${id}`, controller.signal).then((lease) => {
@@ -1362,7 +1376,7 @@ function SessionDeck({
       unsubscribe();
       controller.abort();
     };
-  }, [audioAssetPool, reservedMediaIds, stagedIds, transportIds]);
+  }, [audioAssetPool, exactLocalIds, reservedMediaIds, stagedIds, transportIds]);
   useEffect(() => () => {
     for (const lease of mediaAssetLeases.current.values()) lease.release();
     mediaAssetLeases.current.clear();
@@ -1749,8 +1763,16 @@ function SessionDeck({
         const donorAssetId = swaps[stemType];
         const isStaged = stagedIds.includes(assetId);
         const mediaLease = mediaAssetLeases.current.get(assetId);
-        const streamAllowed = !reservedMediaIds.includes(assetId) || reservedMediaStreamingFallbacks.current.has(assetId);
-        const src = mediaLease?.src ?? (active && !isStaged && streamAllowed ? `/api/assets/${assetId}` : undefined);
+        const exactLocal=exactLocalIds.has(assetId)&&!isStaged;
+        const streamAllowed = exactLocal || !reservedMediaIds.includes(assetId) || reservedMediaStreamingFallbacks.current.has(assetId);
+        // A freshly selected, local exact bank needs no HTML decoder at all.
+        // Keep an already prepared/playing native src (e.g. a standby deck
+        // moving into the current position or explicit tempo/key fallback).
+        // The transport lazily attaches the same asset URL when native mode
+        // is actually requested; do not delete it on later React renders.
+        const existingSrc=mediaElements.current[assetId]?.getAttribute("src")||undefined;
+        const deferExactCurrent=exactLocal&&active&&!existingSrc&&!mediaLease;
+        const src = mediaLease?.src ?? (deferExactCurrent ? undefined : (active||exactLocal) && !isStaged && streamAllowed ? existingSrc??`/api/assets/${assetId}` : undefined);
         return (
           <audio
             key={assetId}
@@ -1763,7 +1785,7 @@ function SessionDeck({
               transport.register(assetId, element);
             }}
             src={src}
-            preload={!isStaged && nativeCorrectionBanks.some(bank => bank.nativeIds.length > 0 && (bank.correctionId === assetId || bank.nativeIds.includes(assetId))) ? "metadata" : "auto"}
+            preload={exactLocal||(!isStaged && nativeCorrectionBanks.some(bank => bank.nativeIds.length > 0 && (bank.correctionId === assetId || bank.nativeIds.includes(assetId)))) ? "metadata" : "auto"}
             onLoadedMetadata={(event) => {
               if (isStaged) {
                 void finishHandoff();
@@ -1866,7 +1888,8 @@ function SessionDeck({
       data-role={active ? "current" : "next"}
     >
       {mediaNodes}
-      {(item?.mixCorrectionAssetId||transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing") && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? item?.mixCorrectionAssetId?"Source reconstruction uses a shared sample clock.":"Recovered original stems use a verified shared sample clock." : transport.nativePcmStatus === "preparing" ? "Preparing the original stem clock." : transport.nativePcmNotice}</p>}
+      {active&&webKitOriginalClock&&ordinaryRecoveryBanks.some(bank=>bank.localRangeAvailable===true)&&<button type="button" className="button secondary" data-testid="verified-original-clock" aria-pressed={verifiedOriginalClock} disabled={transport.playing||transport.starting||!canUseOriginalClock} onClick={()=>onVerifiedOriginalClock(!verifiedOriginalClock)} title="Use the verified shared sample clock for local stems at their original tempo and key.">Verified original clock: {verifiedOriginalClock?"On":"Off"}</button>}
+      {(item?.mixCorrectionAssetId||transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing") && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? item?.mixCorrectionAssetId?"Source reconstruction uses a shared sample clock.":"Original stems use a verified shared sample clock." : transport.nativePcmStatus === "preparing" ? "Preparing the original stem clock." : transport.nativePcmNotice}</p>}
       {savedBlend && previewError && <p role="alert">{previewError}</p>}
       {loadingLayers && <p className="wy-deck-note" role="status">Preparing live layers — the current audio keeps playing.</p>}
       {stagingTarget?.playback?.kind === "source" && (
@@ -2366,6 +2389,8 @@ export default function SessionExperience({
   onClose?: () => void;
 }) {
   const audioAssetPool = useMemo(() => new SessionAudioAssetPool(), [sessionId]);
+  const [verifiedOriginalClock,setVerifiedOriginalClock]=useState<boolean>(()=>{try{return localStorage.getItem("waveyard-exact-original-clock-v1")==="1";}catch{return false;}});
+  const updateVerifiedOriginalClock=useCallback((enabled:boolean)=>{setVerifiedOriginalClock(enabled);try{localStorage.setItem("waveyard-exact-original-clock-v1",enabled?"1":"0");}catch{}},[]);
   useEffect(() => () => audioAssetPool.dispose(), [audioAssetPool]);
   const [session, setSession] = useState<SessionDetail | null>(null);
   // Presentation only: never change the host variant or remount the playback decks.
@@ -6816,6 +6841,8 @@ export default function SessionExperience({
       deckIndex,
       outputGroup: `session:${session.id}`,
       audioAssetPool,
+      verifiedOriginalClock,
+      onVerifiedOriginalClock:updateVerifiedOriginalClock,
       item,
       active: isActive,
       savedBlend: isActive ? savedLead : null,

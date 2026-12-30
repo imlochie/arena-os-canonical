@@ -18,3 +18,11 @@ test("each bounded read must echo immutable asset/source/role/checksum binding",
  let read=0;const fetcher=async(_u:any,init:any)=>{const [a,z]=init.headers.Range.slice(6).split("-").map(Number);return new Response(bytes.slice(a,z+1),{status:206,headers:{"Content-Range":`bytes ${a}-${z}/48`,"X-Waveyard-Native-Recovery":read++===0?binding:"different"}});};
  const reader=await openPcm16WavRangeReader("/api/assets/lane0",{fetch:fetcher,nativeRecoveryBinding:binding});await assert.rejects(()=>reader.readFrames({startFrame:0,frameCount:1}),/identity changed/);
 });
+test("first-play local exact clock requires complete local eligibility; remote/incomplete metadata neither upgrades nor changes identity",()=>{
+ const base=ordinaryRecoveryBankFor(item)!;assert.equal(base.localRangeAvailable,undefined);
+ const local=item.stems.map(s=>({...s,localExactPcmRange:true as const}));
+ const eligible=ordinaryRecoveryBankFor({...item,stems:local})!;assert.equal(eligible.localRangeAvailable,true);
+ assert.equal(ordinaryRecoveryBankKey(eligible),ordinaryRecoveryBankKey(base));
+ assert.equal(ordinaryRecoveryBankFor({...item,stems:local.map((s,i)=>i===0?{...s,localExactPcmRange:undefined}:s)})?.localRangeAvailable,undefined);
+ assert.equal(ordinaryRecoveryBankFor({...item,stems:local.map((s,i)=>i===0?{...s,checksumSha256:"invalid"}:s)}),null);
+});

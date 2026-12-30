@@ -113,6 +113,8 @@ export interface TrackStem {
   durationSeconds: number;
   /** Exact decoded PCM geometry when the stored canonical header is verified. */
   pcmGeometry?: StemPcmGeometry;
+  /** Local canonical geometry can request the authenticated byte-verified clock. */
+  localExactPcmRange?: true;
   checksumSha256?: string;
   separationJobId?: string;
 }
@@ -745,10 +747,10 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
   // to substitute the newer separation. Preserve current-bank compatibility.
   if(pinned?.historical && exactBankSeconds===null)return null;
   if(pin && !(await Promise.all(stemBank.map(stem=>storage.exists(stem.storageKey)))).every(Boolean))return null;
-  const toTrackStem = ({ id, stemType, engine, durationSeconds, checksumSha256, separationJobId }: typeof stemRows[number]): TrackStem => {
+  const toTrackStem = ({ id, stemType, engine, durationSeconds, checksumSha256, separationJobId, storageKey }: typeof stemRows[number]): TrackStem => {
     const pcmGeometry = geometries.get(id);
     return { id, stemType, engine, durationSeconds: pcmGeometry ? pcmGeometry.frames / pcmGeometry.sampleRate : durationSeconds,
-      ...(pcmGeometry ? { pcmGeometry, ...(checksumSha256 && /^[a-f0-9]{64}$/.test(checksumSha256) ? {checksumSha256,separationJobId} : {}) } : {}) };
+      ...(pcmGeometry ? { pcmGeometry, ...(checksumSha256 && /^[a-f0-9]{64}$/.test(checksumSha256) ? {checksumSha256,separationJobId,...(storage.getLocalPath(storageKey)?{localExactPcmRange:true as const}:{})} : {}) } : {}) };
   };
   const visibleStemRows = stemBank.filter((stem) => stem.stemType !== "mix-correction").map(toTrackStem);
   const alternateStems = alternateRows.map(toTrackStem);
