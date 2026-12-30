@@ -26,6 +26,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const [balance,setBalance]=useState<NativeBalanceChoice>("vocal-space");
  const [bassPreparation,setBassPreparation]=useState<NativeBassPreparationChoice>("auto");
  const [inspectGroove,setInspectGroove]=useState(false);
+ const [drumLeadIn,setDrumLeadIn]=useState(false);
  const [vocalEnding,setVocalEnding]=useState<NativeVocalArrangementChoice>("auto");
  const [manualCue,setManualCue]=useState<number|null>(null);
  const [repeatCue,setRepeatCue]=useState<number|null>(null);
@@ -66,6 +67,8 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  useEffect(()=>{if(choice==="bed-vocal-deep"&&(vocalEnding==="auto"||vocalEnding==="opening"||vocalEnding==="breakdown"||balance==="deep-vocal"&&vocalEnding==="once"))setVocalEnding("repeat");},[choice,balance,vocalEnding]);
  useEffect(()=>{if(choice!=="bed-vocal"||vocalEnding==="opening"||vocalEnding==="breakdown")setManualCue(null);},[choice,vocalEnding]);
  useEffect(()=>{if(choice!=="bed-vocal"||vocalEnding!=="repeat")setRepeatCue(null);},[choice,vocalEnding]);
+ useEffect(()=>{if(choice!=="vocal-drums")setDrumLeadIn(false);},[choice]);
+ useEffect(()=>{setDrumLeadIn(false);},[bankSelection,bankRefresh]);
  const enabled=!disabled&&vocalsId!==bedId&&Boolean(vocalsId&&bedId)&&Boolean(banks?.nativeBankFingerprint);
  const clearComparison=()=>{
   comparisonAudio.current?.pause();
@@ -88,7 +91,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  // Component is keyed by source identity in MashupStudio. Dispose async work
  // and object URLs if either selected track changes or the view closes.
  useEffect(()=>()=>{generation.current++;requestRef.current?.abort();if(urlRef.current)URL.revokeObjectURL(urlRef.current);if(comparisonRef.current)URL.revokeObjectURL(comparisonRef.current.url);frequencyAudio.current?.pause();if(frequencyUrl.current)URL.revokeObjectURL(frequencyUrl.current);onBusyChange?.(false);},[onBusyChange]);
- async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false,endingOverride?:NativeVocalArrangementChoice,manualCueOverride?:number|null,repeatCueOverride?:number|null){
+ async function run(action:"plan"|"render"|"save",choiceOverride?:NativeRoleChoice,renderAfterPlan=false,endingOverride?:NativeVocalArrangementChoice,manualCueOverride?:number|null,repeatCueOverride?:number|null,drumLeadInOverride?:boolean){
   // Freeze the exact selected roles and mix balance for this whole request
   // chain. React state may not update until after the first fetch begins.
   if(!enabled||busy||action!=="plan"&&!result||action==="save"&&(!preview||saved))return;
@@ -97,8 +100,9 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   const requestedRepeat=requestedChoice==="bed-vocal"&&requestedEnding==="repeat"&&requestedCue===null?(repeatCueOverride!==undefined?repeatCueOverride:endingOverride!==undefined&&endingOverride!==vocalEnding?null:repeatCue):null;
   if(requestedChoice==="bed-vocal-deep"&&(requestedEnding==="opening"||requestedEnding==="once"&&balance==="deep-vocal")){setError("For a Deep instrumental outro choose original levels and Complete vocal once; measured opening is available on Standard backing only.");return;}
   if(!allowedChoices.includes(requestedChoice)){setError("Choose a supported stem arrangement for the selected separation banks.");return;}
-  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,(requestedEnding==="once"||requestedEnding==="opening"),requestedEnding==="opening",requestedCue,requestedRepeat,(requestedEnding==="auto"||requestedEnding==="breakdown"),requestedEnding==="breakdown"),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
-  if(action==="plan"){invalidate(Boolean(comparisonRef.current&&comparisonRef.current.scope===nativeVocalComparisonScope(payload)));choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);}
+  const requestedDrumLeadIn=requestedChoice==="vocal-drums"&&(drumLeadInOverride??drumLeadIn);
+  const payload={...nativeSourceAuditionPayload(vocalsId,bedId,requestedChoice,balance,banks?.nativeBankFingerprint??undefined,bassPreparation,bankSelection,(requestedEnding==="once"||requestedEnding==="opening"),requestedEnding==="opening",requestedCue,requestedRepeat,(requestedEnding==="auto"||requestedEnding==="breakdown"),requestedEnding==="breakdown",false,false,false,requestedDrumLeadIn),...(action==="plan"&&inspectGroove?{nativeSourceSubdivisionContext:true}:{})};
+  if(action==="plan"){invalidate(Boolean(comparisonRef.current&&comparisonRef.current.scope===nativeVocalComparisonScope(payload)));choiceTouched.current=true;fromCurrentChoices.current=Boolean(choiceOverride);if(choiceOverride)setChoice(choiceOverride);setDrumLeadIn(requestedDrumLeadIn);}
   const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy(action);onBusyChange?.(true);setError(null);
   try{
    const url=`/api/waveyard/projects/${projectId}/mashup`;
@@ -355,6 +359,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    <label>Mix balance <select aria-label="Native audition balance" value={balance} disabled={Boolean(busy)} onChange={e=>{invalidate();setBalance(e.target.value as NativeBalanceChoice);if(e.target.value==="deep-vocal"&&vocalEnding!=="repeat")setVocalEnding("repeat");}}>
     <option value="vocal-space">Vocal space (measured overlap)</option><option value="source-level">Match source role levels</option><option value="unity">Original stem levels</option><option value="deep-vocal" disabled={choice!=="bed-vocal-deep"}>Deep: lift buried vocal only</option>
    </select></label>
+   {choice==="vocal-drums"&&<label><input type="checkbox" aria-label="Keep original drum lead-in when incoming drums are quiet" checked={drumLeadIn} disabled={!enabled||Boolean(busy)} onChange={e=>{invalidate();setDrumLeadIn(e.target.checked);}}/> Keep original drum lead-in when incoming drums are quiet <small>(separate editable lane; only if actual donor silence is measured)</small></label>}
    {choice==="vocal-drums-bass"&&<label>Bass preparation <select aria-label="Native bass preparation" value={bassPreparation} disabled={Boolean(busy)} onChange={e=>{invalidate();setBassPreparation(e.target.value as NativeBassPreparationChoice);}}>
     <option value="auto">Automatic (verified timing)</option><option value="legacy">Original preparation (compare)</option>
    </select></label>}
@@ -414,6 +419,8 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
    {plan.nativeRhythmSourceBudget?.status==="measured-loss"&&<div role="alert" data-testid="native-rhythm-source-budget-warning"><p><b>Low-end source loss:</b> {name(plan.nativeRhythmSourceBudget.sourceId)} loses {plan.nativeRhythmSourceBudget.halves?.map(h=>Math.abs(h.combinedDeltaDb).toFixed(1)).join(" / ")} dB in the separated original's two halves, before tempo or pitch fitting.</p><small>Try a complete Deep separation or a different source. Simply raising Bass may also raise bleed; the current stem choices and levels remain unchanged.</small></div>}
    {plan.nativeRhythmSourceBudget?.deepInstrumentSupport?.length? <div role="status" data-testid="native-deep-instrument-low-support"><p><b>Keep the full backing:</b> The Guitar/Piano lanes contribute measurable low end together in {plan.nativeRhythmSourceBudget.deepInstrumentSupport.map(h=>h.half===0?"the first half":"the second half").join(" and ")}. Leaving those two lanes out would reduce the backing low end by {plan.nativeRhythmSourceBudget.deepInstrumentSupport.map(h=>h.contributionDb.toFixed(1)).join(" / ")} dB.</p><small>All five backing lanes are retained on their original clock. This is source energy evidence, not a Bass note or pitch judgment.</small></div>:null}
    {plan.nativeFusedBass&&<p data-testid="native-fused-bass-proof">Automatic bass preparation verified pitch, matched drum and bass attacks throughout the complete source, and checked quiet intervals before fitting. Audition for musical feel.</p>}
+   {result.recommendedDrumLeadIn&&<div role="status" data-testid="native-drum-lead-in-recommendation"><p><b>Try a native drum lead-in:</b> The incoming Drums remain quiet until {format(result.recommendedDrumLeadIn.lanes[0]!.cutoffMs/1000)} while the original groove is active. Your drum selection is unchanged.</p><button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void run("plan",undefined,true,undefined,undefined,undefined,true)}>Audition measured drum lead-in</button></div>}
+   {plan.nativeDrumLeadIn&&<div role="status" data-testid="native-drum-lead-in-result"><p>The original Drums fade out before the incoming drummer enters at {format(plan.nativeDrumLeadIn.lanes[0]!.cutoffMs/1000)}. Both are separately editable; the full incoming performance and later timing stay unchanged.</p><button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void run("plan",undefined,true,undefined,undefined,undefined,false)}>Audition incoming drums alone</button></div>}
    {plan.nativeDrumEntry&&<p data-testid="native-drum-entry">Measured drum pocket correction: {(plan.nativeDrumEntry.entryAdjustmentFrames/44.1).toFixed(0)} ms entry adjustment. Independently checked rendered drum timing against the native pulse and bass in every quarter; audition for musical feel.</p>}
    {!plan.nativeDrumEntry&&plan.roles.some(r=>r.role==="drums"&&!r.native)&&<p role="status" data-testid="native-drum-entry-unverified">No independently verified drum-pocket correction was selected. Audition the fitted drums against the retained groove before saving.</p>}
    {plan.nativeBackingRestart&&<p data-testid="native-backing-restart">Measured backing restart: {(plan.nativeBackingRestart.gapFrames/44.1).toFixed(0)} ms of additional quiet space before all five backing stems restart together. The full first pass and incoming vocal are preserved.</p>}

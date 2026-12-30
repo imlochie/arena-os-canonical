@@ -60,16 +60,18 @@ export function measureDrumRoleProfile(pcm:Float32Array,bpm:number):DrumRoleProf
  const n=env[0].length,profile=(lo:number,hi:number)=>({low:bandProfile(env[0],bpm,lo,hi),body:bandProfile(env[1],bpm,lo,hi),high:bandProfile(env[2],bpm,lo,hi)});
  return {bpm,frames,full:profile(0,n),quarters:Array.from({length:4},(_,q)=>profile(Math.floor(n*q/4),Math.floor(n*(q+1)/4)))};
 }
-export type DrumRoleContrast={version:"native-drum-source-contrast-v1";native:DrumRoleProfile;donor:DrumRoleProfile;status:"sparse-low-impact"|"dense-low-impact"|"different-drum-body"|"no-strong-contrast";lowImpactRatio:number;bodyRelativeDeltaDb:number;highRelativeDeltaDb:number;supportingQuarters:number};
+export type DrumRoleContrast={version:"native-drum-source-contrast-v1";native:DrumRoleProfile;donor:DrumRoleProfile;status:"sparse-low-impact"|"dense-low-impact"|"different-drum-body"|"different-drum-high"|"no-strong-contrast";lowImpactRatio:number;bodyRelativeDeltaDb:number;highRelativeDeltaDb:number;supportingQuarters:number;bodyContrastQuarters?:number;highContrastQuarters?:number};
 export function describeDrumRoleContrast(native:DrumRoleProfile,donor:DrumRoleProfile):DrumRoleContrast{
  const n=native.full,d=donor.full,lowImpactRatio=d.low.eventsPerBeat/Math.max(.001,n.low.eventsPerBeat);
  const delta=(a:DrumRoleQuarter,b:DrumRoleQuarter,band:"body"|"high")=>(b[band].rmsDb-b.low.rmsDb)-(a[band].rmsDb-a.low.rmsDb);
  const sparse=(a:DrumRoleQuarter,b:DrumRoleQuarter)=>a.low.eventsPerBeat>=.65&&a.low.peakDb>-35&&b.low.peakDb>-35&&b.low.eventsPerBeat<=a.low.eventsPerBeat*.45&&
   b.low.activeFraction<=a.low.activeFraction*.65&&b.low.gapP90Beats!==null&&a.low.gapP90Beats!==null&&b.low.gapP90Beats>=Math.max(2.5,a.low.gapP90Beats*1.7);
- const tonal=(a:DrumRoleQuarter,b:DrumRoleQuarter)=>a.low.peakDb>-35&&b.low.peakDb>-35&&a.high.peakDb>-45&&delta(a,b,"body")<=-6&&delta(a,b,"high")<=-6;
- const sparseQuarters=native.quarters.filter((a,i)=>sparse(a,donor.quarters[i]!)).length,denseQuarters=donor.quarters.filter((a,i)=>sparse(a,native.quarters[i]!)).length,tonalQuarters=native.quarters.filter((a,i)=>tonal(a,donor.quarters[i]!)).length;
- const status=lowImpactRatio<=.5&&sparseQuarters>=3?"sparse-low-impact":lowImpactRatio>=2&&denseQuarters>=3?"dense-low-impact":delta(n,d,"body")<=-6&&delta(n,d,"high")<=-6&&tonalQuarters>=3?"different-drum-body":"no-strong-contrast";
- return {version:"native-drum-source-contrast-v1",native,donor,status,lowImpactRatio,bodyRelativeDeltaDb:delta(n,d,"body"),highRelativeDeltaDb:delta(n,d,"high"),supportingQuarters:status==="sparse-low-impact"?sparseQuarters:status==="dense-low-impact"?denseQuarters:status==="different-drum-body"?tonalQuarters:0};
+ const tonal=(a:DrumRoleQuarter,b:DrumRoleQuarter,k:"body"|"high")=>a.low.peakDb>-35&&b.low.peakDb>-35&&a[k].peakDb>-45&&delta(a,b,k)<=-6;
+ const sparseQuarters=native.quarters.filter((a,i)=>sparse(a,donor.quarters[i]!)).length,denseQuarters=donor.quarters.filter((a,i)=>sparse(a,native.quarters[i]!)).length;
+ const bodyContrastQuarters=native.quarters.filter((a,i)=>tonal(a,donor.quarters[i]!,"body")).length,highContrastQuarters=native.quarters.filter((a,i)=>tonal(a,donor.quarters[i]!,"high")).length;
+ const body=delta(n,d,"body")<=-6&&bodyContrastQuarters>=3,high=delta(n,d,"high")<=-6&&highContrastQuarters>=3;
+ const status=lowImpactRatio<=.5&&sparseQuarters>=3?"sparse-low-impact":lowImpactRatio>=2&&denseQuarters>=3?"dense-low-impact":body?"different-drum-body":high?"different-drum-high":"no-strong-contrast";
+ return {version:"native-drum-source-contrast-v1",native,donor,status,lowImpactRatio,bodyRelativeDeltaDb:delta(n,d,"body"),highRelativeDeltaDb:delta(n,d,"high"),bodyContrastQuarters,highContrastQuarters,supportingQuarters:status==="sparse-low-impact"?sparseQuarters:status==="dense-low-impact"?denseQuarters:status==="different-drum-body"?bodyContrastQuarters:status==="different-drum-high"?highContrastQuarters:0};
 }
 /** Exact selected role only, unchanged native bass/vocal/other. Different
  * source textures are a musical contrast, not proof of bad separation or a
@@ -86,8 +88,13 @@ export function inspectNativeDrumRoleContrast(plan:NativeRoleClockPlan,nativeDru
  return a&&r?describeDrumRoleContrast(a,r):null;
 }
 export function drumRoleContrastNotice(c:DrumRoleContrast){
- if(c.status==="sparse-low-impact")return "Drum texture contrast: incoming drums have "+Math.round(c.lowImpactRatio*100)+"% of the original strong low-frequency impacts per beat, with markedly longer gaps in "+c.supportingQuarters+" of four source quarters. The retained Bass and original groove may need those accents. Try a different drummer or audition the donor's linked Drums + Bass. This is measured source texture, not a listening verdict or a separation diagnosis.";
- if(c.status==="dense-low-impact")return "Drum texture contrast: incoming drums have "+c.lowImpactRatio.toFixed(1)+" times as many strong low-frequency impacts per beat as the original, with substantially less space between impacts in "+c.supportingQuarters+" of four source quarters. This may change the feel of the retained Bass and vocal. Audition the linked Drums + Bass or different drummer; the selected drums stay unchanged. This is source texture, not a verified timing defect.";
- if(c.status==="different-drum-body")return "Drum texture contrast: compared with the low-frequency band, the incoming source has "+Math.abs(c.bodyRelativeDeltaDb).toFixed(1)+" dB less mid-low drum body and "+Math.abs(c.highRelativeDeltaDb).toFixed(1)+" dB less high-frequency definition across the performance. The selected drums are unchanged. Audition the tone, a different bank, or a paired Drums + Bass alternative; this does not prove separation loss.";
+ if(c.status==="sparse-low-impact")return "Drum texture contrast: the selected incoming drum estimate has "+Math.round(c.lowImpactRatio*100)+"% of the original strong low-frequency impacts per beat, with markedly longer gaps in "+c.supportingQuarters+" of four source quarters. The retained Bass and original groove may need those accents. Try a different drummer or audition the donor's linked Drums + Bass. The isolated-bank texture can reflect both the original rhythm and separation. This is not a listening verdict or separation diagnosis.";
+ if(c.status==="dense-low-impact")return "Drum texture contrast: the selected incoming drum estimate has "+c.lowImpactRatio.toFixed(1)+" times as many strong low-frequency impacts per beat as the original, with substantially less space between impacts in "+c.supportingQuarters+" of four source quarters. This may change the feel of the retained Bass and vocal. Audition the linked Drums + Bass or different drummer; the selected drums stay unchanged. This isolated-bank texture can reflect the separation model; it is not a verified timing defect.";
+ if(c.status==="different-drum-body"||c.status==="different-drum-high"){
+  const quantities:string[]=[];
+  if(c.status==="different-drum-body")quantities.push(Math.abs(c.bodyRelativeDeltaDb).toFixed(1)+" dB less mid-low drum body");
+  if(c.status==="different-drum-high"||c.highRelativeDeltaDb<=-6&&(c.highContrastQuarters??0)>=3)quantities.push(Math.abs(c.highRelativeDeltaDb).toFixed(1)+" dB less high-frequency energy");
+  return "Drum texture contrast: compared with its low-frequency band, the selected incoming drum estimate has "+quantities.join(" and ")+" across the performance. The isolated estimates may allocate percussion differently across models. Audition a complete alternate bank or a paired Drums + Bass alternative; this does not prove separation loss.";
+ }
  return null;
 }

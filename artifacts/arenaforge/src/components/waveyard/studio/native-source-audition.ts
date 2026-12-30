@@ -1,3 +1,4 @@
+import {validNativeDrumLeadIn,type NativeRhythmIntroSupport} from "@workspace/arena/lib/waveyard/studio/native-rhythm-intro-geometry";
 import {validateNativeSelectedInstrumentClockPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock-geometry";
 import {validateNativeMelodicPairRepeat} from "@workspace/arena/lib/waveyard/studio/native-melodic-pair-repeat-geometry";
 import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
@@ -112,11 +113,12 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false,breakdownOpening=false,selectedVocalFrequencyAudition=false,selectedVocalQuietArrangementAudition=false,selectedVocalOutroAudition=false){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false,breakdownOpening=false,selectedVocalFrequencyAudition=false,selectedVocalQuietArrangementAudition=false,selectedVocalOutroAudition=false,drumLeadIn=false){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
  if(!preset)throw Error("Choose a supported role preset.");
+ if(drumLeadIn&&(choice!=="vocal-drums"||!hash(nativeBankFingerprint)))throw Error("A native drum lead-in needs a verified drum-only source arrangement.");
  if(selectedVocalOutroAudition&&(!selectedVocalQuietArrangementAudition||!selectedVocalFrequencyAudition))throw Error("Vocal outro requires the explicit quiet arrangement audition.");
  if(selectedVocalQuietArrangementAudition&&!selectedVocalFrequencyAudition)throw Error("Quiet arrangement requires the explicit frequency audition.");
  if(selectedVocalFrequencyAudition&&(choice!=="bed-vocal"||balance!=="unity"||!hash(nativeBankFingerprint)||vocalPlayOnce||grooveOpening||manualVocalEntryMs!==null||backingRepeatStartMs!==null||autoVocalEnding||breakdownOpening))throw Error("A selected-vocal frequency audition requires verified Standard source banks with original levels and no other timing edits.");
@@ -132,6 +134,7 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   ...(selectedVocalFrequencyAudition?{nativeSelectedVocalFrequencyAudition:true as const}:{}),
   ...(selectedVocalQuietArrangementAudition?{nativeSelectedVocalQuietArrangementAudition:true as const}:{}),
   ...(selectedVocalOutroAudition?{nativeSelectedVocalOutroAudition:true as const}:{}),
+  ...(drumLeadIn?{nativeDrumLeadIn:true as const}:{}),
   ...(autoVocalEnding?{nativeAutoVocalEnding:true as const}:{}),
   ...(breakdownOpening?{nativeVocalBreakdownOpening:true as const}:{}),
   ...(manualVocalEntryMs!==null?{nativeManualVocalEntryMs:manualVocalEntryMs}:{}),
@@ -177,7 +180,7 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativeSelectedVocalQuietArrangement?:QuietArrangementWitness;nativeSelectedVocalOutro?:SelectedVocalOutroWitness;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativeSelectedVocalQuietArrangement?:QuietArrangementWitness;nativeSelectedVocalOutro?:SelectedVocalOutroWitness;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedDrumLeadIn?:NativeRhythmIntroSupport;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
 export function verifiedInstrumentAlternative(body:NativeAuditionPlanReply|null){
@@ -271,6 +274,8 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if((body.nativeRolePlan.nativeFusedVocal||body.nativeRolePlan.roles.some(r=>r.renderMode==="fused-vocal-v1"))&&!validateFusedVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified fused vocal preparation.");
  if((body.nativeRolePlan.nativeMelodicGroupClock?.spectralClockRender||body.nativeRolePlan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(payload.nativeBassRenderMode==="legacy"||!validateNativeProtectedSpectralPlan(body.nativeRolePlan)))throw Error("The plan returned an unverified protected spectral group.");
  if(!validateNativeSelectedInstrumentClockPlan(body.nativeRolePlan))throw Error("The plan returned an unverified selected Instruments clock.");
+ if(Boolean(body.nativeRolePlan.nativeDrumLeadIn)!==Boolean(payload.nativeDrumLeadIn)||!validNativeDrumLeadIn(body.nativeRolePlan))throw Error("The plan returned a different or unverified native drum lead-in.");
+ if(body.recommendedDrumLeadIn&&(!validNativeDrumLeadIn(body.nativeRolePlan,body.recommendedDrumLeadIn)||body.nativeRolePlan.nativeDrumLeadIn))throw Error("The suggested drum lead-in does not match this exact arrangement.");
  if(!validateNativeInstrumentSpectralPlan(body.nativeRolePlan))throw Error("The plan returned an unverified Instruments spectral preparation.");
  const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="triplet-drum-level-anchored-v1"&&!isDrumAttackRenderMode(r.renderMode)&&r.renderMode!=="drum-source-attack-gain-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1"&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  const fused=prepared[0];

@@ -31,3 +31,10 @@ test("no warning for stale selected stem identity or unrelated role geometry",()
  assert.equal(inspectNativeDrumRoleContrast(p.plan,a,b),null);
  assert.equal(measureDrumRoleProfile(new Float32Array(100),120),null);
 });
+
+test("independent body and high-band contrasts remain visible when the alternate bank restores just one",()=>{
+ const dullBody={...rich,body:{...rich.body,rmsDb:-38}},dullHigh={...rich,high:{...rich.high,rmsDb:-42}};
+ const b=describeDrumRoleContrast(profile(rich),profile(dullBody));assert.equal(b.status,"different-drum-body");assert.match(drumRoleContrastNotice(b)!,/8.0 dB less mid-low/);assert.doesNotMatch(drumRoleContrastNotice(b)!,/less high-frequency/);
+ const h=describeDrumRoleContrast(profile(rich),profile(dullHigh));assert.equal(h.status,"different-drum-high");assert.match(drumRoleContrastNotice(h)!,/9.0 dB less high-frequency/);
+ assert.equal(describeDrumRoleContrast(profile(rich),profile(dullBody,[rich,rich,dullBody,dullBody])).status,"no-strong-contrast");
+});

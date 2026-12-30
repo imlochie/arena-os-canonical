@@ -476,6 +476,8 @@
     "./lib/waveyard/studio/native-structured-rhythm-fit": "./src/lib/waveyard/studio/native-structured-rhythm-fit.ts",
     "./lib/waveyard/studio/native-structured-rhythm-geometry": "./src/lib/waveyard/studio/native-structured-rhythm-geometry.ts",
     "./lib/waveyard/studio/native-rhythm-intro-support": "./src/lib/waveyard/studio/native-rhythm-intro-support.ts",
+    "./lib/waveyard/studio/native-rhythm-intro-geometry": "./src/lib/waveyard/studio/native-rhythm-intro-geometry.ts",
+    "./lib/waveyard/studio/native-drum-lead-in": "./src/lib/waveyard/studio/native-drum-lead-in.ts",
     "./lib/waveyard/studio/native-coherent-pulse-batch": "./src/lib/waveyard/studio/native-coherent-pulse-batch.ts",
     "./lib/waveyard/studio/native-coherent-rhythm-group": "./src/lib/waveyard/studio/native-coherent-rhythm-group.ts",
     "./lib/waveyard/studio/native-rhythm-source-budget": "./src/lib/waveyard/studio/native-rhythm-source-budget.ts",

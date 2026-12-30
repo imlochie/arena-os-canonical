@@ -638,6 +638,99 @@ high in the measured SUP53 geometry; insufficient generalisation or
 perceptual evidence for listening parity. A wider class of target rhythms
 requires a separately justified mechanism, not relaxed thresholds.
 
+### EXP-033: drum-only structural lead-in, independently measured silence
+
+Follow-up to the three rejected unmatched Waveyard rhythm auditions. For
+SUP41 (People native vocal/Bass/Instruments × Hate or Glory incoming Drums),
+the two earlier listening files were judged out of time and disconnected;
+the listener noted the more promising musical concept, not an approved
+version. The previously rejected changed source-rate/entry/reprise candidate
+is not promoted. Its held-out doubled pulse metric improved, while the
+full-beat ordinal was inconclusive and several retained-role conflicts
+persisted.
+
+New source-conditioned attack study compared the archived exact ordinary
+and rejected preparations without tuning either. At fixed disjoint
+eight-second intervals, independently observed native Bass and Instruments
+attacks were compared to isolated original low/mid drum attacks that had
+previously coincided within 70 ms, then to the actual selected prepared
+drums, with a displaced quarter-beat control. Before the donor's measured
+entrance, both ordinary and rejected preparations retained **0/14** such
+Bass coincidences and **0/23** Instruments coincidences in held-out
+windows. After that entrance, original-pass counts remained weak (Bass
+14/39, Instruments 9/63 ordinary; Bass 14/39, Instruments 17/63 rejected
+candidate). Two-beat ordinal across the first and repeated native passes
+was unverified for both preparations. This is measured rhythmic context,
+not a universal requirement that bass and drums must share attacks.
+
+A distinct cause is structural, not a new BPM estimate. The exact actual
+incoming drum timeline remains quiet until **53.000 s**: maximum
+one-second RMS -46.33 dB, maximum protected short peak -33.29 dB; first
+protected transient and sustained drum activity at 53 s. The original
+native drummer is active in 81.1% of that opening. Offer a separate
+**explicit** native drum lead-in alternative only when the existing
+strict quiet/sustained activity detector and unchanged native source
+geometry agree; do not silently add back a discarded drum role. The
+original drums occupy their exact original timeline, fade for 302 ms
+before the incoming sustained entrance, and remain a separate editable
+Studio track. No donor samples are removed, no selected role placement,
+tempo, pitch or native reprise is altered, and every later sample is
+identical to the ordinary render on this case (same master gain). The
+actual 13,245,926-frame user-facing route verified ordinary preview
+unchanged byte-for-byte, explicit proposal, preview, Keep, cold reopen
+with five independent tracks and exact automation, independent Bass pan
+edit/restoration, and exact-length export (mean 0.350 PCM16 sample
+levels). The support track contributes measured energy in 43 seconds of
+the opening, not during the originally quiet first ten seconds. No
+perceptual verdict is asserted, and the remaining later rhythmic
+relationship is still unverified. Other source selections do not borrow
+the same proof; short gaps, early active donor, nonmatching role/source,
+or insufficient native activity refuse the explicit alternative.
+
+The explicit opening choice is now reproducible without song-specific
+overrides; silence must be re-measured against actual fitted output and
+receipt geometry. Ordinary audition and exact bank choice remain intact.
+This is an audio arrangement improvement in a demonstrated missing
+rhythmic opening, not evidence of full-song listening parity.
+
+### EXP-034: separated-model texture is not original drum truth
+
+Follow-up to rejected S34 (Helicopter × Lean On, incoming Drums only).
+Actual ordinary pre/post-preparation measurements: isolated donor bands
+changed only -0.35 to -0.90 dB; destructive actual role summation >3 dB
+occurred in 0–1.5% of selected low-frequency prominent attacks and 0%
+in 140–8000 Hz, median signed held-out summation delta <0.04 dB.
+Corroborated high-frequency native percussion bleed into both retained
+bank estimates was rare (0/114 and 1/63 held-out events). These do not
+establish a systematic preparation or phase-cancellation fault.
+
+Actual independently inferred complete Deep4 Lean On donor (10,175,488
+frames, canonical PCM, pinned production model) compared with exact
+archived Standard bank of the same original. In held-out quarters 2/4,
+isolated Drums 2–8 kHz power was +8.60/+9.28 dB, low -1.15/-1.18 dB,
+mid-low body +0.54/-0.67 dB relative to prior Standard. Complete role
+sum high-band level relative to the original improved from -3.72/-3.11
+to -2.19/-2.02 dB; gain-scaled original residual from -2.35/-3.51 to
+-24.25/-24.68 dB. On shared prominent high-band attack windows (176/180),
+Deep estimated drums correlated more strongly to the original (.950/.902
+vs .703/.654) and signed drum projection increased (.605/.541 vs
+.153/.113); retained-role projection changed only -.040/-.018. Displaced
+active-high controls also show some extra estimated percussion, so this
+does not prove isolated ground truth or justify a role transfer/automatic
+bank switch. A complete, explicitly selected alternate bank merits
+audition; tonal and pocket judgment remains with the listener.
+
+Measured product contrast compared with the same native Deep4 drummer:
+mixed-model body/high -9.54/-10.52 dB; same-model body/high -8.29/-1.41 dB,
+with body deficit corroborated across all four source quarters, high
+across none. Strong high contrast was largely a separation-estimate
+effect; persistent sparse/less-body character remains. The product now
+reports sustained body and high contrast separately and explicitly labels
+isolated-bank texture, not ground truth, so fixing one band does not
+erase a separately verified musical contrast. No fader or automatic
+source swap. Full matched ordinary alternate route and listener review
+remain separate acceptance tasks.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

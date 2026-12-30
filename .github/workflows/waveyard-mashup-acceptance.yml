@@ -137,6 +137,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-drum-source-attack-gain.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-structured-rhythm-geometry.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-intro-support.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-drum-lead-in.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-band-clock-evidence.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-attack-proof.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-recurring-vocal-harmony.test.ts \

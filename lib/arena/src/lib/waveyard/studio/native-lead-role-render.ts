@@ -3,6 +3,7 @@ import {verifyCompleteVocalOutroAudio,verifyCompleteVocalOutroBacking} from "./n
 import {validateNativeMelodicPairRepeat} from "./native-melodic-pair-repeat-geometry";
 import {verifyNativeMelodicPairRepeatSources,verifyNativeMelodicPairRepeatPrepared} from "./native-melodic-pair-repeat";
 import {validateNativeStructuredRhythm} from "./native-structured-rhythm-geometry";
+import {nativeRhythmIntroLanes,validNativeDrumLeadIn} from "./native-rhythm-intro-geometry";
 import {addNativeRhythmIntro,measureNativeRhythmIntroLane} from "./native-rhythm-intro-support";
 import {validateNativeRepeatedDrumPocket,repeatedDrumQuietEdges} from "./native-repeated-drum-pocket-geometry";
 import {FUSED_INSTRUMENT_SPECTRAL_MODE,fusedInstrumentSpectralEligible,validateNativeInstrumentSpectralPlan} from "./native-instrument-spectral-geometry";
@@ -219,7 +220,7 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
  verifyTripletRestartSource(plan,stems);
  if(!verifyNativeMelodicPairRepeatSources(plan,stems))throw Error("The verified melodic pair repeat no longer matches its source edges.");
  if(plan.deepVocalBalance?.status==="applied"||plan.nativeTonalOutroFade)throw Error("Native role automation requires the exact static renderer.");
- if(plan.nativeStructuredRhythm)throw Error("Structured rhythm support requires the exact static renderer.");
+ if(plan.nativeStructuredRhythm||plan.nativeDrumLeadIn!==undefined)throw Error("Rhythm lead-in support requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
  const tracks={} as Record<NativePhysicalRole,Float32Array>;const sum=new Float32Array(plan.durationFrames*2);
@@ -247,7 +248,8 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
  verifyTripletRestartSource(plan,stems);
  if(!verifyNativeMelodicPairRepeatSources(plan,stems))throw Error("The verified melodic pair repeat no longer matches its source edges.");
  if(!validateNativeStructuredRhythm(plan))throw Error("Invalid structured rhythm evidence.");
- const intro=plan.nativeStructuredRhythm?.intro.lanes??[];
+ if(!validNativeDrumLeadIn(plan))throw Error("Invalid explicit native drum lead-in evidence.");
+ const intro=nativeRhythmIntroLanes(plan);
  const balance=plan.deepVocalBalance;
  const changed=balance?.status==="applied";
  if(balance&&!plan.nativeDeepBacking||changed&&(!balance.points?.length||balance.points.length>1024||!Number.isFinite(balance.masterGain)||balance.masterGain!<=0||balance.masterGain!>1||

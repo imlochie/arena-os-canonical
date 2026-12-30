@@ -1,6 +1,8 @@
 import {inspectNativeDrumRoleContrast,drumRoleContrastNotice} from "@workspace/arena/lib/waveyard/studio/native-drum-role-contrast";
 import {fitNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-fit";
 import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
+import {proposeNativeDrumLeadIn} from "@workspace/arena/lib/waveyard/studio/native-drum-lead-in";
+import {nativeRhythmIntroLanes,validNativeDrumLeadIn,type NativeRhythmIntroSupport} from "@workspace/arena/lib/waveyard/studio/native-rhythm-intro-geometry";
 import {nativeRhythmIntroAutomation} from "@workspace/arena/lib/waveyard/studio/native-rhythm-intro-support";
 import {fitNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/native-repeated-drum-pocket";
 import {deriveNativePercussionBank} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
@@ -301,6 +303,7 @@ type MashupBody = {
   /** Explicit opt-in source clock for native-singer role swaps; never inferred from the number of picks. */
   nativeLeadSourceId?: unknown;
   nativeDeepBacking?: unknown;
+  nativeDrumLeadIn?: unknown;
   nativeVocalPlayOnce?: unknown;
   nativeAutoVocalEnding?: unknown;
   nativeVocalBreakdownOpening?: unknown;
@@ -1724,6 +1727,7 @@ const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof in
 const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
 const nativeDrumRoleContrastCache=new NativeAnalysisCache<ReturnType<typeof inspectNativeDrumRoleContrast>>(6);
+const nativeDrumLeadInCache=new NativeAnalysisCache<ReturnType<typeof proposeNativeDrumLeadIn>>(4);
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeTonalOutroCache=new NativeAnalysisCache<ReturnType<typeof fitNativeTonalOutroFade>>(4);
@@ -1937,6 +1941,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         || body.stemDecisions === undefined || body.layerStemTypes !== undefined || body.stemLayerMode !== undefined)) {
         return Response.json({error:"Native-source-clock requires an explicit full-length native source and independent role selections."},{status:422});
       }
+      if(body.nativeDrumLeadIn!==undefined&&(body.nativeDrumLeadIn!==true||body.nativeLeadSourceId!==vocalsId||body.nativeDeepBacking===true||
+        typeof body.nativeBankFingerprint!=="string"||!["plan","render","save"].includes(action)||(action!=="plan"&&typeof body.nativePlanFingerprint!=="string")))
+        return Response.json({error:"A native drum lead-in is an explicit full-length drum-only audition with verified bank and arrangement receipts."},{status:422});
       const quietKeep=action==="save"&&body.nativeSelectedVocalQuietArrangementAudition===true&&body.nativeSelectedVocalFrequencyAudition===true;
       if(body.nativeQuietPreviewWavSha256!==undefined&&(!quietKeep||typeof body.nativeQuietPreviewWavSha256!=="string"||!/^[a-f0-9]{64}$/.test(body.nativeQuietPreviewWavSha256)))
         return Response.json({error:"Only an explicit quiet arrangement Keep accepts its exact rendered WAV identity."},{status:422});
@@ -2179,6 +2186,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const ordinarySourceBudgets:{position:"native"|"incoming";budget:NativeRhythmSourceBudget}[]=[];
         const coherentGroupRequested=!deepBacking&&roles.vocals===nativeLeadId&&roles.other===nativeLeadId&&roles.drums!==nativeLeadId&&roles.bass===roles.drums;
         const physicalDrumRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===1&&replacementRoles[0]==="drums";
+        if(body.nativeDrumLeadIn===true&&!physicalDrumRequested)return Response.json({error:"Native drum lead-in requires only the incoming Drums role, with the original vocal, Bass and Instruments retained."},{status:422});
         const physicalOriginals:PhysicalSourcePulse[]=[];
         const deepRateWitnesses:DeepRateWitness[]=[];
         const instrumentRateWitnesses:InstrumentPhysicalWitness[]=[];
@@ -2901,7 +2909,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!verified)return Response.json({error:"The selected Instruments pulse is credible, but the actual prepared role and quiet reprise did not independently verify their complete target pocket and retained harmonic support."},{status:422});
           plan=verified;
         }
+        let recommendedDrumLeadIn:NativeRhythmIntroSupport|null=null;
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&(action==="plan"||body.nativeDrumLeadIn===true)){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-drum-lead-in-v1",base,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
+          try{
+            const proof=nativeDrumLeadInCache.remember(key,()=>proposeNativeDrumLeadIn(base,nativeOriginalDrums!,donorDrums!),v=>!!v);
+            if(proof&&body.nativeDrumLeadIn===true)plan={...plan,nativeDrumLeadIn:proof};
+            else if(proof)recommendedDrumLeadIn=proof;
+          }catch{/* No lead-in when actual quiet source evidence is unavailable. */}
+        }
+        if(body.nativeDrumLeadIn===true&&(!plan.nativeDrumLeadIn||!validNativeDrumLeadIn(plan)))
+          return Response.json({error:"The actual incoming Drums do not verify a long quiet opening with sustained native drum activity. Keep the original drum-only selection."},{status:422});
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeDrumLeadIn)subdivisionWarnings.push("Explicit drum lead-in: the original native Drums support the incoming drummer's measured quiet opening, fade out before its first sustained attack, and remain a separate editable lane. The complete incoming performance stays intact; later rhythmic and harmonic fit is not certified.");
         if(plan.nativeSelectedInstrumentClock)subdivisionWarnings.push("Selected Instruments: independently measured original and isolated selected Instruments support the physical role clock; actual prepared entry and quiet reprise agree with the retained drum pulse and preserve measured Bass/vocal harmonic support. The complete incoming first pass and native performance are unchanged. Audition musical feel.");
         // Loss in an exact complete bank precedes any selected-role stretch.
         // Do not pad the retained mix with a mixed reconstruction residual:
@@ -2987,14 +3007,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(body.nativeVocalPlayOnce===true&&!validateNativeVocalPlayOnce(plan))
           return Response.json({error:"The requested full vocal and instrumental outro could not be preserved."},{status:422});
         if(!validateNativeStructuredRhythm(plan))return Response.json({error:"The selected rhythm support no longer verifies its exact source geometry."},{status:422});
-        const introLanes=plan.nativeStructuredRhythm?.intro.lanes??[];
+        const introLanes=nativeRhythmIntroLanes(plan);
         const introSources=introLanes.map(l=>{
           const source=l.role==="bass"?structuredNativeBass:nativeOriginalDrums;
           if(!source||source.sourceId!==l.nativeSourceId||source.stemChecksumSha256!==l.nativeStemChecksumSha256||source.sourceChecksumSha256!==l.nativeSourceChecksumSha256||source.pcm.length!==2*l.sourceFrames)throw Error("The verified native rhythm intro source is unavailable.");
           return source;
         });
         if(plan.nativeStructuredRhythm?.attackGain)subdivisionWarnings.push("Source attack gain: recovered some weakened incoming drum transients within the verified original timing and paired Bass pocket. Audition the tonal difference; no stem was moved.");
-        if(introLanes.length)subdivisionWarnings.push("The incoming rhythm pair uses independently verified original and isolated pulse families. A separate native lead-in keeps the original rhythm audible until the incoming role has measured audible activity. Listen to the entire transition before keeping.");
+        if(introLanes.length&&plan.nativeStructuredRhythm)subdivisionWarnings.push("The incoming rhythm pair uses independently verified original and isolated pulse families. A separate native lead-in keeps the original rhythm audible until the incoming role has measured audible activity. Listen to the entire transition before keeping.");
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
         if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)
           return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});
@@ -3040,6 +3060,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           ...(recommendedOutro?{recommendedVocalOutro:recommendedOutro}:{}),
           ...(automaticVocalOutro?{automaticVocalOutro}:{}),
           ...(recommendedBreakdownOpening?{recommendedBreakdownOpening}:{}),
+          ...(recommendedDrumLeadIn?{recommendedDrumLeadIn}:{}),
           ...(recommendedRepeat?{recommendedBackingRepeatCue:recommendedRepeat}:{}),...(repeatActivity?{backingRepeatActivity:repeatActivity}:{}),
           warnings:["Native-source-clock Studio save is experimental.",...subdivisionWarnings,...(measureNativeVocalEndingRisk(plan,vocalSource)?["Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]:[])]});
         }

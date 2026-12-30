@@ -739,3 +739,20 @@ test("automatic multi-pass ending must preserve every complete performance and m
  const repeat=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp);
  assert.throws(()=>verifyNativeAuditionPlan(reply as any,repeat),/unverified automatic vocal outro/);
 });
+
+test("measured drum lead-in is explicit, stays on the same selected bank/roles and cannot be smuggled into ordinary audio",()=>{
+ const h=(s:string)=>s.repeat(64);
+ const n=45*44100,clock=(id:string,sha:string,drum:string):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:h(sha),stemChecksums:{drums:h(drum),bass:h("3"),other:h("4"),vocals:h("5")},sampleRate:44100,frames:n,bpm:120,confidence:.9,beatGridMs:Array.from({length:90},(_,i)=>i*500)});
+ const a=clock("A","a","1"),b=clock("B","b","2"),p=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"A",drums:"B",bass:"A",other:"A"},clocks:[a,b]});assert(p.ok);
+ const ordinary=nativeSourceAuditionPayload("A","B","vocal-drums","vocal-space",h("c"));
+ const explicit=nativeSourceAuditionPayload("A","B","vocal-drums","vocal-space",h("c"),"auto",{},false,false,null,null,false,false,false,false,false,true);
+ assert.deepEqual(explicit,{...ordinary,nativeDrumLeadIn:true});assert.throws(()=>nativeSourceAuditionPayload("A","B","vocal-drums-bass","vocal-space",h("c"),"auto",{},false,false,null,null,false,false,false,false,false,true));
+ const d=p.plan.roles.find(r=>r.role==="drums")!,lane={role:"drums" as const,nativeSourceId:"A",nativeSourceChecksumSha256:a.sourceChecksumSha256,nativeStemChecksumSha256:a.stemChecksums.drums!,sourceFrames:n,donorSourceId:"B",donorSourceChecksumSha256:b.sourceChecksumSha256,donorStemChecksumSha256:b.stemChecksums.drums!,donorEntryFrame:d.entryFrame,donorRatio:d.durationRatio,donorPitch:0,cutoffMs:20000,cutoffFrames:20*44100,fadeMs:250,maxQuietRmsDb:-53,maxShortPeakDb:-40,nativeActiveShare:.9,firstSustainedMs:20000,firstConfidentNoteMs:null,firstProtectedTransientMs:20000};
+ const proof={version:"native-rhythm-intro-v1" as const,lanes:[lane]},base={nativeRolePlan:p.plan,nativePlanFingerprint:h("d"),nativeBankFingerprint:h("c")};
+ assert.doesNotThrow(()=>verifyNativeAuditionPlan({...base,recommendedDrumLeadIn:proof},ordinary));
+ const supported={...base,nativeRolePlan:{...p.plan,nativeDrumLeadIn:proof}};
+ assert.throws(()=>verifyNativeAuditionPlan(supported,ordinary),/drum lead-in/);
+ assert.throws(()=>verifyNativeAuditionPlan(base,explicit),/drum lead-in/);
+ assert.doesNotThrow(()=>verifyNativeAuditionPlan(supported,explicit));
+ assert.throws(()=>verifyNativeAuditionPlan({...base,recommendedDrumLeadIn:{...proof,lanes:[{...lane,nativeSourceId:"B"}]}},ordinary),/suggested drum lead-in/);
+});
