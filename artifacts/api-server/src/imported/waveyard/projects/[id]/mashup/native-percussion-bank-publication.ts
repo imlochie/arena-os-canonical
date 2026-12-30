@@ -7,7 +7,7 @@ import {processingJobs,sourceAssets,stemAssets} from "@workspace/db/waveyardSche
 import {getStorage,privateObjectKey} from "@workspace/arena/lib/waveyard/storage";
 import {checksumFile} from "@workspace/arena/lib/waveyard/audio";
 import {encodeExactPercussionBankWav,NATIVE_PERCUSSION_REPAIR_MODEL,type NativePercussionRepairReport} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
-import {describeNativeAuditionBank} from "./native-bank-identity";
+import {describeNativeAuditionBank,nativePhysicalBankRows} from "./native-bank-identity";
 
 export const PERCUSSION_REPAIR_JOB_TYPE="separation-repair";
 type Stem=typeof stemAssets.$inferSelect;
@@ -53,7 +53,7 @@ export async function publishNativePercussionBank(input:{
     inArray(processingJobs.id,ids),eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete"))).for("update");
    const rows=await tx.select().from(stemAssets).where(and(eq(stemAssets.projectId,projectId),eq(stemAssets.sourceAssetId,sourceId),inArray(stemAssets.separationJobId,ids))).for("update");
    if(jobs.length!==2||jobs[0]!.model===jobs[1]!.model||jobs.some(j=>JSON.parse(j.metadata??"{}").sourceChecksumSha256!==report.sourceChecksumSha256)||
-    !ids.every((id,i)=>describeNativeAuditionBank(sourceId,{info:{source:"separated",separationJobId:id},allStems:rows.filter(r=>r.separationJobId===id)}).fingerprint===[report.baseFingerprint,report.witnessFingerprint][i]))
+    !ids.every((id,i)=>describeNativeAuditionBank(sourceId,{info:{source:"separated",separationJobId:id},allStems:nativePhysicalBankRows(sourceId,jobs.find(j=>j.id===id)!,rows.filter(r=>r.separationJobId===id))}).fingerprint===[report.baseFingerprint,report.witnessFingerprint][i]))
     throw Error("Parent separation bank changed during repair.");
    // Source row lock serializes equivalent concurrent derivations. Reuse the
    // previous complete result only if it remains an exact complete bank.

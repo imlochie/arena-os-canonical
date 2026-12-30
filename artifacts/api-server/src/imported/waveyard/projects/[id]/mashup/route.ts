@@ -157,7 +157,7 @@ import { makeInstantMixContract } from "@workspace/arena/lib/waveyard/studio/ins
 import {InstantMixRecipeCache,instantMixRecipeKey,ordinaryPreviewFingerprint,type InstantMixRecipe} from "./instant-mix-cache";
 import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,type NativeMasterGainMetadata} from "./native-analysis-cache";
 import {analyseNativeSourceClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
-import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch} from "./native-bank-identity";
+import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch, nativePhysicalBankRows} from "./native-bank-identity";
 import { deliverySpaceVolumePoints, applyDeliverySpacePoints, deliveryMelodicBank } from "@workspace/arena/lib/waveyard/studio/delivery-space";
 import { bedProfileFromComposition } from "@workspace/arena/lib/waveyard/studio/composition-profile";
 import { retainFullLengthLeadClock } from "@workspace/arena/lib/waveyard/studio/composition-evidence";
@@ -496,7 +496,7 @@ async function findBedSource(projectId: string, bedId: string, requestedJobId?: 
   }
 
   const completedJobs = await db
-    .select({ id: processingJobs.id, metadata: processingJobs.metadata })
+    .select({ id: processingJobs.id, model:processingJobs.model, metadata: processingJobs.metadata })
     .from(processingJobs)
     .where(and(
       eq(processingJobs.projectId, projectId),
@@ -586,7 +586,7 @@ async function findBedSource(projectId: string, bedId: string, requestedJobId?: 
           "The completed separation run has no instrumental stems. The original file is used and may contain the original vocal.",
       },
       stems: [],
-      allStems: stems,
+      allStems: nativePhysicalBankRows(bedId,job,stems),
     };
   }
 
@@ -599,7 +599,7 @@ async function findBedSource(projectId: string, bedId: string, requestedJobId?: 
         "The bed is synthesized from separated stems. Separation is not perfect; residual vocal or instrument leakage may remain.",
     },
     stems: usable,
-    allStems: stems,
+    allStems: nativePhysicalBankRows(bedId,job,stems),
   };
 }
 
@@ -618,7 +618,7 @@ async function listNativeAuditionBanks(projectId:string,sourceId:string) {
   const rows=await db.select().from(stemAssets).where(and(eq(stemAssets.projectId,projectId),eq(stemAssets.sourceAssetId,sourceId),
     inArray(stemAssets.separationJobId,current.map(job=>job.id))));
   return current.flatMap(job=>{
-    const bank=describeNativeAuditionBank(sourceId,{info:{source:"separated",separationJobId:job.id},allStems:rows.filter(row=>row.separationJobId===job.id)});
+    const bank=describeNativeAuditionBank(sourceId,{info:{source:"separated",separationJobId:job.id},allStems:nativePhysicalBankRows(sourceId,job,rows.filter(row=>row.separationJobId===job.id))});
     return bank.fingerprint&&bank.jobId?[{...bank,jobId:bank.jobId,model:job.model}]:[];
   });
 }
