@@ -9,7 +9,7 @@ import {RecoveredPcmLaneClock} from "./recovered-pcm-lane-clock";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
-import { awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
+import { awaitPausedBankReopen, awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
 import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor, selectRecoveryPeerAnchor, selectRetainedPeerClock, RecoveredPeerClockGuard, RunningChannelDriftGuard } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
@@ -1173,12 +1173,9 @@ export function useStemTransport(
         }
         try{
           for(const element of elements)element.load();
-          const deadline=performance.now()+1500;
-          while(request===playRequest.current&&elements.every(element=>!element.error)
-            &&elements.some(element=>element.readyState<2)&&performance.now()<deadline)
-            await new Promise<void>(resolve=>setTimeout(resolve,12));
-          if(request!==playRequest.current){settleSupersededRequest(elements);return;}
-          if(elements.some(element=>element.error||element.readyState<2))throw new Error("The paused stem bank could not reopen its decoders.");
+          const outcome=await awaitPausedBankReopen(elements,()=>request===playRequest.current);
+          if(outcome==="cancelled"||request!==playRequest.current){settleSupersededRequest(elements);return;}
+          if(outcome!=="ready")throw new Error("The paused stem bank could not reopen its decoders.");
         }finally{
           for(const element of elements)if(element.dataset.waveyardRecovery===marker)delete element.dataset.waveyardRecovery;
         }

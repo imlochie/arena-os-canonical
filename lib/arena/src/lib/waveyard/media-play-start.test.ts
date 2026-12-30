@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, MEDIA_START_TIMEOUT_MS, startMediaWithin, StemPlayReadiness } from "./media-play-start";
+import { awaitPausedBankReopen, PAUSED_BANK_REOPEN_TIMEOUT_MS, awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, MEDIA_START_TIMEOUT_MS, startMediaWithin, StemPlayReadiness } from "./media-play-start";
 
 test("preroll waits for the last seek, releases on timeout and never stalls active media", async () => {
   const stem = (seeking: boolean) => Object.assign(new EventTarget(), {
@@ -199,4 +199,22 @@ test("native start preserves an already positioned decoder but executes a real c
  assert.equal(seekMediaForStart(element,12.3),true);assert.equal(writes,1);
  assert.equal(seekMediaForStart(element,12.3),false);assert.equal(writes,1);
  assert.equal(seekMediaForStart(element,NaN),false);
+});
+
+test("paused reopen waits for every decoder, not a short preroll deadline",async()=>{
+ const rows=[{paused:true,error:null,readyState:1},{paused:true,error:null,readyState:0}];
+ const elements=rows as unknown as HTMLMediaElement[];
+ setTimeout(()=>{rows[0]!.readyState=4;},25);
+ setTimeout(()=>{rows[1]!.readyState=2;},70);
+ assert.equal(await awaitPausedBankReopen(elements,()=>true,250),"ready");
+ assert.equal(PAUSED_BANK_REOPEN_TIMEOUT_MS,MEDIA_START_TIMEOUT_MS);
+});
+test("paused reopen cannot claim a stalled, interrupted or superseded bank",async()=>{
+ const pending={paused:true,error:null,readyState:1};
+ const elements=[pending] as unknown as HTMLMediaElement[];
+ assert.equal(await awaitPausedBankReopen(elements,()=>true,30),"stalled");
+ let current=true;setTimeout(()=>{current=false;},25);
+ assert.equal(await awaitPausedBankReopen(elements,()=>current,250),"cancelled");
+ assert.equal(await awaitPausedBankReopen([{paused:false,error:null,readyState:4}] as unknown as HTMLMediaElement[],()=>true,30),"stalled");
+ assert.equal(await awaitPausedBankReopen([{paused:true,error:{code:4},readyState:4}] as unknown as HTMLMediaElement[],()=>true,30),"stalled");
 });

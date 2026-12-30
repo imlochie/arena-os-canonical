@@ -16,6 +16,7 @@ const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
+const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
 const transitionClockOnly=process.argv.includes("--transition-clock-only");
 const discoveryBankOnly=process.argv.includes("--discovery-bank-only");
 const outputProtectionOnly = process.argv.includes("--session-output-recovery-only");
@@ -45,12 +46,13 @@ if (process.argv.includes("--session-controls-matrix")) {
   const skippedEngines = [];
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-    ["webkit","--inject-startup-drift"],["webkit","--transition-clock-only"],
+    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--transition-clock-only"],
     ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
     const args = [process.argv[1], "--session-controls-only", `--engine=${engine}`];
     if(control)args.push(control);
+    if(control==="--inject-preflight-drift")args.push("--inject-startup-drift");
     if (requireBrowserEngines) args.push("--require-browser-engines");
     const result = spawnSync(process.execPath, args, {
       stdio: ["inherit", "pipe", "pipe"],
@@ -1193,6 +1195,7 @@ try {
   });
   let failAsset = null;
   let failedAssetRequests = 0;
+  let preflightReopenDelayArmed=false,preflightReopenDelayCount=0;
   const liveSwapRequestOrder = [];
   const assetRequestTrace = [];
   let externalDonorSaveGate = null;
@@ -1219,6 +1222,11 @@ try {
       responseStatus: null,
     };
     assetRequestTrace.push(requestTrace);
+    // One controlled real fixture response during explicit bank reopen.
+    // This is not a fake readyState, media clock or changed audio buffer.
+    if(preflightReopenDelayArmed&&id==="a-bass"&&preflightReopenDelayCount===0){
+      preflightReopenDelayCount++;await new Promise(resolve=>setTimeout(resolve,1800));
+    }
     if (id === timedAssetId && timedAssetDelayMs > 0) {
       await new Promise(resolve => setTimeout(resolve, timedAssetDelayMs));
     }
@@ -3306,14 +3314,41 @@ try {
     // reaches EOF while the other real media elements remain in the song.
     // The normal pause/resume below resets the bounded recovery allowance
     // before the existing independent live-swap continuity test.
+    const controlledFaultAsset=injectStartupDrift?"a-other":"a-drums";
+    // A real decoder can diverge before the deliberately injected fault.
+    // Recovery is a legitimate playback state, not a native-clock failure.
+    // Verify actual source-addressed PCM and audible output, then require
+    // one explicit complete-bank reopen before injecting the next fault.
+    // The controlled fault is never skipped and the test cannot silently
+    // retry an unverified or repeatedly divergent bank.
+    if(injectPreflightDrift){
+      assert.ok(injectStartupDrift,"preflight control must lead into the separate injected startup-drift assertion");
+      await page.evaluate(()=>{
+        const target=[...document.querySelectorAll('[data-role="current"] audio')].find(a=>window.audioProbe.assetUrl(a).endsWith("/a-vocals"));
+        if(!target||target.paused||target.dataset.waveyardRecovery)throw Error("Expected a fresh native vocalist for the preflight fault");
+        target.currentTime+=1.05;
+      });
+    }
+    const readyForFault=async(allowRecovered,forceRecovered=false)=>{
+      return page.waitForFunction(({target,allowRecovered,forceRecovered})=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')];
+        const recovering=lanes.filter(a=>a.dataset.waveyardRecovery);
+        if(allowRecovered&&recovering.length===1&&recovering[0].dataset.waveyardRecovery==="pcm")return "recovered";
+        if(forceRecovered||recovering.length||lanes.length!==4)return false;
+        const controlled=lanes.find(a=>window.audioProbe.assetUrl(a).endsWith("/"+target));
+        const peers=lanes.filter(a=>a!==controlled);
+        return !!controlled&&!controlled.paused&&!controlled.seeking&&!controlled.ended&&peers.length===3&&peers.every(a=>!a.paused&&!a.seeking&&!a.ended)
+          &&Math.max(...peers.map(a=>a.currentTime))-Math.min(...peers.map(a=>a.currentTime))<=.075?"native":false;
+      },{target:controlledFaultAsset,allowRecovered,forceRecovered},{timeout:5000});
+    };
+    let startupState;
     try {
-      await page.waitForFunction(()=>{
-        const peers=[...document.querySelectorAll('[data-role="current"] audio')].filter(a=>!window.audioProbe.assetUrl(a).endsWith("/a-drums"));
-        return peers.length===3&&peers.every(a=>!a.paused&&!a.seeking&&!a.ended)&&Math.max(...peers.map(a=>a.currentTime))-Math.min(...peers.map(a=>a.currentTime))<=.075;
-      },null,{timeout:5000});
+      const state=await readyForFault(true,injectPreflightDrift);
+      startupState=await state.jsonValue();
+      await state.dispose();
     } catch(error) {
       console.error(`SESSION_START_CLOCK_SPLIT ${engineName} ${JSON.stringify(await page.evaluate(()=>({
-        audio:[...document.querySelectorAll('[data-role="current"] audio')].map(a=>({src:window.audioProbe.assetUrl(a),at:a.currentTime,paused:a.paused,seeking:a.seeking,ended:a.ended,ready:a.readyState,error:a.error?.code??null})),
+        audio:[...document.querySelectorAll('[data-role="current"] audio')].map(a=>({src:window.audioProbe.assetUrl(a),at:a.currentTime,paused:a.paused,seeking:a.seeking,ended:a.ended,ready:a.readyState,error:a.error?.code??null,recovery:a.dataset.waveyardRecovery??null})),
         contexts:window.audioProbe.contexts.map(c=>({at:c.currentTime,state:c.state})),
         status:document.querySelector('[data-testid="session-status"]')?.textContent,
         alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent),
@@ -3323,6 +3358,55 @@ try {
     const startupSeeks=await page.evaluate(()=>window.__startupClockProbe.finish());
     console.log(`SESSION_START_CLOCK_SEEKS ${engineName} ${JSON.stringify(startupSeeks)}`);
     assert.ok(startupSeeks.every(w=>!w.paused||Math.abs(w.requested-w.prior)>.015),`${engineName}: already positioned paused channels must not be reseeked during Play`);
+    if(startupState==="recovered"){
+      const proof=await page.evaluate(async()=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')],a=lanes.find(x=>x.dataset.waveyardRecovery==="pcm");
+        if(!a)throw Error("Missing spontaneous recovery marker");
+        const source=window.audioProbe.sources.find(s=>s.probeMediaElement===a&&s.probeConnections?.length),gate=source?.probeConnections.find(n=>n instanceof GainNode),bus=gate?.probeConnections.find(n=>n instanceof GainNode);
+        if(!source||!gate||!bus)throw Error("Missing recovered lane audio graph");
+        const hz=130+40*["vocals","drums","bass","other"].indexOf(window.audioProbe.assetUrl(a).split("-").at(-1));
+        const meter=source.context.createAnalyser(),silent=source.context.createGain();silent.gain.value=0;meter.fftSize=1024;bus.connect(meter);meter.connect(silent);silent.connect(source.context.destination);
+        try{
+          await new Promise(r=>setTimeout(r,80));
+          const origin=Number(a.dataset.waveyardRecoveryContextStart),frame=Number(a.dataset.waveyardRecoveryFrame),rate=Number(a.dataset.waveyardRecoveryRate),now=source.context.currentTime;
+          const node=window.audioProbe.buffers.filter(n=>n.inputNode===bus&&n.scheduledWhen>=origin-1e-6&&!n.stopCount&&n.buffer&&now>=n.scheduledWhen&&now<n.scheduledWhen+n.buffer.duration-(n.startedOffset??0)).at(-1);
+          const samples=new Float32Array(meter.fftSize);meter.getFloatTimeDomainData(samples);const rms=Math.sqrt(samples.reduce((s,v)=>s+v*v,0)/samples.length);
+          let exact=false;if(node&&rate===22050&&Number.isFinite(frame)&&Number.isFinite(origin)&&hz>=130){
+            const offset=Math.round((node.startedOffset??0)*rate),start=frame+Math.round((node.scheduledWhen-origin)*rate),plane=node.buffer.getChannelData(0);
+            exact=offset+16<=plane.length&&Array.from({length:16},(_,i)=>{const v=Math.round(2000*Math.sin((start+i)*hz*Math.PI*2/rate));return Math.abs(plane[offset+i]-(v<0?v/32768:v/32767))<1e-6;}).every(Boolean);
+          }
+          return {asset:window.audioProbe.assetUrl(a),exact,rms,gate:gate.gain.value,time:frame/rate+now-origin,peers:lanes.filter(x=>x!==a).map(x=>({at:x.currentTime,paused:x.paused,ended:x.ended,recovery:x.dataset.waveyardRecovery??null}))};
+        }finally{bus.disconnect(meter);meter.disconnect();silent.disconnect();}
+      });
+      console.log("SESSION_PREFLIGHT_PCM_RECOVERY "+engineName+" "+JSON.stringify(proof));
+      assert.ok(proof.exact&&proof.rms>=.003&&proof.gate===0&&proof.peers.length===3&&proof.peers.every(p=>!p.paused&&!p.ended&&!p.recovery)&&proof.peers.filter(p=>Math.abs(p.at-proof.time)<=.15).length>=2,"spontaneous recovery must carry exact audible source PCM synchronized to retained media");
+      const pausedState=page.waitForResponse(response=>response.url().endsWith(`/api/library/sessions/${sessionId}/state`)&&response.request().method()==="PUT");
+      await play.click();
+      const pausedResponse=await pausedState;assert.equal(pausedResponse.status(),200);
+      const cue=pausedResponse.request().postDataJSON().positionSeconds;
+      assert.ok(Number.isFinite(cue)&&cue>0);
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false"&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>a.paused),null,{timeout:5000});
+      await page.evaluate(()=>{
+        const began=performance.now(),rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[],readyAt:null,listener:null}));
+        for(const row of rows){const load=row.element.load,play=row.element.play;row.listener=()=>{if(row.element.readyState>=2&&row.readyAt===null)row.readyAt=performance.now()-began;};row.element.addEventListener("loadeddata",row.listener);row.element.addEventListener("canplay",row.listener);row.element.load=function(){row.loads++;return load.call(this);};row.element.play=function(){row.plays.push(this.currentTime);return play.call(this);};}
+        window.__preflightBankReopen={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;r.element.removeEventListener("loadeddata",r.listener);r.element.removeEventListener("canplay",r.listener);return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays,readyAt:r.readyAt};});}};
+      });
+      preflightReopenDelayArmed=injectPreflightDrift;
+      await play.click();
+      try{
+        await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="true"&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>!a.paused&&!a.dataset.waveyardRecovery),null,{timeout:10000});
+        const reopened=await readyForFault(false);
+        assert.equal(await reopened.jsonValue(),"native");await reopened.dispose();
+      }catch(error){
+        console.error("SESSION_PREFLIGHT_REOPEN_FAILED "+engineName+" "+JSON.stringify(await page.evaluate(()=>({pressed:document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed"),busy:document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-busy"),audio:[...document.querySelectorAll('[data-role="current"] audio')].map(a=>({src:window.audioProbe.assetUrl(a),at:a.currentTime,paused:a.paused,ready:a.readyState,seeking:a.seeking,ended:a.ended,recovery:a.dataset.waveyardRecovery??null})),alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent),rows:window.__preflightBankReopen.finish()}))));
+        throw error;
+      }
+      const rows=await page.evaluate(()=>window.__preflightBankReopen.finish());
+      preflightReopenDelayArmed=false;
+      console.log("SESSION_PREFLIGHT_BANK_REOPEN "+engineName+" "+JSON.stringify({cue,rows,delayedAssetResponses:preflightReopenDelayCount}));
+      if(injectPreflightDrift)assert.ok(preflightReopenDelayCount===1&&rows.some(r=>(r.readyAt??0)>1500),"the controlled reopen must exercise the old 1.5s decoder deadline using a real delayed response");
+      assert.ok(rows.length===4&&rows.every(r=>r.loads===1&&r.plays.length>=1&&Math.abs(r.plays[0]-cue)<=.075),"a completed spontaneous recovery must explicitly reopen every native lane at the accepted paused cue");
+    }
     if(injectStartupDrift){
       // Actual wrong source coordinate, not a fake currentTime getter. A
       // large persistent split must rejoin using the exact source frames

@@ -21,6 +21,28 @@
  * callers surface an accurate error instead of claiming playback.
  */
 export const MEDIA_START_TIMEOUT_MS = 4000;
+/** Explicit bank reopen after a retired decoder. Reopening four full-length
+ * sources can take longer than ordinary preroll (observed WebKit decoders
+ * reached readyState 4 after the old 1.5-second deadline). Use the same bounded
+ * readiness budget as media start, never play an incomplete bank, and stop
+ * waiting if Pause/Seek or a replacement supersedes this particular request. */
+export const PAUSED_BANK_REOPEN_TIMEOUT_MS = MEDIA_START_TIMEOUT_MS;
+export async function awaitPausedBankReopen(
+  elements: readonly HTMLMediaElement[],
+  isCurrent: () => boolean,
+  timeoutMs = PAUSED_BANK_REOPEN_TIMEOUT_MS,
+): Promise<"ready"|"cancelled"|"stalled"> {
+  if (!elements.length || !Number.isFinite(timeoutMs) || timeoutMs<0) return "stalled";
+  const deadline=performance.now()+timeoutMs;
+  while(true){
+    if(!isCurrent())return "cancelled";
+    if(elements.some(element=>element.error||!element.paused))return "stalled";
+    if(elements.every(element=>element.readyState>=2))return "ready";
+    if(performance.now()>=deadline)return "stalled";
+    await new Promise<void>(resolve=>setTimeout(resolve,Math.min(12,Math.max(1,deadline-performance.now()))));
+  }
+}
+
 
 type StemPreparation = Promise<PromiseSettledResult<unknown>[] | null>;
 
