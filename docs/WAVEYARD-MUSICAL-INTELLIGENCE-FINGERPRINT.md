@@ -895,6 +895,60 @@ fade control ran the complete workflow again; full preview was
 byte-identical to the archived version, with the same 0.350 PCM16
 mean preview/export difference and preserved exact existing fade.
 
+## EXP-033 — source clock before cross-song phrase placement
+
+A development-only exact authorized source showed a distinct 3:2 tempo
+alias: Joji's complete original was weak at 123.047 BPM, but its isolated
+drums had confidently projected 82.031 BPM. Neither old fundamental nor
+double family independently stabilized. Original broadband and isolated
+low/middle doubled pulse measurements agreed at 247.972–247.991 BPM;
+the corrected physical fundamental is 123.9924 BPM. Its fixed first-half
+isolated broadband phase origin is 353.9325 ms. All twelve independent
+raw/low/middle double-phase checks across four quarters agreed within
+14.78 ms, with no contradictory stable alternate-family band. Held-out
+raw quarter median errors 189.27/205.19 → 4.62/92.04 ms, normalized by
+each candidate period .259/.281 → .010/.190; within-40-ms support
+0/.133 → .769/.367. Isolated drums: 201.13/204.88 → 22.23/72.33 ms,
+normalized .275/.280 → .046/.149, support .167/.203 → .524/.449.
+The second training quarter's normalized timing is worse despite lower
+absolute error; no claim of a verified bar, phrase or musical pocket.
+Ordinary source-clock default remains 82.031; the explicitly admitted
+selected-vocal-only path uses 123.9924 at confidence .842. Complete
+native four-role backing only; no change to Deep, native-master or
+other-role clock paths. Hate or Glory, Lean On, Contact, E.G.G.M.A.N.
+and New Gold Dream controls retained their old source assessments;
+Black Taffy retained its independent weak-source refusal.
+
+Two ordinary full-length selected vocal routes used exact complete banks
+and unchanged native drums/Bass/Instruments. S65 Hate or Glory × Joji:
+vocal duration ratio .793651 → 1.199628, 288.81 s, two complete vocal
+performances with quiet ending (prepared final 100 ms −71.28 dB RMS,
+versus the old audible partial ending −24.15 dB). Source-rate error against
+the independently measured target improves from −45.30 s to −462.63 ms
+per full performance; still substantial residual. Coarse independently
+measured double-band source-relative attack medians first/second
+63.68/74.75 → 79.86/66.50 ms; p90 141.19/128.15 → 120.61/135.35.
+Mixed, not pocket acceptance. S66 Lean On × Joji: .843646 → 1.265151,
+230.74 s, first-pass measured physical rate error −46.55 s → −3.07 ms,
+coarse source-relative attack median/p90 59.19/144.75 → 44.69/53.40 ms.
+The second partial performance still has a live vocal cut (−19.27 dB RMS);
+it is not comparable to the old complete second pass. Actual preparation
+preserved 34/34 selected acoustic attack/release events in both
+corrected cases (no ≥50 ms preparation lag). Strict local independent
+source/target clock qualification was zero across both final passes in
+both cases. Harmonic fit unavailable; no claimed whole-vocal improvement
+or subjective listening win. Neither is an exact external reference match.
+
+Both corrected ordinary arrangements passed plan, render, save, reopen,
+independent Bass pan edit/restore and complete export at exact native
+length. Mean preview/export differences .35183/.35560 PCM16 levels;
+stale altered plan receipts returned 409 and the checksum-bound source
+alias summaries survived saved-version snapshots. No protected external
+audio or reference playback was acquired. This establishes narrowly
+corroborated source rate, not complete musical compatibility. Confidence:
+high in the measured source family's physical correction, low in
+cross-song placement, no listening acceptance.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

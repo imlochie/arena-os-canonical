@@ -2181,6 +2181,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const subdivisionEvidence=new Map<string,BoundRecurringSubdivisionEvidence>();
         const inspectSubdivision=action==="plan"&&(body.nativeSourceSubdivisionContext===true||process.env.WAVEYARD_SOURCE_SUBDIVISION_CONTEXT==="1");
         const recoveredSourceClocks=new Set<string>();
+        let tripleAliasClock:{sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;frames:number;sampleRate:44100;proof:NonNullable<Extract<NativeClockAssessment,{ok:true}>["tripleAliasRecovery"]>}|null=null;
         const selected:NativeRolePcm[]=[];
         let vocalRoleCoverage:NativeVocalRoleCoverage|null=null;
         const deepVocalBalance=deepBacking&&body.nativeDeepVocalBalance===true;
@@ -2223,10 +2224,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             nativeMelodicOriginal=nativeMelodicOriginalCache.remember(key,()=>weightedPulseEnvelope(verified.pcm),()=>true);
           }
           if(id===nativeLeadId&&(coherentGroupRequested||replacementRoles.length===1&&replacementRoles[0]==="drums"))nativeOriginalDrums={sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:drumAsset.checksumSha256,role:"drums",sampleRate:44100,pcm:drumPcm};
+          const allowTripleAlias=localVocalRequested&&id!==nativeLeadId&&roles.vocals===id&&replacementRoles.length===1&&verified.checksumSha256!==drumAsset.checksumSha256;
           const clockKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",
-            ["shared-source-clock-v3",id,verified.checksumSha256,drumAsset.id,drumAsset.checksumSha256,44100,verified.pcm.length/2]);
+            [allowTripleAlias?"shared-source-clock-v4-selected-vocal-triple-alias":"shared-source-clock-v3",id,verified.checksumSha256,drumAsset.id,drumAsset.checksumSha256,44100,verified.pcm.length/2]);
           let assessed=nativeSourceClockCache.remember(clockKey,
-            ()=>analyseNativeSourceClock(verified.pcm,drumPcm),value=>value.ok&&validNativeClockMetadata(value.metadata));
+            ()=>analyseNativeSourceClock(verified.pcm,drumPcm,allowTripleAlias),value=>value.ok&&validNativeClockMetadata(value.metadata));
           // Only the incoming Instruments role is heard in this configuration.
           // Its own verified recurrent pulse may establish that role's clock;
           // the unselected drum's weak conflicting estimate cannot set it.
@@ -2246,6 +2248,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           if(!assessed.ok)return Response.json({error:assessed.reason},{status:422});
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
+          if(assessed.tripleAliasRecovery){
+            if(!allowTripleAlias||tripleAliasClock)return Response.json({error:"The source alias proof is outside the selected vocal scope."},{status:422});
+            tripleAliasClock={sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256!,frames:verified.pcm.length/2,sampleRate:44100,proof:assessed.tripleAliasRecovery};
+          }
           const metadata=assessed.metadata;
           if(instrumentRateRequested&&id===nativeLeadId){
             const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["selected-instrument-target-clock-v1",clockKey,metadata.bpm]);
@@ -2957,6 +2963,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             if(context)subdivisionWarnings.push(repeatedBackingContextWarning(context));
           }
         }
+        const tripleAliasWarning=tripleAliasClock?"Selected vocal source: an independently measured "+tripleAliasClock.proof.bpm.toFixed(3)+" BPM pulse replaces the uncorroborated "+tripleAliasClock.proof.oldBpm.toFixed(3)+" BPM three-to-two tempo family. The original accompaniment is unchanged; vocal phrase placement, harmonic fit and listening quality are not established by this source clock.":null;
+        if(tripleAliasWarning)subdivisionWarnings.push(tripleAliasWarning);
+        const tripleAliasSummary=tripleAliasClock?{sourceId:tripleAliasClock.sourceId,sourceChecksumSha256:tripleAliasClock.sourceChecksumSha256,drumChecksumSha256:tripleAliasClock.drumChecksumSha256,frames:tripleAliasClock.frames,sampleRate:tripleAliasClock.sampleRate,
+          oldBpm:tripleAliasClock.proof.oldBpm,bpm:tripleAliasClock.proof.bpm,originMs:tripleAliasClock.proof.candidate.origin,frequencyEvidence:tripleAliasClock.proof.frequencyEvidence,fixedPhaseDistancesMs:tripleAliasClock.proof.fixedPhaseDistancesMs,heldOut:tripleAliasClock.proof.normalizedResults.map(qs=>qs.slice(2))}:null;
         if(plan.nativeCompleteVocalOutro&&!wholeVocalPocket)subdivisionWarnings.push("Whole-song vocal pocket: removing the cut-off repeat verifies the ending, not the rhythmic fit. The complete repeated performances have no independently verified pocket evidence.");
         if(wholeVocalPocket){
           if(wholeVocalPocket.scope==="first-complete-vocal-pass"&&!plan.nativeVocalPlayOnce)subdivisionWarnings.push(plan.nativeCompleteVocalOutro?"Vocal pocket evidence covers the first complete performance only; subsequent complete repetitions still need independent musical verification.":"Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
@@ -3061,6 +3071,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
           ...(recommendedInstrumentAlternative?{recommendedInstrumentAlternative:{...recommendedInstrumentAlternative,nativePlanFingerprint}}:{}),
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
+          ...(tripleAliasClock?{selectedVocalSourceAlias:tripleAliasClock}:{}),
           ...(wholeVocalPocket?{wholeVocalPocket:{...wholeVocalPocket,finalEntryFrame:plan.roles.find(r=>r.role==="vocals")?.entryFrame}}:{}),
           ...(vocalRoleCoverage?{vocalRoleCoverage}:{}),
           ...(recommendedOutro?{recommendedVocalOutro:recommendedOutro}:{}),
@@ -3161,14 +3172,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             if(automation.length)await tx.insert(remixAutomationPoints).values(automation.flatMap(lane=>lane.points.map(point=>({
               remixSessionId:remix.id,remixTrackId:lane.remixTrackId,parameter:lane.parameter,timelineMs:point.timelineMs,value:point.value,
             }))));
-            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,
+            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),
               bedTempoStemIds:tracks.map(t=>t.stemAssetId),donorTempoStemIds:[],instantMixContract},
               tracks:tracks.map(track=>({...track,clips:clips.filter(c=>c.remixTrackId===track.id)})),automation};
             const [version]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:user.id,
               name:"Initial native role arrangement",snapshot:JSON.stringify(snapshot)}).returning();
             return {remix,version};
           });
-          return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,warnings:["Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
+          return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),warnings:[...(tripleAliasWarning?[tripleAliasWarning]:[]),"Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
         }
         return new Response(encodeWav16(rendered!.pcm,44100) as unknown as BodyInit,{headers:{"content-type":"audio/wav",
           "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint,...(restReview?{"x-waveyard-vocal-rest-review":JSON.stringify(restReview)}:{})}});

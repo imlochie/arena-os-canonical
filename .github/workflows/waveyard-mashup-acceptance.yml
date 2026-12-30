@@ -173,6 +173,16 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-selected-instrument-clock.test.ts \
             ../lib/arena/src/lib/waveyard/studio/selected-vocal-quiet-replay-persistence.test.ts \
             2>&1 | tee "$evidence/studio-suites.txt"
+          # Node treats [id] as a test glob; run inside its literal folder.
+          (cd "../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup" &&
+            "$GITHUB_WORKSPACE/scripts/node_modules/.bin/tsx" --test --test-reporter=tap native-source-clock.test.ts) \
+            2>&1 | tee "$evidence/native-source-clock.txt"
+          grep -qE '^ok [0-9]+ - three-to-two source alias' "$evidence/native-source-clock.txt" &&
+            grep -qE '^ok [0-9]+ - all independently stable alternate-family bands' "$evidence/native-source-clock.txt" &&
+            grep -qE '^ok [0-9]+ - fixed-grid double-phase witness' "$evidence/native-source-clock.txt" &&
+            grep -qE '^ok [0-9]+ - both untouched held-out quarters' "$evidence/native-source-clock.txt" &&
+            grep -qE '^# fail 0$' "$evidence/native-source-clock.txt" &&
+            grep -qE '^# skipped 0$' "$evidence/native-source-clock.txt" || exit 1
           # tee masks the exit status, so read the summary back explicitly.
           grep -qE '^# fail 0$' "$evidence/studio-suites.txt" || {
             echo "::error::Studio mashup suites failed or did not report a clean summary."

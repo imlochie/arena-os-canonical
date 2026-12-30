@@ -6,12 +6,13 @@ import {corroborateSharedPulseGrid} from "@workspace/arena/lib/waveyard/studio/n
 import {onsetEnvelope,detectSpectralAttacks,detectDrumTransients} from "@workspace/arena/lib/waveyard/worker-local/analysis-engine";
 import {recoverSpectralDrumPulse} from "@workspace/arena/lib/waveyard/worker-local/spectral-drum-pulse";
 import {measureInstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
+import {corroborateTripleAlias} from "./native-source-triple-alias";
 import type {NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 
 export type NativeClockMetadata=Pick<NativeRoleClock,"bpm"|"confidence"|"beatGridMs"|"bpmCandidates">;
 type TempoReading={bpm:number|null;bpmConfidence:number|null};
 export type NativeClockAssessment=
- | {ok:true;metadata:NativeClockMetadata;sharedPulseRecovery?:true;spectralDrumRecovery?:true}
+ | {ok:true;metadata:NativeClockMetadata;sharedPulseRecovery?:true;spectralDrumRecovery?:true;tripleAliasRecovery?:NonNullable<ReturnType<typeof corroborateTripleAlias>>}
  | {ok:false;reason:string};
 
 export function incompatibleWeakClock(source:TempoReading,drum:TempoReading,verifiedDrumPhase:boolean):boolean{
@@ -42,7 +43,7 @@ export function nativeSpectralFrequencyCorroborated(bpm:number,broad:{bpm:number
  const stable=bands.filter((p):p is {bpm:number;stable:boolean}=>Boolean(p?.stable));
  return stable.length>=1&&stable.every(p=>Number.isFinite(p.bpm)&&Math.abs(p.bpm-bpm)<=.12);
 }
-export function analyseNativeSourceClock(sourcePcm:Float32Array,drumPcm:Float32Array):NativeClockAssessment{
+export function analyseNativeSourceClock(sourcePcm:Float32Array,drumPcm:Float32Array,allowTripleAlias=false):NativeClockAssessment{
  const sourceAnalysis=analyseStereoPcm(sourcePcm), drumAnalysis=analyseStereoPcm(drumPcm);
  const phase=measuredIsolatedDrumPhaseGrid(drumAnalysis,Math.round(sourcePcm.length/2/44.1));
  const sourceStrong=(sourceAnalysis.bpmConfidence??0)>=.8 && (sourceAnalysis.beatConfidence??0)>=.7;
@@ -50,6 +51,13 @@ export function analyseNativeSourceClock(sourcePcm:Float32Array,drumPcm:Float32A
  const compatible=drumAnalysis.bpm && sourceAnalysis.bpm && [.5,1,2].some(k=>Math.abs(drumAnalysis.bpm!/sourceAnalysis.bpm!-k)/k<.025);
  const useDrums=Boolean(phase || (drumAnalysis.bpmConfidence??0)>=.5 && (drumAnalysis.beatConfidence??0)>=.7)
    && !(sourceStrong && drumWeak && !compatible);
+ // A source-clock alias proof is admitted only by the caller's explicit
+ // complete ordinary incoming-vocal scope. It cannot promote the master
+ // clock or a Deep/other role, and does not change any legacy refusal.
+ if(allowTripleAlias&&useDrums&&!compatible){
+  const proof=corroborateTripleAlias(sourcePcm,drumPcm,sourceAnalysis,drumAnalysis);
+  if(proof)return {ok:true,tripleAliasRecovery:proof,metadata:{bpm:proof.bpm,confidence:Math.min(sourceAnalysis.beatConfidence!,drumAnalysis.beatConfidence!),beatGridMs:proof.beatGridMs,bpmCandidates:[proof.bpm,proof.bpm/2,proof.bpm*2].filter(b=>b>=40&&b<=300)}};
+ }
  // Only a compatible, weak drum estimate with no verified phase can use
  // the new fallback. Its exact isolated-grid proof must additionally agree
  // with the original mix's stable physical pulse before a mashup can use it.
