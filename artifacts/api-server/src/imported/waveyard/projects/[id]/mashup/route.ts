@@ -1,3 +1,4 @@
+import {fitNativeRepeatedDrumPocket} from "@workspace/arena/lib/waveyard/studio/native-repeated-drum-pocket";
 import {deriveNativePercussionBank} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
 import {PERCUSSION_REPAIR_JOB_TYPE,publishNativePercussionBank} from "./native-percussion-bank-publication";
 import {fitNativeInstrumentSpectral} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-fit";
@@ -2534,7 +2535,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!recovered)return Response.json({error:"The shared source pulse is measured, but this complete role arrangement lacks independent pocket and restart proof."},{status:422});
           proposal.plan=recovered;
         }
-        if(nativeOriginalDrums&&donorDrums&&nativeBass&&!proposal.plan.nativeDrumPhysicalClock&&!proposal.plan.nativeSharedClockDrumRestart&&!proposal.plan.nativeTripletDrumClock){
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2&&proposal.plan.durationFrames===nativeClock.frames){
+          const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-repeated-drum-pocket-v1",base,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums),variableOriginals.map(o=>[o.sourceId,o.checksum,o.pcm.length])]);
+          // The lead's original Drums are a verified timing witness, not a selected
+          // audible role, so bind its exact checksum in a local witness clock.
+          const witnessClocks=clocks.map(c=>c.sourceId===nativeOriginalDrums!.sourceId?{...c,stemChecksums:{...c.stemChecksums,drums:nativeOriginalDrums!.stemChecksumSha256}}:c);
+          try{proposal.plan=nativePhysicalDrumCache.remember(key,()=>fitNativeRepeatedDrumPocket({plan:base,clocks:witnessClocks,nativeDrums:nativeOriginalDrums!,donorDrums,originals:variableOriginals}),()=>true);}catch{proposal.plan=base;}
+        }
+        if(nativeOriginalDrums&&donorDrums&&nativeBass&&!proposal.plan.nativeRepeatedDrumPocket&&!proposal.plan.nativeDrumPhysicalClock&&!proposal.plan.nativeSharedClockDrumRestart&&!proposal.plan.nativeTripletDrumClock){
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-entry-v1",proposal.plan,clocks,[nativeOriginalDrums,donorDrums,nativeBass].map(verifiedRoleMetadata)]);
           proposal.plan=nativeDrumEntryCache.remember(key,()=>fitNativeDrumEntry({plan:proposal.plan,clocks,nativeDrums:nativeOriginalDrums!,donorDrums,nativeBass}),()=>true);
         }
@@ -2685,11 +2693,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           else if(body.nativeBassRenderMode==="fused-bass-v1")
             return Response.json({error:"Fused bass could not independently verify complete pitch, paired attacks and quiet source intervals."},{status:422});
         }
-        if(physicalDrumRequested&&donorDrums&&!plan.groupBalance&&!plan.nativeTripletDrumClock){
+        if(physicalDrumRequested&&donorDrums&&!plan.groupBalance&&!plan.nativeRepeatedDrumPocket&&!plan.nativeTripletDrumClock){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-attack-aligned-v1-band-guard-v2",base,verifiedRoleMetadata(donorDrums)]);
           try{plan=nativeDrumAttackCache.remember(key,()=>fitNativeDrumAttackPreparation(base,selected,(source,before,after,ratio)=>drumBandClockPreserved(measureDrumBandClock(source,before,after,ratio))),()=>true);}catch{plan=base;}
         }
-        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2&&!plan.nativeTripletDrumClock){
+        if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2&&!plan.nativeRepeatedDrumPocket&&!plan.nativeTripletDrumClock){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-variable-clock-v1",base,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
           try{plan=nativeVariableDrumCache.remember(key,()=>fitNativeVariableDrum(base,clocks,variableOriginals,nativeOriginalDrums!,selected),()=>true);}catch{plan=base;}
         if(physicalDrumRequested&&nativeOriginalDrums){const original=variableOriginals.find(o=>o.sourceId===nativeLeadId),drum=plan.roles.find(r=>r.role==="drums"&&!r.native),last=drum?.passes.at(-1);
@@ -2698,6 +2706,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
           variableOriginals.length=0;
         }
+        if(plan.nativeRepeatedDrumPocket)variableOriginals.length=0;
         if(nativeRhythmSourceBudget)plan={...plan,nativeRhythmSourceBudget};
         if(body.nativeManualVocalEntryMs===undefined&&!deepBacking&&balanceMode==="none"&&harmony.status==="unavailable"&&plan.clockRefinement&&plan.roles.filter(r=>r.native).length===3&&!plan.roles.find(r=>r.role==="vocals")?.native){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-native-loop-timing-v1",base,clocks,selected.map(verifiedRoleMetadata)]);
@@ -2800,6 +2809,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
         if(plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1"&&plan.nativeMelodicRestart.gridOrigin==="original-source")subdivisionWarnings.push("The original-source triplet grid independently verifies the quiet drum restart and actual selected melodic phase where the separated-drum grid did not. Complete source performances, entry and fitted rate are retained.");
         if(plan.nativeInstrumentSpectral)subdivisionWarnings.push("The Instruments use a single phase-preserving time/pitch transform. Source pitch, sustained spectra, loudness, attack timing and retained harmonic support are independently verified; placement is unchanged.");
+        if(plan.nativeRepeatedDrumPocket)subdivisionWarnings.push("Independent whole-source physical drum clocks and actual prepared held-out windows support separate first and repeat entries. The full first drum performance and retained lead stems remain intact; audition musical feel.");
         if(plan.nativeInstrumentPocket)subdivisionWarnings.push("The first Instruments entry and repeat are independently fitted against verified source percussion and actual retained harmonic support. The complete donor first pass and native roles are preserved; the quiet restart can breathe. Audition musical feel.");
         if(plan.nativeInstrumentRate&&!plan.nativeInstrumentPocket)subdivisionWarnings.push("Independent original and isolated drum frequencies refine the Instruments clock. Actual prepared source attacks improve on held-out windows while retained vocal and bass support remain. Entry and repeat musical feel remain unverified.");
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");

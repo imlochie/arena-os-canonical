@@ -2,6 +2,14 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-30 AEST: separate verified repeated drum pocket
+
+A short-prepared incoming drum can now refine its physical rate, first entry
+and repeat gap from full original/isolated witnesses and independently scored
+actual preparation. Full first drum pass, unchanged native backing and exact
+Studio/export geometry are verified. See [independent drum repeat](WAVEYARD-INDEPENDENT-DRUM-REPEAT.md).
+This remains technical evidence until matched listening is available.
+
 ## 2026-12-30 AEST: coherent Instruments preparation and selective percussion repair
 
 The accepted Instruments phase-pocket geometry now has an independently verified
