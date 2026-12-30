@@ -29,11 +29,12 @@ type Band={rmsDb:number;peakDb:number;eventsPerBeat:number;activeFraction:number
 export type DrumRoleQuarter={low:Band;body:Band;high:Band};
 export type DrumRoleProfile={bpm:number;frames:number;quarters:DrumRoleQuarter[];full:DrumRoleQuarter};
 type SOS=typeof LOW|typeof BODY|typeof HIGH;
-function bandEnvelope(pcm:Float32Array,sections:SOS){
+function bandEnvelope(pcm:Float32Array|Int16Array,sections:SOS){
  const n=Math.floor(pcm.length/2/HOP),out=new Float64Array(n);
  const states=[new Float64Array(8),new Float64Array(8)];
+ const sampleScale=pcm instanceof Int16Array?1/32768:1;
  for(let i=0;i<n;i++){let power=0;for(let j=i*HOP;j<(i+1)*HOP;j++)for(let c=0;c<2;c++){
-  let x=pcm[j*2+c]!, z=states[c]!;
+  let x=pcm[j*2+c]!*sampleScale, z=states[c]!;
   for(let s=0;s<4;s++){const b=sections[s]!,at=2*s,y=b[0]*x+z[at]!;z[at]=b[1]*x-b[3]*y+z[at+1]!;z[at+1]=b[2]*x-b[4]*y;x=y;}
   power+=x*x;
  }out[i]=Math.sqrt(power/(HOP*2));}
@@ -59,6 +60,23 @@ export function measureDrumRoleProfile(pcm:Float32Array,bpm:number):DrumRoleProf
  const env=[bandEnvelope(pcm,LOW),bandEnvelope(pcm,BODY),bandEnvelope(pcm,HIGH)] as const;
  const n=env[0].length,profile=(lo:number,hi:number)=>({low:bandProfile(env[0],bpm,lo,hi),body:bandProfile(env[1],bpm,lo,hi),high:bandProfile(env[2],bpm,lo,hi)});
  return {bpm,frames,full:profile(0,n),quarters:Array.from({length:4},(_,q)=>profile(Math.floor(n*q/4),Math.floor(n*(q+1)/4)))};
+}
+/** Identical full stereo acoustic-band detector, expressed per elapsed
+ * second rather than estimated beats. 60 is solely the unit conversion
+ * (one analysis unit per second); this function never estimates a tempo.
+ * Read canonical PCM16 directly to avoid another full Float32 allocation. */
+export type SourceDrumBand={rmsDb:number;peakDb:number;eventsPerSecond:number;activeFraction:number;gapP90Seconds?:number|null};
+export type SourceDrumQuarter={low:SourceDrumBand;body:SourceDrumBand;high:SourceDrumBand};
+export function measureSourceDrumRoleProfile(pcm:Int16Array):{full:SourceDrumQuarter;quarters:SourceDrumQuarter[]}|null{
+ const frames=pcm.length/2;
+ if(!Number.isSafeInteger(frames)||frames<SR*45||frames>SR*360)return null;
+ const env=[bandEnvelope(pcm,LOW),bandEnvelope(pcm,BODY),bandEnvelope(pcm,HIGH)] as const;
+ const n=env[0].length,band=(v:Float64Array,lo:number,hi:number):SourceDrumBand=>{
+  const {rmsDb,peakDb,eventsPerBeat,activeFraction,gapP90Beats}=bandProfile(v,60,lo,hi);
+  return {rmsDb,peakDb,eventsPerSecond:eventsPerBeat,activeFraction,gapP90Seconds:gapP90Beats};
+ };
+ const profile=(lo:number,hi:number):SourceDrumQuarter=>({low:band(env[0],lo,hi),body:band(env[1],lo,hi),high:band(env[2],lo,hi)});
+ return {full:profile(0,n),quarters:Array.from({length:4},(_,q)=>profile(Math.floor(n*q/4),Math.floor(n*(q+1)/4)))};
 }
 export type DrumRoleContrast={version:"native-drum-source-contrast-v1";native:DrumRoleProfile;donor:DrumRoleProfile;status:"sparse-low-impact"|"dense-low-impact"|"different-drum-body"|"different-drum-high"|"no-strong-contrast";lowImpactRatio:number;bodyRelativeDeltaDb:number;highRelativeDeltaDb:number;supportingQuarters:number;bodyContrastQuarters?:number;highContrastQuarters?:number};
 export function describeDrumRoleContrast(native:DrumRoleProfile,donor:DrumRoleProfile):DrumRoleContrast{

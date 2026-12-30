@@ -1706,7 +1706,97 @@ components:
               minimum: 0
               maximum: 1
           required: [stemAssetId, sourceChecksumSha256, stemChecksumSha256, status, fraction]
+        drumTextureProfile:
+          $ref: "#/components/schemas/DiscoveryDrumTextureProfile"
+        drumTextureTargetStemId:
+          type: ["string", "null"]
+          format: uuid
       required: [status, bpm, bpmConfidence, beatConfidence, keyConfidence, musicalKey]
+    DiscoveryDrumTextureBand:
+      type: object
+      properties:
+        rmsDb:
+          type: number
+          minimum: -180
+          maximum: 12
+        peakDb:
+          type: number
+          minimum: -180
+          maximum: 12
+        eventsPerSecond:
+          type: number
+          minimum: 0
+          maximum: 10.1
+        activeFraction:
+          type: number
+          minimum: 0
+          maximum: 1
+        gapP90Seconds:
+          type: ["number", "null"]
+          minimum: 0
+          maximum: 360
+      required: [rmsDb, peakDb, eventsPerSecond, activeFraction]
+    DiscoveryDrumTextureQuarter:
+      type: object
+      properties:
+        low:
+          $ref: "#/components/schemas/DiscoveryDrumTextureBand"
+        body:
+          $ref: "#/components/schemas/DiscoveryDrumTextureBand"
+        high:
+          $ref: "#/components/schemas/DiscoveryDrumTextureBand"
+      required: [low, body, high]
+    DiscoveryDrumTextureProfile:
+      type: ["object", "null"]
+      properties:
+        version:
+          type: string
+          enum: [selected-drums-texture-v1]
+        role:
+          type: string
+          enum: [drums]
+        stemAssetId:
+          type: string
+          format: uuid
+        sourceId:
+          type: string
+          format: uuid
+        sourceChecksumSha256:
+          type: string
+        stemChecksumSha256:
+          type: string
+        separationJobId:
+          type: string
+          format: uuid
+        engine:
+          type: string
+          enum: [mdx, demucs]
+        bankModel:
+          type: string
+          enum: [stems_4, deep_4s]
+        model:
+          type: string
+        modelVersion:
+          type: string
+        sampleRate:
+          type: integer
+          enum: [44100]
+        channels:
+          type: integer
+          enum: [2]
+        frames:
+          type: integer
+          minimum: 1984500
+          maximum: 15876000
+        full:
+          $ref: "#/components/schemas/DiscoveryDrumTextureQuarter"
+        quarters:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/DiscoveryDrumTextureQuarter"
+      required: [version, role, stemAssetId, sourceId, sourceChecksumSha256, stemChecksumSha256, separationJobId, engine, bankModel, model, modelVersion, sampleRate, channels, frames, full, quarters]
     IsolatedDrumTempoEvidence:
       type: ["object", "null"]
       properties:

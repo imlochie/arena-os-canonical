@@ -152,6 +152,7 @@ export const importedRoutes = [
   { path: "/library/sessions", methods: ["GET","POST"], load: () => import("./imported/library/sessions/route.ts") },
   { path: "/library/stream/:id", methods: ["GET","HEAD"], load: () => import("./imported/library/stream/[id]/route.ts") },
   { path: "/library/tracks/:id/separation", methods: ["POST"], load: () => import("./imported/library/tracks/[id]/separation/route.ts") },
+  { path: "/library/tracks/:id/drum-texture", methods: ["POST"], load: () => import("./imported/library/tracks/[id]/drum-texture/route.ts") },
   { path: "/library/audio-backup", methods: ["GET"], load: () => import("./imported/library/audio-backup/route.ts") },
   { path: "/library/audio-backup/restore", methods: ["POST"], load: () => import("./imported/library/audio-backup/restore/route.ts") },
   { path: "/library/tracks/:id", methods: ["GET","PATCH","DELETE"], load: () => import("./imported/library/tracks/[id]/route.ts") },

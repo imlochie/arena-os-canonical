@@ -16,6 +16,7 @@
  */
 
 import type {DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
+import type {DiscoveryDrumTextureEvidence} from "./discovery-drum-texture";
 import { randomUUID,createHash } from "node:crypto";
 import { freemem } from "node:os";
 import { captureKeptLeadGeometry,parseKeptClockHandoff,type KeptClockHandoff } from "./kept-lead-geometry";
@@ -2752,6 +2753,7 @@ export interface SessionTrackAnalysis {
   /** Exact-current isolated drum timing; null when the stem evidence is absent or untrusted. */
   isolatedDrumTempo: IsolatedDrumTempoEvidence | null;
   vocalRoleCoverage?: DiscoveryVocalRoleEvidence | null;
+  drumTextureProfile?: DiscoveryDrumTextureEvidence | null;
   isolatedDrumTempoStatus: "not_applicable" | "queued" | "processing" | "complete" | "failed" | "unavailable";
 }
 
@@ -2887,6 +2889,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
     .limit(1);
   if (sourceTrack === undefined || sourceTrack.sourceAssetId === null || sourceTrack.projectId === null) return null;
   const vocalRoleCoverage=detail.analysis?.vocalRoleCoverage??null;
+  const drumTextureProfile=detail.analysis?.drumTextureProfile??null;
   const drumTempoState = await sessionDrumTempoState(detail, {
     id: sourceTrack.sourceAssetId,
     projectId: sourceTrack.projectId,
@@ -2926,6 +2929,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
       voicedPhraseStartsMs: null,
       voicedPhraseIntervals: null,
       vocalRoleCoverage,
+      drumTextureProfile,
       ...drumTempoState,
     };
   }
@@ -2947,6 +2951,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
       voicedPhraseStartsMs: null,
       voicedPhraseIntervals: null,
       vocalRoleCoverage,
+      drumTextureProfile,
       ...drumTempoState,
     };
   }
@@ -3190,6 +3195,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
     voicedPhraseStartsMs,
     voicedPhraseIntervals: voicedPhraseIntervalData,
     vocalRoleCoverage,
+    drumTextureProfile,
     ...drumTempoState,
   };
 }

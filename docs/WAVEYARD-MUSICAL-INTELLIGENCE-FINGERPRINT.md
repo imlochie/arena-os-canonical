@@ -1203,6 +1203,65 @@ systematic ghost percussion or warrant automatic role subtraction/EQ.
 Previously verified complete-bank high-frequency differences and the
 listener's outstanding body/pocket feedback remain separate evidence.
 
+## EXP-039 — source-bound drum-character discovery
+
+The controlled question is whether selected drum banks expose measurable
+texture differences that the current key/tempo discovery alone cannot
+describe. Nine exact held, authorised local source/role banks were locked
+before measurement. The source-clock descriptors measure low/body/high
+band energy, events per elapsed second and active fractions over the full
+source and four quarters (not inferred drum names, BPM, swing or fit).
+
+- Tipsy Standard low-band events 1.442/s vs People .428/s (0.297×);
+  Deep 1.529/s vs .390/s (0.255×). Low-band 90th percentile inter-event
+  gaps: Tipsy .80/1.07s vs People 3.94/3.95s (Standard/Deep).
+- Helicopter Deep body/high relative to low −7.67/−7.03 dB vs Lean On
+  Standard −17.21/−17.55 (differences −9.54/−10.52 dB), Lean On Deep
+  −15.97/−8.44 (−8.30/−1.41 dB). Lean On high-band inter-event P90
+  .60s Standard to .32s Deep; Helicopter .25s.
+- E.G.G.M.A.N. low rate 3.294/s with body/high relative to low
+  −1.44/−5.84 dB vs Black Taffy 1.217/s, −8.66/−16.23 dB.
+- Earlier S41 Hate or Glory low-band gap P90 .59s vs People 3.95s;
+  incoming Hate first-quarter low rate .111/s, active fraction 1.69%,
+  versus later quarters 1.30–2.55/s. This is consistent with the earlier
+  quiet-introduction observation. Inter-event P90 is not maximum silence:
+  it excludes head and tail, so quarterly activity is essential.
+
+These distinguish source characteristics, not the quality or suitability
+of a mashup. Source-time rates are unwarped and may differ after tempo
+adaptation. The observed classifications were closer for the same-track
+Tipsy Standard/Deep and People Standard/Deep, contrast for Tipsy/People
+in both banks, Helicopter/Lean in both banks and E.G.G.M.A.N./Black Taffy.
+Even Lean Standard/Deep themselves differ in measured coloration.
+The nine source measurements took approximately 0.76–1.25 seconds each.
+No fresh subjective approval or Stem.fm sonic parity is asserted.
+
+Waveyard now exposes a separate optional Drums donor discovery focus,
+retaining the existing key/tempo tier and ordering; measured source
+character sorts only within that tier, with contrasts still visible
+and no hidden exclusion. Missing/weak/stale evidence is unknown.
+The receipt is bound to the exact completed selected bank, source,
+drum bytes, geometry, job and model, with no historical bank substitution.
+Explicit authenticated analysis of one selected current/donor or visible
+library candidate measures archived exact bytes, not a reseparation.
+The endpoint persists only its source profile and validates identity
+before metadata merge; playback, queue, assignments and gain are unchanged.
+Existing banks remain unknown until measured explicitly.
+
+Verification: producer pure/worker 10/10 (generated/stub model, not
+production model inference). Authenticated generated route checks reject
+unauthorised, malformed, incomplete, stale and mutated-byte inputs, and
+verify concurrent unrelated metadata merge and stale identity rejection.
+Actual held Tipsy Standard and Deep separate route requests persisted
+all full/quarter measurements including inter-event P90, with all eight
+original stem bytes, row identities, unrelated metadata and timestamps
+unchanged. Selected/historical-bank consumer database regression and
+generated WebKit explicit discovery focus/action passed; prior ordering
+and existing playback/queue decisions were retained. A separate generated verified-local startup candidate was tested: combined six-role
+passed, four-role did not establish an exact-origin witness and is deferred.
+No native acceptance checks were changed or suppressed. User's prior listening
+rejections remain valid separate evidence.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

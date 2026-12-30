@@ -7584,6 +7584,54 @@ test("discovery vocal-role coverage remains bound to the exact selected bank",as
   const old=await service.getTrack(ownerId,track.id,{trackId:track.id,stemAssetIds:mdx.map(s=>s.id),mixCorrectionAssetId:null});assert.equal(old?.analysis?.vocalRoleCoverage?.stemAssetId,oldVocal.id,"explicit historical bank retains only its own proof");
 });
 
+test("discovery drum texture remains bound to the exact selected Standard or Deep4 bank",async()=>{
+ const {encodeWav16}=await import("../mixer/synth");
+ const {measureSelectedDrumTextureProfileWav}=await import("../studio/selected-drum-texture-profile");
+ const ownerId=randomUUID(),originalPath=path.join(root!,"texture-original.wav");
+ const sr=44100,seconds=48,frames=sr*seconds;writeWav(originalPath,seconds,183);
+ const {track}=await service.addTrackFromAudioFile({ownerId,filePath:originalPath,filename:"Generated drum texture fixture.wav",mimeType:"audio/wav",prepareSeparation:false});
+ const sourceId=track.sourceAssetId!,sourceChecksumSha256=await checksumFile(originalPath),now=Date.now();
+ async function bank(bankModel:"stems_4"|"deep_4s",engine:"mdx"|"demucs",period:number,time:number,withProfile:boolean){
+  const stamp=new Date(time),[job]=await db.db.insert(schema.processingJobs).values({projectId:track.studioProjectId,sourceAssetId:sourceId,type:"separation",status:"complete",stage:"complete",idempotencyKey:"drum-texture:"+randomUUID(),model:bankModel,requestedDevice:"cpu",completedAt:stamp,updatedAt:stamp,createdAt:stamp}).returning();
+  const pcm=new Float32Array(frames*2);
+  for(let f=0;f<frames;f++){
+   const t=f/sr,phase=t%period,env=phase<.09?Math.exp(-phase*45):0;
+   const sample=env*(.25*Math.sin(2*Math.PI*95*t)+.12*Math.sin(2*Math.PI*880*t)+.1*Math.sin(2*Math.PI*4500*t));
+   pcm[f*2]=sample;pcm[f*2+1]=sample;
+  }
+  const wav=encodeWav16(pcm,sr),file=path.join(root!,"texture-"+randomUUID()+".wav");writeFileSync(file,wav);
+  const stemChecksumSha256=await checksumFile(file),model=bankModel==="stems_4"?"kuielab_b_drums":"deep_4s",modelVersion="generated-fixture";
+  const profile=measureSelectedDrumTextureProfileWav({role:"drums",sourceId,sourceChecksumSha256,stemChecksumSha256,separationJobId:job!.id,engine,bankModel,model,modelVersion,sampleRate:44100,channels:2,frames},wav);
+  assert.ok(profile,"generated actual drum events produce a measured profile");
+  const roles=["vocals","drums","bass","other"];
+  const metadata={engine,model:bankModel,sourceChecksumSha256,outputCount:4,stems:roles,...(withProfile?{drumTextureProfile:profile}:{})};
+  await db.db.update(schema.processingJobs).set({metadata:JSON.stringify(metadata)}).where(eq(schema.processingJobs.id,job!.id));
+  const values=[];for(const role of roles){const storageKey=`projects/${track.studioProjectId}/stem/${randomUUID()}.wav`;await getStorage().putFile(storageKey,file,"audio/wav");values.push({projectId:track.studioProjectId,sourceAssetId:sourceId,separationJobId:job!.id,stemType:role,engine,model:bankModel==="stems_4"?(role==="vocals"?"kim_vocal_2":`kuielab_b_${role}`):bankModel,modelVersion,storageKey,checksumSha256:stemChecksumSha256,durationSeconds:seconds,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav",fileSizeBytes:wav.length,createdAt:stamp});}
+  const stems=await db.db.insert(schema.stemAssets).values(values).returning();
+  return {job:job!,stems,drum:stems.find(s=>s.stemType==="drums")!,profile,metadata};
+ }
+ const standard=await bank("stems_4","mdx",.5,now-1000,true);
+ const list=async()=>(await service.listTracks({ownerId})).find(t=>t.id===track.id);
+ assert.equal((await list())?.analysis?.drumTextureProfile?.stemAssetId,standard.drum.id);
+ assert.equal((await list())?.analysis?.drumTextureTargetStemId,standard.drum.id);
+ assert.equal((await service.getTrack(ownerId,track.id))?.analysis?.drumTextureProfile?.stemAssetId,standard.drum.id);
+ assert.equal((await sessionService.sessionTrackAnalysis(ownerId,track.id))?.drumTextureProfile?.stemAssetId,standard.drum.id);
+ const deep=await bank("deep_4s","demucs",.9,now,false);
+ assert.equal((await list())?.analysis?.drumTextureProfile??null,null,"new unmeasured Deep4 must not inherit Standard evidence");
+ assert.equal((await list())?.analysis?.drumTextureTargetStemId,deep.drum.id,"only the current exact eligible bank is offered for explicit analysis");
+ assert.equal((await service.getTrack(ownerId,track.id))?.analysis?.drumTextureProfile??null,null);
+ assert.equal((await sessionService.sessionTrackAnalysis(ownerId,track.id))?.drumTextureProfile??null,null);
+ const old=await service.getTrack(ownerId,track.id,{trackId:track.id,stemAssetIds:standard.stems.map(s=>s.id),mixCorrectionAssetId:null});
+ assert.equal(old?.analysis?.drumTextureProfile?.stemAssetId,standard.drum.id,"explicit historical Standard bank retains its own receipt");
+ await db.db.update(schema.processingJobs).set({metadata:JSON.stringify({...deep.metadata,drumTextureProfile:deep.profile})}).where(eq(schema.processingJobs.id,deep.job.id));
+ assert.equal((await list())?.analysis?.drumTextureProfile?.stemAssetId,deep.drum.id);
+ assert.equal((await sessionService.sessionTrackAnalysis(ownerId,track.id))?.drumTextureProfile?.stemAssetId,deep.drum.id);
+ assert.notEqual(deep.profile.full.low.eventsPerSecond,standard.profile.full.low.eventsPerSecond,"different generated pulse rates discriminate source texture");
+ await db.db.update(schema.processingJobs).set({metadata:JSON.stringify({...deep.metadata,drumTextureProfile:standard.profile})}).where(eq(schema.processingJobs.id,deep.job.id));
+ assert.equal((await list())?.analysis?.drumTextureProfile??null,null,"wrong job or bank receipt is unknown");
+ assert.equal((await service.getTrack(ownerId,track.id))?.analysis?.drumTextureProfile??null,null);
+});
+
 test("native ordinary recovery serves exact authorized local PCM ranges and refuses stale or changed bytes",async()=>{
  const owner=(await import("../local-context")).LOCAL_OWNER_ID;
  const {encodeWav16}=await import("../mixer/synth");

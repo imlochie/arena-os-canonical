@@ -134,6 +134,8 @@ jobs:
           mkdir -p "$evidence"
           tests=(
             "../lib/arena/src/lib/waveyard/worker-local/separation.test.ts"
+            "../lib/arena/src/lib/waveyard/worker-local/separation-drum-texture.test.ts"
+            "../artifacts/api-server/src/imported/library/tracks/drum-texture-route.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/stem-analysis.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/stem-event-duration.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/analysis-recovery.test.ts"
@@ -181,6 +183,12 @@ jobs:
             grep -E "deep cancellation" "$separation" | head -3 | while IFS= read -r line; do
               echo "::error::observed -> $line"
             done
+            failed=1
+          fi
+
+          drum_backfill="$evidence/artifacts_api-server_src_imported_library_tracks_drum-texture-route.test.ts.txt"
+          if ! grep -Eq '^ok [0-9]+ - authenticated selected drum texture backfill is exact, bounded and never replaces banks$' "$drum_backfill"; then
+            echo "::error::The selected drum texture backfill did not pass the actual authenticated database route."
             failed=1
           fi
 

@@ -50,7 +50,7 @@ import {
   SessionSaveQueue,
 } from "@workspace/arena/lib/waveyard/library/session-save-queue";
 import Stem2Panel from "@/components/waveyard/stem2/Stem2Panel";
-import { camelotCodeForKey, hasDiscoveryConfidence, discoverySourceEvidence, discoveryTempoConflict,type DiscoveryEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
+import { boundDiscoveryDrumTexture, camelotCodeForKey, hasDiscoveryConfidence, discoverySourceEvidence, discoveryTempoConflict,type DiscoveryEvidence,type DiscoveryDrumTextureTarget } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 import CamelotWheel from "./CamelotWheel";
 import SessionKeyMatchingControls from "./SessionKeyMatchingControls";
 import LiveStemSwapPicker, {
@@ -199,6 +199,7 @@ interface SessionTrackItem {
     downbeatGridMs: number[] | null;
     isolatedDrumTempo: IsolatedDrumTempo | null;
     vocalRoleCoverage?: DiscoveryEvidence["vocalRole"];
+    drumTextureProfile?: DiscoveryEvidence["drumTexture"];
     isolatedDrumTempoStatus: "not_applicable" | "queued" | "processing" | "complete" | "failed" | "unavailable";
     sections: SourceSection[] | null;
     vocalActivityStartsMs: { startMs: number; confidence: number }[] | null;
@@ -280,7 +281,7 @@ interface SessionDetail {
       id: string;
       title: string;
       durationSeconds: number;
-      stems: Array<{ id: string; stemType: string; durationSeconds: number; engine?: string }>;
+      stems: Array<{ id: string; stemType: string; durationSeconds: number; engine?: string; checksumSha256?:string;separationJobId?:string;pcmGeometry?:{frames:number;sampleRate:number;channels:number} }>;
       analysis?: SessionTrackItem["analysis"];
     } | null;
   }>;
@@ -5608,6 +5609,79 @@ export default function SessionExperience({
     [currentItem,currentSwapSetup.hasInstrumentalSwap,currentSwapSetup.tempoMasterRate,savedClock,savedLead,manualTempoCorrections]);
   const nextTempoConflict=useMemo(()=>nativeDeckDiscoveryConflict(nextItem,nextSwapSetup.hasInstrumentalSwap,nextSwapSetup.tempoMasterRate,!!nextItem?.transition.leadClock,nextItem!==null&&manualTempoCorrections[nextItem.track.id]!==undefined),
     [nextItem,nextSwapSetup.hasInstrumentalSwap,nextSwapSetup.tempoMasterRate,manualTempoCorrections]);
+  // Texture character describes the actual selected full source role,
+  // not the tempo master, a pending substitution or a fitted time slice.
+  const [drumTextureOverrides,setDrumTextureOverrides]=useState<Record<string,NonNullable<DiscoveryEvidence["drumTexture"]>>>({});
+  const [drumTextureBusy,setDrumTextureBusy]=useState<string|null>(null);
+  const [drumTextureNotice,setDrumTextureNotice]=useState<{stemId:string;message:string}|null>(null);
+  const currentDrumTextureReference = useMemo(() => {
+    if(!currentItem||!session||savedClock||parkOriginal||currentItem.playback?.kind!=="stems"||
+      pendingSwaps.some(p=>p.sessionTrackId===currentItem.id&&p.stemType==="drums"))return null;
+    const selectedDrum=currentItem.stems.find(stem=>stem.stemType==="drums"&&currentItem.playback?.assetIds.includes(stem.id));
+    const swaps=session.swaps.filter(s=>s.sessionTrackId===currentItem.id&&s.stemType==="drums"&&!cancelledSwapIds.has(s.id));
+    if(!swaps.length){
+      if(!selectedDrum)return null;
+      const identity={sourceId:currentItem.sourceAssetId,stemChecksumSha256:selectedDrum.checksumSha256,separationJobId:selectedDrum.separationJobId,frames:selectedDrum.pcmGeometry?.frames};
+      const profile=boundDiscoveryDrumTexture(currentItem.analysis?.drumTextureProfile,selectedDrum.id,identity)
+        ??boundDiscoveryDrumTexture(drumTextureOverrides[selectedDrum.id],selectedDrum.id,identity);
+      return {profile,title:currentItem.track.title,trackId:currentItem.track.id,stemId:selectedDrum.id,identity,
+        canMeasure:(selectedDrum.engine==="mdx"||selectedDrum.engine==="demucs")&&!!identity.sourceId&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined};
+    }
+    if(swaps.length!==1)return null;
+    const swap=swaps[0]!;
+    if(!swap.toStemAssetId||currentSwapSetup.swaps.drums!==swap.toStemAssetId||swap.atSeconds!==0||swap.passageShift!=null
+      ||(swap.donorEntryOffsetMs!=null&&swap.donorEntryOffsetMs!==0))return null;
+    const donor=session.tracks.find(t=>t.track.id===swap.toTrackId);
+    const donorTrack=swap.donorTrack?.id===swap.toTrackId?swap.donorTrack:null;
+    const stem=donor?.stems.find(s=>s.id===swap.toStemAssetId)??donorTrack?.stems.find(s=>s.id===swap.toStemAssetId);
+    if(!stem||stem.stemType!=="drums"||stem.engine==="passthrough-unseparated")return null;
+    const identity={sourceId:donor?.sourceAssetId,stemChecksumSha256:stem.checksumSha256,separationJobId:stem.separationJobId,frames:stem.pcmGeometry?.frames};
+    const profile=boundDiscoveryDrumTexture(donor?.analysis?.drumTextureProfile,stem.id,identity)
+      ??boundDiscoveryDrumTexture(donorTrack?.analysis?.drumTextureProfile,stem.id,identity)
+      ??boundDiscoveryDrumTexture(library.find(track=>track.id===swap.toTrackId)?.analysis?.drumTextureProfile,stem.id,identity)
+      ??boundDiscoveryDrumTexture(drumTextureOverrides[stem.id],stem.id,identity);
+    return {profile,title:donor?.track.title??donorTrack?.title??library.find(track=>track.id===swap.toTrackId)?.title??"Selected donor",trackId:swap.toTrackId,stemId:stem.id,identity,
+      canMeasure:(stem.engine==="mdx"||stem.engine==="demucs")&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined};
+  },[currentItem,session,savedClock,parkOriginal,pendingSwaps,cancelledSwapIds,currentSwapSetup.swaps,library,drumTextureOverrides]);
+  const measureDrumTexture=async(selected:DiscoveryDrumTextureTarget)=>{
+    if(drumTextureBusy)return;
+    setDrumTextureBusy(selected.stemId);
+    setDrumTextureNotice(null);
+    try {
+      // One explicit exact selected bank, never a scan of the library.
+      const response=await fetch(`/api/library/tracks/${encodeURIComponent(selected.trackId)}/drum-texture`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({stemAssetId:selected.stemId})});
+      if(!response.ok)throw new Error("The selected drum bank could not be analyzed. Try again when it is ready.");
+      const result=await response.json();
+      if(result.status!=="measured"||result.stemAssetId!==selected.stemId){
+        setDrumTextureNotice({stemId:selected.stemId,message:"Drum character remains unverified for this selected bank."});return;
+      }
+      const measured=boundDiscoveryDrumTexture({...result.profile,stemAssetId:result.stemAssetId},selected.stemId,selected.identity);
+      if(!measured)throw new Error("The measurement no longer matches the selected drum bank.");
+      // Refetch only the track's measurement, without replacing the
+      // session/queue, loading media or moving the playhead. Historical
+      // selections may still use the exact POST receipt, not a newer bank.
+      const freshResponse=await fetch(`/api/library/tracks/${encodeURIComponent(selected.trackId)}`,{cache:"no-store"}).catch(()=>null);
+      const fresh=freshResponse?.ok?await freshResponse.json().catch(()=>null):null;
+      if(selected.requireCurrentBank&&(!Array.isArray(fresh?.track?.playback?.assetIds)||!fresh.track.playback.assetIds.includes(selected.stemId))) {
+        setDrumTextureNotice({stemId:selected.stemId,message:"The library's current drum bank changed; select its current analysis again."});return;
+      }
+      const refreshed=boundDiscoveryDrumTexture(fresh?.track?.analysis?.drumTextureProfile,selected.stemId,selected.identity);
+      if(selected.requireCurrentBank){
+        // Only adopt the freshly fetched durable current-bank receipt. A
+        // later library refresh can revoke it; no cache by track ID or by a
+        // mutable stem ID bypasses the service's checksum binding.
+        if(!refreshed||refreshed.sourceChecksumSha256!==measured.sourceChecksumSha256||refreshed.stemChecksumSha256!==measured.stemChecksumSha256||refreshed.separationJobId!==measured.separationJobId){
+          setDrumTextureNotice({stemId:selected.stemId,message:"The current drum measurement is not yet confirmed."});return;
+        }
+        setLibrary(prev=>prev.map(track=>track.id===selected.trackId&&track.analysis?.drumTextureTargetStemId===selected.stemId
+          ?{...track,analysis:{...track.analysis,drumTextureProfile:refreshed}}:track));
+      }else{
+        setDrumTextureOverrides(prev=>({...prev,[selected.stemId]:refreshed??measured}));
+      }
+    }catch(error){
+      setDrumTextureNotice({stemId:selected.stemId,message:error instanceof Error?error.message:"Drum character could not be analyzed."});
+    }finally{setDrumTextureBusy(null);}
+  };
   const currentDiscoveryEvidence = useMemo(() => ({
     key: leadKeyUsable ? leadEffectiveKey : null,
     keyConfidence: leadKeyUsable ? leadKeyConfidence : null,
@@ -5616,9 +5690,10 @@ export default function SessionExperience({
     // as a verified single BPM merely because the original has that BPM.
     bpmConfidence: savedClock || currentTempoConflict ? null : currentSwapSetup.tempoMasterConfidence,
     ...(currentTempoConflict?{tempoConflict:currentTempoConflict}:{}),
+    drumTexture:currentDrumTextureReference?.profile??null,
     manualTempo: !savedClock && currentItem !== null && currentSwapSetup.tempoMasterRate === 1
       && manualTempoCorrections[currentItem.track.id] !== undefined,
-  }), [leadKeyUsable,leadEffectiveKey,leadKeyConfidence,savedClock,savedLead,currentSwapSetup,currentItem,manualTempoCorrections,currentTempoConflict]);
+  }), [leadKeyUsable,leadEffectiveKey,leadKeyConfidence,savedClock,savedLead,currentSwapSetup,currentItem,manualTempoCorrections,currentTempoConflict,currentDrumTextureReference]);
   // This is a read-only explanation of the existing rank inputs, not a
   // new musical analysis. Do not imply that a source estimate proves the
   // actual mixture, or that an accepted variable clock is one fixed BPM.
@@ -5673,8 +5748,14 @@ export default function SessionExperience({
       backingChanges.add(swap.sessionTrackId);
       if (swap.stemType === "drums") drumChanges.add(swap.sessionTrackId);
     }
-    return (session?.tracks ?? []).map(item => ({
-      id:item.id,title:item.track.title,artist:item.track.artist,
+    return (session?.tracks ?? []).map(item => {
+      const drum=item.playback?.kind==="stems"?item.stems.find(stem=>stem.stemType==="drums"&&item.playback?.assetIds.includes(stem.id)):null;
+      const identity={sourceId:item.sourceAssetId,stemChecksumSha256:drum?.checksumSha256,separationJobId:drum?.separationJobId,frames:drum?.pcmGeometry?.frames};
+      const eligible=!!drum&&!drumChanges.has(item.id)&&!item.transition.leadClock&&!pendingSwaps.some(p=>p.sessionTrackId===item.id&&p.stemType==="drums");
+      const measured=eligible&&drum?(boundDiscoveryDrumTexture(item.analysis?.drumTextureProfile,drum.id,identity)??boundDiscoveryDrumTexture(drumTextureOverrides[drum.id],drum.id,identity)):null;
+      const target:DiscoveryDrumTextureTarget|undefined=eligible&&!measured&&drum&&["mdx","demucs"].includes(drum.engine)&&!!identity.sourceId&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined
+        ?{trackId:item.track.id,stemId:drum.id,identity}:undefined;
+      return {id:item.id,title:item.track.title,artist:item.track.artist,drumTextureTarget:target,
       ...discoverySourceEvidence(item.analysis,{
         manualBpm:manualTempoCorrections[item.track.id],
         backingChanged:backingChanges.has(item.id),drumsChanged:drumChanges.has(item.id),
@@ -5685,17 +5766,22 @@ export default function SessionExperience({
           ?item.stems.find(stem=>stem.stemType==="drums"&&item.playback?.assetIds.includes(stem.id))?.id??null
           :null,
       }),
-    }));
-  }, [session?.tracks,session?.swaps,cancelledSwapIds,manualTempoCorrections]);
+      drumTexture:measured};
+    });
+  }, [session?.tracks,session?.swaps,cancelledSwapIds,manualTempoCorrections,pendingSwaps,drumTextureOverrides]);
   const discoveryLibrary = useMemo(() => {
     const inSession = new Set((session?.tracks ?? []).map(item=>item.track.id));
-    return library.filter(track=>!inSession.has(track.id)).map(track=>({
-      id:track.id,title:track.title,artist:track.artist,
+    return library.filter(track=>!inSession.has(track.id)).map(track=>{
+      const targetId=track.analysis?.drumTextureTargetStemId;
+      const measured=boundDiscoveryDrumTexture(track.analysis?.drumTextureProfile,targetId);
+      const target:DiscoveryDrumTextureTarget|undefined=targetId&&!measured?{trackId:track.id,stemId:targetId,identity:{},requireCurrentBank:true}:undefined;
+      return {id:track.id,title:track.title,artist:track.artist,drumTextureTarget:target,
       // Library summaries carry only the current canonical bank's
       // checksum-bound drum analysis (the service enforces that identity).
       ...discoverySourceEvidence(track.analysis,{manualBpm:manualTempoCorrections[track.id],
-        selectedDrumStemId:track.analysis?.isolatedDrumTempo?.stemAssetId??null,selectedVocalStemId:track.analysis?.vocalRoleCoverage?.stemAssetId??null}),
-    }));
+        selectedDrumStemId:track.analysis?.isolatedDrumTempo?.stemAssetId??null,selectedDrumTextureStemId:targetId??null,selectedVocalStemId:track.analysis?.vocalRoleCoverage?.stemAssetId??null}),
+      drumTexture:measured};
+    });
   }, [library,session?.tracks,manualTempoCorrections]);
 
   // ---------------------------------------------------------------- render
@@ -7699,7 +7785,13 @@ export default function SessionExperience({
                 key={currentItem.id}
                 currentTrackId={currentItem.id}
                 currentEvidence={currentDiscoveryEvidence}
-                currentContext={{ leadLabel: discoveryLeadLabel, tempoLabel: tempoReferenceLabel, keyLabel: keyReferenceLabel }}
+                currentContext={{ leadLabel: discoveryLeadLabel, tempoLabel: tempoReferenceLabel, keyLabel: keyReferenceLabel, drumTextureTitle:currentDrumTextureReference?.profile?currentDrumTextureReference.title:null }}
+                onMeasureDrumTexture={currentDrumTextureReference?.canMeasure&&!currentDrumTextureReference.profile?()=>measureDrumTexture(currentDrumTextureReference):undefined}
+                onMeasureCandidateDrumTexture={measureDrumTexture}
+                drumTextureBusyStemId={drumTextureBusy}
+                candidateDrumTextureNotice={drumTextureNotice}
+                measuringDrumTexture={drumTextureBusy!==null}
+                drumTextureNotice={drumTextureNotice?.stemId===currentDrumTextureReference?.stemId?drumTextureNotice?.message:null}
                 nextTrackId={nextItem?.id ?? null}
                 nextEvidence={nextDiscoveryEvidence}
                 tracks={discoveryTracks}

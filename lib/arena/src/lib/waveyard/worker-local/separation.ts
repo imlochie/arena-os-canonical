@@ -24,7 +24,7 @@
  *    metadata while separating, so the UI polls one honest number.
  */
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -38,6 +38,7 @@ import type { drizzle } from "drizzle-orm/node-postgres";
 import { processingJobs, sourceAnalyses, sourceAssets, stemAssets, waveformJobs } from "@workspace/db/waveyardSchema";
 import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
 import {measureNativeVocalRoleCoverageWav,type NativeVocalRoleCoverage} from "../studio/native-vocal-role-coverage";
+import {measureSelectedDrumTextureProfileWav,type SelectedDrumTextureProfile} from "../studio/selected-drum-texture-profile";
 import { encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { getStorage, privateObjectKey } from "@workspace/arena/lib/waveyard/storage";
 import { enqueueWaveform } from "@workspace/arena/lib/waveyard/queue";
@@ -822,17 +823,23 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
     const mixCorrectionGain = shouldBuildMixCorrection
       ? mixCorrectionHeadroomGain(decoded.pcm, planarOutputs)
       : null;
-    // Advisory discovery evidence is derived only from the exact root source
-    // bytes and canonical stored Standard vocal output. No extra decode,
-    // no new audio copy and no change to existing separation success.
-    const canMeasureVocal=parentStem===null&&recipe?.id==="stems_4"&&frames>=44100*45&&frames<=44100*900&&
-      typeof source.checksumSha256==="string"&&await checksumFile(inputPath).catch(()=>null)===source.checksumSha256;
+    // Advisory discovery evidence from the exact root source and canonical
+    // stored Standard vocal or complete Standard/Deep4 drum outputs. No
+    // extra source decode or change to existing separation success.
+    const vocalEligible=parentStem===null&&recipe?.id==="stems_4"&&frames>=44100*45&&frames<=44100*900;
+    const drumBankModel=job.model==="stems_4"&&recipe?.id==="stems_4"?"stems_4":job.model==="deep_4s"&&deepPass?"deep_4s":null;
+    const drumEligible=parentStem===null&&drumBankModel!==null&&frames>=44100*45&&frames<=44100*360&&
+      stemOutputs.length===4&&["vocals","drums","bass","other"].every(role=>stemOutputs.filter(s=>s.stemType===role&&s.sampleCount===frames).length===1);
+    const sourceVerified=(vocalEligible||drumEligible)&&typeof source.checksumSha256==="string"&&await checksumFile(inputPath).catch(()=>null)===source.checksumSha256;
+    const canMeasureVocal=vocalEligible&&sourceVerified;
     let vocalRoleCoverage:NativeVocalRoleCoverage|null=null;
+    let drumTextureProfile:SelectedDrumTextureProfile|null=null;
     const values: (typeof stemAssets.$inferInsert)[] = [];
     for (const stem of stemOutputs) {
       await assertSeparationNotCancelled(database, job.id, deps.signal);
       let stemPath: string;
       let fileSizeBytes: number;
+      let existingDrumWav:Uint8Array|undefined;
       if ("preparedWav" in stem) {
         stemPath = stem.preparedWav.path;
         fileSizeBytes = stem.preparedWav.bytes;
@@ -842,6 +849,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
         stemPath = join(temporaryDirectory, `${stem.stemType.replace(/[^a-zA-Z0-9_-]+/g, "-")}.wav`);
         await writeFile(stemPath, wav);
         fileSizeBytes = wav.length;
+        if(drumEligible&&sourceVerified&&stem.stemType==="drums")existingDrumWav=wav;
         if(canMeasureVocal&&stem.stemType==="vocals"){
           const stemChecksumSha256=createHash("sha256").update(wav).digest("hex");
           vocalRoleCoverage=measureNativeVocalRoleCoverageWav(decoded.pcm,source.checksumSha256!,{role:"vocals",sourceId:source.id,sourceChecksumSha256:source.checksumSha256!,stemChecksumSha256,sampleRate:44100},wav);
@@ -849,6 +857,22 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
       }
       const checksum = await checksumFile(stemPath);
       if(stem.stemType==="vocals"&&vocalRoleCoverage?.stemChecksumSha256!==checksum)vocalRoleCoverage=null;
+      if(drumEligible&&sourceVerified&&drumBankModel&&stem.stemType==="drums"&&fileSizeBytes===44+frames*4){
+        // Advisory profile from the exact canonical stored selected-role
+        // bytes, never the input mix or a different bank. Deep output is
+        // already canonical; Standard reuses its existing PCM16 buffer.
+        // Bound memory by the above frame limit and do not fail separation
+        // if optional texture measurement is unavailable.
+        try{
+          const wav=existingDrumWav??await readFile(stemPath);
+          if(wav.byteLength===fileSizeBytes&&createHash("sha256").update(wav).digest("hex")===checksum){
+            drumTextureProfile=measureSelectedDrumTextureProfileWav({role:"drums",sourceId:source.id,sourceChecksumSha256:source.checksumSha256!,
+              stemChecksumSha256:checksum,separationJobId:job.id,engine:engineKind,bankModel:drumBankModel,
+              model:stem.model,modelVersion:stem.modelVersion,sampleRate:44100,channels:2,frames},wav);
+          }
+        }catch{/* Unknown, not an invented texture. */}
+        await assertSeparationNotCancelled(database,job.id,deps.signal);
+      }
       const storageKey = privateObjectKey(job.projectId, "stem", "wav");
       // A storage provider may write the object and then lose its acknowledgement.
       uploadedKeys.push(storageKey);
@@ -927,6 +951,7 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
             resolvedDevice,
             sourceChecksumSha256: source.checksumSha256,
             ...(vocalRoleCoverage?{vocalRoleCoverage}:{}),
+            ...(drumTextureProfile?{drumTextureProfile}:{}),
             outputCount: stemOutputs.length,
             stems: stemOutputs.map((stem) => stem.stemType),
             mixCorrection: mixCorrectionGain === null

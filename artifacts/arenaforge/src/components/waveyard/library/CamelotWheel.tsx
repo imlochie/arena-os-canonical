@@ -6,10 +6,12 @@ import {
   camelotCodeForKey,
   camelotCompatibleCodes,
   hasDiscoveryConfidence,
+  discoveryDrumTextureComparable,
   rankCamelotDiscovery,
   type DiscoveryEvidence,
   type DiscoveryTrack,
   type DiscoveryRoleFocus,
+  type DiscoveryDrumTextureTarget,
 } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 
 import {resolveSessionKeyMatch,type SessionKeyMode} from "@workspace/arena/lib/waveyard/library/session-key-matching";
@@ -20,6 +22,12 @@ export default function CamelotWheel({
   currentTrackId,
   currentEvidence,
   currentContext,
+  onMeasureDrumTexture,
+  onMeasureCandidateDrumTexture,
+  drumTextureBusyStemId,
+  candidateDrumTextureNotice,
+  measuringDrumTexture=false,
+  drumTextureNotice,
   nextTrackId,
   nextEvidence,
   tracks,
@@ -32,7 +40,13 @@ export default function CamelotWheel({
 }: {
   currentTrackId: string;
   currentEvidence: DiscoveryEvidence;
-  currentContext: { leadLabel: string; tempoLabel: string; keyLabel: string };
+  currentContext: { leadLabel: string; tempoLabel: string; keyLabel: string; drumTextureTitle: string|null };
+  onMeasureDrumTexture?:()=>Promise<void>;
+  onMeasureCandidateDrumTexture?:(target:DiscoveryDrumTextureTarget)=>Promise<void>;
+  drumTextureBusyStemId?:string|null;
+  candidateDrumTextureNotice?:{stemId:string;message:string}|null;
+  measuringDrumTexture?:boolean;
+  drumTextureNotice?:string|null;
   nextTrackId: string | null;
   nextEvidence: DiscoveryEvidence;
   tracks: CamelotTrack[];
@@ -77,6 +91,12 @@ export default function CamelotWheel({
         ? "Next key is in the Camelot neighborhood."
         : "Next key is outside the Camelot neighbors.";
 
+  const measureCandidate=(track:CamelotTrack)=>roleFocus==="drums"&&track.drumTextureTarget&&onMeasureCandidateDrumTexture?(
+    <div><button type="button" className="wy-camelot-next" disabled={disabled||measuringDrumTexture}
+      aria-label={`Analyze drum character for ${track.title}`} onClick={()=>void onMeasureCandidateDrumTexture(track.drumTextureTarget!)}>
+      {drumTextureBusyStemId===track.drumTextureTarget.stemId?"Analyzing…":"Analyze drums"}
+    </button>{candidateDrumTextureNotice?.stemId===track.drumTextureTarget.stemId&&<small role="status">{candidateDrumTextureNotice.message}</small>}</div>
+  ):null;
   return (
     <section className="wy-camelot-panel" aria-label="Camelot harmonic matching" data-testid="session-camelot-wheel">
       <div className="wy-camelot-heading">
@@ -95,9 +115,16 @@ export default function CamelotWheel({
         <p data-testid="discovery-key-reference">Key: {currentContext.keyLabel}</p>
       </div>
       <label className="wy-camelot-hint">Audition focus <select aria-label="Discovery audition focus" value={roleFocus} onChange={e=>{setRoleFocus(e.target.value as DiscoveryRoleFocus);setSessionLimit(24);setLibraryLimit(24);}}>
-        <option value="any">Any role</option><option value="vocal">Vocal donor</option><option value="backing">Backing source</option>
+        <option value="any">Any role</option><option value="vocal">Vocal donor</option><option value="backing">Backing source</option><option value="drums">Drums donor</option>
       </select></label>
-      {roleFocus!=="any"&&<p className="wy-camelot-hint">Prioritizes measured vocal-role signal within the same key and tempo neighborhood. Sparse signal is not proof a song is instrumental.</p>}
+      {(roleFocus==="vocal"||roleFocus==="backing")&&<p className="wy-camelot-hint">Prioritizes measured vocal-role signal within the same key and tempo neighborhood. Sparse signal is not proof a song is instrumental.</p>}
+      {roleFocus==="drums"&&<>
+        <p className="wy-camelot-hint" data-testid="discovery-drum-reference">{currentContext.drumTextureTitle
+          ?`Drum texture reference: ${currentContext.drumTextureTitle} selected source · ${discoveryDrumTextureComparable(currentEvidence.drumTexture)?"closer textures first within the same key and tempo tier.":"incomplete band evidence; ranking is unchanged."}`
+          :"Current drum texture unverified · ranking is unchanged."} Source-time, unwarped texture, not confirmed drum patterns, groove or quality. Contrast remains available to audition.</p>
+        {onMeasureDrumTexture&&<button type="button" className="wy-camelot-next" disabled={disabled||measuringDrumTexture} onClick={()=>void onMeasureDrumTexture()}>{measuringDrumTexture?"Analyzing…":"Analyze drum character"}</button>}
+        {drumTextureNotice&&<p role="status" className="wy-camelot-hint">{drumTextureNotice}</p>}
+      </>}
       <p className="wy-camelot-pair">
         <span>Lead <b>{currentCode ?? "—"}</b>{currentKey ? ` · ${currentKey}` : " · key unknown"}</span>
         <span aria-hidden="true">→</span>
@@ -157,8 +184,9 @@ export default function CamelotWheel({
             const code = camelotCodeForKey(track.key);
             const alreadyNext = track.id === nextTrackId;
             return (
-              <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic}>
-                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}</span>
+              <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic} data-discovery-drum-texture={track.drumTextureRelation}>
+                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}</span>
+                {measureCandidate(track)}
                 <button
                   type="button"
                   className="wy-camelot-next"
@@ -190,8 +218,9 @@ export default function CamelotWheel({
               const code = camelotCodeForKey(track.key);
               const pendingKey = `library:${track.id}`;
               return (
-                <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic}>
-                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}</span>
+                <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic} data-discovery-drum-texture={track.drumTextureRelation}>
+                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}</span>
+                  {measureCandidate(track)}
                   <button
                     type="button"
                     className="wy-camelot-next"

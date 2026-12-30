@@ -267,6 +267,18 @@ function markerSample(frame,lane) {
  return Math.round(2000*Math.sin(2*Math.PI*(base*t+.5*slope*a*a+slope*a*(t-a))));
 }
 function markerWav(seconds,lane){const n=seconds*44100,bytes=Buffer.alloc(44+n*4);bytes.write("RIFF");bytes.writeUInt32LE(bytes.length-8,4);bytes.write("WAVEfmt ",8);bytes.writeUInt32LE(16,16);bytes.writeUInt16LE(1,20);bytes.writeUInt16LE(2,22);bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(176400,28);bytes.writeUInt16LE(4,32);bytes.writeUInt16LE(16,34);bytes.write("data",36);bytes.writeUInt32LE(n*4,40);for(let i=0;i<n;i++){const v=markerSample(i,lane);bytes.writeInt16LE(v,44+i*4);bytes.writeInt16LE(v,46+i*4);}return bytes;}
+// Explicit discovery-bank fixture uses canonical 44.1k stereo
+// for both the complete source and all stems (including donor tones).
+// The older 22.05k timing and fault scenarios retain their original bytes.
+function canonicalFixtureWav(seconds,sample){
+  const n=seconds*44100,bytes=Buffer.alloc(44+n*4);
+  bytes.write("RIFF");bytes.writeUInt32LE(bytes.length-8,4);bytes.write("WAVEfmt ",8);bytes.writeUInt32LE(16,16);
+  bytes.writeUInt16LE(1,20);bytes.writeUInt16LE(2,22);bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(176400,28);
+  bytes.writeUInt16LE(4,32);bytes.writeUInt16LE(16,34);bytes.write("data",36);bytes.writeUInt32LE(n*4,40);
+  for(let i=0;i<n;i++){const v=sample(i);assert.ok(Number.isInteger(v)&&v>=-32768&&v<=32767);bytes.writeInt16LE(v,44+i*4);bytes.writeInt16LE(v,46+i*4);}
+  return bytes;
+}
+function fixtureTone(frame,frequency){return Math.round(2000*Math.sin(2*Math.PI*frequency*frame/44100))||0;}
 function downsampleFixtureWav(data, sampleRate = 8000) {
   const channels = data.readUInt16LE(22);
   const sourceRate = data.readUInt32LE(24);
@@ -379,16 +391,23 @@ if (mashupEvaluationOnly) {
   // natural queue advancement. Give that longer interaction actual media
   // headroom rather than letting WebKit's headless clock reach the test EOF.
   const recipientDuration=sessionControlsOnly?60:20;
-  assets.set("a-source", wav(recipientDuration, 130));
-  assets.set("b-source", wav(8, 230));
+  assets.set("a-source",discoveryBankOnly
+    ?canonicalFixtureWav(recipientDuration,frame=>types.reduce((sum,_role,i)=>sum+markerSample(frame,i),0))
+    :wav(recipientDuration,130));
+  assets.set("b-source",discoveryBankOnly
+    ?canonicalFixtureWav(discoveryBankOnly?45:8,frame=>types.reduce((sum,_role,i)=>sum+fixtureTone(frame,230+i*40),0))
+    :wav(8,230));
+  if(discoveryBankOnly)assets.set("c-source",canonicalFixtureWav(45,frame=>types.reduce((sum,_role,i)=>sum+fixtureTone(frame,330+i*40),0)));
   tracks = ["a", "b", "c"].map((id, index) => {
-    const duration = [recipientDuration, 8, 12][index];
+    const duration = [recipientDuration, discoveryBankOnly?45:8, discoveryBankOnly?45:12][index];
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
-      assets.set(key, index===0&&sessionControlsOnly?markerWav(duration,i):wav(duration, 130 + index * 100 + i * 40));
-      return { id: key, stemType, engine: "synthetic-test", ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      assets.set(key,index===0&&sessionControlsOnly?markerWav(duration,i):discoveryBankOnly
+        ?canonicalFixtureWav(duration,frame=>fixtureTone(frame,130+index*100+i*40))
+        :wav(duration,130+index*100+i*40));
+      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
-    return { id, position: index, sourceAssetId: id === "a" ? "a-source" : null,
+    return { id, position: index, sourceAssetId: id === "a"||discoveryBankOnly ? `${id}-source` : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
       stems, playback: { kind: "stems", assetIds: stems.map(s => s.id) }, stemMix: {},
       transition: { mode: "manual", crossfadeSeconds: 2, keepStems: [] },
@@ -3161,11 +3180,23 @@ try {
         stemAssetId:id,sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),
         analysisEngine:"arena-js-stem-analysis",analysisEngineVersion:"test"});
       const vocalCoverage=(id,status,fraction)=>({stemAssetId:id,sourceChecksumSha256:"c".repeat(64),stemChecksumSha256:"d".repeat(64),status,fraction});
-      session.tracks[0].analysis={...session.tracks[0].analysis,bpm:128,bpmConfidence:.9,keyConfidence:null};
+      // These deterministic descriptor fixtures exercise the real UI/service
+      // contract. Actual source measurements have separate producer coverage.
+      const texture=(id,low,body,high)=>{
+        const track=tracks.find(t=>t.id===id),stem=track.stems.find(s=>s.stemType==="drums");
+        const band=(rate,rmsDb)=>({eventsPerSecond:rate,rmsDb,peakDb:rmsDb+12,activeFraction:.15});
+        const full={low:band(low,-18),body:band(body,-28),high:band(high,-34)};
+        return {version:"selected-drums-texture-v1",role:"drums",stemAssetId:stem.id,sourceId:track.sourceAssetId,
+          sourceChecksumSha256:createHash("sha256").update(assets.get(track.sourceAssetId)).digest("hex"),stemChecksumSha256:stem.checksumSha256,
+          separationJobId:stem.separationJobId,engine:"mdx",bankModel:"stems_4",model:"kuielab_b_drums",modelVersion:"generated-fixture",
+          sampleRate:44100,channels:2,frames:stem.pcmGeometry.frames,full,quarters:Array.from({length:4},()=>structuredClone(full))};
+      };
+      const baseTexture=texture("a",1.5,1.2,1.4),contrastTexture=texture("b",.4,1.2,1.4),nearTexture=texture("c",1.4,1.2,1.5);
+      session.tracks[0].analysis={...session.tracks[0].analysis,bpm:128,bpmConfidence:.9,keyConfidence:null,drumTextureProfile:baseTexture};
       session.tracks[1].analysis={...session.tracks[1].analysis,bpm:129.199,bpmConfidence:.464,
-        isolatedDrumTempo:measured("b-drums"),vocalRoleCoverage:vocalCoverage("b-vocals","substantial",.89263),keyConfidence:null};
+        isolatedDrumTempo:measured("b-drums"),vocalRoleCoverage:vocalCoverage("b-vocals","substantial",.89263),keyConfidence:null,drumTextureProfile:contrastTexture};
       libraryRows.find(row=>row.id==="c").analysis={bpm:129.199,bpmConfidence:.464,beatConfidence:1,
-        isolatedDrumTempo:measured("c-drums"),vocalRoleCoverage:vocalCoverage("c-vocals","sparse",.08756),musicalKey:null,keyConfidence:null,status:"complete"};
+        isolatedDrumTempo:measured("c-drums"),vocalRoleCoverage:vocalCoverage("c-vocals","sparse",.08756),musicalKey:null,keyConfidence:null,status:"complete",drumTextureProfile:nearTexture,drumTextureTargetStemId:"c-drums"};
       await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`,{waitUntil:"domcontentloaded"});
       const wheel=page.getByTestId("session-camelot-wheel");
       const queued=wheel.getByRole("list",{name:"Suggested tracks in this session"}).getByRole("listitem").filter({hasText:"Test b"});
@@ -3187,6 +3218,13 @@ try {
       assert.match(await queued.innerText(),/89% of active original/);
       assert.match(await library.innerText(),/9% of active original/);
       const focus=wheel.getByRole("combobox",{name:"Discovery audition focus"});
+      assert.equal(await queued.getAttribute("data-discovery-drum-texture"),null,"normal ranking has no texture scoring");
+      await focus.selectOption("drums");
+      assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Test a selected source.*closer textures first/);
+      assert.equal(await queued.getAttribute("data-discovery-drum-texture"),"contrasting");
+      assert.match(await queued.innerText(),/0.4 \/ 1.2 \/ 1.4.*Contrasting measured texture/);
+      assert.equal(await library.getAttribute("data-discovery-drum-texture"),"closer");
+      assert.equal(await queued.getAttribute("data-discovery-tempo"),"close");
       await focus.selectOption("vocal");assert.match(await wheel.innerText(),/Sparse signal is not proof/);
       await focus.selectOption("backing");assert.match(await queued.innerText(),/89% of active original/);
       assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);assert.equal(session.currentSessionTrackId,"a");
@@ -3195,17 +3233,21 @@ try {
       // advertise the same candidate after the selected stem changes.
       session.tracks[1].analysis.isolatedDrumTempo=measured("b-historical-drums");
       session.tracks[1].analysis.vocalRoleCoverage=vocalCoverage("b-historical-vocals","substantial",.89263);
+      session.tracks[1].analysis.drumTextureProfile={...contrastTexture,stemAssetId:"b-historical-drums"};
       await page.reload({waitUntil:"domcontentloaded"});await queued.waitFor();
       assert.equal(await queued.getAttribute("data-discovery-tempo"),"unknown");
       assert.match(await queued.innerText(),/Tempo uncertain/);
       assert.doesNotMatch(await queued.innerText(),/89% of active original/);
       assert.match(await library.innerText(),/9% of active original/);
       assert.equal(await library.getAttribute("data-discovery-tempo"),"close");
+      await focus.selectOption("drums");
+      assert.equal(await queued.getAttribute("data-discovery-drum-texture"),"unknown","historical drum evidence must not influence a current selected bank");
+      assert.equal(await library.getAttribute("data-discovery-drum-texture"),"closer");
       // Real UI key-mode control and preview ranking must agree. A
       // near-pitch candidate previously disappeared from the automatic list.
       session.tracks[0].analysis={...session.tracks[0].analysis,musicalKey:"A minor",keyConfidence:.9};
       session.tracks[1].analysis={...session.tracks[1].analysis,musicalKey:"D major",keyConfidence:.9,
-        isolatedDrumTempo:measured("b-drums")};
+        isolatedDrumTempo:measured("b-drums"),drumTextureProfile:contrastTexture};
       libraryRows.find(row=>row.id==="c").analysis={...libraryRows.find(row=>row.id==="c").analysis,musicalKey:"C major",keyConfidence:.9};
       session.keyMatchMode="off";session.keyShifts={};
       await page.reload({waitUntil:"domcontentloaded"});
@@ -3260,6 +3302,8 @@ try {
       assert.match(await rhythmRef.innerText(),/129.2 BPM · Test b · selected drum analysis/);
       assert.match(await keyRef.innerText(),/Whole backing key unverified/);
       assert.match(await modeRef.innerText(),/Suggestions for current mix/);
+      await focus.selectOption("drums");
+      assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Test b selected source/);
       assert.deepEqual(session.swaps.map(s=>s.stemType),["drums"]);
       session.swaps=["drums","bass","other"].map(donorSwap);
       await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
@@ -3273,6 +3317,9 @@ try {
       assert.match(await rhythmRef.innerText(),/Kept lead clock.*tempo unverified/);
       assert.doesNotMatch(await rhythmRef.innerText(),/129.2 BPM/);
       assert.match(await keyRef.innerText(),/Kept blend key unverified/);
+      await focus.selectOption("drums");
+      assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Current drum texture unverified/);
+      assert.equal(await wheel.getByRole("button",{name:"Analyze drum character"}).count(),0,"kept clock is not an explicit source measurement target");
       // Load a different actual current deck from the persisted session.
       session.tracks[0].transition={mode:"manual",crossfadeSeconds:2,keepStems:[]};
       session.currentSessionTrackId="b";
@@ -3294,11 +3341,44 @@ try {
       await page.getByRole("button",{name:"Close source picker",exact:true}).click();
       assert.match(await rhythmRef.innerText(),/124 BPM · Test b \(manually set, not measured\)/);
       assert.doesNotMatch(await rhythmRef.innerText(),/selected drum analysis/);
+      // Explicit current selected-bank measurement, not a library-wide scan.
+      session.tracks[1].analysis.drumTextureProfile=null;
+      const measurementRequests=[];
+      await context.route("**/api/library/tracks/b/drum-texture",route=>{
+        const request=route.request();measurementRequests.push([request.method(),request.postDataJSON()]);
+        session.tracks[1].analysis.drumTextureProfile=contrastTexture;
+        return route.fulfill({json:{status:"measured",stemAssetId:"b-drums",profile:contrastTexture}});
+      });
+      await context.route("**/api/library/tracks/b",route=>route.fulfill({json:{track:{analysis:session.tracks[1].analysis}}}));
+      await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
+      await focus.selectOption("drums");
+      assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Current drum texture unverified/);
+      assert.deepEqual(measurementRequests,[],"no automatic measurement on browsing");
+      await wheel.getByRole("button",{name:"Analyze drum character"}).click();
+      await page.waitForFunction(()=>document.querySelector('[data-testid="discovery-drum-reference"]')?.textContent?.includes("Test b selected source"));
+      assert.deepEqual(measurementRequests,[["POST",{stemAssetId:"b-drums"}]]);
+      // A visible unmeasured library candidate can be analyzed without
+      // selecting it as next, loading a deck, or starting a library scan.
+      const candidateRow=libraryRows.find(row=>row.id==="c");
+      candidateRow.analysis={...candidateRow.analysis,musicalKey:"D major",keyConfidence:.9,drumTextureProfile:null,drumTextureTargetStemId:"c-drums"};
+      await context.route("**/api/library/tracks/c/drum-texture",route=>{
+        const request=route.request();measurementRequests.push([request.method(),request.postDataJSON()]);
+        candidateRow.analysis.drumTextureProfile=nearTexture;
+        return route.fulfill({json:{status:"measured",stemAssetId:"c-drums",profile:nearTexture}});
+      });
+      await context.route("**/api/library/tracks/c",route=>route.fulfill({json:{track:{playback:{kind:"stems",assetIds:["c-drums"]},analysis:candidateRow.analysis}}}));
+      await page.reload({waitUntil:"domcontentloaded"});await reference.waitFor();
+      await focus.selectOption("drums");await library.waitFor();
+      assert.equal(await library.getAttribute("data-discovery-drum-texture"),"unknown");
+      assert.equal(measurementRequests.length,1);
+      await library.getByRole("button",{name:"Analyze drum character for Test c"}).click();
+      await page.waitForFunction(()=>[...document.querySelectorAll('[data-discovery-drum-texture]')].some(row=>row.textContent?.includes("Test c")&&row.getAttribute("data-discovery-drum-texture")==="contrasting"));
+      assert.deepEqual(measurementRequests,[["POST",{stemAssetId:"b-drums"}],["POST",{stemAssetId:"c-drums"}]]);
       assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
       assert.equal(session.currentSessionTrackId,"b");
       assert.deepEqual(session.swaps.map(s=>s.stemType),["drums","bass","other"]);
       assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
-      console.log("PASS: actual discovery UI binds current drum evidence, follows the active key-matching mode, distinguishes adapted and incompatible projected keys, names current lead/rhythm/key authority through role and deck changes and a manual BPM edit, and preserves playback/queue.");
+      console.log("PASS: actual discovery UI binds current drum evidence, follows the active key-matching mode, distinguishes adapted and incompatible projected keys, names current lead/rhythm/key authority through role/deck changes and manual BPM edit, binds source-only drum texture to the selected bank, analyzes exact current and visible candidate banks on request, and preserves playback/queue.");
       await context.close();await browser.close();process.exit(0);
     }
     await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`, { waitUntil: "domcontentloaded" });

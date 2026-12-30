@@ -1,4 +1,6 @@
 import {boundDiscoveryVocalRole,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
+import {boundDiscoveryDrumTexture,describeDiscoveryDrumTexture,type DiscoveryDrumTextureEvidence,type DrumTextureRelation} from "./discovery-drum-texture";
+export {boundDiscoveryDrumTexture,discoveryDrumTextureComparable} from "./discovery-drum-texture";
 import { normaliseMusicalKey, type MusicalKey } from "../types/musical-key";
 import { bindIsolatedDrumTempoToStem, isHalfDoubleTempoPair, liveStemTempoStretchRatio, selectLiveTempoAnalysis, tempoCompatibility, type LiveTempoAnalysisInput } from "./session-logic";
 
@@ -57,11 +59,13 @@ export type DiscoveryEvidence = {
   /** Independently confident, exact selected drum and full-mix estimates disagree. */
   tempoConflict?: DiscoveryTempoConflict;
   vocalRole?: DiscoveryVocalRoleEvidence | null;
+  drumTexture?: DiscoveryDrumTextureEvidence | null;
 };
 export type DiscoveryTempoConflict = { mixedBpm:number; isolatedBpm:number; relation:"half-double"|"disagree" };
-export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string };
+export type DiscoveryDrumTextureTarget={trackId:string;stemId:string;identity:{sourceId?:string|null;stemChecksumSha256?:string;separationJobId?:string;frames?:number};requireCurrentBank?:boolean};
+export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string; drumTextureTarget?:DiscoveryDrumTextureTarget };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
-export type DiscoveryRoleFocus = "any" | "vocal" | "backing";
+export type DiscoveryRoleFocus = "any" | "vocal" | "backing" | "drums";
 export type DiscoveryKey = "supported" | "adaptable" | "tentative" | "unknown";
 export type DiscoveryKeyProjection = { semitones: number | null; targetKey: MusicalKey | null };
 export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
@@ -70,6 +74,8 @@ export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
   tempoLabel: string;
   keyLabel: string;
   vocalRoleLabel?: string;
+  drumTextureLabel?: string;
+  drumTextureRelation?: DrumTextureRelation;
   projectedKey?: MusicalKey;
   projectedSemitones?: number;
 };
@@ -164,9 +170,10 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
     const role=track.vocalRole;
     // A role preference is an audition hint within the same key/tempo tier;
     // it never widens the wheel, hides sparse/unknown sources or changes playback.
-    const roleOrder=input.roleFocus==="vocal"?(role?.status==="substantial"?0:role?.status==="sparse"?2:1):input.roleFocus==="backing"?(role?.status==="sparse"?0:role?.status==="substantial"?2:1):0;
+    const drumTexture=input.roleFocus==="drums"?describeDiscoveryDrumTexture(input.lead.drumTexture,track.drumTexture):null;
+    const roleOrder=input.roleFocus==="drums"?(input.lead.drumTexture?(drumTexture?.relation==="closer"?0:drumTexture?.relation==="contrasting"?1:2):0):input.roleFocus==="vocal"?(role?.status==="substantial"?0:role?.status==="sparse"?2:1):input.roleFocus==="backing"?(role?.status==="sparse"?0:role?.status==="substantial"?2:1):0;
     const vocalRoleLabel=role?`${role.status==="sparse"?"Sparse":role.status==="substantial"?"Substantial":"Mixed"} vocal-role signal (${Math.round(role.fraction*100)}% of active original windows)`:undefined;
-    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,...(vocalRoleLabel?{vocalRoleLabel}:{}),
+    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,...(vocalRoleLabel?{vocalRoleLabel}:{}),...(drumTexture?{drumTextureLabel:drumTexture.label,drumTextureRelation:drumTexture.relation}:{}),
       ...(validProjection ? {projectedKey:projection!.targetKey!,projectedSemitones:projectedShift!}: {}) }, tier,
       keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, roleOrder, index });
   }
@@ -191,8 +198,8 @@ export function discoveryTempoConflict(analysis:Partial<LiveTempoAnalysisInput>|
  * tempo for an independently assembled backing. The active decks supply
  * their actual resolved reference separately. */
 export function discoverySourceEvidence(
-  analysis: (Partial<LiveTempoAnalysisInput> & {musicalKey?:string|null;keyConfidence?:number|null;vocalRoleCoverage?:DiscoveryVocalRoleEvidence|null}) | null | undefined,
-  input: {manualBpm?:number;backingChanged?:boolean;drumsChanged?:boolean;keptClock?:boolean;selectedDrumStemId?:string|null;selectedVocalStemId?:string|null;vocalsChanged?:boolean} = {},
+  analysis: (Partial<LiveTempoAnalysisInput> & {musicalKey?:string|null;keyConfidence?:number|null;vocalRoleCoverage?:DiscoveryVocalRoleEvidence|null;drumTextureProfile?:DiscoveryDrumTextureEvidence|null}) | null | undefined,
+  input: {manualBpm?:number;backingChanged?:boolean;drumsChanged?:boolean;keptClock?:boolean;selectedDrumStemId?:string|null;selectedVocalStemId?:string|null;vocalsChanged?:boolean;selectedDrumTextureStemId?:string|null} = {},
 ): DiscoveryEvidence {
   const keyAvailable=!input.backingChanged&&!input.keptClock;
   const tempoAvailable=!input.drumsChanged&&!input.keptClock;
@@ -215,5 +222,6 @@ export function discoverySourceEvidence(
     manualTempo:manual,
     ...(tempoConflict?{tempoConflict}:{}),
     tempoSource:!manual?selected?.evidenceSource:undefined,
-    vocalRole:input.vocalsChanged||input.keptClock?null:boundDiscoveryVocalRole(analysis?.vocalRoleCoverage,input.selectedVocalStemId)};
+    vocalRole:input.vocalsChanged||input.keptClock?null:boundDiscoveryVocalRole(analysis?.vocalRoleCoverage,input.selectedVocalStemId),
+    drumTexture:input.drumsChanged||input.keptClock?null:boundDiscoveryDrumTexture(analysis?.drumTextureProfile,input.selectedDrumTextureStemId!==undefined?input.selectedDrumTextureStemId:input.selectedDrumStemId)};
 }

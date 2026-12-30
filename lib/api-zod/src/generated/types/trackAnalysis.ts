@@ -7,6 +7,16 @@
  */
 import type { IsolatedDrumTempoEvidence } from './isolatedDrumTempoEvidence';
 
+type DiscoveryDrumTextureBand = { rmsDb: number; peakDb: number; eventsPerSecond: number; activeFraction: number; gapP90Seconds?: number | null };
+type DiscoveryDrumTextureQuarter = { low: DiscoveryDrumTextureBand; body: DiscoveryDrumTextureBand; high: DiscoveryDrumTextureBand };
+type DiscoveryDrumTextureProfile = {
+  version: "selected-drums-texture-v1"; role: "drums"; stemAssetId: string; sourceId: string;
+  sourceChecksumSha256: string; stemChecksumSha256: string; separationJobId: string;
+  engine: "mdx" | "demucs"; bankModel: "stems_4" | "deep_4s"; model: string; modelVersion: string;
+  sampleRate: 44100; channels: 2; frames: number;
+  full: DiscoveryDrumTextureQuarter; quarters: DiscoveryDrumTextureQuarter[];
+};
+
 /**
  * @nullable
  */
@@ -24,4 +34,6 @@ export type TrackAnalysis = {
   musicalKey: string | null;
   isolatedDrumTempo?: IsolatedDrumTempoEvidence | null;
   vocalRoleCoverage?: { stemAssetId: string; sourceChecksumSha256: string; stemChecksumSha256: string; status: "sparse" | "mixed" | "substantial"; fraction: number } | null;
+  drumTextureProfile?: DiscoveryDrumTextureProfile | null;
+  drumTextureTargetStemId?: string | null;
 } | null;

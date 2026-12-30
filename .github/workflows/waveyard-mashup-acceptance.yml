@@ -134,6 +134,7 @@ jobs:
             ../artifacts/api-server/src/imported/assets/recovery-range.test.ts \
             ../artifacts/api-server/src/imported/assets/recovery-initial-auth.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-role-contrast.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/selected-drum-texture-profile.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-source-attack-gain.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-structured-rhythm-geometry.test.ts \
@@ -166,6 +167,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family.test.ts \
             ../lib/arena/src/lib/waveyard/library/camelot-wheel.test.ts \
             ../lib/arena/src/lib/waveyard/library/discovery-vocal-role.test.ts \
+            ../lib/arena/src/lib/waveyard/library/discovery-drum-texture.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/arrangement-intent.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-geometry.test.ts \
@@ -206,10 +208,11 @@ jobs:
           evidence="$PWD/generated-artifacts/mashup-linux"
           mkdir -p "$evidence"
           scripts/node_modules/.bin/tsx --test --test-reporter=tap --test-force-exit \
-            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard|backing bank comparison measures exact Standard|native ordinary recovery serves exact authorized' \
+            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard|backing bank comparison measures exact Standard|native ordinary recovery serves exact authorized|discovery drum texture remains bound' \
             lib/arena/src/lib/waveyard/library/service.test.ts 2>&1 | tee "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - restoring a fitted version rebinds' "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - kept alternate lead derives.*Standard' "$evidence/kept-lead-db.txt"
+          grep -qE '^ok [0-9]+ - discovery drum texture remains bound' "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - backing bank comparison measures exact Standard' "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - native ordinary recovery serves exact authorized' "$evidence/kept-lead-db.txt"
           grep -qE '^# fail 0$' "$evidence/kept-lead-db.txt"

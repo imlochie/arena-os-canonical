@@ -317,6 +317,7 @@
     "./lib/waveyard/library/player-logic": "./src/lib/waveyard/library/player-logic.ts",
     "./lib/waveyard/library/service.test": "./src/lib/waveyard/library/service.test.ts",
     "./lib/waveyard/library/service": "./src/lib/waveyard/library/service.ts",
+    "./lib/waveyard/library/selected-drum-texture-backfill": "./src/lib/waveyard/library/selected-drum-texture-backfill.ts",
     "./lib/waveyard/library/audio-backup.test": "./src/lib/waveyard/library/audio-backup.test.ts",
     "./lib/waveyard/library/audio-backup": "./src/lib/waveyard/library/audio-backup.ts",
     "./lib/waveyard/library/audio-restore": "./src/lib/waveyard/library/audio-restore.ts",

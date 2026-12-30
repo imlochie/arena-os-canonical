@@ -6,6 +6,20 @@
  * OpenAPI spec version: 0.1.0
  */
 import * as zod from 'zod';
+const discoveryDrumTextureBand=zod.object({
+  rmsDb:zod.number().min(-180).max(12),peakDb:zod.number().min(-180).max(12),
+  eventsPerSecond:zod.number().min(0).max(10.1),activeFraction:zod.number().min(0).max(1),
+  gapP90Seconds:zod.number().min(0).max(360).nullish()
+});
+const discoveryDrumTextureQuarter=zod.object({low:discoveryDrumTextureBand,body:discoveryDrumTextureBand,high:discoveryDrumTextureBand});
+const discoveryDrumTextureProfile=zod.object({
+  version:zod.literal("selected-drums-texture-v1"),role:zod.literal("drums"),stemAssetId:zod.string().uuid(),sourceId:zod.string().uuid(),
+  sourceChecksumSha256:zod.string(),stemChecksumSha256:zod.string(),separationJobId:zod.string().uuid(),
+  engine:zod.enum(["mdx","demucs"]),bankModel:zod.enum(["stems_4","deep_4s"]),model:zod.string(),modelVersion:zod.string(),
+  sampleRate:zod.literal(44100),channels:zod.literal(2),frames:zod.number().int().min(1984500).max(15876000),
+  full:discoveryDrumTextureQuarter,quarters:zod.array(discoveryDrumTextureQuarter).min(4).max(4)
+}).nullish();
+
 
 
 /**
@@ -553,7 +567,9 @@ export const GetLibraryTracksResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "status": zod.enum(["sparse", "mixed", "substantial"]),
   "fraction": zod.number().min(0).max(1)
-}).nullish()
+}).nullish(),
+  "drumTextureProfile": discoveryDrumTextureProfile,
+  "drumTextureTargetStemId": zod.string().uuid().nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
 }))
@@ -1030,7 +1046,9 @@ export const ImportLibraryAudioCaptureRecoveryResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "status": zod.enum(["sparse", "mixed", "substantial"]),
   "fraction": zod.number().min(0).max(1)
-}).nullish()
+}).nullish(),
+  "drumTextureProfile": discoveryDrumTextureProfile,
+  "drumTextureTargetStemId": zod.string().uuid().nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
 })).optional(),
@@ -1090,7 +1108,9 @@ export const ImportLibraryAudioCaptureRecoveryResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "status": zod.enum(["sparse", "mixed", "substantial"]),
   "fraction": zod.number().min(0).max(1)
-}).nullish()
+}).nullish(),
+  "drumTextureProfile": discoveryDrumTextureProfile,
+  "drumTextureTargetStemId": zod.string().uuid().nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
 }),
@@ -1392,7 +1412,9 @@ export const StopLibraryAudioCaptureResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "status": zod.enum(["sparse", "mixed", "substantial"]),
   "fraction": zod.number().min(0).max(1)
-}).nullish()
+}).nullish(),
+  "drumTextureProfile": discoveryDrumTextureProfile,
+  "drumTextureTargetStemId": zod.string().uuid().nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
 })).optional(),
@@ -1452,7 +1474,9 @@ export const StopLibraryAudioCaptureResponse = zod.object({
   "stemChecksumSha256": zod.string(),
   "status": zod.enum(["sparse", "mixed", "substantial"]),
   "fraction": zod.number().min(0).max(1)
-}).nullish()
+}).nullish(),
+  "drumTextureProfile": discoveryDrumTextureProfile,
+  "drumTextureTargetStemId": zod.string().uuid().nullish()
 }).nullish(),
   "studioProjectId": zod.string().uuid()
 }),

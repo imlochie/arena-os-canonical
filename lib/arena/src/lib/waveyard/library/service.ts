@@ -77,6 +77,7 @@ import {
 } from "./model";
 
 import {discoveryVocalRoleFromMetadata,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
+import {completeDiscoveryDrumBank,discoveryDrumTextureFromMetadata,type DiscoveryDrumTextureEvidence} from "./discovery-drum-texture";
 import { hasCompleteNativeBank, selectPlaybackStemBank, selectPinnedPlaybackStemBank } from "./playback-stem-bank";
 import type { LeadClockBank } from "./lead-clock-witness";
 import { getStorage } from "../storage";
@@ -128,6 +129,9 @@ export interface TrackAnalysis {
   musicalKey: string | null;
   isolatedDrumTempo?: IsolatedDrumTempoEvidence | null;
   vocalRoleCoverage?: DiscoveryVocalRoleEvidence | null;
+  drumTextureProfile?: DiscoveryDrumTextureEvidence | null;
+  /** Exact eligible selected complete bank for an explicit one-track analysis. */
+  drumTextureTargetStemId?: string | null;
 }
 
 export interface TrackDetail extends TrackSummary {
@@ -180,11 +184,12 @@ interface TrackRow {
 /** Compute honest stem availability for many tracks in two queries. */
 async function availabilityBySource(
   sourceAssetIds: string[],
-): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string>; vocalStemIds:Map<string,string> }> {
+): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string>; vocalStemIds:Map<string,string>; drumTextureStemIds:Map<string,string> }> {
   const map = new Map<string, StemAvailability>();
   const drumStemIds = new Map<string,string>();
   const vocalStemIds = new Map<string,string>();
-  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds,vocalStemIds};
+  const drumTextureStemIds = new Map<string,string>();
+  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds,vocalStemIds,drumTextureStemIds};
   const [stemRows, jobRows] = await Promise.all([
     db
       .select({
@@ -224,6 +229,7 @@ async function availabilityBySource(
       latestJobBySource.set(job.sourceAssetId, job);
     }
   }
+  const jobsById = new Map(jobRows.map(job=>[job.id,job]));
   const rowsBySource = new Map<string, typeof stemRows>();
   for (const row of stemRows) {
     const group = rowsBySource.get(row.sourceAssetId) ?? [];
@@ -233,7 +239,12 @@ async function availabilityBySource(
   for (const id of sourceAssetIds) {
     const stems = selectPlaybackStemBank(rowsBySource.get(id) ?? []);
     const drum=stems.find(stem=>stem.stemType==="drums"&&stem.engine!=="passthrough-unseparated");
-    if(drum)drumStemIds.set(id,drum.id);
+    if(drum){
+      drumStemIds.set(id,drum.id);
+      const job=jobsById.get(drum.separationJobId);
+      if(completeDiscoveryDrumBank(stems)&&job?.status==="complete"&&
+        ((job.model==="stems_4"&&drum.engine==="mdx"&&drum.model==="kuielab_b_drums")||(job.model==="deep_4s"&&drum.engine==="demucs"&&drum.model==="deep_4s")))drumTextureStemIds.set(id,drum.id);
+    }
     const vocal=stems.find(stem=>stem.stemType==="vocals"&&stem.engine!=="passthrough-unseparated");
     if(vocal)vocalStemIds.set(id,vocal.id);
     map.set(
@@ -247,7 +258,7 @@ async function availabilityBySource(
       }),
     );
   }
-  return {availability:map,drumStemIds,vocalStemIds};
+  return {availability:map,drumStemIds,vocalStemIds,drumTextureStemIds};
 }
 
 function toSummary(row: TrackRow, availability: StemAvailability): TrackSummary {
@@ -280,17 +291,17 @@ function parseStoredLabels(raw: string | null): string[] {
 
 async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
   const sourceAssetIds = rows.map((row) => row.sourceAssetId);
-  const [{availability,drumStemIds,vocalStemIds}, analyses] = await Promise.all([
+  const [{availability,drumStemIds,vocalStemIds,drumTextureStemIds}, analyses] = await Promise.all([
     availabilityBySource(sourceAssetIds),
     analysisBySource(sourceAssetIds),
   ]);
   // A historical Standard bank can still have a valid drum analysis when
   // a newer Deep bank becomes the default player. Never let that different
   // stem become the library's recommendation reference.
-  const [drumTempo,vocalCoverage]=await Promise.all([isolatedDrumTempoBySource(sourceAssetIds,drumStemIds),discoveryVocalCoverageBySource(sourceAssetIds,vocalStemIds)]);
+  const [drumTempo,vocalCoverage,drumTexture]=await Promise.all([isolatedDrumTempoBySource(sourceAssetIds,drumStemIds),discoveryVocalCoverageBySource(sourceAssetIds,vocalStemIds),discoveryDrumTextureBySource(sourceAssetIds,drumTextureStemIds)]);
   return rows.map((row) => ({
     ...toSummary(row, availability.get(row.sourceAssetId) ?? resolveStemAvailability({ stems: [] })),
-    analysis: analyses.has(row.sourceAssetId) || drumTempo.has(row.sourceAssetId) || vocalCoverage.has(row.sourceAssetId)
+    analysis: analyses.has(row.sourceAssetId) || drumTempo.has(row.sourceAssetId) || vocalCoverage.has(row.sourceAssetId) || drumTexture.has(row.sourceAssetId) || drumTextureStemIds.has(row.sourceAssetId)
       ? {
         status: analyses.get(row.sourceAssetId)?.status ?? "complete",
         bpm: analyses.get(row.sourceAssetId)?.bpm ?? null,
@@ -300,6 +311,8 @@ async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
         musicalKey: analyses.get(row.sourceAssetId)?.musicalKey ?? null,
         isolatedDrumTempo: drumTempo.get(row.sourceAssetId) ?? null,
         vocalRoleCoverage: vocalCoverage.get(row.sourceAssetId) ?? null,
+        drumTextureProfile: drumTexture.get(row.sourceAssetId) ?? null,
+        drumTextureTargetStemId: drumTextureStemIds.get(row.sourceAssetId) ?? null,
       }
       : null,
   }));
@@ -316,6 +329,23 @@ async function discoveryVocalCoverageBySource(sourceAssetIds:string[],selectedVo
   .where(and(inArray(stemAssets.sourceAssetId,[...new Set(sourceAssetIds)]),inArray(stemAssets.id,allowed),eq(stemAssets.stemType,"vocals"),eq(stemAssets.engine,"mdx"),eq(stemAssets.model,"kim_vocal_2"),
     eq(processingJobs.sourceAssetId,stemAssets.sourceAssetId),eq(processingJobs.projectId,stemAssets.projectId),eq(sourceAssets.projectId,stemAssets.projectId),eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete")));
  for(const row of rows){if(typeof selectedVocals!=="string"&&selectedVocals.get(row.sourceId)!==row.stemAssetId)continue;const e=discoveryVocalRoleFromMetadata(row);if(e)result.set(row.sourceId,e);}
+ return result;
+}
+
+/** Exact selected drum texture receipts; do not reuse a completed historical job. */
+async function discoveryDrumTextureBySource(sourceAssetIds:string[],selectedDrums:string|ReadonlyMap<string,string>){
+ const allowed=typeof selectedDrums==="string"?[selectedDrums]:[...new Set(selectedDrums.values())], result=new Map<string,DiscoveryDrumTextureEvidence>();
+ if(!allowed.length||!sourceAssetIds.length)return result;
+ const rows=await db.select({sourceId:stemAssets.sourceAssetId,sourceChecksumSha256:sourceAssets.checksumSha256,stemAssetId:stemAssets.id,stemChecksumSha256:stemAssets.checksumSha256,
+  separationJobId:stemAssets.separationJobId,engine:stemAssets.engine,model:stemAssets.model,modelVersion:stemAssets.modelVersion,bankModel:processingJobs.model,
+  fileSizeBytes:stemAssets.fileSizeBytes,durationSeconds:stemAssets.durationSeconds,sampleRate:stemAssets.sampleRate,channels:stemAssets.channels,format:stemAssets.format,codec:stemAssets.codec,metadata:processingJobs.metadata})
+  .from(stemAssets).innerJoin(sourceAssets,eq(sourceAssets.id,stemAssets.sourceAssetId)).innerJoin(processingJobs,eq(processingJobs.id,stemAssets.separationJobId))
+  .where(and(inArray(stemAssets.sourceAssetId,[...new Set(sourceAssetIds)]),inArray(stemAssets.id,allowed),eq(stemAssets.stemType,"drums"),
+   eq(processingJobs.sourceAssetId,stemAssets.sourceAssetId),eq(processingJobs.projectId,stemAssets.projectId),eq(sourceAssets.projectId,stemAssets.projectId),eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete")));
+ for(const row of rows){
+  if(typeof selectedDrums!=="string"&&selectedDrums.get(row.sourceId)!==row.stemAssetId)continue;
+  const e=discoveryDrumTextureFromMetadata(row);if(e)result.set(row.sourceId,e);
+ }
  return result;
 }
 
@@ -774,6 +804,7 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
   const isolatedDrumTempo = activeDrums
     ? (await isolatedDrumTempoBySource([row.sourceAssetId], activeDrums.id)).get(row.sourceAssetId) ?? null
     : null;
+  const drumTextureProfile=activeDrums&&completeDiscoveryDrumBank(visibleStemRows)?(await discoveryDrumTextureBySource([row.sourceAssetId],activeDrums.id)).get(row.sourceAssetId)??null:null;
   const activeVocal=visibleStemRows.find(stem=>stem.stemType==="vocals"&&stem.engine!=="passthrough-unseparated");
   const vocalRoleCoverage=activeVocal?(await discoveryVocalCoverageBySource([row.sourceAssetId],activeVocal.id)).get(row.sourceAssetId)??null:null;
 
@@ -819,7 +850,7 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
     stems: visibleStemRows,
     ...(alternateStems.length > 0 ? { alternateStems } : {}),
     mixCorrectionAssetId,
-    analysis: analysis === undefined && isolatedDrumTempo === null && vocalRoleCoverage===null ? null : {
+    analysis: analysis === undefined && isolatedDrumTempo === null && vocalRoleCoverage===null && drumTextureProfile===null ? null : {
       status: analysis === undefined
         ? "complete"
         : analysis.sourceChecksumSha256 === source.checksumSha256 ? analysis.status : "stale",
@@ -830,6 +861,7 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
       musicalKey: analysis?.sourceChecksumSha256 === source.checksumSha256 ? analysis.musicalKey : null,
       isolatedDrumTempo,
       vocalRoleCoverage,
+      drumTextureProfile,
     },
     playback,
   };
