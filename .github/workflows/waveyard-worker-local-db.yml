@@ -54,8 +54,12 @@ jobs:
       # production migrator, desktop/database.mjs, which imports pg from
       # desktop/node_modules; without it the three real-PostgreSQL tests fail
       # with "Cannot find package 'pg'" (CI run 42648653978).
+      # The authenticated drum-texture route test lives in api-server and
+      # directly imports drizzle-orm and the workspace route dependencies
+      # from there. The isolated pnpm linker requires that importer too,
+      # even though arena already uses the same pinned database package.
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/desktop..."
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/desktop..." --filter "@workspace/api-server..."
 
       - name: Provide PostgreSQL server binaries, ffmpeg and Python 3
         shell: bash
