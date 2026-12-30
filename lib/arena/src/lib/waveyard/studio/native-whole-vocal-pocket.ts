@@ -11,6 +11,10 @@ import {inspectIndependentLocalPulse,type IndependentLocalPulseReport} from "./i
 import {inspectLocalBandPhase,type LocalBandPhaseReport} from "./local-band-phase";
 import type {SelectedAttack} from "./native-grid-phase";
 
+/** Long source analysis is advisory only. Do not extend the range in
+ * which a whole-vocal entry correction can alter an accepted arrangement. */
+export const WHOLE_VOCAL_PLACEMENT_MAX_SECONDS=300;
+export const WHOLE_VOCAL_REPORT_MAX_SECONDS=600;
 const ms=(frames:number)=>frames/44.1;
 const frame=(value:number)=>Math.round(value*44.1);
 type Window={from:number;to:number;donorGrid:readonly number[];leadGrid:readonly number[];passIndex:number};
@@ -30,6 +34,7 @@ export type WholeVocalPocketReport={
  reason:string;verifiedWindows:number;attemptedWindows:number;coverage:number;
  entryFrame:number;proposedEntryFrame:number|null;windowEvidence?:WindowEvidence[];
  scope?:"first-complete-vocal-pass";
+ longSourceObservation?:true;
  baseline:Row[];candidate:Row[]|null;heldOutBeats:Row[];candidateHeldOutBeats:Row[]|null;
 };
 /** The accepted affine render may use a half/double source pulse family.
@@ -68,7 +73,7 @@ export function assessWholeVocalPocket(input:{sourceMs:number;ratio:number;entry
  const {sourceMs,ratio,entryFrame,windows,attemptedWindows,attacks,seamsMs}=input,entry=ms(entryFrame);
  const empty=():WholeVocalPocketReport=>({status:"unverified",reason:"Insufficient independent whole-performance rhythmic evidence.",verifiedWindows:windows.length,attemptedWindows,
   coverage:0,entryFrame,proposedEntryFrame:null,baseline:[],candidate:null,heldOutBeats:[],candidateHeldOutBeats:null});
- if(!Number.isFinite(sourceMs)||sourceMs<45000||sourceMs>300000||!Number.isFinite(ratio)||ratio<.75||ratio>1.33||
+ if(!Number.isFinite(sourceMs)||sourceMs<45000||sourceMs>WHOLE_VOCAL_REPORT_MAX_SECONDS*1000||!Number.isFinite(ratio)||ratio<.75||ratio>1.33||
  !Number.isSafeInteger(entryFrame)||entryFrame<0||windows.some((w,i)=>!Number.isFinite(w.from)||!Number.isFinite(w.to)||w.from<0||w.to>w.from+45000||w.to>sourceMs||w.to<=w.from||i>0&&w.from<windows[i-1]!.to||
  !finiteOrdered(w.donorGrid)||!finiteOrdered(w.leadGrid))||attacks.some((a,i)=>!Number.isFinite(a.sourceMs)||a.sourceMs<0||a.sourceMs>=sourceMs||
  i>0&&a.sourceMs<=attacks[i-1]!.sourceMs||a.preparedMs!==null&&(!Number.isFinite(a.preparedMs)||a.preparedMs<0||a.preparedMs>=sourceMs*ratio+1)))return empty();
@@ -94,6 +99,9 @@ export function assessWholeVocalPocket(input:{sourceMs:number;ratio:number;entry
  };
  const actualBase=measure(0,true),heldOutBase=measure(0,false),baseline=actualBase.scores,heldOutBeats=heldOutBase.scores;
  const report={...empty(),coverage,baseline,heldOutBeats};
+ // The extended source scope is observation-only, even if a caller
+ // supplies articulation evidence. Preserve the original placement limit.
+ if(sourceMs>WHOLE_VOCAL_PLACEMENT_MAX_SECONDS*1000)return {...report,reason:"Long-source timing evidence is advisory; automatic entry correction was not attempted.",longSourceObservation:true};
  if(coverage<.75||eachCoverage.some(v=>v<.65)||passCoverage.some(v=>v<.65)||train.some(v=>v.length<10)||
  baseline.some(r=>r.eligible<8||r.matched<Math.max(6,r.eligible*.70))||heldOutBeats.some(r=>r.matched<Math.max(10,r.eligible*.95)))return report;
  const med=train.map(x=>quantile(x,.5)!);
@@ -114,7 +122,8 @@ export function assessWholeVocalPocket(input:{sourceMs:number;ratio:number;entry
 }
 export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[],witnesses:readonly LocalVocalClockWitness[]):{plan:NativeRoleClockPlan;report:WholeVocalPocketReport|null}{
  const v=plan.roles.find(r=>r.role==="vocals"),b=plan.roles.find(r=>r.role==="drums");
- if(!v||!b||v.native||!b.native||v.preparedSourceFrames<44100*45||v.preparedSourceFrames>44100*300)return {plan,report:null};
+ if(!v||!b||v.native||!b.native||v.preparedSourceFrames<44100*45||v.preparedSourceFrames>44100*WHOLE_VOCAL_REPORT_MAX_SECONDS||b.preparedSourceFrames>44100*WHOLE_VOCAL_REPORT_MAX_SECONDS)return {plan,report:null};
+ const longReport=Math.max(v.preparedSourceFrames,b.preparedSourceFrames)>44100*WHOLE_VOCAL_PLACEMENT_MAX_SECONDS;
  // A repeated vocal prefix must never be mistaken for part of the first
  // complete performance. Inspect that complete pass separately while
  // keeping the repeat, entry, native backing, and approved timing intact.
@@ -130,7 +139,7 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
     r.passes[0]!.durationFrames===plan.durationFrames&&r.passes[0]!.sourceDurationFrames===plan.durationFrames);
  // The refined clock is also an accepted decision, not a permission to
  // change entry based on the separate coarse-clock fit.
- const reportOnly=!!plan.clockRefinement||repeated;
+ const reportOnly=!!plan.clockRefinement||repeated||longReport;
  if(!repeated&&!shiftWholeVocalEntry(plan,v.entryFrame))return {plan,report:null};
  const scope=repeated?{scope:"first-complete-vocal-pass" as const}:{};
  const d=clocks.find(c=>c.sourceId===v.sourceId&&c.sourceChecksumSha256===v.sourceChecksumSha256),l=clocks.find(c=>c.sourceId===b.sourceId&&c.sourceChecksumSha256===b.sourceChecksumSha256);
@@ -183,6 +192,10 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
   }
  }
  const covered=windows.reduce((sum,w)=>sum+w.to-w.from,0)/sourceMs;
+ // Full-length local source evidence is useful even when this arrangement
+ // is too long for the bounded correction lane. Do not allocate a second
+ // long prepared vocal or touch its exact timing just to make a report.
+ if(longReport)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),reason:"Long-source local clock evidence only; actual articulation-level placement correction was not attempted.",longSourceObservation:true,windowEvidence,...scope}};
  if(covered<.75)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence,...scope}};
  const prepared=prepareWholeRoleSource(voice.pcm,ratio,0);
  if(prepared.length!==v.preparedOutputFrames*2)return {plan,report:null};

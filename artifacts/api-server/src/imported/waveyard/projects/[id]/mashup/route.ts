@@ -88,7 +88,7 @@ import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhy
 import {compareNativeRhythmBanks,type NativeRhythmBankResult} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 import {fitNativeLocalVocal,type LocalVocalClockWitness} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-fit";
-import {fitWholeVocalPocket,type WholeVocalPocketReport} from "@workspace/arena/lib/waveyard/studio/native-whole-vocal-pocket";
+import {fitWholeVocalPocket,WHOLE_VOCAL_PLACEMENT_MAX_SECONDS,WHOLE_VOCAL_REPORT_MAX_SECONDS,type WholeVocalPocketReport} from "@workspace/arena/lib/waveyard/studio/native-whole-vocal-pocket";
 import {fitNativeVocalIntensity} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-fit";
 import {fitNativeFusedVocal} from "@workspace/arena/lib/waveyard/studio/native-fused-vocal-fit";
 import {fitNativeDeepVocalHarmony} from "@workspace/arena/lib/waveyard/studio/native-deep-vocal-harmony";
@@ -2219,11 +2219,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               if(measured)deepRateWitnesses.push(measured);
             }catch{/* Do not grant an alternate rate from a failed measurement. */}
           }
-          if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
-            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v3",clockKey]);
+          if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*WHOLE_VOCAL_REPORT_MAX_SECONDS){
+            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v4",clockKey]);
               localVocalWitnesses.push(nativeLocalWitnessCache.remember(key,()=>({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,
                 rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(verified.pcm)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(drumPcm)),
-                rawTexture:analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm)).events,drumTexture:analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)).events}),()=>true));
+                ...(verified.pcm.length/2<=44100*WHOLE_VOCAL_PLACEMENT_MAX_SECONDS?{
+                rawTexture:analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm)).events,drumTexture:analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)).events}:{})}),()=>true));
             }catch{/* Advisory local clock evidence cannot block the base plan. */}
           }
           if(inspectSubdivision){try{
@@ -2572,7 +2573,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let wholeVocalPocket:WholeVocalPocketReport|null=null;
         if(body.nativeManualVocalEntryMs===undefined&&localVocalRequested&&localVocalWitnesses.length===2){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
-            ["whole-vocal-pocket-v5",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+            ["whole-vocal-pocket-v6",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
@@ -2749,7 +2750,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-intensity-clock-v1",base,selected.map(verifiedRoleMetadata)]);
           try{plan=nativeVocalIntensityCache.remember(key,()=>fitNativeVocalIntensity(base,selected),()=>true);}catch{plan=base;}
         }
-        if(body.nativeManualVocalEntryMs===undefined&&localVocalRequested&&localVocalWitnesses.length===2&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity&&!plan.nativeVocalPlayOnce){
+        if(body.nativeManualVocalEntryMs===undefined&&localVocalRequested&&localVocalWitnesses.length===2&&clocks.every(c=>c.frames<=44100*WHOLE_VOCAL_PLACEMENT_MAX_SECONDS)&&harmony.status==="unavailable"&&!plan.nativeVocalIntensity&&!plan.nativeVocalPlayOnce){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-local-vocal-pocket-v1",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{plan=nativeLocalVocalCache.remember(key,()=>fitNativeLocalVocal(base,clocks,selected,localVocalWitnesses),()=>true);}catch{plan=base;}
         }
@@ -2820,6 +2821,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             subdivisionWarnings.push("Whole-vocal entry follows independently verified local source and backing rhythms across all four quarters. Audition for musical feel.");
           else if(wholeVocalPocket.status==="improved"&&entryKept)
             subdivisionWarnings.push("The leading vocal position was supported by the untransposed preparation; a subsequent preparation changed. Final musical timing needs audition.");
+          else if(wholeVocalPocket.longSourceObservation)
+            subdivisionWarnings.push("Long-song vocal pocket: independently checked local clock coverage "+Math.round(wholeVocalPocket.coverage*100)+"%. Vocal articulation and placement correction were not verified; the original arrangement is unchanged.");
           else if(wholeVocalPocket.status==="unverified")
             subdivisionWarnings.push("Whole-song vocal pocket: independent local rhythmic evidence covers only "+Math.round(wholeVocalPocket.coverage*100)+"% of the performance or lacks sufficient articulation matches. Treat the automatic entry as unverified.");
           else if(wholeVocalPocket.status==="unchanged")

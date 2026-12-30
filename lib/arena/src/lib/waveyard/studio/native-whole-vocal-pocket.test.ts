@@ -169,3 +169,33 @@ test("an independently witnessed shorter physical pulse can assess the same acce
  // The actual refined production arrangement is still report-only:
  // a positive physical phase measurement does not establish bar/lyric intent.
 });
+
+test("extended full-song observations retain coverage without authorizing long vocal offsets",()=>{
+ const duration=338000,grid=Array.from({length:677},(_,i)=>i*500);
+ const windows=Array.from({length:11},(_,i)=>({from:i*30000,to:i===10?duration:(i+1)*30000,donorGrid:grid,leadGrid:grid.map(t=>t+150),passIndex:0}));
+ const attacks=Array.from({length:675},(_,i)=>({sourceMs:375+i*500,preparedMs:375+i*500}));
+ const report=assessWholeVocalPocket({sourceMs:duration,ratio:1,entryFrame:4410,windows,attemptedWindows:11,attacks,seamsMs:[]});
+ assert.equal(report.coverage,1);
+ assert.equal(report.longSourceObservation,true);
+ assert.equal(report.status,"unverified");
+ assert.equal(report.proposedEntryFrame,null);
+ assert.equal(report.candidate,null);
+ assert.ok(report.heldOutBeats.every(q=>q.matched>0));
+ assert.equal(assessWholeVocalPocket({sourceMs:601000,ratio:1,entryFrame:4410,windows,attemptedWindows:11,attacks,seamsMs:[]}).coverage,0);
+});
+test("long native backing and repeated complete vocal return observation without changing a sample mapping",()=>{
+ const a=clock("a",557),b=clock("b",338);
+ const r=planNativeRoleClock({leadSourceId:"a",roleSourceIds:{vocals:"b",drums:"a",bass:"a",other:"a"},clocks:[a,b],extendForCompleteDonor:true});
+ assert.ok(r.ok);
+ const voice=r.plan.roles.find(x=>x.role==="vocals")!;
+ assert.equal(voice.passes.length,2);
+ const selected:NativeRolePcm[]=[{role:"vocals",sourceId:b.sourceId,sourceChecksumSha256:b.sourceChecksumSha256,stemChecksumSha256:b.stemChecksums.vocals!,sampleRate:44100,pcm:new Float32Array(b.frames*2)}];
+ const witnesses=[a,b].map(c=>({sourceId:c.sourceId,sourceChecksumSha256:c.sourceChecksumSha256,drumChecksumSha256:c.stemChecksums.drums!,rawAttacks:[],drumAttacks:[]}));
+ const before=structuredClone(r.plan),result=fitWholeVocalPocket(r.plan,[a,b],selected,witnesses);
+ assert.deepEqual(result.plan,before);
+ assert.equal(result.report?.scope,"first-complete-vocal-pass");
+ assert.equal(result.report?.longSourceObservation,true);
+ assert.equal(result.report?.status,"unverified");
+ assert.equal(result.report?.proposedEntryFrame,null);
+ assert.ok((result.report?.attemptedWindows??0)>=10);
+});
