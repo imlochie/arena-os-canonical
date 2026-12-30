@@ -181,12 +181,17 @@ export class AdvancingBankClockGuard<T extends RunningMediaClock>{
  // erase still-large disagreement while authority remains absent.
  private authorityLostSince:number|null=null;
  private authorityLostLast:number|null=null;
+ // A large whole-bank split can persist even when fleeting retained peer
+ // majorities repeatedly reset the no-authority guard. A separate longer
+ // observation budget protects the accepted cue without choosing a lane.
+ private unresolvedLargeSince:number|null=null;
+ private unresolvedLargeLast:number|null=null;
  private acceptedCue:number;
  constructor(acceptedCue:number){this.acceptedCue=acceptedCue;}
  get cue(){return this.acceptedCue;}
  // Explicit correction or seek cannot constitute a decoder's own progress.
  invalidate(element:T){this.lanes.delete(element);}
- observe(now:number,elements:readonly(T|null|undefined)[],rate=1):{anchor:T|undefined;status:"clear"|"pending"|"fail";cue:number}{
+ observe(now:number,elements:readonly(T|null|undefined)[],rate=1,wholeBankEvidence=true):{anchor:T|undefined;status:"clear"|"pending"|"fail";cue:number}{
   if(!Number.isFinite(now)||!Number.isFinite(rate)||rate<=0)return {anchor:undefined,status:"pending",cue:this.cue};
   const candidates=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&!e.seeking&&Number.isFinite(e.currentTime)&&e.currentTime>=0);
   const active=new Set(candidates);
@@ -222,15 +227,29 @@ export class AdvancingBankClockGuard<T extends RunningMediaClock>{
    if(group.length>best.length)best=group;
   }
   const anchor=best.length>=2&&best.length>elements.length/2?fresh.find(e=>best.includes(e)):undefined;
+  // Do not reset the independent large-disagreement budget merely because
+  // three of four currentTime reports briefly form a majority. Let target-only
+  // repair act first; if it actually starts, the caller stops observing whole
+  // native bank evidence until the new playback epoch. An excluded-target
+  // authority query is not evidence of complete-bank alignment.
+  const reports=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&Number.isFinite(e.currentTime));
+  const spread=reports.length>=3?Math.max(...reports.map(x=>x.currentTime))-Math.min(...reports.map(x=>x.currentTime)):0;
+  let unresolvedLarge=false;
+  if(wholeBankEvidence){
+   if(elements.length>=3&&candidates.length===elements.length&&spread>=.25){
+    if(this.unresolvedLargeSince===null||this.unresolvedLargeLast===null||now-this.unresolvedLargeLast>200||now<this.unresolvedLargeLast)this.unresolvedLargeSince=now;
+    this.unresolvedLargeLast=now;unresolvedLarge=now-this.unresolvedLargeSince>=900;
+   }else if(candidates.length!==elements.length||this.unresolvedLargeLast===null||now-this.unresolvedLargeLast>200||now<this.unresolvedLargeLast||(anchor&&spread<=.075)){
+    this.unresolvedLargeSince=null;this.unresolvedLargeLast=null;
+   }
+  }
   if(anchor){
    this.acceptedCue=Math.max(this.acceptedCue,anchor.currentTime);this.splitSince=null;this.splitLast=null;
    this.authorityLostSince=null;this.authorityLostLast=null;
-   return {anchor,status:"clear",cue:this.cue};
+   return {anchor,status:unresolvedLarge?"fail":"clear",cue:this.cue};
   }
   // Decoder-block jitter alone is not ambiguous. Require real large
   // divergence and continuous, independently observed lack of authority.
-  const reports=elements.filter((e):e is T=>!!e&&!e.paused&&!e.ended&&Number.isFinite(e.currentTime));
-  const spread=reports.length>=3?Math.max(...reports.map(x=>x.currentTime))-Math.min(...reports.map(x=>x.currentTime)):0;
   // Keep the original severe-split policy intact. The separate, longer
   // watchdog needs a complete settled running bank and repeatedly substantial
   // (>=150ms) disagreement. A healthy fresh majority is the only clock
@@ -244,9 +263,9 @@ export class AdvancingBankClockGuard<T extends RunningMediaClock>{
   }else if(candidates.length!==elements.length||this.authorityLostLast===null||now-this.authorityLostLast>200||now<this.authorityLostLast){
    this.authorityLostSince=null;this.authorityLostLast=null;
   }
-  if(spread<.25){this.splitSince=null;this.splitLast=null;return {anchor:undefined,status:sustainedLoss?"fail":"pending",cue:this.cue};}
+  if(spread<.25){this.splitSince=null;this.splitLast=null;return {anchor:undefined,status:sustainedLoss||unresolvedLarge?"fail":"pending",cue:this.cue};}
   if(this.splitSince===null||this.splitLast===null||now-this.splitLast>200||now<this.splitLast)this.splitSince=now;
   this.splitLast=now;
-  return {anchor:undefined,status:now-this.splitSince>=300||sustainedLoss?"fail":"pending",cue:this.cue};
+  return {anchor:undefined,status:now-this.splitSince>=300||sustainedLoss||unresolvedLarge?"fail":"pending",cue:this.cue};
  }
 }

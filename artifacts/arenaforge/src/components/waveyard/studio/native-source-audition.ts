@@ -433,6 +433,38 @@ export async function getNativeVocalBankAudit(url:string,sourceId:string,a:Nativ
  return r;
 }
 
+export type NativeRhythmAuditTarget={side:"vocal"|"bed";current:NativeAuditionBankOption;alternate:NativeAuditionBankOption};
+/** The rhythmic source may be either song, regardless of the picker label.
+ * Prefer an independent model with an identical supported role layout; an
+ * incompatible complete bank can still be compared, but cannot silently
+ * change the selected arrangement. */
+export function nativeRhythmAuditTargets(banks:NativeAuditionBanks|null,options:{vocal:readonly NativeAuditionBankOption[];bed:readonly NativeAuditionBankOption[]},choice:NativeRoleChoice):NativeRhythmAuditTarget[]{
+ if(!banks)return [];
+ return (["vocal","bed"] as const).flatMap(side=>{
+  const bank=banks[side],current=options[side].find(o=>o.sourceId===bank.sourceId&&o.jobId===bank.jobId&&o.fingerprint===bank.fingerprint&&o.kind!=="unsupported");
+  if(!current)return [];
+  const candidates=options[side].filter(o=>o.sourceId===bank.sourceId&&o.jobId!==current.jobId&&jobId(o.jobId)&&o.kind!=="unsupported"&&bankMatches(o,bank.sourceId));
+  const compatible=(o:NativeAuditionBankOption)=>nativeChoicesForBanks({...banks,[side]:o}).includes(choice);
+  const alternate=candidates.find(o=>compatible(o)&&o.kind===current.kind&&o.model!==current.model)
+    ??candidates.find(compatible)??candidates.find(o=>o.model!==current.model)??candidates[0];
+  return alternate?[{side,current,alternate}]:[];
+ });
+}
+/** Pin BOTH selected jobs when applying measured alternate evidence. This
+ * prevents a new latest bank on the untouched source from changing routing
+ * as a side effect. Only identical supported physical choices can proceed. */
+export function nativeRhythmAuditSelection(banks:NativeAuditionBanks|null,target:NativeRhythmAuditTarget,choice:NativeRoleChoice,report:NativeRhythmBankComparison):NativeBankSelection|null{
+ if(!banks||target.current.sourceId!==banks[target.side].sourceId||target.current.jobId!==banks[target.side].jobId||target.current.fingerprint!==banks[target.side].fingerprint||
+  target.alternate.sourceId!==target.current.sourceId||report.sourceId!==target.current.sourceId||report.status!=="alternate-recovers-source"||report.recommendedJobId!==target.alternate.jobId||
+  report.banks[0]?.jobId!==target.current.jobId||report.banks[1]?.jobId!==target.alternate.jobId||
+  report.banks[0].budget.bank!==target.current.kind||report.banks[1].budget.bank!==target.alternate.kind||
+  compareNativeRhythmBanks(report.banks[0],report.banks[1]).recommendedJobId!==target.alternate.jobId||
+  !nativeChoicesForBanks({...banks,[target.side]:target.alternate}).includes(choice))return null;
+ const next={...banks,[target.side]:target.alternate};
+ if(!jobId(next.vocal.jobId)||!jobId(next.bed.jobId))return null;
+ return {nativeVocalBankJobId:next.vocal.jobId,nativeBedBankJobId:next.bed.jobId};
+}
+
 export async function getNativeRhythmBankAudit(url:string,sourceId:string,a:NativeAuditionBankOption,b:NativeAuditionBankOption,request:typeof fetch,signal:AbortSignal){
  if(!bankMatches(a,sourceId)||!bankMatches(b,sourceId)||a.kind==="unsupported"||b.kind==="unsupported"||!jobId(a.jobId)||!jobId(b.jobId)||a.jobId===b.jobId)throw Error("Choose two complete separation banks from the same source.");
  const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"native-rhythm-bank-audit",sourceAssetId:sourceId,auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]})});

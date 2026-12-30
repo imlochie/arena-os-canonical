@@ -47,6 +47,7 @@ import {
   PYPI_INDEX,
   PYTORCH_CPU_INDEX,
   TORCHAUDIO_VERSION,
+  TORCH_COMPAT_SETUPTOOLS_VERSION,
   TORCH_VERSION,
   interpreterIsCompatible,
   type DiscoveredPython,
@@ -585,13 +586,13 @@ export async function installDependencies(python: string, ctx: ProvisionContext)
   const env: NodeJS.ProcessEnv = { ...process.env, PIP_CONFIG_FILE: process.platform === "win32" ? "NUL" : "/dev/null", PIP_DISABLE_PIP_VERSION_CHECK: "1", PIP_NO_INPUT: "1" };
   delete env.PIP_EXTRA_INDEX_URL;
   delete env.PIP_INDEX_URL;
-  ctx.log("Upgrading pip in the isolated environment…");
-  await mustRun(ctx, python, ["-m", "pip", "--isolated", "install", "pip==25.0.1", "--index-url", PYPI_INDEX], {
+  ctx.log("Preparing pip and PyTorch compatibility tooling in the isolated environment…");
+  await mustRun(ctx, python, ["-m", "pip", "--isolated", "install", "pip==25.0.1", `setuptools==${TORCH_COMPAT_SETUPTOOLS_VERSION}`, "--index-url", PYPI_INDEX], {
     cwd: undefined,
     env,
     timeoutMs: 300_000,
     code: "DEPENDENCY_INSTALL_FAILED",
-    label: "Upgrading pip",
+    label: "Preparing pip and PyTorch compatibility tooling",
   });
   ctx.log(`Installing PyTorch ${TORCH_VERSION} (CPU) and torchaudio ${TORCHAUDIO_VERSION}…`);
   await mustRun(
@@ -729,6 +730,7 @@ export async function verifyEngine(python: string, ctx: ProvisionContext): Promi
     "import json",
     "try:",
     "    import torch, demucs, demucs.separate, torchaudio",
+    "    _ = torch.__version__ >= '1.0.0'",
     "    from importlib.metadata import version as _v",
     "    print(json.dumps({'demucs': _v('demucs'), 'torch': torch.__version__, 'cuda': bool(torch.cuda.is_available())}))",
     "except Exception as error:",

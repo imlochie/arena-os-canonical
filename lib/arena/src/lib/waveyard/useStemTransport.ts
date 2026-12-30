@@ -448,7 +448,7 @@ export function useStemTransport(
       state={request:playRequest.current,generation:laneRecoveryGeneration.current,bank,guard:new AdvancingBankClockGuard(positionRef.current)};
       bankClockAuthority.current=state;
     }
-    return {...state.guard.observe(now,retained,playbackRate.current),strict:true};
+    return {...state.guard.observe(now,retained,playbackRate.current,exclude===undefined&&recoveredLanes.current.size===0),strict:true};
   },[]);
 
   const [masterVolume, setMasterVolumeState] = useState(1);

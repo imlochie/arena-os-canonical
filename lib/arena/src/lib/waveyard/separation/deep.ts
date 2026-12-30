@@ -688,7 +688,7 @@ export async function inspectDeepRuntimeReadiness(options: { env?: NodeJS.Proces
   if (!options.force && cached && Date.now() < cached.until) return cached.result;
   const result = (async (): Promise<DeepRuntimeReadiness> => {
     try {
-      const outcome = await runPython(candidate.bin, [...candidate.prefixArgs, "-c", "import demucs.separate; import torch; print('ARENA_DEEP_RUNTIME_OK')"], env, { timeoutMs: PROBE_TIMEOUT_MS });
+      const outcome = await runPython(candidate.bin, [...candidate.prefixArgs, "-c", "import demucs.separate; import torch; _ = torch.__version__ >= '1.0.0'; print('ARENA_DEEP_RUNTIME_OK')"], env, { timeoutMs: PROBE_TIMEOUT_MS });
       if (outcome.error || outcome.status !== 0 || !outcome.stdout.includes("ARENA_DEEP_RUNTIME_OK")) {
         const detail = outcome.error?.message ?? (outcome.stderr || outcome.stdout).trim().slice(-1000);
         return unavailable(`Demucs package metadata exists, but its CLI/native runtime cannot load: ${detail}`);

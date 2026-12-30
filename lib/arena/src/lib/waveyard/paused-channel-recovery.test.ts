@@ -229,3 +229,39 @@ test("sub-150ms reports, incomplete banks and observation gaps cannot mature the
  lanes[3]!.seeking=true;stair(2520);assert.notEqual(g.observe(2520,lanes).status,"fail");lanes[3]!.seeking=false;
  for(let n=2540;n<=3000;n+=20){stair(n);assert.notEqual(g.observe(n,lanes).status,"fail");}
 });
+test("an unresolved large bank split survives intermittent valid peer majorities without weakening the isolated correction threshold",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:2})),g=new AdvancingBankClockGuard<typeof lanes[number]>(2),drift=new RunningChannelDriftGuard();
+ let lastAuthority:number|null=null,firstFail:number|null=null;const actions:string[]=[];
+ for(let n=0;n<=2400;n+=10){
+  const step=Math.floor(n/40),narrow=step%9<3,offset=n<200?[0,0,0,0]:[1.05,0,.04,narrow?.06:.08];
+  lanes.forEach((x,i)=>x.currentTime=2+step*.04+offset[i]!);const a=g.observe(n,lanes);
+  if(a.status==="fail"&&firstFail===null)firstFail=n;
+  if(n%50===0){const canAct=!!a.anchor&&lastAuthority!==null&&a.cue-lastAuthority>=.015;if(a.anchor)lastAuthority=a.cue;
+   const action=drift.observe("vocal",n,a.anchor?lanes[0]!.currentTime-a.anchor.currentTime:null,canAct);
+   if(action!=="none")actions.push(action);
+  }
+ }
+ assert.equal(firstFail,1100,"900ms unresolved complete-bank spread after fault, not a guessed peer correction");
+ assert.deepEqual(actions,[],"the independent intermittent-majority case did not establish enough single-lane correction authority");
+});
+test("whole-bank large-spread evidence survives excluded-target queries but never stops a short corroborated single-lane repair",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:2})),g=new AdvancingBankClockGuard<typeof lanes[number]>(2);
+ for(let n=0;n<=100;n+=20){lanes.forEach(x=>x.currentTime=2+n/1000);g.observe(n,lanes);}
+ for(let n=120;n<=1020;n+=20){lanes.forEach((x,i)=>x.currentTime=2+n/1000+(i===0?1.05:0));const a=g.observe(n,lanes);assert.equal(a.status,n<1020?"clear":"fail");
+   // A target-only retry authority read can be valid without verifying the excluded lane.
+   if(n<1020)assert.ok(g.observe(n,lanes.slice(1),1,false).anchor||n===120);
+ }
+ const short=new AdvancingBankClockGuard<typeof lanes[number]>(4);
+ lanes.forEach(x=>x.currentTime=4);short.observe(0,lanes);
+ for(let n=20;n<=360;n+=20){lanes.forEach((x,i)=>x.currentTime=4+n/1000+(i===0?.8:0));assert.notEqual(short.observe(n,lanes).status,"fail");}
+ // Recovered/native peer observer doesn't present a whole native bank.
+ for(let n=380;n<=1600;n+=20){lanes.slice(1).forEach(x=>x.currentTime=4+n/1000);assert.notEqual(short.observe(n,lanes.slice(1),1,false).status,"fail");}
+});
+test("genuine full-bank agreement or interrupted observations erase the unresolved spread proof",()=>{
+ const lanes=[0,1,2,3].map(()=>({...running,currentTime:2})),g=new AdvancingBankClockGuard<typeof lanes[number]>(2);
+ const run=(from:number,to:number,shift:number)=>{for(let n=from;n<=to;n+=20){lanes.forEach((x,i)=>x.currentTime=2+n/1000+(i===0?shift:0));assert.notEqual(g.observe(n,lanes).status,"fail");}};
+ run(0,100,0);run(120,760,.6);run(780,860,0);run(880,1500,.6);
+ // 300ms gap means continuous evidence is absent.
+ run(1800,2400,.6);lanes[0]!.seeking=true;assert.notEqual(g.observe(2420,lanes).status,"fail");lanes[0]!.seeking=false;
+ run(2440,3000,.6);
+});

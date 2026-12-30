@@ -247,12 +247,15 @@ test("importCheckpoint: a wrong file is refused, a matching one is imported", as
 // ---------------------------------------------------------- engine verify/probe
 
 test("verifyEngine: reports the real Demucs and PyTorch versions", async () => {
-  const runProcess = async (): Promise<RunOutcome> => ({
+  const runProcess = async (_bin:string,args:readonly string[]): Promise<RunOutcome> => {
+    assert.ok(args.some(arg=>arg.includes("torch.__version__ >=")), "exercise the legacy TorchVersion comparison, not imports only");
+    return ({
     status: 0,
     stdout: JSON.stringify({ demucs: "4.0.1", torch: "2.0.1+cpu", cuda: false }),
     stderr: "",
     error: null,
-  });
+    });
+  };
   const verified = await verifyEngine("/venv/bin/python", ctx({ runProcess }));
   assert.equal(verified.demucsVersion, "4.0.1");
   assert.equal(verified.torchVersion, "2.0.1+cpu");
@@ -371,6 +374,9 @@ test("Demucs preparation pins the WAV output backend with the model runtime", as
   const demucs = calls.find(args => args.some(arg => arg.startsWith("demucs==")));
   assert.ok(demucs?.includes("soundfile==0.13.1"));
   assert.ok(demucs?.includes("https://pypi.org/simple"));
+  const bootstrap=calls.find(args=>args.includes("pip==25.0.1"));
+  assert.ok(bootstrap?.includes("setuptools==80.9.0"));
+  assert.ok(calls.indexOf(bootstrap!)<calls.findIndex(args=>args.some(arg=>arg.startsWith("torch=="))));
 });
 
 // ------------------------------------------------------- managed CPython

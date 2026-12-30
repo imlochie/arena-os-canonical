@@ -20,6 +20,7 @@ const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
 const directSixBankFault=process.argv.includes("--poisoned-six-role")&&!injectPreflightDrift;
 const injectAmbiguousBankClock=process.argv.includes("--inject-ambiguous-bank-clock");
 const injectNoAuthorityStaircase=process.argv.includes("--inject-no-authority-staircase");
+const injectIntermittentSpread=process.argv.includes("--inject-intermittent-spread");
 const injectStaleBankClock=process.argv.includes("--inject-stale-bank-clock");
 const injectPersistentStaleBankClock=process.argv.includes("--inject-persistent-stale-bank-clock");
 const transitionClockOnly=process.argv.includes("--transition-clock-only");
@@ -51,7 +52,7 @@ if (process.argv.includes("--session-controls-matrix")) {
   const skippedEngines = [];
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--transition-clock-only"],
+    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--inject-intermittent-spread"],["webkit","--transition-clock-only"],
     ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
@@ -3395,6 +3396,44 @@ try {
     await play.click();const cue=await verifySharedRecovery(Math.min(...trusted)-.25,Math.max(...trusted)+.25);
     const retry=await page.evaluate(()=>window.__staircaseRetry.finish());assert.ok(retry.length===4&&retry.every(x=>x.loads===0&&x.plays.length===0),"poisoned exact retry must not reopen native decoders");
     console.log("STAIRCASE_PROTECTION_PASS",JSON.stringify({stopMs:stopped.at-rows[0].at,acceptedCue:cue,retry}));
+    await context.close();await browser.close();process.exit(0);
+    }
+    if(injectIntermittentSpread){
+    // Independently observe real waveform source coordinates under a reported staircase.
+    await page.evaluate(()=>window.__startupClockProbe.finish());
+    const staircase=await page.evaluate(async()=>{
+      const a=[...document.querySelectorAll('[data-role="current"] audio')],d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime"),rows=[],writes=[];
+      const meters=a.map((x,lane)=>{const src=window.audioProbe.sources.find(s=>s.probeMediaElement===x&&s.probeConnections?.length),gate=src.probeConnections.find(n=>n instanceof GainNode),bus=gate.probeConnections.find(n=>n instanceof GainNode),m=src.context.createAnalyser(),sink=src.context.createGain();m.fftSize=1024;sink.gain.value=0;bus.connect(m);m.connect(sink);sink.connect(src.context.destination);return {x,lane,m,bus,sink,c:src.context};});
+      const read=phase=>{const marks=meters.map(({x,lane,m,c})=>{const pcm=new Float32Array(1024);m.getFloatTimeDomainData(pcm);const rms=Math.sqrt(pcm.reduce((s,v)=>s+v*v,0)/pcm.length),z=[];for(let i=1;i<pcm.length;i++)if(pcm[i-1]<=0&&pcm[i]>0)z.push(i-1-pcm[i-1]/(pcm[i]-pcm[i-1]));const a=z[0],b=z.at(-1),hz=(z.length-1)*c.sampleRate/(b-a),t=z.length>=5?(hz-(400+lane*80))/250+(1023/2-(a+b)/2)/c.sampleRate:null;return {lane,t,rms,context:c.currentTime,actual:d.get.call(x),reported:x.currentTime,paused:x.paused,recovery:x.dataset.waveyardRecovery??null};});rows.push({phase,at:performance.now(),marks,seek:Number(document.querySelector('[data-role="current"] input[data-testid^="seek-deck-"]')?.value)});};
+      try {
+        await new Promise(r=>setTimeout(r,70));for(let j=0;j<12;j++){read("native");await new Promise(r=>setTimeout(r,50));}
+        if(a.every(x=>!x.paused&&!x.seeking&&!x.ended)){
+          const base=d.get.call(a[0]),began=performance.now();
+          a.forEach((x,i)=>Object.defineProperty(x,"currentTime",{configurable:true,get(){const elapsed=performance.now()-began,step=Math.floor(elapsed/40),offset=(step%9<3?[1.05,0,.04,.06]:[1.05,0,.04,.08])[i];return base+step*.04+offset;},set(v){writes.push({i,v,at:performance.now()});d.set.call(x,v);}}));
+          for(let j=0;j<48;j++){read("controlled-staircase");await new Promise(r=>setTimeout(r,50));}
+        }
+        return {rows,writes,alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent),playing:document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")};
+      }finally{for(const {x,bus,m,sink} of meters){delete x.currentTime;bus.disconnect(m);m.disconnect();sink.disconnect();}}
+    });
+    console.log("INTERMITTENT_SPLIT_SOURCE_PROOF",JSON.stringify(staircase));
+    const before=staircase.rows.filter(r=>r.phase==="native"),rows=staircase.rows.filter(r=>r.phase==="controlled-staircase"),stop=rows.find(r=>r.marks.every(m=>m.paused));
+    assert.ok(before.length>=10&&before.every(r=>r.marks.every(m=>!m.paused&&!m.recovery)),"require independently active ordinary native baseline");
+    assert.ok(stop&&staircase.playing==="false"&&staircase.alerts.some(x=>/clock|stem/i.test(x??""))&&staircase.writes.length===0,"sustained unresolved bank must fail closed without app seek");
+    const stopMs=stop.at-rows[0].at;assert.ok(stopMs>=750&&stopMs<=1400,"separate longer watchdog must bound unresolved spread without premature false stop");
+    assert.ok(rows.at(-1).marks.every(m=>m.paused&&m.rms<.001),"all channels silent on refusal");
+    const narrow=rows.filter(r=>r.at<stop.at&&Math.max(...r.marks.slice(1).map(m=>m.reported))-Math.min(...r.marks.slice(1).map(m=>m.reported))<=.075);
+    const actualBefore=rows.filter(r=>r.at<stop.at&&r.marks.every(m=>m.t!==null&&m.rms>=.025));
+    assert.ok(narrow.length>=2&&actualBefore.length>=3,"need intermittent quorum and genuine PCM measurements");
+    // A retry must use the last corroborated retained source neighborhood,
+    // never the advanced vocal report. The source plane samples identify one
+    // actual starting frame within this bounded recent peer history.
+    const recent=narrow.filter(r=>r.at>=stop.at-500);assert.ok(recent.length>=1);
+    const trusted=recent.flatMap(r=>r.marks.slice(1).map(m=>m.reported));
+    const maxTrusted=Math.max(...trusted)+.075,minTrusted=Math.min(...trusted)-.15;
+    await page.evaluate(()=>{const rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[]}));for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}window.__intermittentRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};});
+    await play.click();const cue=await verifySharedRecovery(minTrusted,maxTrusted);
+    const retry=await page.evaluate(()=>window.__intermittentRetry.finish());assert.ok(retry.length===4&&retry.every(x=>x.loads===0&&x.plays.length===0));
+    console.log("INTERMITTENT_SPREAD_PROTECTION_PASS",JSON.stringify({stopMs,acceptedSourceFrame:Math.round(cue*44100),acceptedCue:cue,minTrusted,maxTrusted,retry,validMeasuredWindows:actualBefore.length}));
     await context.close();await browser.close();process.exit(0);
     }
     // Explicit browser-media fault control: one full-length retained lane

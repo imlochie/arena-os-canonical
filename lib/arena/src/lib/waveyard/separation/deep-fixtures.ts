@@ -279,7 +279,7 @@ export async function writeStubDeepEngine(
   await mkdir(join(sitePath, "torch"), { recursive: true });
   await writeFile(
     join(sitePath, "torch", "__init__.py"),
-    `# Fake torch (deep-fixtures.ts): only what the bridge's device probe touches.\nclass cuda:\n    @staticmethod\n    def is_available():\n        return ${options.cuda === true ? "True" : "False"}\n`,
+    `# Fake torch (deep-fixtures.ts): only the version and device surface the bridge probes.\n__version__ = '2.0.1+cpu'\nclass cuda:\n    @staticmethod\n    def is_available():\n        return ${options.cuda === true ? "True" : "False"}\n`,
   );
   const demucsVersion = options.demucsVersion === undefined ? null : options.demucsVersion;
   if (demucsVersion !== null) {

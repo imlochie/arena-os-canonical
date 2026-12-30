@@ -43,6 +43,9 @@ export const DEMUCS_VERSION = "4.0.1";
  *  pin and has Windows wheels for the supported CPython range. */
 export const TORCH_VERSION = "2.0.1";
 export const TORCHAUDIO_VERSION = "2.0.2";
+/** PyTorch 2.0.1 uses pkg_resources.packaging for its runtime version
+ * comparisons. Standalone/embedded Python may not include setuptools. */
+export const TORCH_COMPAT_SETUPTOOLS_VERSION = "80.9.0";
 /** PyTorch's official CPU-wheel index — the reliable baseline (GPU is an
  *  additional, separately-verifiable capability, never the default). */
 export const PYTORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu";

@@ -444,6 +444,82 @@ bandwise ordinal, held-out phase and harmonic verification did not pass.
 This is a rejected hypothesis, not a musical decision to publish.
 Do not promote these outputs or tune the locked holdout set.
 
+## Playback clock evidence: unresolved split despite intermittent majority
+
+Hosted b47af08 WebKit ended with a vocal clock more than a second ahead
+of the other reports. The snapshot does not establish actual decoded
+source positions. A controlled report-only fault with retained reports
+alternating 60/80ms spread independently reproduced 2.928s of unresolved
+playback, despite intermittent valid majority anchors and no seeks.
+A separate full-bank, settled-running 900ms unresolved >=250ms spread
+watchdog now prevents those intermittent anchors from resetting the
+whole-bank safety budget. Full consensus or interrupted evidence resets
+it; actual isolated PCM recovery keeps priority. No guessed corrective
+seek, no threshold relaxation and no automatic role substitution.
+
+Actual generated WebKit fault stops after 968ms, silent, zero native
+seek writes, exact common PCM retry at source frame 156996 (3.56s),
+all four independent role bytes/clock verified, no native loads/plays.
+Normal complete workflow, valid startup isolated repair, transient stale
+controls and 25 focused tests pass. One older staircase control failed
+its strict actual pre-fault coherence assertion (one generated marker
+127ms ahead despite equal DOM reports); do not count it as passed.
+Hosted da74205 still stops correctly on an uncertain fresh WebKit
+startup, without completing the normal browser matrix. A separate
+synchronous four-channel audio-thread witness is being investigated to
+distinguish measurement artifacts from true decoded-source displacement.
+Do not claim hosted green or musical listening parity from fail-closed
+behaviour.
+
+SUP48 new role configuration (ENHYPEN Mollasseo native vocal/drums;
+E.G.G.M.A.N. incoming bass/instruments) was refused at a 0.731x ratio,
+without changing audio. Independent raw and isolated source analysis
+corroborates the lead's near-90 BPM fundamental and the donor's 266 BPM
+double grid but not the lead's 270 BPM triple grid; do not invent a
+3:2 shared musical clock to force this pairing. The archived compressed
+original SHA matched its production manifest exactly, as did all four
+complete role bytes. This is a negative development example, not a new
+listening outcome.
+
+## Separation recovery and new whole-source attempts
+
+The unchanged exact Tipsy original is eligible for a new Deep four-stem
+production run. A freshly isolated CPU Demucs runtime imported normally
+but actual TorchVersion comparison failed because pkg_resources was absent.
+PyTorch 2.0.1 + torchaudio 2.0.2 and the exact Demucs 4.0.1 checkpoint
+remain pinned. Managed preparation now explicitly provides setuptools
+80.9.0 and exercises the legacy runtime version comparison in readiness
+and installation checks. This is a reproduced engine dependency issue,
+not a different model or a musical verdict.
+
+The ordinary product now provides a read-only rhythm bank audit for
+either source, not only the backing picker. A verified alternate
+recommendation can select the complete alternate only if the exact
+selected role layout is supported; both job identities are pinned before
+replanning. It does not silently change source roles, the saved mix,
+or an already heard arrangement. Same-layout independent models are
+preferred; incompatible layouts may be measured but require an explicit
+new arrangement. This is necessary for the Tipsy native-bank issue even
+when the incoming donor already has an intact Deep bank.
+
+SUP49 (Mollasseo × Hate or Glory, linked Bass/Other) refused the extended
+arrangement: no independently refined native source restart clock.
+SUP50 (Mollasseo backing × Contact vocal) completed the ordinary
+225.55s render, Keep/reopen and exact-length WAV export (mean 0.353
+PCM16 levels), but independent whole-vocal pocket coverage was zero
+and global/placed harmony was unavailable. Do not present as a
+successful listening comparison. SUP51 (Let It Happen Soulwax Remix
+backing × Weird Fishes/Arpeggi vocal) independently completed a
+556.94s ordinary render, saved and reopened both vocal passes and all
+native roles, exact-length export mean 0.341 PCM16 levels. No human
+listening claim: 15 independently observed local physical rate comparisons in a late
+overlap establish about -3.8 to -2.8 BPM difference at the accepted
+rate, not a full corrected clock. A new paired raw/isolated event phase
+study with fixed control shifts did not establish robust multi-band
+held-out coverage in any of five independent source recordings.
+Do not relax the previous phase proof or replace rate on these
+unverified local observations.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

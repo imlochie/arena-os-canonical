@@ -539,6 +539,13 @@ test("public readiness rejects metadata-only packages and corrupt checkpoints wi
     // Controlled import-only module; still no model. A dummy checkpoint must
     // remain unavailable even after the import boundary passes.
     await writeFile(join(f.engine.sitePath, "demucs", "separate.py"), "# controlled import only, not inference\n");
+    const torchFile=join(f.engine.sitePath,"torch","__init__.py"),workingTorch=await readFile(torchFile,"utf8");
+    // Torch 2.0.x imports successfully even when its first version compare
+    // fails because a fresh environment lacks pkg_resources.
+    await writeFile(torchFile,workingTorch+"\nclass BrokenVersion(str):\n    def __ge__(self, other): raise ModuleNotFoundError('pkg_resources')\n__version__ = BrokenVersion('2.0.1+cpu')\n");
+    const broken=await inspectDeepRuntimeReadiness({env,force:true});
+    assert.equal(broken.runtimeLoadable,false);assert.equal(broken.prepared,false);
+    await writeFile(torchFile,workingTorch);
     const corrupt = await inspectDeepRuntimeReadiness({ env, force: true });
     assert.equal(corrupt.runtimeLoadable, true); assert.equal(corrupt.prepared, false);
     assert.match(corrupt.reason!, /full SHA-256/); assert.match(corrupt.checkpointSha256!, /^[a-f0-9]{64}$/);

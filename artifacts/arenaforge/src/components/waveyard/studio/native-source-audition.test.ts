@@ -2,7 +2,7 @@ import {test} from "node:test";
 import {createHash} from "node:crypto";
 import {createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,nativeRhythmAuditTargets,nativeRhythmAuditSelection,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
 import {withNativeVocalRestReview,nativeVocalRestReviewNotice,verifiedInstrumentAlternative,type NativeAuditionPlanReply} from "./native-source-audition";
 import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -383,6 +383,27 @@ test("backing bank audit binds both banks and refuses an invented alternate reco
  await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,fingerprints:[b.fingerprint,a.fingerprint]}),new AbortController().signal));
  await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,report:{...report,recommendedJobId:a.jobId}}),new AbortController().signal));
  await assert.rejects(getNativeRhythmBankAudit("/test","B",a,b,fetcher({...value,report:{...report,banks:[report.banks[0],{...report.banks[1],budget:{...report.banks[1].budget,halves:halves(3)}}]}}),new AbortController().signal));
+});
+
+test("either song can compare its complete bank and select the exact independent alternate without resetting the stem choice",()=>{
+ const bank=bankFixture("four"),a={...bank.vocal,jobId:"11111111-1111-4111-8111-111111111111",model:"stems_4"},b={...bank.bed,jobId:"22222222-2222-4222-8222-222222222222",model:"stems_4"};
+ const alternate={...a,jobId:"33333333-3333-4333-8333-333333333333",model:"deep_4s",fingerprint:"d".repeat(64)};
+ const deepSix={...bankFixture("deep").bed,sourceId:"A",jobId:"44444444-4444-4444-8444-444444444444",model:"deep_6s",fingerprint:"e".repeat(64)};
+ const donorAlternate={...b,jobId:"55555555-5555-4555-8555-555555555555",model:"deep_4s",fingerprint:"f".repeat(64)};
+ const current={...bank,vocal:a,bed:b},options={vocal:[deepSix,a,alternate],bed:[b,donorAlternate]};
+ const targets=nativeRhythmAuditTargets(current,options,"vocal-drums");assert.equal(targets.length,2);
+ assert.equal(targets[0]?.alternate.jobId,alternate.jobId);assert.equal(targets[1]?.alternate.jobId,donorAlternate.jobId);
+ const sourceChecksumSha256="9".repeat(64),base={version:"original-low-budget-v1",sourceId:"A",sourceChecksumSha256,reason:"measured",bank:"four"};
+ const halves=(delta:number)=>[168,170].map(activeWindows=>({activeWindows,deficitShare:.95,combinedDeltaDb:delta,rhythmDeltaDb:-5}));
+ const report:any={version:"rhythm-bank-comparison-v1",sourceId:"A",sourceChecksumSha256,banks:[{jobId:a.jobId,budget:{...base,status:"measured-loss",halves:halves(-4.7)}},{jobId:alternate.jobId,budget:{...base,status:"no-consistent-loss",halves:halves(-.05)}}],status:"alternate-recovers-source",recommendedJobId:alternate.jobId};
+ assert.deepEqual(nativeRhythmAuditSelection(current,targets[0]!,"vocal-drums",report),{nativeVocalBankJobId:alternate.jobId,nativeBedBankJobId:b.jobId});
+ assert.equal(nativeRhythmAuditSelection({...current,vocal:{...a,fingerprint:"0".repeat(64)}},targets[0]!,"vocal-drums",report),null);
+ assert.equal(nativeRhythmAuditSelection(current,targets[1]!,"vocal-drums",report),null);
+ assert.equal(nativeRhythmAuditSelection(current,targets[0]!,"vocal-drums",{...report,banks:[report.banks[0],{...report.banks[1],budget:{...report.banks[1].budget,halves:halves(4)}}]}),null);
+ const incompatible=nativeRhythmAuditTargets(current,{vocal:[a,deepSix],bed:[] },"vocal-drums")[0]!;
+ assert.equal(incompatible.alternate.jobId,deepSix.jobId);
+ const deepReport={...report,recommendedJobId:deepSix.jobId,banks:[report.banks[0],{...report.banks[1],jobId:deepSix.jobId,budget:{...report.banks[1].budget,bank:"deep"}}]};
+ assert.equal(nativeRhythmAuditSelection(current,incompatible,"vocal-drums",deepReport),null);
 });
 
 test("Deep audition refuses a forged rate-only marker without matching selected role geometry",()=>{
