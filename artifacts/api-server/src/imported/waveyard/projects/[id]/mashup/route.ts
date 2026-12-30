@@ -1,3 +1,4 @@
+import {fitNativeRawTripletGridAlternative} from "@workspace/arena/lib/waveyard/studio/native-melodic-raw-grid";
 import {fitNativeInstrumentRate,measureInstrumentPhysicalWitness,type InstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
 import {fitNativeTripletDrumClock} from "@workspace/arena/lib/waveyard/studio/native-triplet-drum-clock";
 import {measureNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
@@ -2560,8 +2561,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             verifiedOriginalBass?[originalBassAsset!.id,originalBassAsset!.checksumSha256,verifiedOriginalBass.length/2]:null,
             instrumentRateWitnesses,originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
         const fit=deepBacking?{plan:proposal.plan,harmony:{status:"unavailable",reason:"Deep guitar and piano harmonic fit is not yet verified; original pitch and backing levels retained.",pitchSemitones:0}}:nativeRoleFitCache.remember(fitKey,()=>{
-          const result=coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
+          let result=coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
             ...(verifiedOriginalBass?{originalNativeBass:verifiedOriginalBass}:{})});
+          // If the existing selected-drum triplet grid refuses the actual
+          // melodic pair's phase, reconsider only the full original source
+          // grid. No tempo, entry, source or pitch is taken from a reference;
+          // the alternate must pass the same phase and actual preparation gates.
+          if(melodicGroupRequested&&!result.plan.nativeMelodicGroupClock&&nativeFullOriginal&&proposal.plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1"){
+            try{
+              const alternate=fitNativeRawTripletGridAlternative({plan:proposal.plan,clocks,selected,original:{pcm:nativeFullOriginal,sourceChecksumSha256:nativeClock.sourceChecksumSha256}});
+              if(alternate){
+                const checked=fitNativeRoleHarmony({plan:alternate.plan,clocks:alternate.clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined});
+                if(checked.plan.nativeMelodicGroupClock)result=checked;
+              }
+            }catch{/* Preserve the original ordinary refusal. */}
+          }
           if(instrumentRateRequested&&balanceMode==="none"&&result.harmony.status==="measured"){
             const a=instrumentRateWitnesses.find(x=>x.sourceId===nativeLeadId),b=instrumentRateWitnesses.find(x=>x.sourceId!==nativeLeadId);
             if(a&&b)try{result.plan=fitNativeInstrumentRate(result.plan,selected,a,b);}catch{/* Keep the previously verified plan. */}
@@ -2753,6 +2767,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           else if(wholeVocalPocket.status==="unchanged")
             subdivisionWarnings.push("Whole-song vocal pocket: measured local evidence covers "+Math.round(wholeVocalPocket.coverage*100)+"% of the inspected performance; no new reliable placement was applied. Audition for musical feel.");
         }
+        if(plan.nativeMelodicRestart?.kind==="measured-triplet-grid-v1"&&plan.nativeMelodicRestart.gridOrigin==="original-source")subdivisionWarnings.push("The original-source triplet grid independently verifies the quiet drum restart and actual selected melodic phase where the separated-drum grid did not. Complete source performances, entry and fitted rate are retained.");
         if(plan.nativeInstrumentRate)subdivisionWarnings.push("Independent original and isolated drum frequencies refine the Instruments clock. Actual prepared source attacks improve on held-out windows while retained vocal and bass support remain. Entry and repeat musical feel remain unverified.");
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");
         if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");

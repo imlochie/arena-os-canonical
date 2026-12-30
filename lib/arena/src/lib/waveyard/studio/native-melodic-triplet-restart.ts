@@ -17,7 +17,7 @@ export type TripletWindow={startMs:number;drumRmsDb:number;bands:[BandPair,BandP
 type Training={original:number;drum:number}[];
 type Edge=NonNullable<ReturnType<typeof measurePhysicalDrumRestartEdge>>;
 export type NativeTripletMelodicRestart={
- kind:"measured-triplet-grid-v1";sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;sourceFrames:number;
+ kind:"measured-triplet-grid-v1";gridOrigin?:"original-source";sourceId:string;sourceChecksumSha256:string;drumChecksumSha256:string;sourceFrames:number;
  restartFrame:number;gapFrames:number;edge:Edge;
  leadGroupBeats:2|3;donorGroupBeats:2|3;groupPeriodMs:number;subdivisionMs:number;physicalErrorMs:number;
  sourceGridMs:number[];windows:TripletWindow[];training:Training;
@@ -101,7 +101,7 @@ const continuous=(p:NativeRolePlacement,n:number)=>!p.native&&p.entryFrame>=0&&p
  !!p.passes[0]?.tempoMap&&p.passes[0].tempoMap.points.length>=2&&p.passes[0].tempoMap.points.every(x=>finite(x.sourceMs)&&finite(x.outputMs)&&Math.abs(x.outputMs-x.sourceMs*p.durationRatio)<.1);
 export function validateNativeTripletMelodicRestart(plan:NativeRoleClockPlan,allowPitched=false){
  const e=plan.nativeMelodicRestart;
- if(e?.kind!=="measured-triplet-grid-v1")return false;
+ if(e?.kind!=="measured-triplet-grid-v1"||e.gridOrigin!==undefined&&e.gridOrigin!=="original-source")return false;
  const v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),b=plan.roles.find(r=>r.role==="bass"),o=plan.roles.find(r=>r.role==="other"),n=plan.durationFrames,c=plan.crossPulse;
  if(!v||!d||!b||!o||!c||plan.roles.length!==4||plan.nativeDeepBacking||plan.nativeBackingRestart||plan.nativeMeterAlias||plan.nativeDrumPhysicalClock||
   c.leadBeats!==e.leadGroupBeats||c.donorBeats!==e.donorGroupBeats||!((c.leadBeats===2&&c.donorBeats===3)||(c.leadBeats===3&&c.donorBeats===2))||
@@ -126,7 +126,21 @@ export function validateNativeTripletMelodicRestart(plan:NativeRoleClockPlan,all
 export function nativeTripletMelodicGroupGrid(plan:NativeRoleClockPlan):number[]|null{
  const e=plan.nativeMelodicRestart;if(e?.kind!=="measured-triplet-grid-v1"||!validateNativeTripletMelodicRestart(plan,true))return null;
  const groups=e.sourceGridMs.filter((_,i)=>i%e.leadGroupBeats===0);
- return [...groups,...groups.map(t=>t+ms(e.restartFrame)).filter(t=>t<=ms(plan.durationFrames))];
+ const repeated=groups.map(t=>t+ms(e.restartFrame)).filter(t=>t<=ms(plan.durationFrames));
+ // A terminal observed group can be the same physical boundary as the
+ // quiet restart head. Count it once in the comparison grid rather than
+ // inserting an artificial sub-beat interval. The stored source grid and
+ // every actual source sample remain unchanged; keep the restart marker.
+ return coalesceTripletGroupSeam(groups,repeated);
+}
+/** Comparison coordinates only. A native terminal marker and a repeated
+ * head within the already verified 35 ms physical tolerance describe one
+ * boundary, not a new 0–35 ms group. Do not alter either source's PCM or
+ * stored grid. Other short/long intervals remain subject to the phase gate. */
+export function coalesceTripletGroupSeam(groups:readonly number[],repeated:readonly number[]):number[]{
+ const seam=repeated[0]!-(groups.at(-1)??-Infinity);
+ const before=finite(seam)&&Math.abs(seam)<=35?groups.slice(0,-1):groups;
+ return [...before,...repeated];
 }
 /** Caller may offer this only when the existing constant physical restart
  * was refused. The complete donor phase and actual quality gates still run. */

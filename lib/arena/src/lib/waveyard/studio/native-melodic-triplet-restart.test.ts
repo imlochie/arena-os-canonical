@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {fitNativeTripletMelodicRestart,nativeTripletMelodicGroupGrid,validateNativeTripletMelodicRestart} from "./native-melodic-triplet-restart";
+import {coalesceTripletGroupSeam,fitNativeTripletMelodicRestart,nativeTripletMelodicGroupGrid,validateNativeTripletMelodicRestart} from "./native-melodic-triplet-restart";
 import {validateNativeMelodicRestartPlan} from "./native-melodic-restart";
 import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock";
 import {renderNativeRoleTrack,type NativeRolePcm} from "./native-lead-role-render";
@@ -59,4 +59,12 @@ test("unverified source identity, mismatched requested role or missing cross-met
  assert.equal(fitNativeTripletMelodicRestart({...input,nativeOriginal:{...input.nativeOriginal,sourceChecksumSha256:"9".repeat(64)}}),null);
  assert.equal(fitNativeTripletMelodicRestart({...input,nativeDrums:{...input.nativeDrums,role:"bass"}}),null);
  assert.equal(fitNativeTripletMelodicRestart({...input,plan:{...input.plan,crossPulse:undefined}}),null);
+});
+
+test("near-coincident terminal and restart group markers count once without changing either stored grid",()=>{
+ const native=Object.freeze([0,1347,2694,4041]),repeat=Object.freeze([4065,5412,6759]);
+ assert.deepEqual(coalesceTripletGroupSeam(native,repeat),[0,1347,2694,4065,5412,6759]);
+ assert.deepEqual(native,[0,1347,2694,4041]);assert.deepEqual(repeat,[4065,5412,6759]);
+ assert.deepEqual(coalesceTripletGroupSeam(native,[4077,5424]),[0,1347,2694,4041,4077,5424]);
+ assert.deepEqual(coalesceTripletGroupSeam(native,[5388,6735]),[0,1347,2694,4041,5388,6735]);
 });
