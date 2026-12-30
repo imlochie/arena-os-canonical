@@ -21,3 +21,8 @@ test('uses actual affine source coordinate, not timeline seconds; rejects wrong 
  assert.equal(measureRepeatedBackingContext({...f,repeatStartFrame:bed+1}),null);
  assert.equal(measureRepeatedBackingContext({...f,drums:lane(bed-1)}),null);
 });
+test('recognizes simultaneous bass and drum silence under returning vocal, without treating an entirely absent drum bank as a rhythm entrance',()=>{
+ const f=fixture();f.drums.fill(0);fill(f.drums,15*sr,bed,.1);
+ const r=measureRepeatedBackingContext(f);assert(r);assert.equal(r.quietRhythmWithVocalSeconds,10);assert.equal(r.originalDrumsActiveSeconds,25);assert.match(repeatedBackingContextWarning(r),/rhythm/i);
+ f.drums.fill(0);assert.equal(measureRepeatedBackingContext(f),null);
+});

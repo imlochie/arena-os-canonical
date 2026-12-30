@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor,selectRetainedPeerClock,RecoveredPeerClockGuard,RunningChannelDriftGuard} from "./paused-channel-recovery.ts";
+import {AmbiguousBankClockGuard,PausedChannelRecovery,needsRunningChannelResync,selectRunningChannelAnchor,selectPrematureEndRecoveryAnchor,selectRetainedPeerClock,RecoveredPeerClockGuard,RunningChannelDriftGuard} from "./paused-channel-recovery.ts";
 const paused={paused:true,ended:false,seeking:false};
 const running={...paused,paused:false};
 test("one unexpected paused channel recovers without restarting healthy or ended channels",()=>{
@@ -137,7 +137,6 @@ test("missing quorum briefly preserves measured drift, agreement and stale obser
  assert.equal(g.observe("other",400,1),"none");
 });
 
-import { AmbiguousBankClockGuard } from "./paused-channel-recovery";
 test("two incompatible running clock clusters stop at the last corroborated cue without choosing either",()=>{
  const g=new AmbiguousBankClockGuard(1);
  const lanes=(...t:number[])=>t.map(currentTime=>({paused:false,seeking:false,ended:false,currentTime}));

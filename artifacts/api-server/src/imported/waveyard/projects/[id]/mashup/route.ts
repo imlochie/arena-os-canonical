@@ -70,6 +70,8 @@ import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/l
 import {fitNativeTripletMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-triplet-restart";
 import {measureNativeMelodicCrossMeter} from "@workspace/arena/lib/waveyard/studio/native-melodic-cross-meter";
 import {fitNativeDrumAttackPreparation,fitNativeSelectiveHighDrumAttack} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {fitNativeTonalOutroFade} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro";
+import {nativeTonalOutroAutomation} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro-geometry";
 import {measureDrumBandClock,drumBandClockPreserved} from "@workspace/arena/lib/waveyard/studio/drum-band-clock-evidence";
 import {fitNativeVariableDrum,type VerifiedClockOriginal} from "@workspace/arena/lib/waveyard/studio/native-variable-drum-fit";
 import {fitNativeDrumEntry} from "@workspace/arena/lib/waveyard/studio/native-drum-entry";
@@ -1717,6 +1719,7 @@ const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNati
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
+const nativeTonalOutroCache=new NativeAnalysisCache<ReturnType<typeof fitNativeTonalOutroFade>>(4);
 const nativeVariableDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVariableDrum>>(4);
 const nativeDeepRateCache=new NativeAnalysisCache<DeepRateWitness|null>(8);
 const nativeInstrumentRateCache=new NativeAnalysisCache<InstrumentPhysicalWitness|null>(8);
@@ -2818,7 +2821,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           harmony={status:"unavailable",pitchSemitones:0,reason:"The vocalist pitch is preserved. The changed repeated section requires separate harmonic evidence."};
           if(action==="plan"){try{repeatActivity=measureNativeBackingRepeatActivity(plan,selected);repeatHarmony=inspectNativeBackingRepeatHarmony(plan,selected);}catch{ /* An unavailable analysis must not change an explicit, valid source cue. */ }}
         }
+        if(physicalDrumRequested&&donorDrums){
+          const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-tonal-outro-fade-v1",plan,selected.map(verifiedRoleMetadata)]);
+          try{plan=nativeTonalOutroCache.remember(key,()=>fitNativeTonalOutroFade(plan,selected),()=>true);}catch{/* Preserve the complete unmodified arrangement on uncertain ending evidence. */}
+        }
         const subdivisionWarnings:string[]=[];
+        if(plan.nativeTonalOutroFade)subdivisionWarnings.push("Native tonal outro: the complete incoming drums are independently quiet at the end, while repeated Bass and Instruments would cut active notes. Fade only those two retained tonal tracks over four physical beat periods; all source timing, the complete singer and drum performance are unchanged.");
         if(plan.nativeVocalBreakdownOpening)subdivisionWarnings.push("The full prepared vocal enters after the measured backing breakdown. Full backing and rhythm support improve in all four quarters; the original singer, backing and comparison faders are retained. Local rhythm phase and harmonic fit remain unverified.");
         if(automaticVocalOutro)subdivisionWarnings.push("Automatic ending keeps the complete vocalist once: the repeated prefix cut active vocal material, while the complete prepared vocal ends quietly and the original backing can carry the outro. Compare the repeated version if preferred.");
         if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
@@ -2881,7 +2889,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(plan.nativeTripletDrumClock){const t=plan.nativeTripletDrumClock;subdivisionWarnings.push(`Measured triplet drum clock: ${plan.masterBpm.toFixed(2)} BPM; independently corroborated original and drum pulses, complete native singer and backing, verified quiet repeat entry at ${(t.repeatOffsetFrame/44100).toFixed(3)}s of original backing. Listening quality remains unverified.`);}
         if(plan.nativeBackingRepeatCue){
           subdivisionWarnings.push(`Explicit backing repeat from ${(plan.nativeBackingRepeatCue.sourceStartMs/1000).toFixed(3)}s of the same original source. The complete first backing and vocalist, repeat start and length, and comparison faders are preserved. This is not a verified rhythmic match.`);
-          if(repeatActivity)subdivisionWarnings.push(`Source context: the alternate restores bass and drum activity in ${repeatActivity.candidateBassDrumVocalSeconds.toFixed(1)}s of ${repeatActivity.originalBasslessVocalDrumSeconds.toFixed(1)}s of previously bassless vocal/drum overlap. Audition before keeping.`);
+          if(repeatActivity?.originalQuietRhythmVocalSeconds!==undefined)subdivisionWarnings.push(`Source context: the alternate restores all three backing roles in ${repeatActivity.candidateFullRhythmBodyVocalSeconds!.toFixed(1)}s of ${repeatActivity.originalQuietRhythmVocalSeconds.toFixed(1)}s of previously rhythm-sparse vocal activity. Audition before keeping.`);
+          else if(repeatActivity)subdivisionWarnings.push(`Source context: the alternate restores bass and drum activity in ${repeatActivity.candidateBassDrumVocalSeconds.toFixed(1)}s of ${repeatActivity.originalBasslessVocalDrumSeconds.toFixed(1)}s of previously bassless vocal/drum overlap. Audition before keeping.`);
           if(repeatHarmony?.status==="measured"&&repeatHarmony.semitones!==0)subdivisionWarnings.push(`Independent tonal evidence suggests a ${repeatHarmony.semitones>0?"+":""}${repeatHarmony.semitones} semitone vocal adjustment at this placement. The original vocalist pitch is deliberately unchanged.`);
           else if(action==="plan")subdivisionWarnings.push("Tonal compatibility of this alternate is unconfirmed; no automatic pitch change was applied.");
         }
@@ -3017,6 +3026,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             const automation=plan.deepVocalBalance?.status==="applied"?[{
               remixTrackId:tracks.find(t=>t.name.startsWith("vocals "))!.id,parameter:"volume" as const,points:plan.deepVocalBalance.points!,
             }]:[];
+            if(plan.nativeTonalOutroFade)for(const role of ["bass","other"] as const){
+              const track=tracks.find(t=>t.name===role+" (native)");
+              if(!track)throw Error("Exact native tonal outro track missing.");
+              automation.push({remixTrackId:track.id,parameter:"volume",points:nativeTonalOutroAutomation(plan.nativeTonalOutroFade)});
+            }
             for(const lane of introLanes){
               const track=tracks.find(t=>t.name===lane.role+" (native intro support)");
               if(!track)throw Error("Exact native rhythm support track is missing.");

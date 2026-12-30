@@ -26,6 +26,7 @@ import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/st
 import {validateNativeExtendedVocalEntry} from "@workspace/arena/lib/waveyard/studio/native-extended-vocal-entry-geometry";
 import {validateFusedVocalPlan} from "@workspace/arena/lib/waveyard/studio/fused-vocal-geometry";
 import {validateNativeDrumAttackPlan,isDrumAttackRenderMode} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {validateNativeTonalOutroFade} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro-geometry";
 import {validateNativeVariableDrumPlan} from "@workspace/arena/lib/waveyard/studio/variable-drum-geometry";
 import type {NativeRoleClockPlan} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {validateNativeDrumQuietTailGeometry} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail-geometry";
@@ -205,9 +206,16 @@ export function verifiedVocalOutroRecommendation(body:NativeAuditionPlanReply|nu
 /** The suggestion authorizes only a new explicit audition on the exact
  * same source geometry; it does not assert groove or harmonic compatibility. */
 export function verifiedBackingRepeatCueRecommendation(body:NativeAuditionPlanReply|null){
- const r=body?.recommendedBackingRepeatCue;if(!r||r.version!=="backing-expansion-audition-v1"||!body)return null;
+ const r=body?.recommendedBackingRepeatCue;if(!r||!body||!["backing-expansion-audition-v1","backing-rhythm-body-audition-v1"].includes(r.version))return null;
  const alternate=chooseNativeBackingRepeatCue(body.nativeRolePlan,r.sourceStartMs),cue=alternate?.nativeBackingRepeatCue,a=r.activity;
- if(!cue||cue.sourceStartFrame!==r.sourceStartFrame||cue.repeatStartFrame!==r.repeatStartFrame||cue.repeatFrames!==r.repeatFrames||!a||a.sourceStartFrame!==cue.sourceStartFrame||!Number.isFinite(r.bassRiseDb)||r.bassRiseDb<10||!Number.isFinite(r.otherRiseDb)||r.otherRiseDb<10||![a.inspectedSeconds,a.originalBasslessVocalDrumSeconds,a.candidateBassDrumVocalSeconds,a.candidateFullBackingVocalSeconds].every(Number.isFinite)||a.inspectedSeconds<=0||a.originalBasslessVocalDrumSeconds<6||a.originalBasslessVocalDrumSeconds>a.inspectedSeconds||a.candidateBassDrumVocalSeconds<Math.max(6,.5*a.originalBasslessVocalDrumSeconds)||a.candidateBassDrumVocalSeconds>a.originalBasslessVocalDrumSeconds||a.candidateFullBackingVocalSeconds<0||a.candidateFullBackingVocalSeconds>a.candidateBassDrumVocalSeconds)return null;
+ if(!cue||cue.sourceStartFrame!==r.sourceStartFrame||cue.repeatStartFrame!==r.repeatStartFrame||cue.repeatFrames!==r.repeatFrames||!a||a.sourceStartFrame!==cue.sourceStartFrame||!Number.isFinite(r.bassRiseDb)||r.bassRiseDb<10||!Number.isFinite(r.otherRiseDb)||![a.inspectedSeconds,a.originalBasslessVocalDrumSeconds,a.candidateBassDrumVocalSeconds,a.candidateFullBackingVocalSeconds].every(Number.isFinite)||a.inspectedSeconds<=0||a.inspectedSeconds>cue.repeatFrames/44100+.01||
+ a.originalBasslessVocalDrumSeconds<0||a.originalBasslessVocalDrumSeconds>a.inspectedSeconds||a.candidateBassDrumVocalSeconds<0||a.candidateBassDrumVocalSeconds>a.originalBasslessVocalDrumSeconds||a.candidateFullBackingVocalSeconds<0||a.candidateFullBackingVocalSeconds>a.candidateBassDrumVocalSeconds)return null;
+ if(r.version==="backing-expansion-audition-v1"){
+  if(r.otherRiseDb<10||a.originalBasslessVocalDrumSeconds<6||a.candidateBassDrumVocalSeconds<Math.max(6,.5*a.originalBasslessVocalDrumSeconds))return null;
+ }else{
+  const prior=a.originalQuietRhythmVocalSeconds,restored=a.candidateRestoredRhythmVocalSeconds,full=a.candidateFullRhythmBodyVocalSeconds;
+  if(prior===undefined||restored===undefined||full===undefined||![prior,restored,full].every(Number.isFinite)||prior<6||prior>a.inspectedSeconds||restored>prior||full>restored||full<Math.max(6,.75*prior))return null;
+ }
  return r;
 }
 export function verifiedBreakdownOpeningRecommendation(body:NativeAuditionPlanReply|null){
@@ -251,6 +259,7 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(body.nativeRolePlan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(body.nativeRolePlan))throw Error("The plan returned unverified vocal/backing timing.");
  if(!validateNativeStructuredRhythm(body.nativeRolePlan))throw Error("The plan returned unverified structured rhythm support.");
  if(!validateNativeRepeatedDrumPocket(body.nativeRolePlan))throw Error("The plan returned an unverified repeated drum pocket.");
+ if(!validateNativeTonalOutroFade(body.nativeRolePlan))throw Error("The plan returned an unverified native tonal outro.");
  if((body.nativeRolePlan.nativeDrumAttackProof||body.nativeRolePlan.roles.some(r=>isDrumAttackRenderMode(r.renderMode)))&&!validateNativeDrumAttackPlan(body.nativeRolePlan))throw Error("The plan returned an unverified drum preparation.");
  if((body.nativeRolePlan.nativeVariableDrumProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-variable-clock-v1"))&&!validateNativeVariableDrumPlan(body.nativeRolePlan))throw Error("The plan returned an unverified variable drum clock.");
  if((body.nativeRolePlan.nativeLocalVocal||body.nativeRolePlan.roles.some(r=>r.quietPhraseRotation!==undefined))&&!validateNativeLocalVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified local vocal phrase placement.");
@@ -376,7 +385,7 @@ export function nativeVocalTimingNotice(roles:readonly {
  * generic affine tempo-map notice. Never infer a verified groove from an
  * absent diagnostic, and retain the explicit first-pass-only qualification. */
 export function nativeWholePocketNotices(warnings:readonly unknown[]|undefined){
- const prefixes=["Whole-song vocal pocket:","Long-song vocal pocket:","Independently observed local rhythm at the accepted vocal rate differs from the native backing","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:"];
+ const prefixes=["Whole-song vocal pocket:","Long-song vocal pocket:","Independently observed local rhythm at the accepted vocal rate differs from the native backing","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:","Native tonal outro:"];
  return [...new Set((warnings??[]).filter((w):w is string=>typeof w==="string"&&prefixes.some(p=>w.startsWith(p))))];
 }
 export function nativeHarmonyNotice(roles:readonly {role:string;native:boolean;pitchSemitones:number}[],harmony?:NativeHarmonyEvidence){

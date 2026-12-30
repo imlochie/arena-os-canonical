@@ -91,6 +91,7 @@ export type NativeRoleClockPlan={
  nativeDrumQuietTail?:import("./native-drum-quiet-tail-geometry").NativeDrumQuietTailProof;
  nativeVocalBackingTiming?:import("./native-vocal-loop-timing-geometry").NativeVocalBackingTiming;
  nativeDrumAttackProof?:BoundDrumAttackProof;
+ nativeTonalOutroFade?:import("./native-tonal-outro-geometry").NativeTonalOutroFadeProof;
  nativeVariableDrumProof?:BoundVariableDrumProof;
  leadSourceId:string;
  durationFrames:number;

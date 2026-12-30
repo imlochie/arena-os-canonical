@@ -27,6 +27,8 @@ import {isDrumAttackRenderMode,drumAttackTransformEligible,validateNativeDrumAtt
 import {FUSED_VOCAL_RENDER_MODE,fusedVocalTransformEligible,validateFusedVocalPlan} from "./fused-vocal-geometry";
 import {VARIABLE_DRUM_RENDER_MODE,validVariableClockPoints,validateNativeVariableDrumPlan} from "./variable-drum-geometry";
 import {nativeVolumeEvaluator} from "./native-volume-curve";
+import {validateNativeTonalOutroFade,nativeTonalOutroAutomation} from "./native-tonal-outro-geometry";
+import {verifyTonalOutroSources,verifyTonalOutroPreparedDrum} from "./native-tonal-outro";
 import {truePeakDb} from "../mixer/meters";
 import {finishMashupMix,type MashupMixResult} from "./mashup-mix-bus";
 import type {NativeRoleClockPlan,NativePhysicalRole,NativeRolePlacement} from "./native-lead-role-clock";
@@ -207,7 +209,7 @@ function verifyTripletRestartSource(plan:NativeRoleClockPlan,stems:readonly Nati
 }
 export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleRenderResult{
  verifyTripletRestartSource(plan,stems);
- if(plan.deepVocalBalance?.status==="applied")throw Error("Deep vocal automation requires the exact static renderer.");
+ if(plan.deepVocalBalance?.status==="applied"||plan.nativeTonalOutroFade)throw Error("Native role automation requires the exact static renderer.");
  if(plan.nativeStructuredRhythm)throw Error("Structured rhythm support requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
@@ -241,6 +243,10 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
   balance.points.some((p,i)=>!Number.isSafeInteger(p.timelineMs)||p.timelineMs<0||!Number.isFinite(p.value)||p.value<1||p.value>10**(3/20)+1e-8||i>0&&p.timelineMs<=balance.points![i-1]!.timelineMs)))
   throw Error("Invalid Deep vocal gain envelope.");
  const evaluate=changed?nativeVolumeEvaluator(balance.points!,1):null;
+ if(!validateNativeTonalOutroFade(plan)||!verifyTonalOutroSources(plan,stems))throw Error("The measured native tonal outro no longer matches its sources.");
+ const fade=plan.nativeTonalOutroFade,fadeAt=fade?Math.floor(fade.startMs*44.1):plan.durationFrames;
+ const fadeEvaluate=fade?nativeVolumeEvaluator(nativeTonalOutroAutomation(fade),1):null;
+ const fadeDelta=fade?new Float32Array((plan.durationFrames-fadeAt)*2):null;
  const sum=new Float32Array(plan.durationFrames*2);
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
  for(const role of verifiedPhysicalRoles(plan)){
@@ -249,7 +255,7 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    if(!p||matches.length!==1||p.native&&p.sourceId!==plan.leadSourceId)throw Error("Invalid selected role.");
    if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
    if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");onPrepared?.(r,prepared);});
+   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");onPrepared?.(r,prepared);});
    const support=intro.find(l=>l.role===role);
    if(support){
      const native=stems.filter(s=>s.role===support.role&&s.sourceId===support.nativeSourceId);
@@ -261,9 +267,17 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    if(!Number.isFinite(volume)||volume<0.5||volume>1)throw Error("Invalid group balance gain.");
    if(role==="vocals"&&evaluate){for(let i=0;i<sum.length;i+=2){const g=evaluate(i/2/44.1);sum[i]+=pcm[i]!*g;sum[i+1]+=pcm[i+1]!*g;}}
    else for(let i=0;i<sum.length;i++)sum[i]+=pcm[i]!*volume;
+   if(fadeDelta&&fadeEvaluate&&(role==="bass"||role==="other"))for(let f=fadeAt;f<plan.durationFrames;f++){
+     const g=fadeEvaluate(f/44.1)-1;const at=(f-fadeAt)*2;
+     fadeDelta[at]!+=pcm[f*2]!*volume*g;fadeDelta[at+1]!+=pcm[f*2+1]!*volume*g;
+   }
  }
  for(const lane of intro){const native=stems.find(s=>s.role===lane.role&&s.sourceId===lane.nativeSourceId)!;addNativeRhythmIntro(sum,lane,native,plan.groupBalance?.volume.vocals??1);}
- const peakDb=truePeakDb(sum,44100);
+ // Never increase the master because the final fade removed the previous
+ // loudest tail. Preserve the original gain and earlier mix when possible.
+ const priorPeakDb=fadeDelta?truePeakDb(sum,44100):null;
+ if(fadeDelta)for(let i=0;i<fadeDelta.length;i++)sum[fadeAt*2+i]!+=fadeDelta[i]!;
+ const peakDb=Math.max(priorPeakDb??-Infinity,truePeakDb(sum,44100));
  // Match the precision stored by the existing worker's volume filter.
  const masterGain=changed?balance.masterGain!:Math.floor(Math.min(1,.95/10**(peakDb/20))*1e6)/1e6;
  if(changed&&10**(peakDb/20)*masterGain>.9500001)throw Error("Deep vocal gain would change native backing headroom.");

@@ -146,7 +146,8 @@ export class PausedChannelRecovery {
 export class AmbiguousBankClockGuard {
  private since:number|null=null;
  private last:number|null=null;
- constructor(private acceptedCue:number){}
+ private acceptedCue:number;
+ constructor(acceptedCue:number){this.acceptedCue=acceptedCue;}
  get cue(){return this.acceptedCue;}
  observe<T extends {paused:boolean;seeking:boolean;ended:boolean;currentTime:number}>(now:number,elements:readonly(T|null|undefined)[]):"clear"|"pending"|"fail"{
   if(!Number.isFinite(now)||elements.length<3||elements.some(e=>!e||e.paused||e.seeking||e.ended||!Number.isFinite(e.currentTime))){

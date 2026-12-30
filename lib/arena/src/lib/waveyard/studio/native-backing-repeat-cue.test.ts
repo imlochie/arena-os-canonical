@@ -36,3 +36,15 @@ test("suggest only a measured simultaneous backing expansion, explicitly preserv
  const wrong=selected.map(r=>r.role==="bass"?{...r,stemChecksumSha256:sha("d")}:r);assert.equal(recommendNativeBackingRepeatCue(plan,wrong),null);
  const bassless=selected.map(r=>r.role==="bass"?{...r,pcm:new Float32Array(r.pcm.length)}:r);assert.equal(recommendNativeBackingRepeatCue(plan,bassless),null);
 });
+test("measured rhythm-body audition supports an exact coarse clock and sparse staccato bass entrance without claiming phase",()=>{
+ const {plan,selected}=fixture();delete plan.clockRefinement;
+ const drums=selected.find(x=>x.role==="drums")!,other=selected.find(x=>x.role==="other")!,bass=selected.find(x=>x.role==="bass")!;
+ drums.pcm.fill(0,0,12*sr*2);other.pcm.fill(.08,0,12*sr*2);
+ // A short rest after the onset must not disqualify a sustained rhythmic body.
+ bass.pcm.fill(0,Math.round(12.15*sr)*2,Math.round(12.25*sr)*2);
+ const original=JSON.stringify(plan),r=recommendNativeBackingRepeatCue(plan,selected);assert(r);assert.equal(r.version,"backing-rhythm-body-audition-v1");
+ assert.equal(r.activity.originalQuietRhythmVocalSeconds,10);assert(r.activity.candidateFullRhythmBodyVocalSeconds!>=9);
+ const alt=chooseNativeBackingRepeatCue(plan,r.sourceStartMs);assert(alt&&validateNativeBackingRepeatCue(alt));
+ assert.deepEqual(alt.roles[0],plan.roles[0]);assert.equal(JSON.stringify(plan),original);
+ assert.deepEqual(measureNativeBackingRepeatActivity(alt,selected),r.activity);
+});

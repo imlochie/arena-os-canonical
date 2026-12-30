@@ -7,9 +7,11 @@ export type NativeBackingRepeatCue={version:"native-backing-repeat-cue-v1";sourc
 export function manualBackingRepeatCueFrames(ms:unknown):number|null{return typeof ms==="number"&&Number.isSafeInteger(ms)&&ms>0&&ms<=MANUAL_BACKING_REPEAT_MAX_MS?Math.round(ms*44.1):null;}
 /** Only the complete Standard accompaniment, one intact first backing pass,
  * one partial second pass, and a complete untransposed uniformly fitted singer.
- * No silently replaced lane, pitch change, count change or clock change. */
+ * No silently replaced lane, pitch change, count change or clock change.
+ * The accepted clock can be coarse or refined: this explicit audition only
+ * changes the repeat source offset and never claims a verified musical grid. */
 export function nativeBackingRepeatCueGeometry(plan:NativeRoleClockPlan,expectedOffset=0){
- if(plan.nativeDeepBacking||plan.nativeManualVocalCue||plan.nativeVocalPlayOnce||!plan.clockRefinement||plan.roles.length!==4||new Set(plan.roles.map(r=>r.role)).size!==4||
+ if(plan.nativeDeepBacking||plan.nativeManualVocalCue||plan.nativeVocalPlayOnce||!Number.isFinite(plan.masterBpm)||plan.masterBpm<=0||plan.roles.length!==4||new Set(plan.roles.map(r=>r.role)).size!==4||
  Object.keys(plan).some(k=>!["leadSourceId","durationFrames","masterBpm","clockRefinement","octaveSnapCorrection","roles","groupBalance","nativeRhythmSourceBudget","nativeBackingRepeatCue"].includes(k)&&(plan as unknown as Record<string,unknown>)[k]!==undefined))return null;
  const v=plan.roles.find(r=>r.role==="vocals"),bed=ROLES.map(role=>plan.roles.find(r=>r.role===role));if(!v||bed.some(r=>!r))return null;
  const [d,b,o]=bed as [NativeRolePlacement,NativeRolePlacement,NativeRolePlacement];

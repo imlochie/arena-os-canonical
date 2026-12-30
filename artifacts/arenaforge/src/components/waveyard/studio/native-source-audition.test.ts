@@ -315,7 +315,8 @@ test("whole-song pocket notices surface actual coverage and first-pass limits wi
  const sparse="Backing repeat context: at 199.5s the original intro returns.";
  const long="Long-song vocal pocket: independently checked local clock coverage 0%. Vocal articulation and placement correction were not verified; the original arrangement is unchanged.";
  const rate="Independently observed local rhythm at the accepted vocal rate differs from the native backing (-3.8 to -2.8 BPM across 15 local anchors). This is a physical rate observation, not a verified vocal phase or permission to change the arrangement.";
- assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse,long,rate,long]),[uncertain,limited,frequency,seam,sparse,long,rate]);
+ const outro="Native tonal outro: only repeated Bass and Instruments fade over four beat periods.";
+ assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse,long,rate,long,outro,outro]),[uncertain,limited,frequency,seam,sparse,long,rate,outro]);
  assert.deepEqual(nativeWholePocketNotices(undefined),[]);
  assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
 });
@@ -427,6 +428,11 @@ test("backing repeat cue is explicit and uses the same source comparison scope; 
  const original={...body,nativeRolePlan:base,recommendedBackingRepeatCue:suggestion};assert.deepEqual(verifiedBackingRepeatCueRecommendation(original),suggestion);
  assert.equal(verifiedBackingRepeatCueRecommendation({...original,recommendedBackingRepeatCue:{...suggestion,sourceStartFrame:1}}),null);
  assert.equal(verifiedBackingRepeatCueRecommendation({...original,recommendedBackingRepeatCue:{...suggestion,activity:{...activity,candidateBassDrumVocalSeconds:2}}}),null);
+ const rhythm={...suggestion,version:"backing-rhythm-body-audition-v1" as const,otherRiseDb:-.2,activity:{...activity,originalBasslessVocalDrumSeconds:0,candidateBassDrumVocalSeconds:0,candidateFullBackingVocalSeconds:0,originalQuietRhythmVocalSeconds:10,candidateRestoredRhythmVocalSeconds:8,candidateFullRhythmBodyVocalSeconds:8}};
+ const coarse={...base,clockRefinement:undefined};
+ assert.deepEqual(verifiedBackingRepeatCueRecommendation({...original,nativeRolePlan:coarse,recommendedBackingRepeatCue:rhythm}),rhythm);
+ assert.equal(verifiedBackingRepeatCueRecommendation({...original,nativeRolePlan:coarse,recommendedBackingRepeatCue:{...rhythm,activity:{...rhythm.activity,candidateFullRhythmBodyVocalSeconds:2}}}),null);
+
 });
 
 test("automatic ending is a bank-bound creative choice, not permission to drop an unverified vocal",()=>{

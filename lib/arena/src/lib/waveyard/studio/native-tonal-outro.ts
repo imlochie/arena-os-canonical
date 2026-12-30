@@ -1,0 +1,58 @@
+import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
+import type {NativeRolePcm} from "./native-lead-role-render";
+import {prepareWholeRoleSource} from "./local-tempo-map";
+import {nativeTonalOutroFadeGeometry,validateNativeTonalOutroFade,quietOutroLevel,activeOutroLevel,validOutroLevel,type OutroLevel,type NativeTonalOutroFadeProof} from "./native-tonal-outro-geometry";
+const SR=44100;
+function bound(r:NativeRolePlacement,stems:readonly NativeRolePcm[]){
+ const s=stems.filter(x=>x.role===r.role&&x.sourceId===r.sourceId&&x.sourceChecksumSha256===r.sourceChecksumSha256&&x.stemChecksumSha256===r.stemChecksumSha256&&x.sampleRate===SR&&x.pcm.length===r.preparedSourceFrames*2);
+ return s.length===1?s[0]:undefined;
+}
+function measure(p:Float32Array,a:number,b:number):OutroLevel|null{
+ if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<0||b<=a||b>p.length/2)return null;
+ let sum=0,peak=0;for(let i=a*2;i<b*2;i++){const x=p[i]!;if(!Number.isFinite(x))return null;sum+=x*x;peak=Math.max(peak,Math.abs(x));}
+ return {rmsDb:10*Math.log10(Math.max(1e-20,sum/((b-a)*2))),peakDb:20*Math.log10(Math.max(1e-10,peak))};
+}
+/** Require every 100ms of the complete proposed fade interval to be quiet,
+ * not merely a low average hiding an isolated drum fill. */
+function quietSpan(p:Float32Array,start:number):OutroLevel|null{
+ if(!Number.isSafeInteger(start)||start<0||p.length/2-start<SR)return null;
+ const q={rmsDb:-200,peakDb:-200};for(let a=start;a<p.length/2;a+=4410){
+  const m=measure(p,a,Math.min(p.length/2,a+4410));if(!m||!quietOutroLevel(m))return null;
+  q.rmsDb=Math.max(q.rmsDb,m.rmsDb);q.peakDb=Math.max(q.peakDb,m.peakDb);
+ }
+ return q;
+}
+function sourceEvidence(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]){
+ const g=nativeTonalOutroFadeGeometry(plan);if(!g)return null;
+ const d=bound(g.drums,stems);if(!d)return null;
+ const sourceStart=Math.floor(g.startMs*44.1/g.drums.durationRatio)-4410;
+ const donorSourceQuiet=quietSpan(d.pcm,sourceStart);if(!donorSourceQuiet)return null;
+ const tonalRoles:NativeTonalOutroFadeProof["tonalRoles"]=[];
+ for(const r of g.tonal){const s=bound(r,stems);if(!s)return null;
+  const before=measure(s.pcm,g.sourceCutFrame-4410,g.sourceCutFrame),after=measure(s.pcm,g.sourceCutFrame,g.sourceCutFrame+4410);
+  if(!before||!after||!validOutroLevel(before)||!validOutroLevel(after))return null;
+  tonalRoles.push({role:r.role as "bass"|"other",sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemChecksumSha256:r.stemChecksumSha256,before,after});
+ }
+ // A single clearly active tonal lane is enough to prove the cut. Fade
+ // both linked native lanes together; requiring both to be active would
+ // wrongly leave an audible bass-only or melody-only abrupt ending.
+ if(!tonalRoles.some(r=>activeOutroLevel(r.before)&&activeOutroLevel(r.after)))return null;
+ return {g,d,donorSourceQuiet,tonalRoles};
+}
+export function fitNativeTonalOutroFade(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleClockPlan{
+ if(plan.nativeTonalOutroFade)return plan;
+ const evidence=sourceEvidence(plan,stems);if(!evidence)return plan;
+ const {g,d,donorSourceQuiet,tonalRoles}=evidence;
+ const prepared=prepareWholeRoleSource(d.pcm,g.drums.durationRatio,g.drums.pitchSemitones,g.drums.renderMode,g.drums.warpPoints);
+ const donorPreparedQuiet=prepared.length===g.drums.preparedOutputFrames*2?quietSpan(prepared,Math.floor(g.startMs*44.1)-4410):null;if(!donorPreparedQuiet)return plan;
+ const next:NativeRoleClockPlan={...plan,nativeTonalOutroFade:{version:"native-tonal-outro-fade-v1",startMs:g.startMs,endMs:g.endMs,sourceCutFrame:g.sourceCutFrame,donorSourceId:d.sourceId,donorSourceChecksumSha256:d.sourceChecksumSha256,donorDrumChecksumSha256:d.stemChecksumSha256,donorSourceQuiet,donorPreparedQuiet,tonalRoles}};
+ return validateNativeTonalOutroFade(next)?next:plan;
+}
+export function verifyTonalOutroSources(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]){
+ const p=plan.nativeTonalOutroFade;if(!p)return true;
+ const e=sourceEvidence(plan,stems);return !!e&&JSON.stringify(e.donorSourceQuiet)===JSON.stringify(p.donorSourceQuiet)&&JSON.stringify(e.tonalRoles)===JSON.stringify(p.tonalRoles);
+}
+export function verifyTonalOutroPreparedDrum(plan:NativeRoleClockPlan,prepared:Float32Array){
+ const p=plan.nativeTonalOutroFade;if(!p)return true;
+ const g=nativeTonalOutroFadeGeometry(plan);return !!g&&prepared.length===g.drums.preparedOutputFrames*2&&JSON.stringify(quietSpan(prepared,Math.floor(p.startMs*44.1)-4410))===JSON.stringify(p.donorPreparedQuiet);
+}
