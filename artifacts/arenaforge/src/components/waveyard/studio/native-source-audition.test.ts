@@ -2,7 +2,7 @@ import {test} from "node:test";
 import {createHash} from "node:crypto";
 import {createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
 import {withNativeVocalRestReview,nativeVocalRestReviewNotice,verifiedInstrumentAlternative,type NativeAuditionPlanReply} from "./native-source-audition";
 import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -667,4 +667,22 @@ const outroFingerprint=createHash("sha256").update(JSON.stringify({frequencyPlan
  claimed=null;const without=await planAndRenderNativeAudition(input);assert.equal(without.quietPreviewSha256,undefined);
  claimed=h("9");await assert.rejects(planAndRenderNativeAudition(input),/preview bytes do not match/);
  assert.equal(calls.filter(c=>c.action==="save").length,1);
+});
+
+test("percussion repair requires independent four-role witnesses and returns an explicit alternative only",async()=>{
+ const a={...bankFixture("four").bed,jobId:"11111111-1111-4111-8111-111111111111",model:"stems_4",fingerprint:"a".repeat(64)},b={...bankFixture("four").bed,jobId:"22222222-2222-4222-8222-222222222222",model:"deep_4s",fingerprint:"b".repeat(64)};
+ const bank={...a,jobId:"33333333-3333-4333-8333-333333333333",model:"corroborated-percussion-v1",fingerprint:"d".repeat(64)};
+ const report={version:"corroborated-percussion-v1",sourceId:"B",sourceChecksumSha256:"c".repeat(64),baseJobId:a.jobId,witnessJobId:b.jobId,baseFingerprint:a.fingerprint,witnessFingerprint:b.fingerprint,reason:"measured",status:"corroborated",events:[{at:2,projectionBeforeDb:-5,projectionAfterDb:-11}],integerBankSumExact:true};
+ const calls:any[]=[],fetcher=(value:unknown):typeof fetch=>async(_url,init)=>{calls.push(JSON.parse(init!.body as string));return new Response(JSON.stringify(value));};
+ const get=(value:unknown)=>deriveNativePercussionAlternative("/test","B",a,b,fetcher(value),new AbortController().signal);
+ assert.equal(independentPercussionWitness(a,[bank,a,b]),b);
+ assert.equal(independentPercussionWitness(bank,[a,b]),undefined);
+ assert.equal(nativeBankOptionLabel(bank),"Corroborated percussion - four stems");
+ assert.equal((await get({report,bank})).bank?.jobId,bank.jobId);
+ assert.deepEqual(calls[0],{action:"native-percussion-bank-repair",sourceAssetId:"B",auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]});
+ await assert.rejects(get({report:{...report,baseFingerprint:b.fingerprint},bank}));
+ await assert.rejects(get({report,bank:a}));
+ await assert.rejects(get({report:{...report,integerBankSumExact:false},bank}));
+ await assert.rejects(get({report:{...report,status:"no-corroborated-transfer"},bank}));
+ assert.equal((await get({report:{...report,status:"no-corroborated-transfer",events:[]},bank:null})).bank,null);
 });

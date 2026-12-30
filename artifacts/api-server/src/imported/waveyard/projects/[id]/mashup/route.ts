@@ -1,3 +1,5 @@
+import {deriveNativePercussionBank} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
+import {PERCUSSION_REPAIR_JOB_TYPE,publishNativePercussionBank} from "./native-percussion-bank-publication";
 import {fitNativeInstrumentSpectral} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-fit";
 import {fitNativeInstrumentPocket} from "@workspace/arena/lib/waveyard/studio/native-instrument-pocket";
 import {fitNativeRawTripletGridAlternative} from "@workspace/arena/lib/waveyard/studio/native-melodic-raw-grid";
@@ -498,7 +500,7 @@ async function findBedSource(projectId: string, bedId: string, requestedJobId?: 
     .where(and(
       eq(processingJobs.projectId, projectId),
       eq(processingJobs.sourceAssetId, bedId),
-      eq(processingJobs.type, "separation"),
+      requestedJobId?inArray(processingJobs.type,["separation",PERCUSSION_REPAIR_JOB_TYPE]):eq(processingJobs.type, "separation"),
       eq(processingJobs.status, "complete"),
     ))
     .orderBy(desc(processingJobs.completedAt), desc(processingJobs.createdAt));
@@ -608,7 +610,7 @@ async function listNativeAuditionBanks(projectId:string,sourceId:string) {
   if(!source?.checksumSha256)return [];
   const jobs=await db.select({id:processingJobs.id,model:processingJobs.model,metadata:processingJobs.metadata})
     .from(processingJobs).where(and(eq(processingJobs.projectId,projectId),eq(processingJobs.sourceAssetId,sourceId),
-      eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete")))
+      inArray(processingJobs.type,["separation",PERCUSSION_REPAIR_JOB_TYPE]),eq(processingJobs.status,"complete")))
     .orderBy(desc(processingJobs.completedAt),desc(processingJobs.createdAt));
   const current=jobs.filter(job=>{try{return JSON.parse(job.metadata??"{}").sourceChecksumSha256===source.checksumSha256;}catch{return false;}});
   if(!current.length)return [];
@@ -1456,7 +1458,7 @@ async function applySeparatedDrumTiming(
     eq(processingJobs.id, separationJobId),
     eq(processingJobs.projectId, projectId),
     eq(processingJobs.sourceAssetId, profile.sourceAssetId),
-    eq(processingJobs.type, "separation"),
+    inArray(processingJobs.type,["separation",PERCUSSION_REPAIR_JOB_TYPE]),
     eq(processingJobs.status, "complete"),
   )).limit(1);
   let jobSourceChecksum: string | null = null;
@@ -1803,7 +1805,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       (action!=="native-banks" && (body.nativeLeadSourceId===undefined||typeof body.nativeBankFingerprint!=="string"||!["plan","render","save"].includes(action)))))
       return Response.json({error:"Explicit native banks require valid job IDs and a verified native bank fingerprint."},{status:422});
     const vocalJobId=body.nativeVocalBankJobId as string|undefined, bedJobId=body.nativeBedBankJobId as string|undefined;
-    if(action==="native-vocal-bank-audit"||action==="native-rhythm-bank-audit"){
+    if(action==="native-vocal-bank-audit"||action==="native-rhythm-bank-audit"||action==="native-percussion-bank-repair"){
+      const percussionRepair=action==="native-percussion-bank-repair";
       const rhythmAudit=action==="native-rhythm-bank-audit";
       const acceptedKind=(kind:string)=>kind==="four"||rhythmAudit&&kind==="deep";
       const sourceId=typeof body.sourceAssetId==="string"?body.sourceAssetId:"";
@@ -1824,6 +1827,30 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const original=await sourcePcm(projectId,sourceId,tempDir,true).catch(()=>null);
       if(!original||original.checksumSha256!==source.checksumSha256)return Response.json({error:"Could not verify the original source bytes."},{status:409});
       if(original.pcm.length>44100*2*360)return Response.json({error:"This full-source comparison currently supports tracks up to six minutes to limit memory use."},{status:422});
+      if(percussionRepair){
+        // This is an explicit new complete separation candidate, never an
+        // automatic switch. Restrict to independently produced four-role
+        // banks and copy all untouched role bytes without re-quantization.
+        const models=jobs.map(id=>eligible.find(o=>o.jobId===id)?.model);
+        if(models[0]===models[1]||models.some(m=>m!=="stems_4"&&m!=="deep_4s"))
+          return Response.json({error:"Choose independent Standard and Deep 4 banks for percussion repair."},{status:422});
+        const readRepairBank=async(bank:BedSource,index:number)=>{
+          const roles:NativeRolePcm[]=[];
+          for(const role of NATIVE_ROLES){
+            const asset=bank.allStems.find(s=>s.stemType===role);
+            const pcm=asset?await stemPcm(asset.storageKey,asset.checksumSha256).catch(()=>null):null;
+            if(!asset||!pcm||pcm.length!==original.pcm.length)return null;
+            roles.push({sourceId,sourceChecksumSha256:original.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
+          }
+          return {jobId:jobs[index] as string,model:models[index]!,fingerprint:fingerprints[index] as string,roles};
+        };
+        const a=await readRepairBank(loaded[0]!,0),b=await readRepairBank(loaded[1]!,1);
+        if(!a||!b)return Response.json({error:"Complete checksum-current stem geometry could not be verified."},{status:422});
+        const out=deriveNativePercussionBank({sourceId,sourceChecksumSha256:original.checksumSha256,sampleRate:44100,pcm:original.pcm},a,b);
+        if(!out.drums||!out.other)return Response.json({report:out.report,bank:null});
+        const result=await publishNativePercussionBank({projectId,sourceId,tempDir,report:out.report,base:loaded[0]!.allStems,drums:out.drums,other:out.other});
+        return Response.json({report:out.report,bank:{...result.bank,model:"corroborated-percussion-v1"},reused:result.reused},{status:result.reused?200:201});
+      }
       if(rhythmAudit){
         // Read and measure one complete bank at a time. Never mix roles from
         // different jobs, or turn a source-level finding into a fader change.

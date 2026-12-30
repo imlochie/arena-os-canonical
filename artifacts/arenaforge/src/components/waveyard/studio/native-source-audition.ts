@@ -1,3 +1,4 @@
+import type {NativePercussionRepairReport} from "@workspace/arena/lib/waveyard/studio/native-percussion-bank-repair";
 import {FUSED_INSTRUMENT_SPECTRAL_MODE,validateNativeInstrumentSpectralPlan} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-geometry";
 import {validateNativeTripletDrumClock} from "@workspace/arena/lib/waveyard/studio/native-triplet-drum-geometry";
 import {validateSelectedVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-outro-geometry";
@@ -41,7 +42,7 @@ function optionsMatch(options:readonly NativeAuditionBankOption[]|undefined,sour
  return options===undefined||(Array.isArray(options)&&new Set(options.map(o=>o.jobId)).size===options.length&&options.every(o=>jobId(o.jobId)&&bankMatches(o,sourceId)&&o.kind!=="unsupported"&&(o.model===null||typeof o.model==="string")));
 }
 export function nativeBankOptionLabel(option:NativeAuditionBankOption){
- return option.model==="deep_4s"?"Deep 4 - complete Instruments":option.model==="deep_6s"?"Deep 6 - individual Guitar and Piano":option.model==="stems_4"?"Standard - four stems":option.model??(option.kind==="deep"?"Six stems":"Four stems");
+ return option.model==="corroborated-percussion-v1"?"Corroborated percussion - four stems":option.model==="deep_4s"?"Deep 4 - complete Instruments":option.model==="deep_6s"?"Deep 6 - individual Guitar and Piano":option.model==="stems_4"?"Standard - four stems":option.model??(option.kind==="deep"?"Six stems":"Four stems");
 }
 const fourRoles=["bass","drums","other","vocals"],deepRoles=["bass","drums","guitar","other","piano","vocals"];
 const hash=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
@@ -431,6 +432,25 @@ export async function getNativeRhythmBankAudit(url:string,sourceId:string,a:Nati
  const verified=compareNativeRhythmBanks(r.banks[0],r.banks[1]);
  if(verified.status!==r.status||verified.recommendedJobId!==r.recommendedJobId)throw Error("The separation recommendation did not match its measured evidence.");
  return verified;
+}
+
+export type NativePercussionRepairReply={report:NativePercussionRepairReport;bank:NativeAuditionBankOption|null;reused?:boolean};
+export function independentPercussionWitness(current:NativeAuditionBankOption|undefined,options:readonly NativeAuditionBankOption[]){
+ if(!current||current.kind!=="four"||!["stems_4","deep_4s"].includes(current.model??""))return undefined;
+ return options.find(o=>o.sourceId===current.sourceId&&o.kind==="four"&&o.jobId!==current.jobId&&o.model===(current.model==="stems_4"?"deep_4s":"stems_4"));
+}
+export async function deriveNativePercussionAlternative(url:string,sourceId:string,a:NativeAuditionBankOption,b:NativeAuditionBankOption,request:typeof fetch,signal:AbortSignal){
+ if(!bankMatches(a,sourceId)||!bankMatches(b,sourceId)||!independentPercussionWitness(a,[b])||!jobId(a.jobId)||!jobId(b.jobId))throw Error("Choose independent Standard and Deep 4 banks.");
+ const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"native-percussion-bank-repair",sourceAssetId:sourceId,auditBankJobIds:[a.jobId,b.jobId],auditBankFingerprints:[a.fingerprint,b.fingerprint]})});
+ await requireAuditionReply(response,"Could not prepare a corroborated percussion bank.");
+ const value=await response.json() as NativePercussionRepairReply,r=value.report;
+ if(!r||r.version!=="corroborated-percussion-v1"||r.sourceId!==sourceId||!hash(r.sourceChecksumSha256)||
+ r.baseJobId!==a.jobId||r.witnessJobId!==b.jobId||r.baseFingerprint!==a.fingerprint||r.witnessFingerprint!==b.fingerprint||
+ !["corroborated","no-corroborated-transfer","unverified"].includes(r.status)||typeof r.reason!=="string"||
+ !Array.isArray(r.events)||r.events.some(e=>!Number.isFinite(e.at)||e.at<0||!Number.isFinite(e.projectionBeforeDb)||!Number.isFinite(e.projectionAfterDb)||e.projectionAfterDb>=e.projectionBeforeDb)||
+ (r.status==="corroborated"?(!r.integerBankSumExact||!r.events.length||!value.bank||!bankMatches(value.bank,sourceId)||!jobId(value.bank.jobId)||value.bank.jobId===a.jobId||value.bank.jobId===b.jobId||value.bank.model!=="corroborated-percussion-v1"):value.bank!==null))
+ throw Error("The derived bank did not match its selected source and witnesses.");
+ return value;
 }
 
 // The reference-style routing surface is only a view of certified presets.

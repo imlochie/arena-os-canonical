@@ -2,6 +2,15 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-30 AEST: coherent Instruments preparation and selective percussion repair
+
+The accepted Instruments phase-pocket geometry now has an independently verified
+single-stage spectral preparation mode. See [fused instrument preparation](WAVEYARD-FUSED-INSTRUMENT-SPECTRAL.md).
+The actual full ordinary save/reopen/export route passed; musical review is pending.
+A separate [corroborated percussion cleanup](WAVEYARD-CORROBORATED-PERCUSSION.md)
+uses independent complete-bank evidence to propose an explicitly selectable,
+source-identical alternative without changing original jobs or automatic defaults.
+
 ## 2026-12-30 AEST: independently verified Instruments source-rate correction
 
 The ordinary complete Standard arrangement with one incoming Instruments
