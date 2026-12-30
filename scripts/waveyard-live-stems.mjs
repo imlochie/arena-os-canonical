@@ -5561,8 +5561,10 @@ try {
           nativeRolePlan:{leadSourceId:lead,masterBpm:120,durationFrames:fixtureFrames,roles,...(body.nativeDeepBacking?{nativeDeepBacking:true}:{}),...(once?{nativeVocalPlayOnce:true}:{}),...(manual!==undefined?{nativeManualVocalCue:{entryMs:manual,entryFrame:entry}}:{})},
           ...(!once?{recommendedVocalOutro:{kind:"audible-cut-in-partial-repeat",sourceCutFrame:fixtureFrames-voiceFrames,outroFrames:fixtureFrames-voiceFrames}}:{})};
       };
-      const standardBankJob="11111111-1111-4111-8111-111111111111",deepBankJob="22222222-2222-4222-8222-222222222222";
-      const rhythmAuditRequests=[];
+      const standardBankJob="11111111-1111-4111-8111-111111111111",deepBankJob="22222222-2222-4222-8222-222222222222",
+        vocalBankJob="33333333-3333-4333-8333-333333333333",compatibleBankJob="55555555-5555-4555-8555-555555555555";
+      let sameLayoutAuditFixture=false;
+      const rhythmAuditRequests=[],bankCheckRequests=[];
       await page.route(matchRoute,async route=>{
         const body=route.request().postDataJSON();
         if(body.action==="native-banks"){
@@ -5572,19 +5574,24 @@ try {
             return route.fulfill({json:{vocal:bank(body.vocalsSourceId),bed:bank(body.instrumentalSourceId),nativeBankFingerprint:(body.vocalsSourceId===directionIds.vocal?"8":"9").repeat(64)}});
           }
 
+          bankCheckRequests.push(body);
           const bank=id=>({sourceId:id,kind:"four",roles:["bass","drums","other","vocals"],fingerprint:"e".repeat(64)});
           const standard={...bank(body.instrumentalSourceId),jobId:standardBankJob,model:"stems_4"};
           const deep={...standard,jobId:deepBankJob,kind:"deep",roles:["bass","drums","guitar","other","piano","vocals"],fingerprint:"f".repeat(64),model:"deep_6s"};
-          return route.fulfill({json:{vocal:bank(body.vocalsSourceId),bed:body.nativeBedBankJobId===deepBankJob?deep:standard,
-            bedOptions:[standard,deep],nativeBankFingerprint:body.nativeBedBankJobId===deepBankJob?"9".repeat(64):nativeBankFingerprint}});
+          const compatible={...standard,jobId:compatibleBankJob,model:"deep_4s",fingerprint:"a".repeat(64)};
+          const vocal={...bank(body.vocalsSourceId),jobId:vocalBankJob,model:"stems_4"};
+          return route.fulfill({json:{vocal,vocalOptions:[vocal],bed:body.nativeBedBankJobId===deepBankJob?deep:body.nativeBedBankJobId===compatibleBankJob?compatible:standard,
+            bedOptions:[standard,deep,...(sameLayoutAuditFixture?[compatible]:[])],nativeBankFingerprint:body.nativeBedBankJobId===deepBankJob?"9".repeat(64):body.nativeBedBankJobId===compatibleBankJob?"a".repeat(64):nativeBankFingerprint}});
         }
         if(body.action==="native-rhythm-bank-audit"){
           rhythmAuditRequests.push(body);
           const sourceId=body.sourceAssetId,sourceChecksumSha256="3".repeat(64),base={version:"original-low-budget-v1",sourceId,sourceChecksumSha256,reason:"measured"};
           const halves=x=>[168,170].map(activeWindows=>({activeWindows,deficitShare:x< -2?.9:.02,combinedDeltaDb:x,rhythmDeltaDb:-5}));
-          return route.fulfill({json:{fingerprints:["e".repeat(64),"f".repeat(64)],report:{version:"rhythm-bank-comparison-v1",sourceId,sourceChecksumSha256,
-            banks:[{jobId:standardBankJob,budget:{...base,bank:"four",status:"measured-loss",halves:halves(-2.8)}},{jobId:deepBankJob,budget:{...base,bank:"deep",status:"no-consistent-loss",halves:halves(-.35)}}],
-            status:"alternate-recovers-source",recommendedJobId:deepBankJob}}});
+          const alternate=body.auditBankJobIds[1];
+          assert.equal(alternate,sameLayoutAuditFixture?compatibleBankJob:deepBankJob);
+          return route.fulfill({json:{fingerprints:["e".repeat(64),(sameLayoutAuditFixture?"a":"f").repeat(64)],report:{version:"rhythm-bank-comparison-v1",sourceId,sourceChecksumSha256,
+            banks:[{jobId:standardBankJob,budget:{...base,bank:"four",status:"measured-loss",halves:halves(-2.8)}},{jobId:alternate,budget:{...base,bank:sameLayoutAuditFixture?"four":"deep",status:"no-consistent-loss",halves:halves(-.35)}}],
+            status:"alternate-recovers-source",recommendedJobId:alternate}}});
         }
         nativeRequests.push(body);
         if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
@@ -5592,6 +5599,10 @@ try {
         if(repeatSectionFixture&&body.nativeBackingRepeatStartMs!==undefined&&body.nativeBackingRepeatStartMs>22000)return route.fulfill({status:422,json:{error:"Backing section would exceed its original source."}});
         const planned=directionFixture?testDirectionPlan(body):automaticEndingFixture?testAutomaticEndingPlan(body):repeatSectionFixture?testRepeatSectionPlan(body):testNativePlan(body);
 
+        if(sameLayoutAuditFixture&&body.nativeBedBankJobId===compatibleBankJob){
+          assert.equal(body.nativeVocalBankJobId,vocalBankJob);assert.equal(body.nativeBankFingerprint,"a".repeat(64));
+          planned.nativeBankFingerprint="a".repeat(64);planned.nativePlanFingerprint="5".repeat(64);
+        }
         if(body.action==="plan")return route.fulfill({json:planned});
         if(body.nativePlanFingerprint!==planned.nativePlanFingerprint)return route.fulfill({status:409,json:{error:"Wrong arrangement fingerprint."}});
         if(body.action==="render"){
@@ -5678,13 +5689,15 @@ try {
       assert.equal(rhythmAuditRequests.length,1);assert.deepEqual(rhythmAuditRequests[0].auditBankJobIds,[standardBankJob,deepBankJob]);
       assert.equal(await active.getAttribute("src"),priorAuditPreview,"read-only comparison must keep the active preview");
       assert.equal(nativeRequests.length,beforeAudit,"comparison neither replans nor saves");
-      await mashup.getByRole("button",{name:"Select alternate bank for a new audition"}).click();
+      await mashup.getByText("This alternate does not support the current exact stem layout. Choose another arrangement explicitly to use it.").waitFor();
+      assert.equal(await mashup.getByRole("button",{name:"Select alternate bank for a new audition"}).count(),0,"six-lane alternate must not silently change the four-lane arrangement");
+      await mashup.getByLabel("Backing source separation bank").selectOption(deepBankJob);
       await mashup.getByLabel("Backing source separation bank").waitFor();
       assert.equal(await mashup.getByLabel("Backing source separation bank").inputValue(),deepBankJob);
       await native.getByLabel("Native audition roles").locator('option[value="bed-vocal-deep"]').waitFor({state:"attached"});
       assert.equal(await active.count(),0,"explicit alternate selection discards stale preview, not a saved remix");
       assert.equal(nativeRequests.length,beforeAudit);assert.equal(nativeSaves.length,2);
-      console.log("PASS: exact alternate backing bank comparison preserves preview until explicitly switched and never saves automatically.");
+      console.log("PASS: incompatible measured Deep bank preserves preview, refuses implicit role-layout change and requires explicit bank selection; never saves automatically.");
       await native.getByLabel("Native audition roles").selectOption("bed-vocal-deep");
       await planButton.click();await renderButton.click();await active.waitFor();
       const deepRepeatUrl=await active.getAttribute("src"),deepSuggested=nativeRequests.length;
@@ -5744,6 +5757,33 @@ try {
       await native.getByRole("button",{name:"Keep in Studio"}).click();await native.getByRole("button",{name:"Saved editable remix"}).waitFor();
       assert.equal(nativeSaves.length,6);assert.equal(nativeSaves[5].nativeVocalBreakdownOpening,true);assert.equal(nativeSaves[5].nativePlanFingerprint,breakdownFingerprint);
       console.log("PASS: measured breakdown alternate has same-position A/B and saves its exact selected receipt.");
+      // Compatible four-role audit: both exact jobs are pinned by one explicit
+      // click, the existing layout and saved results survive, no plan is
+      // regenerated until the user asks. This is distinct from the six-role
+      // refusal above.
+      sameLayoutAuditFixture=true;
+      await mashup.getByLabel("Backing source separation bank").selectOption("");
+      await mashup.getByLabel("Backing source separation bank").locator(`option[value="${compatibleBankJob}"]`).waitFor({state:"attached"});
+      await native.getByLabel("Native audition roles").selectOption("bed-vocal");
+      await ending.selectOption("auto");await planButton.click();await renderButton.click();await active.waitFor();
+      const compatiblePreview=await active.getAttribute("src"),beforeCompatible=nativeRequests.length,beforeCompatibleChecks=bankCheckRequests.length;
+      await mashup.getByRole("button",{name:"Compare backing separation banks"}).click();
+      await mashup.getByTestId("native-rhythm-bank-audit-result").filter({hasText:"Alternate complete bank retains more low end"}).waitFor();
+      assert.deepEqual(rhythmAuditRequests.at(-1).auditBankJobIds,[standardBankJob,compatibleBankJob]);
+      assert.equal(await active.getAttribute("src"),compatiblePreview);
+      await mashup.getByRole("button",{name:"Select alternate bank for a new audition"}).click();
+      await page.waitForFunction(({v,b})=>document.querySelector('select[aria-label="Vocal source separation bank"]')?.value===v&&document.querySelector('select[aria-label="Backing source separation bank"]')?.value===b,{v:vocalBankJob,b:compatibleBankJob});
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('[data-testid="native-source-audition"] button')).some(b=>b.textContent?.trim()==="Plan this blend"&&!b.disabled));
+      assert.ok(bankCheckRequests.slice(beforeCompatibleChecks).some(req=>req.nativeVocalBankJobId===vocalBankJob&&req.nativeBedBankJobId===compatibleBankJob),"untouched vocal job and selected alternate are explicitly verified together");
+      assert.equal(await native.getByLabel("Native audition roles").inputValue(),"bed-vocal");
+      assert.equal(await active.count(),0,"compatible explicit selection invalidates only the stale preview");
+      assert.equal(nativeRequests.length,beforeCompatible);assert.equal(nativeSaves.length,6);
+      await planButton.click();await renderButton.click();await active.waitFor();
+      assert.notEqual(await active.getAttribute("src"),compatiblePreview);
+      assert.deepEqual(nativeRequests.slice(beforeCompatible).map(req=>[req.action,req.nativeVocalBankJobId,req.nativeBedBankJobId,req.nativeBankFingerprint,req.nativePlanFingerprint??null]),
+        [["plan",vocalBankJob,compatibleBankJob,"a".repeat(64),null],["render",vocalBankJob,compatibleBankJob,"a".repeat(64),"5".repeat(64)]]);
+      assert.equal(nativeSaves.length,6);
+      console.log("PASS: same-layout alternate pins both exact jobs, preserves chosen roles, invalidates old audition, does not regenerate automatically and renders only its new exact fingerprint explicitly.");
       directionFixture=true;
       await page.reload({waitUntil:"domcontentloaded"});await page.getByRole("heading",{name:"Mixer console"}).waitFor();
       await page.getByRole("tab",{name:"Analyze",exact:true}).click();

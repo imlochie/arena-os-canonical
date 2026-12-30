@@ -397,6 +397,9 @@ test("either song can compare its complete bank and select the exact independent
  const halves=(delta:number)=>[168,170].map(activeWindows=>({activeWindows,deficitShare:.95,combinedDeltaDb:delta,rhythmDeltaDb:-5}));
  const report:any={version:"rhythm-bank-comparison-v1",sourceId:"A",sourceChecksumSha256,banks:[{jobId:a.jobId,budget:{...base,status:"measured-loss",halves:halves(-4.7)}},{jobId:alternate.jobId,budget:{...base,status:"no-consistent-loss",halves:halves(-.05)}}],status:"alternate-recovers-source",recommendedJobId:alternate.jobId};
  assert.deepEqual(nativeRhythmAuditSelection(current,targets[0]!,"vocal-drums",report),{nativeVocalBankJobId:alternate.jobId,nativeBedBankJobId:b.jobId});
+ // A compatible recommendation cannot pin an untouched source whose exact
+ // job is absent, even when its role layout and fingerprint are otherwise valid.
+ assert.equal(nativeRhythmAuditSelection({...current,bed:{...b,jobId:undefined}},targets[0]!,"vocal-drums",report),null);
  assert.equal(nativeRhythmAuditSelection({...current,vocal:{...a,fingerprint:"0".repeat(64)}},targets[0]!,"vocal-drums",report),null);
  assert.equal(nativeRhythmAuditSelection(current,targets[1]!,"vocal-drums",report),null);
  assert.equal(nativeRhythmAuditSelection(current,targets[0]!,"vocal-drums",{...report,banks:[report.banks[0],{...report.banks[1],budget:{...report.banks[1].budget,halves:halves(4)}}]}),null);
