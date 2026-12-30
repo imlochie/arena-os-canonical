@@ -1297,6 +1297,66 @@ Caveat: search initially opened a blank-new context without a match score. Brows
 
 Public documentation https://help.stem.fm/articles/how-to-create-a-session (updated 12 November 2026) describes Match Score as a compatibility estimate for the new song against the song already in the session, without specifying a blend-aware formula. Future control: lock a candidate query and existing displayed search pool, use already available paused tracks with different keys and non-octave tempos, change one active track/role at a time, repeat initial state to detect caching, record displayed anchor/score and exact candidate metadata. If the anchor can't be refreshed, classify inconclusive rather than infer internal ranking. Waveyard's discovery retains explicit actual source-role/current anchor provenance and separates acoustic drum character from musical suitability.
 
+## EXP-043 — a credible selected Instruments clock does not establish every arrangement length
+
+New ordinary SUP78: Major Lazer et al. *Lean On* retains native vocals,
+Drums and Bass; Black Taffy *Seep Draw* supplies only Instruments (AAAB).
+Exact already-authorised full source banks and eight role identities
+prelocked. Different from E.G.G.M.A.N. native × Seep Draw earlier
+selected Instruments control (SUP53) and failed linked Bass/Other SUP74.
+Native target selected coarse97.509 refined98.008820 BPM, origin5.108ms,
+raw/Drum double cross6.61/3.81/11.15/5.27ms; full Drum per-quarter hit
+support .288/.321/.298/.311 (139/234/225/241 source events), original
+double support .553/.518/.563/.587. Incoming discarded drum/raw alone
+fails source clock as previously known; exact actual selected Instruments
+source witness independently supports122.010365 BPM. Ratio1.244891686
+lies inside existing ordinary stretch bounds.
+
+Actual ordinary `ee4de49` route refused HTTP422, saying selected
+Instruments pulse credible but actual prepared role/quiet reprise had not
+independently verified complete target pocket and retained harmony.
+Exact source-only reconstruction of the ordinary planner geometry
+distinguishes the first failing gate: native source10,175,488f
+(230.736689s), incoming Other source8,445,952f →10,514,295f prepared
+duration, entry20,262f, resulting10,534,557f (238.878844s). Native singer
+complete once, native Drum/Bass first complete plus359,069f (8.142s)
+reprise, incoming Other single complete pass. Existing selected-Instruments
+helper requires native target duration and exactly two incoming Other
+passes; this geometry fails immediately before actual prepared source
+transfer, quiet reprise, phase/pocket or harmonic re-evaluation. Initial
+route already required measured harmony before the helper; no actual
+prepared acoustic failure or harmonic rejection inferred. No audio or
+complete fit accepted.
+
+Further source-only tail screen: extra8.142s output maps last6.540s
+incoming Other source, RMS−23.19dBFS, peak−3.05dBFS,45/66 100ms cells
+above−45dBFS,30 strong source detector events. Its final100ms is quiet
+(−76.39dBFS) but full extra passage materially active; cannot crop it as
+silence. Native Drum opening8.142s RMS−72.56 with0/82 active cells,
+native Bass opening RMS−26.18,66/82 active cells, peak−16.12. Native
+terminal8.142s Drum/Bass active RMS−20.63/−18.62, last100ms quiet
+−76.50/−68.80; original heads Drum−71.63/Bass−24.01. Repeating source-zero
+would remove drums while Bass actually resumes; a different outro change,
+not verified continuous pocket or harmony.
+
+Do not loosen the two-pass witness, mistake native reprise for incoming
+reprise, truncate active source or claim that arbitrary short repeats
+are safe. A distinct long-donor-once/native Drum/Bass reprise proof must
+verify exact untouched native first performance, actual returning pocket,
+complete incoming source transfer/phrase/phase through its ending and
+independent retained harmonic support, with source-bound persisted
+geometry and prior shorter-donor positive control unchanged.
+
+The refusal now accurately names the exact unsupported longer-donor
+and native-rhythm-reprise stage, with source-bound frame geometry. The
+isolated patched ordinary actual route returned HTTP422 with exact
+geometry unchanged in a 1/1 native PostgreSQL test; three focused
+geometry/control tests passed, including mutated source and role
+identity negatives. No acceptance predicate, audio algorithm, branch
+selection, or subjective assessment was changed; no audio delivered.
+The replay is not a new distinct route. Previous and held-out counts
+remain honest.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

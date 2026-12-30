@@ -9,6 +9,7 @@ import {deriveNativePercussionBank} from "@workspace/arena/lib/waveyard/studio/n
 import {PERCUSSION_REPAIR_JOB_TYPE,publishNativePercussionBank} from "./native-percussion-bank-publication";
 import {fitNativeInstrumentSpectral} from "@workspace/arena/lib/waveyard/studio/native-instrument-spectral-fit";
 import {fitNativeSelectedInstrumentClock} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock";
+import {describeSelectedInstrumentClockUnsupportedGeometry} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock-geometry";
 import {fitNativeInstrumentPocket} from "@workspace/arena/lib/waveyard/studio/native-instrument-pocket";
 import {fitNativeRawTripletGridAlternative} from "@workspace/arena/lib/waveyard/studio/native-melodic-raw-grid";
 import {fitNativeInstrumentRate,measureInstrumentPhysicalWitness,type InstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
@@ -2926,7 +2927,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const target={sourceId:t.sourceId,sourceChecksumSha256:t.sourceChecksumSha256,drumChecksumSha256:t.drumChecksumSha256,frames:nativeClock.frames,...t.value.proof};
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["selected-instrument-actual-clock-v1",originalPlan,source,target,selected.map(verifiedRoleMetadata)]);
           const verified=selectedInstrumentFitCache.remember(key,()=>fitNativeSelectedInstrumentClock({plan:originalPlan,selected,source,target}),v=>!!v);
-          if(!verified)return Response.json({error:"The selected Instruments pulse is credible, but the actual prepared role and quiet reprise did not independently verify their complete target pocket and retained harmonic support."},{status:422});
+          if(!verified){
+            const geometry=describeSelectedInstrumentClockUnsupportedGeometry(originalPlan,source,target);
+            if(geometry)return Response.json({error:"The selected Instruments pulse is credible, but the complete incoming part extends beyond the original accompaniment. This arrangement requires a native rhythm reprise that the selected-Instruments clock has not verified. No audio was changed.",selectedInstrumentClockRefusal:geometry},{status:422});
+            return Response.json({error:"The selected Instruments pulse is credible, but the actual prepared role and quiet reprise did not independently verify their complete target pocket and retained harmonic support."},{status:422});
+          }
           plan=verified;
         }
         let recommendedDrumLeadIn:NativeRhythmIntroSupport|null=null;

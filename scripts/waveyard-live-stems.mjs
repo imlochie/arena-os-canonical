@@ -15,10 +15,16 @@ import {
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
+const localVerifiedLifecycle=process.argv.includes("--native-local-lifecycle")||process.argv.includes("--native-local-lifecycle-six");
+const localLifecycleDonor=process.argv.find(x=>x.startsWith("--native-local-donor="))?.split("=")[1]??"b";
+const localLifecycleDelayMs=Number(process.argv.find(x=>x.startsWith("--native-local-delay="))?.split("=")[1]??0);
+if(localVerifiedLifecycle&&(!sessionControlsOnly||!["b","c"].includes(localLifecycleDonor)||![0,450].includes(localLifecycleDelayMs)))
+  throw Error("Verified local lifecycle needs --session-controls-only, donor b/c and optional delay 450.");
+
 const faultRecoveryMode=process.argv.includes("--native-fault-donor")?"donor":process.argv.includes("--native-fault-refusal")?"refusal":process.argv.includes("--native-fault-cancel")?"cancel":process.argv.includes("--native-fault-unverified")?"unverified":process.argv.includes("--native-fault-recovery")||process.argv.includes("--native-fault-six")?"recover":null;
 const realStartFaultMode=process.argv.includes("--native-real-start-unverified")?"unverified":process.argv.includes("--native-real-start-fault")||process.argv.includes("--native-real-start-six")?"recover":null;
-const exactInitialMode=(faultRecoveryMode||realStartFaultMode)?"fault":process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
-const exactInitialSix=process.argv.includes("--exact-initial-six")||process.argv.includes("--native-fault-six")||process.argv.includes("--native-real-start-six");
+const exactInitialMode=(faultRecoveryMode||realStartFaultMode||localVerifiedLifecycle)?"fault":process.argv.includes("--exact-initial-rate")?"rate":process.argv.includes("--exact-initial-key")?"key":process.argv.includes("--exact-initial-optout")?"optout":process.argv.includes("--exact-initial-unverified")?"unverified":process.argv.includes("--exact-initial-fallback")?"fallback":process.argv.includes("--exact-initial-bank")||process.argv.includes("--exact-initial-six")?"bank":null;
+const exactInitialSix=process.argv.includes("--exact-initial-six")||process.argv.includes("--native-fault-six")||process.argv.includes("--native-real-start-six")||process.argv.includes("--native-local-lifecycle-six");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
@@ -267,7 +273,7 @@ function markerSample(frame,lane) {
  return Math.round(2000*Math.sin(2*Math.PI*(base*t+.5*slope*a*a+slope*a*(t-a))));
 }
 function markerWav(seconds,lane){const n=seconds*44100,bytes=Buffer.alloc(44+n*4);bytes.write("RIFF");bytes.writeUInt32LE(bytes.length-8,4);bytes.write("WAVEfmt ",8);bytes.writeUInt32LE(16,16);bytes.writeUInt16LE(1,20);bytes.writeUInt16LE(2,22);bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(176400,28);bytes.writeUInt16LE(4,32);bytes.writeUInt16LE(16,34);bytes.write("data",36);bytes.writeUInt32LE(n*4,40);for(let i=0;i<n;i++){const v=markerSample(i,lane);bytes.writeInt16LE(v,44+i*4);bytes.writeInt16LE(v,46+i*4);}return bytes;}
-// Explicit discovery-bank fixture uses canonical 44.1k stereo
+// Explicit discovery-bank and local-verified lifecycle fixtures use canonical 44.1k stereo
 // for both the complete source and all stems (including donor tones).
 // The older 22.05k timing and fault scenarios retain their original bytes.
 function canonicalFixtureWav(seconds,sample){
@@ -391,10 +397,10 @@ if (mashupEvaluationOnly) {
   // natural queue advancement. Give that longer interaction actual media
   // headroom rather than letting WebKit's headless clock reach the test EOF.
   const recipientDuration=sessionControlsOnly?60:20;
-  assets.set("a-source",discoveryBankOnly
+  assets.set("a-source",(discoveryBankOnly||localVerifiedLifecycle)
     ?canonicalFixtureWav(recipientDuration,frame=>types.reduce((sum,_role,i)=>sum+markerSample(frame,i),0))
     :wav(recipientDuration,130));
-  assets.set("b-source",discoveryBankOnly
+  assets.set("b-source",(discoveryBankOnly||localVerifiedLifecycle)
     ?canonicalFixtureWav(discoveryBankOnly?45:8,frame=>types.reduce((sum,_role,i)=>sum+fixtureTone(frame,230+i*40),0))
     :wav(8,230));
   if(discoveryBankOnly)assets.set("c-source",canonicalFixtureWav(45,frame=>types.reduce((sum,_role,i)=>sum+fixtureTone(frame,330+i*40),0)));
@@ -402,7 +408,7 @@ if (mashupEvaluationOnly) {
     const duration = [recipientDuration, discoveryBankOnly?45:8, discoveryBankOnly?45:12][index];
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
-      assets.set(key,index===0&&sessionControlsOnly?markerWav(duration,i):discoveryBankOnly
+      assets.set(key,index===0&&sessionControlsOnly?markerWav(duration,i):(discoveryBankOnly||localVerifiedLifecycle)
         ?canonicalFixtureWav(duration,frame=>fixtureTone(frame,130+index*100+i*40))
         :wav(duration,130+index*100+i*40));
       return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
@@ -1266,6 +1272,7 @@ try {
       preflightReopenDelayCount++;await new Promise(resolve=>setTimeout(resolve,1800));
     }
     if (id === timedAssetId && timedAssetDelayMs > 0) {
+      if(localVerifiedLifecycle&&route.request().resourceType()==="fetch")requestTrace.localFixtureDelayMs=timedAssetDelayMs;
       await new Promise(resolve => setTimeout(resolve, timedAssetDelayMs));
     }
     if (id === "b-vocals" && heldAssetId === "b-vocals") liveSwapRequestOrder.push("donor-preload");
@@ -1309,6 +1316,18 @@ try {
     if(recoveryKey&&rejectRecoveryRange&&id==="a-other"){requestTrace.responseStatus=422;return route.fulfill({status:422,body:"test verified source unavailable"});}
     if(recoveryKey){const b=JSON.parse(recoveryKey);assert.equal(b.id,id);assert.equal(b.sourceAssetId,"a-source");assert.equal(b.separationJobId,"a-job");assert.equal(b.role,id.slice(2));assert.equal(b.frames,60*44100);assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));}
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+    if(localVerifiedLifecycle&&recoveryKey){
+      const binding=JSON.parse(recoveryKey),selected=session.tracks.find(t=>t.id===session.currentSessionTrackId);
+      const stem=selected?.stems.find(s=>s.id===id);
+      // Simulated route authorization: the original selected bank belongs
+      // to this fixture session/page. Real API owner authentication is
+      // covered by the database-backed recovery route tests separately.
+      assert.equal(isMainTestPage,true);assert.equal(session.currentSessionTrackId,"a");assert.ok(stem&&selected.playback.assetIds.includes(id));
+      assert.equal(binding.sourceAssetId,selected.sourceAssetId);assert.equal(binding.separationJobId,stem.separationJobId);
+      assert.equal(binding.role,stem.stemType);assert.equal(binding.checksumSha256,stem.checksumSha256);assert.equal(binding.frames,stem.pcmGeometry.frames);
+      assert.ok(range&&range[2]&&Number(range[2])>=Number(range[1])&&Number(range[2])-Number(range[1])+1<=352800);
+      requestTrace.verifiedFixtureBinding=binding;
+    }
     const start = range ? Number(range[1]) : 0, end = range?.[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
     const response = {
       status: range ? 206 : 200, contentType: "audio/wav", body: body.subarray(start, end + 1),
@@ -1318,6 +1337,7 @@ try {
         ...(range ? { "Content-Range": `bytes ${start}-${end}/${body.length}` } : {}) },
     };
     requestTrace.responseStatus = response.status;
+    if(localVerifiedLifecycle&&recoveryKey)requestTrace.verifiedFixtureReceipt=response.headers["X-Waveyard-Native-Recovery"];
     if (!isHeldAssetRequest) {
       try {
         await route.fulfill(response);
@@ -3165,7 +3185,7 @@ try {
     await browser.close();
     process.exit(0);
   } else if (sessionControlsOnly) {
-    session.tracks = tracks.slice(0, 2).map((item, index) => ({
+    session.tracks = (localVerifiedLifecycle?pitchAcceptanceTrackSnapshot:tracks.slice(0,2)).map((item, index) => ({
       ...item,
       id: item.track.id,
       position: index,
@@ -3502,7 +3522,47 @@ try {
       return at;
     };
 
-    if(realStartFaultMode){
+    // New generated exact local lifecycle, explicitly distinct from native
+    // injection/old timing fixtures. Real startup can recover OR qualify a
+    // genuinely healthy native origin, never claim both.
+    let localStartupProof=null,localResumeProof=null;
+    if(localVerifiedLifecycle){
+      const {runActualNativeStartup}=await import("./waveyard-native-real-start-fault.mjs");
+      const a=session.tracks[0],master=assets.get("a-source");
+      assert.equal(a.sourceAssetId,"a-source");
+      assert.equal(a.stems.length,types.length);
+      const canonical=(bytes,frames)=>bytes.toString("ascii",0,4)==="RIFF"&&bytes.toString("ascii",36,40)==="data"
+        &&bytes.readUInt16LE(20)===1&&bytes.readUInt16LE(22)===2&&bytes.readUInt32LE(24)===44100&&bytes.readUInt32LE(28)===176400&&bytes.readUInt16LE(32)===4&&bytes.readUInt16LE(34)===16
+        &&bytes.readUInt32LE(40)===frames*4&&bytes.length===44+frames*4;
+      const frames=60*44100;
+      assert.ok(canonical(master,frames));
+      for(const stem of a.stems){const bytes=assets.get(stem.id);assert.ok(canonical(bytes,frames));
+        assert.equal(stem.checksumSha256,createHash("sha256").update(bytes).digest("hex"));assert.equal(stem.separationJobId,"a-job");
+        assert.equal(stem.localExactPcmRange,true);assert.deepEqual(stem.pcmGeometry,{frames,sampleRate:44100,channels:2});}
+      for(const offset of [0,16,1024,44100*12,frames-1])for(let channel=0;channel<2;channel++)
+        assert.equal(master.readInt16LE(44+offset*4+channel*2),a.stems.reduce((sum,stem)=>sum+assets.get(stem.id).readInt16LE(44+offset*4+channel*2),0));
+      const donor=session.tracks.find(t=>t.id===localLifecycleDonor),donorFrames=donor.track.durationSeconds*44100;
+      assert.ok(donor.stems.every(stem=>canonical(assets.get(stem.id),donorFrames)));
+      for(const [i,stem] of donor.stems.entries())for(const offset of [0,16,1024,44100,donorFrames-1])for(let channel=0;channel<2;channel++)
+        assert.equal(assets.get(stem.id).readInt16LE(44+offset*4+channel*2),fixtureTone(offset,(localLifecycleDonor==="b"?230:330)+i*40));
+      console.log("VERIFIED_LOCAL_FIXTURE",JSON.stringify({roles:types,sourceAssetId:a.sourceAssetId,masterSha:createHash("sha256").update(master).digest("hex"),frames,cohort:"a-job",stems:a.stems,donor:localLifecycleDonor,donorFrames}));
+      localStartupProof=await runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode:"lifecycle",session,allowHealthy:true});
+      const pausedSave=page.waitForResponse(r=>r.url().endsWith("/state")&&r.request().method()==="PUT");
+      await play.click();const saved=await pausedSave;assert.ok(saved.ok());
+      const requestedCue=saved.request().postDataJSON().positionSeconds;
+      assert.ok(Number.isFinite(requestedCue)&&requestedCue>0);
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false");
+      await page.waitForTimeout(150);const quiet=await capture();assert.ok(quiet.rows.every(row=>row.every(x=>x.paused&&x.rms<.001)),"explicit pause silences all actual buses");
+      if(localStartupProof.kind==="recovered"){
+        const base=await page.evaluate(()=>window.audioProbe.buffers.length);
+        await play.click();await verifySharedRecovery(requestedCue,requestedCue,requestedCue,base);
+        localResumeProof={kind:"exactResume",cue:requestedCue,faultCoverage:false};
+      }else{
+        localResumeProof=await runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode:"lifecycle",session,allowHealthy:true,requestedCue});
+      }
+      assert.equal(await page.getByTestId("verified-original-clock").getAttribute("aria-pressed"),"false");
+      console.log("VERIFIED_LOCAL_RESUME",JSON.stringify({startup:localStartupProof,resume:localResumeProof}));
+    }else if(realStartFaultMode){
       const {runActualNativeStartup}=await import("./waveyard-native-real-start-fault.mjs");
       await runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode:realStartFaultMode,session});
       await context.close(); await browser.close(); process.exit(0);
@@ -4234,8 +4294,13 @@ try {
     const clocksBeforeSwap = await currentDeck.locator("audio").evaluateAll(elements =>
       elements.map(audio => window.__retainedLaneProof.read(audio)),
     );
+    const lifecycleDonorId=localVerifiedLifecycle?localLifecycleDonor:"b";
+    // Delay the actual donor request before its review can warm a buffer.
+    // If the chosen donor was already cached, the delayed test must report
+    // noncoverage rather than silently call an undelayed run a pass.
+    if(localVerifiedLifecycle&&localLifecycleDelayMs){timedAssetId=lifecycleDonorId+"-vocals";timedAssetDelayMs=localLifecycleDelayMs;}
     if(exactInitialSix)await currentDeck.getByTestId("open-live-swap-vocals").press("Enter");else await currentDeck.getByTestId("open-live-swap-vocals").click();
-    const donorChoice = currentDeck.getByTestId("live-swap-candidate-vocals-b");
+    const donorChoice = currentDeck.getByTestId("live-swap-candidate-vocals-"+lifecycleDonorId);
     await donorChoice.waitFor({ timeout: 10_000 });
     const beforeReviewSwaps = structuredClone(session.swaps);
     // Observe every unchanged channel during the whole donor operation, not
@@ -4274,6 +4339,15 @@ try {
     await manualEntry.fill("0");
     assert.equal(Number(await manualEntry.inputValue()), 0);
     const manualApply = currentDeck.getByTestId("button-apply-manual-entry");
+    const localApplyBaseline=localVerifiedLifecycle?await page.evaluate(()=>({buffers:window.audioProbe.buffers.length,timings:window.liveStemTimings.length})):null;
+    if(localVerifiedLifecycle){
+      timedAssetId=lifecycleDonorId+"-vocals";timedAssetDelayMs=localLifecycleDelayMs;
+      await manualApply.evaluate(button=>{
+        window.liveStemSelectionStart=null;window.liveStemObservedAudibleAt=null;
+        button.addEventListener("click",()=>{if(window.liveStemSelectionStart===null)window.liveStemSelectionStart=performance.now();},{once:true});
+        button.addEventListener("keydown",event=>{if(event.key==="Enter"&&window.liveStemSelectionStart===null)window.liveStemSelectionStart=performance.now();},{once:true});
+      });
+    }
     const swapSaved = page.waitForResponse(response =>
       response.url().endsWith("/swaps") && response.request().method() === "POST",
     );
@@ -4311,9 +4385,52 @@ try {
       console.error("SESSION_CONTROLS_DONOR_FAILURE "+engineName+" "+JSON.stringify(state));
       throw error;
     }
+    let localDonorTiming=null;
+    if(localVerifiedLifecycle){
+      // Independent actual PCM, not a scheduled node/gain alone. Stamp
+      // latency only once the selected donor's own output has nonzero RMS.
+      await page.waitForFunction(({baseline})=>{
+        const n=window.audioProbe.buffers.slice(baseline).find(n=>n.buffer?.numberOfChannels<=2&&n.inputNode?.gain?.value>.03&&!n.stopCount&&!window.__retainedLaneProof.nativeBuses.includes(n.inputNode));
+        if(!n)return false;
+        if(!window.__localDonorMeter){
+          const c=n.context,m=c.createAnalyser(),sink=c.createGain();m.fftSize=2048;sink.gain.value=0;n.inputNode.connect(m);m.connect(sink);sink.connect(c.destination);
+          window.__localDonorMeter={n,m,sink};
+        }
+        const {m}=window.__localDonorMeter,pcm=new Float32Array(m.fftSize);m.getFloatTimeDomainData(pcm);
+        const rms=Math.sqrt(pcm.reduce((sum,v)=>sum+v*v,0)/pcm.length);
+        if(rms<.003)return false;
+        if(window.liveStemObservedAudibleAt===null)window.liveStemObservedAudibleAt=performance.now();
+        return true;
+      },{baseline:localApplyBaseline.buffers},{timeout:20000,polling:20});
+      const pcm=await page.evaluate(async()=>{
+        const {n,m,sink}=window.__localDonorMeter,rows=[];
+        try{for(let i=0;i<8;i++){await new Promise(resolve=>setTimeout(resolve,40));const x=new Float32Array(m.fftSize);m.getFloatTimeDomainData(x);
+          const rms=Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length),z=[];for(let j=1;j<x.length;j++)if(x[j-1]<=0&&x[j]>0)z.push(j-1-x[j-1]/(x[j]-x[j-1]));
+          rows.push({rms,hz:(z.length-1)*n.context.sampleRate/(z.at(-1)-z[0]),gain:n.inputNode.gain.value,rate:n.context.sampleRate});
+        }return rows;}finally{n.inputNode.disconnect(m);m.disconnect();sink.disconnect();delete window.__localDonorMeter;}
+      });
+      const expectedHz=localLifecycleDonor==="b"?230:330;
+      assert.ok(pcm.filter(row=>row.rms>=.003&&row.gain>.03&&Math.abs(row.hz-expectedHz)<=20).length>=6,
+        "actual audible donor must retain its own source frequency");
+      await page.waitForFunction(i=>window.liveStemTimings.length>i,localApplyBaseline.timings,{timeout:20000});
+      localDonorTiming=await page.evaluate(i=>({...window.liveStemTimings[i],observedSelectionToAudibleMs:window.liveStemObservedAudibleAt-window.liveStemSelectionStart}),localApplyBaseline.timings);
+      const ratio=localLifecycleDonor==="b"?124/120:1;
+      assert.equal(localDonorTiming.tempoStretchRatio,ratio);
+      for(const field of ["selectionToAudibleMs","observedSelectionToAudibleMs","downloadMs","decodeMs","tempoMatchMs"])
+        assert.ok(Number.isFinite(localDonorTiming[field])&&localDonorTiming[field]>=0,field);
+      assert.ok(localDonorTiming.transferBytes>0);
+      assert.ok(ratio===1?localDonorTiming.tempoMatchMs===0:localDonorTiming.tempoMatchMs>0);
+      if(localLifecycleDelayMs){
+        assert.ok(assetRequestTrace.some(r=>r.id===lifecycleDonorId+"-vocals"&&r.resourceType==="fetch"&&r.localFixtureDelayMs===localLifecycleDelayMs),"delayed donor must actually be fetched, not a cache hit");
+        assert.ok(localDonorTiming.downloadMs>=localLifecycleDelayMs,"reported download stage must include the real delayed fetch");
+      }
+      assert.equal(await page.getByTestId("verified-original-clock").getAttribute("aria-pressed"),"false");
+      console.log("VERIFIED_LOCAL_DONOR_TIMING",JSON.stringify({roles:types.length,donor:lifecycleDonorId,mode:ratio===1?"nativeTempo":"tempoMatched",delayMs:localLifecycleDelayMs,startup:localStartupProof,resume:localResumeProof,timing:localDonorTiming,pcm}));
+      timedAssetId=null;timedAssetDelayMs=0;
+    }
     assert.equal(session.currentSessionTrackId, "a", `${engineName}: the live swap keeps the intended session track current`);
     assert.equal(session.swaps.find(swap => swap.sessionTrackId === "a" && swap.stemType === "vocals")?.toTrackId,
-      "b", `${engineName}: the selected donor is saved against the vocal layer`);
+      lifecycleDonorId, `${engineName}: the selected donor is saved against the vocal layer`);
     try{
       await page.waitForFunction(before=>{
         const originals=before.filter(item=>!item.source.endsWith("/a-vocals"));
@@ -4373,22 +4490,30 @@ try {
       }))));
       throw error;
     }
-    await page.waitForFunction(required =>
+    await page.waitForFunction(({required,donor}) =>
       document.querySelectorAll(".timeline-track").length === required
         && [...document.querySelectorAll("#studio-editor audio")].some(audio =>
-          window.audioProbe.assetUrl(audio).endsWith("/b-vocals")),
-    types.length, { timeout: 20_000 });
+          window.audioProbe.assetUrl(audio).endsWith("/"+donor+"-vocals")),
+    {required:types.length,donor:lifecycleDonorId}, { timeout: 20_000 });
     assert.equal(studioRemixData.tracks.length, types.length, `${engineName}: Studio has four tracks for the selected song`);
     const studioVocalTrack = studioRemixData.tracks.find(track => track.name.includes("vocals"));
-    assert.equal(studioVocalTrack?.stemAssetId, "b-vocals",
+    assert.equal(studioVocalTrack?.stemAssetId, lifecycleDonorId+"-vocals",
       `${engineName}: Studio references the donor audio rather than the replaced original vocal`);
-    assert.ok(await page.locator("#studio-editor audio").evaluateAll(elements =>
-      elements.some(audio => window.audioProbe.assetUrl(audio).endsWith("/b-vocals")),
-    ), `${engineName}: the handed-off donor audio is mounted in the Studio editor`);
+    assert.ok(await page.locator("#studio-editor audio").evaluateAll((elements,donor) =>
+      elements.some(audio => window.audioProbe.assetUrl(audio).endsWith("/"+donor+"-vocals")),
+      lifecycleDonorId), `${engineName}: the handed-off donor audio is mounted in the Studio editor`);
     assert.equal(await page.getByTestId("waveyard-mode-studio").getAttribute("aria-selected"), "true",
       `${engineName}: the handoff opens the Studio presentation`);
     assert.deepEqual(await page.evaluate(() => window.audioProbe.pageErrors), [],
       `${engineName}: session controls and the handoff do not raise browser errors`);
+    if(localVerifiedLifecycle){
+      const ranges=assetRequestTrace.filter(r=>r.nativeExactRange);
+      if(localStartupProof.kind==="recovered"||localResumeProof.kind==="recovered"||localResumeProof.kind==="exactResume"){
+        assert.ok(ranges.length>types.length&&ranges.every(r=>r.responseStatus===206&&r.isMainTestPage
+          &&r.verifiedFixtureBinding?.id===r.id&&r.verifiedFixtureReceipt===JSON.stringify(r.verifiedFixtureBinding)));
+      }else assert.equal(ranges.length,0,"healthy native lifecycle must not use exact range recovery");
+      console.log("VERIFIED_LOCAL_LIFECYCLE_PASS",JSON.stringify({roles:types.length,donor:lifecycleDonorId,startup:localStartupProof,resume:localResumeProof,timing:localDonorTiming,delayMs:localLifecycleDelayMs,sourceBoundRangeReceipts:ranges.length}));
+    }
     console.log(`PASS: ${engineName} play/pause freezes and resumes real audio; ${exactInitialMode?"":"queue addition, "}isolation, live donor audio, and Studio handoff state verified.`);
   } else if (timingOnly) {
     session.tracks = pitchAcceptanceTrackSnapshot;

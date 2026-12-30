@@ -34,6 +34,34 @@ export function validSelectedInstrumentSourceWitness(x:SelectedInstrumentRoleWit
  bounded(x.maxSourcePhaseMs,0,35)&&bounded(x.maxRolePhaseMs,0,35)&&bounded(x.maxCrossPhaseMs,0,40);}
 export function validSelectedInstrumentTargetWitness(x:SelectedInstrumentTargetWitness){return !!x&&typeof x.sourceId==="string"&&sha(x.sourceChecksumSha256)&&sha(x.drumChecksumSha256)&&frames(x.frames)&&
  bounded(x.bpm,60,180)&&bounded(x.originMs,0,60000/x.bpm)&&Array.isArray(x.doubleCrossMs)&&x.doubleCrossMs.length===4&&x.doubleCrossMs.every(v=>bounded(v,0,25))&&targetHits(x.drumHits)&&targetHits(x.rawDoubleHits);}
+/** Report only the already unsupported, exact whole-donor extension shape.
+ * This is not a reusable fit receipt and establishes no prepared-role or
+ * reprise quality. Unknown/mutated roles keep the original refusal. */
+export function describeSelectedInstrumentClockUnsupportedGeometry(plan:NativeRoleClockPlan,source:SelectedInstrumentRoleWitness,target:SelectedInstrumentTargetWitness){
+ const r=plan.roles.find(x=>x.role==="other"),d=plan.roles.find(x=>x.role==="drums");
+ if(!r||!d||r.native||!d.native||!validSelectedInstrumentSourceWitness(source)||!validSelectedInstrumentTargetWitness(target)||
+  plan.nativeDeepBacking||plan.crossPulse||plan.nativeMeterAlias||plan.nativeSelectedInstrumentClock||plan.roles.length!==4||new Set(plan.roles.map(x=>x.role)).size!==4||
+  plan.leadSourceId!==target.sourceId||plan.masterBpm!==target.bpm||source.sourceId===target.sourceId||
+  r.sourceId!==source.sourceId||r.sourceChecksumSha256!==source.sourceChecksumSha256||r.stemChecksumSha256!==source.stemChecksumSha256||r.preparedSourceFrames!==source.frames||
+  d.sourceId!==target.sourceId||d.sourceChecksumSha256!==target.sourceChecksumSha256||d.stemChecksumSha256!==target.drumChecksumSha256||
+  r.renderMode||r.warpPoints||r.quietPhraseRotation||r.restartGapFrames||r.durationRatio!==source.bpm/target.bpm||!bounded(r.durationRatio,.75,1.33)||
+  r.preparedOutputFrames!==Math.round(source.frames*r.durationRatio)||r.passes.length!==1||!Number.isSafeInteger(r.entryFrame)||r.entryFrame<0||
+  !Number.isSafeInteger(plan.durationFrames)||plan.durationFrames!==r.entryFrame+r.preparedOutputFrames||plan.durationFrames<=target.frames)return null;
+ const nativeRepriseFrames=plan.durationFrames-target.frames;
+ const a=r.passes[0]!;
+ if(a.timelineStartFrame!==r.entryFrame||a.sourceOffsetFrame!==0||a.sourceDurationFrames!==source.frames||a.durationFrames!==r.preparedOutputFrames)return null;
+ if(!plan.roles.filter(x=>x!==r).every(x=>{
+  if(!x.native||x.sourceId!==target.sourceId||x.sourceChecksumSha256!==target.sourceChecksumSha256||!sha(x.stemChecksumSha256)||
+   x.entryFrame!==0||x.durationRatio!==1||x.pitchSemitones!==0||x.preparedSourceFrames!==target.frames||x.preparedOutputFrames!==target.frames||
+   x.renderMode||x.warpPoints||x.quietPhraseRotation||x.restartGapFrames)return false;
+  const first=x.passes[0],second=x.passes[1];
+  if(!first||first.timelineStartFrame!==0||first.sourceOffsetFrame!==0||first.durationFrames!==target.frames||first.sourceDurationFrames!==target.frames||first.tempoMap!==null)return false;
+  if(x.role==="vocals")return x.passes.length===1;
+  return (x.role==="drums"||x.role==="bass")&&x.passes.length===2&&!!second&&second.timelineStartFrame===target.frames&&
+   second.sourceOffsetFrame===0&&second.durationFrames===nativeRepriseFrames&&second.sourceDurationFrames===nativeRepriseFrames&&second.tempoMap===null;
+ }))return null;
+ return {stage:"complete-donor-native-reprise-not-verified" as const,nativeFrames:target.frames,preparedFrames:r.preparedOutputFrames,entryFrame:r.entryFrame,arrangementFrames:plan.durationFrames,nativeRepriseFrames,selectedPassCount:1 as const,sampleRate:44100 as const};
+}
 export function selectedInstrumentTransferPreserved(x:InstrumentTransferSummary,sourceFrames:number){
  const opportunities=Math.floor((sourceFrames/44.1-21000)/8000)+1;
  return !!x&&Number.isSafeInteger(x.matched)&&x.matched>=12&&x.matched>=opportunities*.7&&Number.isSafeInteger(x.heldout)&&x.heldout>=6&&x.heldout<x.matched&&

@@ -175,6 +175,26 @@ jobs:
           done
           echo "::endgroup::"
 
+          # Additive canonical 44.1k stereo source-bound local lifecycle.
+          # Distinguish a physically healthy native opening from an actual
+          # impossible opening that recovered exact PCM at the original cue.
+          # Both routes must prove real donor audibility and Studio handoff;
+          # neither substitutes for any of the old native/injection controls.
+          echo "::group::verified-local-canonical-lifecycle"
+          for spec in native-local-lifecycle:b native-local-lifecycle-six:c; do
+            control="${spec%:*}"
+            donor="${spec#*:}"
+            log="$RUNNER_TEMP/waveyard-$control-$donor.log"
+            echo "VERIFIED_LOCAL_LIFECYCLE_CONTROL $control donor=$donor"
+            if ! node scripts/waveyard-live-stems.mjs --session-controls-only --engine=webkit --"$control" --native-local-donor="$donor" > "$log" 2>&1; then
+              echo "::error::Canonical verified local lifecycle failed: $control donor=$donor"
+              tail -20 "$log" | cut -c1-1200 || true
+              failed=1
+            fi
+            grep -E '^(ACTUAL_NATIVE_START_CLASSIFICATION|ACTUAL_NATIVE_START_AUTOMATIC_EXACT_CUE|VERIFIED_LOCAL_HEALTHY_NATIVE_START|VERIFIED_LOCAL_RESUME|VERIFIED_LOCAL_LIFECYCLE_PASS)' "$log" | cut -c1-1500 || true
+          done
+          echo "::endgroup::"
+
           echo "::group::studio-persistence-only"
           if ! node scripts/waveyard-live-stems.mjs --studio-persistence-only; then
             echo "::error::--studio-persistence-only failed (first diagnostic below)."

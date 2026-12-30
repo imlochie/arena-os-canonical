@@ -4,12 +4,13 @@ import {synchronousExactWitness} from "./waveyard-exact-initial-acceptance.mjs";
 
 // Generated diagnostic only. The existing source graph is tapped, never
 // reopened or forced to resume. Native properties and calls retain semantics.
-export async function runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode,session}){
+export async function runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode,session,requestedCue=0,allowHealthy=false}){
   const pref=page.getByTestId("verified-original-clock");
   const prefValue=await page.evaluate(()=>localStorage.getItem("waveyard-exact-original-clock-v1"));
   assert.notEqual(prefValue,"1");
   if(mode!=="unverified"){await pref.waitFor();assert.equal(await pref.getAttribute("aria-pressed"),"false");}
-  assert.equal(session.positionSeconds??0,0,"fresh original source cue zero only");
+  assert.equal(session.positionSeconds??0,requestedCue,"requested source cue is the persisted original position");
+  assert.ok(allowHealthy||requestedCue===0,"legacy actual startup fault controls remain fresh cue-zero only");
   assert.equal(assetRequestTrace.filter(x=>x.nativeExactRange).length,0);
   const base=await page.evaluate(()=>window.audioProbe.buffers.length);
   await page.evaluate(()=>{
@@ -112,7 +113,7 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
   const initialNative=trace.rows.filter(r=>r.at>trace.click&&r.at<firstFetch&&r.at<(firstStop?.at??Infinity)&&r.marks.every(m=>m.play&&m.gate===1&&!m.paused));
   const full=initialNative.filter(r=>r.marks.every(m=>m.rms>=.003&&m.t!==null&&Number.isFinite(m.play.context)&&m.context-m.play.context>=1024/m.rate+.006));
   const phaseSpread=r=>Math.max(...r.marks.map(m=>m.t))-Math.min(...r.marks.map(m=>m.t));
-  const lead=m=>m.t-(m.context-m.play.context-512/m.rate);
+  const lead=m=>m.t-(requestedCue+m.context-m.play.context-512/m.rate);
   const fullBad=full.filter(r=>phaseSpread(r)>.075||r.marks.some(m=>lead(m)>.15));
   // A genuine partially silent bank may never produce an all-role full
   // window. Wait beyond initial decoder warmup and require simultaneous
@@ -128,9 +129,27 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
   // descriptor, no alteration) before the first pause. Elapsed since user
   // dispatch is deliberately *larger* than elapsed since actual native Play.
   const firstPause=trace.calls.find(c=>c.name==="pause"&&c.at>firstNativeDispatch);
+  // A separate lifecycle mode may genuinely open on native source PCM.
+  // It does not count as a native fault pass. Prove the *actual* opening near
+  // requested source origin, full native phase and continued advancement.
+  // A single plausible DOM report or healthy-looking RMS cannot qualify.
+  if(allowHealthy&&!firstPause&&trace.requests.length===0){
+    const disjoint=full.reduce((a,r)=>!a.length||r.marks.every((m,i)=>m.context-a.at(-1).marks[i].context>=1024/m.rate)?[...a,r]:a,[]);
+    const first=disjoint[0],last=disjoint.at(-1);
+    assert.ok(disjoint.length>=9&&bad.length===0&&first.marks.every(m=>m.t>=requestedCue-.075&&m.t<=requestedCue+.15)
+      &&disjoint.every(r=>phaseSpread(r)<=.075&&r.marks.every((m,i)=>Math.abs(m.t-first.marks[i].t-(m.context-first.marks[i].context))<=.075))
+      &&last.marks.every((m,i)=>m.t-first.marks[i].t>=.2),
+      "NONCOVERAGE: no physically verified healthy native opening or actual origin recovery");
+    assert.equal(assetRequestTrace.filter(r=>r.nativeExactRange).length,0);
+    assert.equal(await play.getAttribute("aria-pressed"),"true");
+    assert.equal(await pref.getAttribute("aria-pressed"),"false");
+    assert.equal(await page.evaluate(()=>localStorage.getItem("waveyard-exact-original-clock-v1")),prefValue);
+    console.log("VERIFIED_LOCAL_HEALTHY_NATIVE_START",JSON.stringify({roles:types.length,requestedCue,windows:disjoint.length,first:first.marks,last:last.marks,actualFaultCoverage:false}));
+    return {kind:"healthyNative",cue:requestedCue,faultCoverage:false};
+  }
   assert.ok(firstPause,"actual native startup fault never stopped the bank");
   const reportedImpossible=initialNative.filter(r=>r.at<=firstPause.at&&r.marks.every(m=>m.ready>=2&&!m.seeking&&!m.ended&&Number.isFinite(m.dom)
-    &&m.dom>Math.max((r.at-trace.click)/1000,m.context-m.play.context)+.15));
+    &&m.dom>requestedCue+Math.max((r.at-trace.click)/1000,m.context-m.play.context)+.15));
   assert.ok(reportedImpossible.length>0,"NONCOVERAGE: no independently observed impossible native origin before pause; do not claim generated baseline reproduced");
   assert.ok(!good.some(r=>r.at<reportedImpossible[0].at),"NONCOVERAGE: previously corroborated opening; not a cue-zero startup fault");
   assert.ok(trace.calls.filter(c=>c.at>firstNativeDispatch).every(c=>c.name==="pause"),"native origin failure must not seek, load or restart native decoders");
@@ -156,7 +175,8 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
   const exact=assetRequestTrace.filter(r=>r.nativeExactRange);
   assert.ok(exact.length>types.length&&exact.every(r=>r.responseStatus===206&&/^bytes=\d+-\d+$/.test(r.range??"")&&Number(r.range.split("-")[1])-Number(r.range.split("=")[1].split("-")[0])+1<=352800));
   assert.deepEqual([...new Set(exact.map(r=>r.id))].sort(),types.map(t=>"a-"+t).sort());
-  await verifySharedRecovery(0,0,0,base);
+  await verifySharedRecovery(requestedCue,requestedCue,requestedCue,base);
   await synchronousExactWitness(page,types,markerSample);
-  console.log("ACTUAL_NATIVE_START_AUTOMATIC_EXACT_CUE_ZERO_PASS",JSON.stringify({roles:types.length,rangeRequests:exact.length,prefValue}));
+  console.log(requestedCue===0?"ACTUAL_NATIVE_START_AUTOMATIC_EXACT_CUE_ZERO_PASS":"ACTUAL_NATIVE_START_AUTOMATIC_EXACT_CUE_PASS",JSON.stringify({roles:types.length,rangeRequests:exact.length,prefValue,requestedCue}));
+  return {kind:"recovered",cue:requestedCue,faultCoverage:true};
 }

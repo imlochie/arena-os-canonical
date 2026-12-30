@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {planNativeRoleClock,type NativeRoleClock} from "./native-lead-role-clock";
 import {donorClipTempoMap} from "./local-tempo-map";
-import {selectedInstrumentRepeatGap,selectedInstrumentPhaseAccepted,selectedInstrumentHarmonyRetained,selectedInstrumentTransferPreserved,validateNativeSelectedInstrumentClockPlan,type NativeSelectedInstrumentClockProof} from "./native-selected-instrument-clock-geometry";
+import {describeSelectedInstrumentClockUnsupportedGeometry,selectedInstrumentRepeatGap,selectedInstrumentPhaseAccepted,selectedInstrumentHarmonyRetained,selectedInstrumentTransferPreserved,validateNativeSelectedInstrumentClockPlan,type NativeSelectedInstrumentClockProof} from "./native-selected-instrument-clock-geometry";
 import {validateNativeInstrumentPocketPlan} from "./native-instrument-pocket";
 
 const score=(first:number,second:number)=>({first,second,mean:(first+second)/2,firstMs:85000,secondMs:80000});
@@ -44,4 +44,22 @@ test("selected role receipt binds both exact origins, source audio ranges, and v
  assert(!validateNativeSelectedInstrumentClockPlan({...plan,nativeSelectedInstrumentClock:{...evidence,repeat:{...repeat,medianMs:95}}}));
  assert(!validateNativeSelectedInstrumentClockPlan({...plan,roles:plan.roles.map(x=>x===changed?{...x,passes:[x.passes[0]!,{...x.passes[1]!,timelineStartFrame:x.passes[1]!.timelineStartFrame+1}]}:x)}));
  assert(!validateNativeSelectedInstrumentClockPlan({...plan,roles:plan.roles.map(x=>x.role==="bass"?{...x,entryFrame:1}:x)}));
+});
+
+
+test("selected-role refusal identifies only exact unsupported whole-donor native rhythm reprise",()=>{
+ const clock=(id:string,bpm:number,sec:number):NativeRoleClock=>({sourceId:id,sourceChecksumSha256:(id==="A"?"a":"b").repeat(64),stemChecksums:{vocals:"1".repeat(64),drums:"d".repeat(64),bass:"3".repeat(64),other:"4".repeat(64)},frames:sec*44100,sampleRate:44100,bpm,confidence:.92,beatGridMs:Array.from({length:Math.floor(sec*bpm/60)},(_,i)=>i*60000/bpm)});
+ const a=clock("A",100,200),b=clock("B",123,170);
+ const hits=Array.from({length:4},()=>({events:80,support:.44})),targetHits=hits.map(x=>({n:x.events,support:x.support}));
+ const source={sourceId:"B",sourceChecksumSha256:b.sourceChecksumSha256,stemChecksumSha256:b.stemChecksums.other!,frames:b.frames,bpm:b.bpm,originMs:0,sourceHits:hits,roleHits:hits,maxSourcePhaseMs:12,maxRolePhaseMs:9,maxCrossPhaseMs:8};
+ const target={sourceId:"A",sourceChecksumSha256:a.sourceChecksumSha256,drumChecksumSha256:a.stemChecksums.drums!,frames:a.frames,bpm:a.bpm,originMs:0,doubleCrossMs:[12,15,8,11],drumHits:targetHits,rawDoubleHits:targetHits};
+ const p=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"A",drums:"A",bass:"A",other:"B"},clocks:[a,b],extendForCompleteDonor:true});assert(p.ok);
+ const r=p.plan.roles.find(x=>x.role==="other")!,receipt=describeSelectedInstrumentClockUnsupportedGeometry(p.plan,source,target);
+ assert.deepEqual(receipt,{stage:"complete-donor-native-reprise-not-verified",nativeFrames:a.frames,preparedFrames:r.preparedOutputFrames,entryFrame:r.entryFrame,arrangementFrames:p.plan.durationFrames,nativeRepriseFrames:p.plan.durationFrames-a.frames,selectedPassCount:1,sampleRate:44100});
+ assert.equal(describeSelectedInstrumentClockUnsupportedGeometry(p.plan,{...source,stemChecksumSha256:"e".repeat(64)},target),null);
+ assert.equal(describeSelectedInstrumentClockUnsupportedGeometry(p.plan,source,{...target,drumChecksumSha256:"e".repeat(64)}),null);
+ const tampered=structuredClone(p.plan);tampered.roles.find(x=>x.role==="drums")!.passes[1]!.sourceOffsetFrame=1;
+ assert.equal(describeSelectedInstrumentClockUnsupportedGeometry(tampered,source,target),null);
+ const shorter=planNativeRoleClock({leadSourceId:"A",roleSourceIds:{vocals:"A",drums:"A",bass:"A",other:"B"},clocks:[a,clock("B",110,100)],extendForCompleteDonor:true});assert(shorter.ok);
+ assert.equal(describeSelectedInstrumentClockUnsupportedGeometry(shorter.plan,source,target),null);
 });
