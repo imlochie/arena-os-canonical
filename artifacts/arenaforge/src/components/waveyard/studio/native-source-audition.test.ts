@@ -756,3 +756,18 @@ test("measured drum lead-in is explicit, stays on the same selected bank/roles a
  assert.doesNotThrow(()=>verifyNativeAuditionPlan(supported,explicit));
  assert.throws(()=>verifyNativeAuditionPlan({...base,recommendedDrumLeadIn:{...proof,lanes:[{...lane,nativeSourceId:"B"}]}},ordinary),/suggested drum lead-in/);
 });
+
+test("upper-waveform alternate is read-only until an explicit exact two-job selection, with forged evidence rejected",async()=>{
+ const bank=bankFixture("four"),a={...bank.vocal,jobId:"11111111-1111-4111-8111-111111111111",model:"stems_4"},b={...bank.bed,jobId:"22222222-2222-4222-8222-222222222222",model:"stems_4"},alt={...b,jobId:"33333333-3333-4333-8333-333333333333",model:"deep_4s",fingerprint:"d".repeat(64)};
+ const sourceChecksumSha256="e".repeat(64),base={version:"original-low-budget-v1",sourceId:"B",sourceChecksumSha256,bank:"four",status:"no-consistent-loss",reason:"measured",halves:[0,1].map(()=>({activeWindows:90,deficitShare:.5,combinedDeltaDb:-.5,rhythmDeltaDb:-2}))};
+ const high=(level:number,corr:number)=>({version:"complete-bank-upper-spectrum-v1",sourceId:"B",sourceChecksumSha256,frames:120*44100,halves:[0,1].map(()=>({activeWindows:90,combinedDeltaDb:level,medianDeltaDb:level,deficitShare:.8,correlation:corr,gainAlignedResidualDb:10*Math.log10(1-corr*corr)}))});
+ const report:any={version:"rhythm-bank-comparison-v1",sourceId:"B",sourceChecksumSha256,banks:[{jobId:b.jobId,budget:base,high:high(-2.7,.84)},{jobId:alt.jobId,budget:base,high:high(-2.1,.998)}],status:"alternate-preserves-upper-waveform",recommendedJobId:alt.jobId};
+ const current={...bank,vocal:a,bed:b},target=nativeRhythmAuditTargets(current,{vocal:[a],bed:[b,alt]},"vocal-drums")[0]!;
+ const fetcher=(r:any):typeof fetch=>async()=>new Response(JSON.stringify({fingerprints:[b.fingerprint,alt.fingerprint],report:r}));
+ const checked=await getNativeRhythmBankAudit("/test","B",b,alt,fetcher(report),new AbortController().signal);
+ assert.equal(current.bed.jobId,b.jobId);
+ assert.deepEqual(nativeRhythmAuditSelection(current,target,"vocal-drums",checked),{nativeVocalBankJobId:a.jobId,nativeBedBankJobId:alt.jobId});
+ const forged=structuredClone(report);forged.banks[1].high.halves[1].gainAlignedResidualDb=-100;
+ await assert.rejects(getNativeRhythmBankAudit("/test","B",b,alt,fetcher(forged),new AbortController().signal));
+ assert.equal(nativeRhythmAuditSelection(current,target,"vocal-drums",forged),null);
+});

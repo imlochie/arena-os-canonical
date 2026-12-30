@@ -486,6 +486,8 @@
     "./lib/waveyard/studio/native-repeated-drum-pocket-geometry": "./src/lib/waveyard/studio/native-repeated-drum-pocket-geometry.ts",
     "./lib/waveyard/studio/native-percussion-bank-repair": "./src/lib/waveyard/studio/native-percussion-bank-repair.ts",
     "./lib/waveyard/studio/native-rhythm-bank-comparison": "./src/lib/waveyard/studio/native-rhythm-bank-comparison.ts",
+    "./lib/waveyard/studio/native-high-bank-fidelity": "./src/lib/waveyard/studio/native-high-bank-fidelity.ts",
+    "./lib/waveyard/studio/native-high-bank-fidelity-geometry": "./src/lib/waveyard/studio/native-high-bank-fidelity-geometry.ts",
     "./lib/waveyard/studio/native-fused-bass-fit": "./src/lib/waveyard/studio/native-fused-bass-fit.ts",
     "./lib/waveyard/studio/native-local-vocal-fit": "./src/lib/waveyard/studio/native-local-vocal-fit.ts",
     "./lib/waveyard/studio/native-whole-vocal-pocket": "./src/lib/waveyard/studio/native-whole-vocal-pocket.ts",

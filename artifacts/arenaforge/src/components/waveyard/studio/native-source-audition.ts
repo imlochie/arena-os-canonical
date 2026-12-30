@@ -1,3 +1,4 @@
+import {validNativeHighBankFidelity} from "@workspace/arena/lib/waveyard/studio/native-high-bank-fidelity-geometry";
 import {validNativeDrumLeadIn,type NativeRhythmIntroSupport} from "@workspace/arena/lib/waveyard/studio/native-rhythm-intro-geometry";
 import {validateNativeSelectedInstrumentClockPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock-geometry";
 import {validateNativeMelodicPairRepeat} from "@workspace/arena/lib/waveyard/studio/native-melodic-pair-repeat-geometry";
@@ -462,10 +463,11 @@ export function nativeRhythmAuditTargets(banks:NativeAuditionBanks|null,options:
  * as a side effect. Only identical supported physical choices can proceed. */
 export function nativeRhythmAuditSelection(banks:NativeAuditionBanks|null,target:NativeRhythmAuditTarget,choice:NativeRoleChoice,report:NativeRhythmBankComparison):NativeBankSelection|null{
  if(!banks||target.current.sourceId!==banks[target.side].sourceId||target.current.jobId!==banks[target.side].jobId||target.current.fingerprint!==banks[target.side].fingerprint||
-  target.alternate.sourceId!==target.current.sourceId||report.sourceId!==target.current.sourceId||report.status!=="alternate-recovers-source"||report.recommendedJobId!==target.alternate.jobId||
+  target.alternate.sourceId!==target.current.sourceId||report.sourceId!==target.current.sourceId||!["alternate-recovers-source","alternate-retains-upper-spectrum","alternate-preserves-upper-waveform"].includes(report.status)||report.recommendedJobId!==target.alternate.jobId||
   report.banks[0]?.jobId!==target.current.jobId||report.banks[1]?.jobId!==target.alternate.jobId||
   report.banks[0].budget.bank!==target.current.kind||report.banks[1].budget.bank!==target.alternate.kind||
   compareNativeRhythmBanks(report.banks[0],report.banks[1]).recommendedJobId!==target.alternate.jobId||
+  compareNativeRhythmBanks(report.banks[0],report.banks[1]).status!==report.status||
   !nativeChoicesForBanks({...banks,[target.side]:target.alternate}).includes(choice))return null;
  const next={...banks,[target.side]:target.alternate};
  if(!jobId(next.vocal.jobId)||!jobId(next.bed.jobId))return null;
@@ -482,6 +484,7 @@ export async function getNativeRhythmBankAudit(url:string,sourceId:string,a:Nati
   r.banks.some((row,i)=>!row||row.jobId!==[a,b][i]!.jobId||!row.budget||row.budget.version!=="original-low-budget-v1"||
    row.budget.sourceId!==sourceId||row.budget.sourceChecksumSha256!==r.sourceChecksumSha256||row.budget.bank!==[a,b][i]!.kind||
    !["measured-loss","no-consistent-loss","unverified"].includes(row.budget.status)||
+   row.high!==undefined&&(row.budget.bank!=="four"||!validNativeHighBankFidelity(row.high,sourceId,r.sourceChecksumSha256))||
    (row.budget.halves!==undefined&&(!Array.isArray(row.budget.halves)||row.budget.halves.length!==2||row.budget.halves.some(h=>!h||!Number.isFinite(h.combinedDeltaDb)||!Number.isFinite(h.rhythmDeltaDb))))))
   throw Error("The comparison did not match the selected source and bank identities.");
  const verified=compareNativeRhythmBanks(r.banks[0],r.banks[1]);

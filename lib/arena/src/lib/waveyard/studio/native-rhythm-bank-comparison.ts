@@ -1,10 +1,11 @@
+import {closerNativeHighWaveform,recoveredNativeHighBank,validNativeHighBankFidelity,type NativeHighBankFidelity} from "./native-high-bank-fidelity-geometry";
 import type {NativeRhythmSourceBudget} from "./native-rhythm-source-budget";
 
-export type NativeRhythmBankResult={jobId:string;budget:NativeRhythmSourceBudget};
+export type NativeRhythmBankResult={jobId:string;budget:NativeRhythmSourceBudget;high?:NativeHighBankFidelity};
 export type NativeRhythmBankComparison={
  version:"rhythm-bank-comparison-v1";sourceId:string;sourceChecksumSha256:string;
  banks:[NativeRhythmBankResult,NativeRhythmBankResult];
- status:"alternate-recovers-source"|"no-verified-alternate"|"unverified";
+ status:"alternate-recovers-source"|"alternate-retains-upper-spectrum"|"alternate-preserves-upper-waveform"|"no-verified-alternate"|"unverified";
  recommendedJobId:string|null;reason:string;
 };
 const sha=(x:string)=>/^[a-f0-9]{64}$/i.test(x);
@@ -25,7 +26,13 @@ export function compareNativeRhythmBanks(a:NativeRhythmBankResult,b:NativeRhythm
   const z=y.halves![i]!;return h.combinedDeltaDb<=-2&&h.deficitShare>=.6&&
     Math.abs(z.combinedDeltaDb)<=1.5&&Math.abs(h.combinedDeltaDb)-Math.abs(z.combinedDeltaDb)>=1.5;
  });
- return recovered?{...base,status:"alternate-recovers-source",recommendedJobId:b.jobId,
-  reason:"The alternate complete bank more closely preserves the original low end in both halves. This supports auditioning the complete bank, not a claim that its Bass, Drums or timing are better."}:
-  {...base,status:"no-verified-alternate",recommendedJobId:null,reason:"No independently measured complete-bank recovery justifies changing the selected separation."};
+ if(recovered)return {...base,status:"alternate-recovers-source",recommendedJobId:b.jobId,
+  reason:"The alternate complete bank more closely preserves the original low end in both halves. This supports auditioning the complete bank, not a claim that its Bass, Drums or timing are better."};
+ const comparableHigh=a.high&&b.high&&x.bank==="four"&&y.bank==="four"&&validNativeHighBankFidelity(a.high,x.sourceId,x.sourceChecksumSha256)&&validNativeHighBankFidelity(b.high,y.sourceId,y.sourceChecksumSha256)&&
+  x.halves!.every((h,i)=>Math.abs(y.halves![i]!.combinedDeltaDb)<=Math.abs(h.combinedDeltaDb)+1);
+ if(comparableHigh&&recoveredNativeHighBank(a.high!,b.high!))return {...base,status:"alternate-retains-upper-spectrum",recommendedJobId:b.jobId,
+  reason:"The alternate complete four-stem bank retains more of the original upper spectrum and substantially reduces gain-aligned waveform error in both halves without worsening low-end recovery. Audition the complete bank; this does not prove which isolated drum estimates are better or change the musical clock."};
+ if(comparableHigh&&closerNativeHighWaveform(a.high!,b.high!))return {...base,status:"alternate-preserves-upper-waveform",recommendedJobId:b.jobId,
+  reason:"The alternate complete four-stem bank reduces gain-aligned upper-frequency waveform error by at least 10 dB in both halves without material energy or low-end deterioration. It may still lose upper-frequency level. Audition the complete bank; this does not establish isolated drum quality or better timing."};
+ return {...base,status:"no-verified-alternate",recommendedJobId:null,reason:"No independently measured complete-bank recovery justifies changing the selected separation."};
 }

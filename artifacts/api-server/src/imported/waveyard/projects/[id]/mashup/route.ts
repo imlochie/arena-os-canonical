@@ -92,6 +92,7 @@ import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/nativ
 import { recommendNativeInstrumentAlternative } from "@workspace/arena/lib/waveyard/studio/native-instrument-alternative";
 import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
+import {measureNativeHighBankFidelity} from "@workspace/arena/lib/waveyard/studio/native-high-bank-fidelity";
 import {compareNativeRhythmBanks,type NativeRhythmBankResult} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 import {fitNativeLocalVocal,type LocalVocalClockWitness} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-fit";
@@ -1728,6 +1729,7 @@ const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNati
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
 const nativeDrumRoleContrastCache=new NativeAnalysisCache<ReturnType<typeof inspectNativeDrumRoleContrast>>(6);
 const nativeDrumLeadInCache=new NativeAnalysisCache<ReturnType<typeof proposeNativeDrumLeadIn>>(4);
+const nativeHighBankFidelityCache=new NativeAnalysisCache<ReturnType<typeof measureNativeHighBankFidelity>>(4);
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeTonalOutroCache=new NativeAnalysisCache<ReturnType<typeof fitNativeTonalOutroFade>>(4);
@@ -1888,7 +1890,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }
           const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
             ["rhythm-bank-comparison-v1",sourceId,original.checksumSha256,jobs[index],fingerprints[index],pcmBank.map(verifiedRoleMetadata)]);
-          return {jobId:jobs[index] as string,budget:nativeRhythmSourceBudgetCache.remember(key,()=>measureNativeRhythmSourceBudget({sourceId,sourceChecksumSha256:original.checksumSha256,pcm:original.pcm},pcmBank),value=>value.status!=="unverified")};
+          const budget=nativeRhythmSourceBudgetCache.remember(key,()=>measureNativeRhythmSourceBudget({sourceId,sourceChecksumSha256:original.checksumSha256,pcm:original.pcm},pcmBank),value=>value.status!=="unverified");
+          // A separate whole-bank upper-spectrum comparison only on explicit
+          // same-layout four-role audits, never on every mashup plan.
+          const high=description.kind==="four"?nativeHighBankFidelityCache.remember(verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["complete-bank-upper-spectrum-v1",key]),()=>measureNativeHighBankFidelity({sourceId,sourceChecksumSha256:original.checksumSha256,pcm:original.pcm},pcmBank),v=>!!v):null;
+          return {jobId:jobs[index] as string,budget,...(high?{high}:{})};
         };
         const a=await readBudget(loaded[0]!,0),b=await readBudget(loaded[1]!,1);
         if(!a||!b)return Response.json({error:"Complete checksum-current stem geometry could not be verified."},{status:422});

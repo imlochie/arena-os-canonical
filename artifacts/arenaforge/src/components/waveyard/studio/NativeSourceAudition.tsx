@@ -315,12 +315,13 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     const selection=report?nativeRhythmAuditSelection(banks,target,choice,report):null;
     const suffix=side==="bed"?"":"-vocal";
     return <div key={side} data-testid={"native-rhythm-bank-audit-control"+suffix} style={{marginBottom:8}}>
-    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void compareRhythmBanks(target)}>{side==="bed"?"Compare backing separation banks":`Compare low end: ${vocalName}`}</button>
-    <small style={{display:"block"}}>Measures complete-bank low-end recovery for {side==="vocal"?vocalName:bedName} against the unchanged original. No stem, level, or saved blend is changed.</small>
+    <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void compareRhythmBanks(target)}>{side==="bed"?"Compare backing separation banks":`Compare separation banks: ${vocalName}`}</button>
+    <small style={{display:"block"}}>Measures complete-bank low-end recovery and, for exact four-role banks, upper-frequency fidelity for {side==="vocal"?vocalName:bedName} against the unchanged original. No stem, level, or saved blend is changed.</small>
     {rhythmAuditError?.side===side&&<p role="alert">{rhythmAuditError.message}</p>}
     {report&&<div data-testid={"native-rhythm-bank-audit-result"+suffix} role="status">
-      <p><b>{recommended?"Alternate complete bank retains more low end":report.status==="unverified"?"Comparison unverified":"No verified alternate recovery"}</b>: {report.reason}</p>
+      <p><b>{recommended?(report.status==="alternate-retains-upper-spectrum"?"Alternate complete bank retains more upper spectrum":report.status==="alternate-preserves-upper-waveform"?"Alternate complete bank better preserves upper waveform":"Alternate complete bank retains more low end"):report.status==="unverified"?"Comparison unverified":"No verified alternate recovery"}</b>: {report.reason}</p>
       {report.banks.map(row=><p key={row.jobId}>{(bankOptions[side].find(o=>o.jobId===row.jobId)?nativeBankOptionLabel(bankOptions[side].find(o=>o.jobId===row.jobId)!):"Compared bank")}: {row.budget.halves?row.budget.halves.map(h=>`${h.combinedDeltaDb.toFixed(1)} dB`).join(" / ")+" relative to the original (first / second half). Rhythm lanes alone: "+row.budget.halves.map(h=>`${h.rhythmDeltaDb.toFixed(1)} dB`).join(" / "):"insufficient evidence."}</p>)}
+      {report.banks.map(row=>row.high&&<p key={row.jobId+"-upper"}>{(bankOptions[side].find(o=>o.jobId===row.jobId)?nativeBankOptionLabel(bankOptions[side].find(o=>o.jobId===row.jobId)!):"Compared bank")} upper spectrum: {row.high.halves.map(h=>h.combinedDeltaDb.toFixed(1)+" dB").join(" / ")} relative to the original; gain-aligned residual {row.high.halves.map(h=>h.gainAlignedResidualDb.toFixed(1)+" dB").join(" / ")}. Lower residual is more faithful complete-bank waveform, not proof of isolated drum quality.</p>)}
       {selection&&<button type="button" className="button secondary" disabled={Boolean(busy)} onClick={()=>{
         invalidate();setBanks(null);choiceTouched.current=true;fromCurrentChoices.current=false;
         setBankSelection(selection);

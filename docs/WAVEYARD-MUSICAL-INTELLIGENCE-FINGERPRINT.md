@@ -731,6 +731,53 @@ erase a separately verified musical contrast. No fader or automatic
 source swap. Full matched ordinary alternate route and listener review
 remain separate acceptance tasks.
 
+### EXP-034 follow-up: upper-frequency complete-bank audition
+
+The matched same-model S34 alternative completed the ordinary actual
+plan/render/Keep/cold reopen/independent Bass pan edit and restore/export
+with six clips and four independently editable lanes, 11,167,264 frames,
+0.351 PCM16 average preview/export difference, no clipping. The three
+native role checksums were unchanged; only the selected complete Deep4
+donor drum estimate changed. Stretch ratio 1.097457128 → 1.097467167
+(approximately 2.3 ms duration difference across the entire song), no new
+entry, pitch or warp; same tonal outro. Actual prepared high-band gain
++8.05/+8.51/+6.56/+9.19 dB across four quarters, consistent with the
+complete source-model contrast. Mid-low drum body remains comparatively
+thin. This is not a new matched Stem.fm reference, subjective verdict or
+resolution of the cross-song pocket.
+
+The explicit same-source complete four-bank audit now independently
+measures stereo 2–8 kHz original/summed waveform at the original sample
+clock, without decimation. It reports source-energy distance and a
+gain-aligned residual separately. A mere fader boost cannot improve
+the residual. Energy-recovery and waveform-fidelity recommendations are
+separate, conservative, require both halves and no significant low-end
+regression. Waveform fidelity requires at least 10 dB residual reduction
+in each half, final residual ≤ -18 dB, and no material energy-distance
+deterioration; not a claim of restored level. No automatic switch or
+isolated instrument attribution. The exact existing bank comparison
+pins both selected jobs, preserves stem layout and only produces a new
+audition after the user selects it.
+
+Actual production Lean On audit: Standard upper-band complete sum
+-2.73/-3.14 dB relative to original, gain-aligned residual -5.16/-5.35 dB;
+Deep4 -2.04/-2.04 dB and residual -23.98/-24.56 dB. The stricter
+energy-recovery criterion did not pass the first half; the independently
+specified waveform criterion did pass both halves. Low bank distance
+improved -1.38/-1.67 to -0.91/-1.18 dB. Separate exact complete-bank
+controls, selected before measuring this metric: Helicopter Standard
+residual -4.32/-4.96 to Deep4 -30.76/-30.35 dB with upper energy
+-4.32/-2.80 to -0.10/-0.12 dB (energy recovery); Tipsy residual
+-9.53/-9.67 to -28.56/-28.98 dB, high energy -1.63/-1.93 to -1.52/-1.54
+and previously established independent low-end recovery. Existing low
+bank recommendation remains the priority on Tipsy. These are same-source
+fidelity controls, not human listening or held-out musical matches.
+Actual API on exact Lean On bank pair recommended the complete alternate
+for upper waveform; stale fingerprint refused, reverse audit did not
+recommend the weaker bank, no remix created. Pure source diagnostic
+retained a gain-only negative control and UI receipt verification
+rejects fabricated metrics and missing exact jobs.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

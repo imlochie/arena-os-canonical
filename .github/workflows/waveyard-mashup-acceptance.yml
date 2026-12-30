@@ -123,6 +123,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-instrument-render-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/full-length-instrument-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-bank-comparison.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-high-bank-fidelity.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-source-budget.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/ordinary-deep-physical-rate.test.ts \
