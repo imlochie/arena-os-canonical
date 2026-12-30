@@ -1729,6 +1729,9 @@ test(
           const v=p.roles.find((r:any)=>r.role==="vocals"),old=prior.roles.find((r:any)=>r.role==="vocals");assert.deepEqual(v.passes,[old.passes[0]]);
           assert.deepEqual({...v,passes:undefined,vocalPlayOnce:undefined},{...old,passes:undefined,vocalPlayOnce:undefined},"Automatic arrangement must not re-pitch, re-time or change the chosen source.");
           assert.deepEqual(p.groupBalance,prior.groupBalance);assert.notEqual(automatic.nativePlanFingerprint,nativePlan.nativePlanFingerprint);
+          assert.equal(automatic.harmony.pitchSemitones,v.pitchSemitones,"The reported harmony must describe the retained complete vocalist's pitch.");
+          assert.equal(automatic.harmony.passFits,undefined,"A discarded audible partial repeat cannot contribute evidence to the complete-vocal plan.");
+          assert.match(automatic.harmony.reason,/Complete vocalist once|retained complete vocalist|complete-vocal harmonic assessment/);
           const before=(await dbModule.db.select().from(schema.remixSessions)).length;
           assert.equal((await call({action:"save",...autoPayload,nativePlanFingerprint:nativePlan.nativePlanFingerprint})).status,409);
           assert.equal((await dbModule.db.select().from(schema.remixSessions)).length,before);

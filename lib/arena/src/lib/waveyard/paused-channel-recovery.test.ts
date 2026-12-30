@@ -136,3 +136,25 @@ test("missing quorum briefly preserves measured drift, agreement and stale obser
  assert.equal(g.observe("other",180,1),"none");
  assert.equal(g.observe("other",400,1),"none");
 });
+
+import { AmbiguousBankClockGuard } from "./paused-channel-recovery";
+test("two incompatible running clock clusters stop at the last corroborated cue without choosing either",()=>{
+ const g=new AmbiguousBankClockGuard(1);
+ const lanes=(...t:number[])=>t.map(currentTime=>({paused:false,seeking:false,ended:false,currentTime}));
+ assert.equal(g.observe(0,lanes(1.2,1.2,1.21,1.2)),"clear");
+ assert.equal(g.cue,1.2);
+ assert.equal(g.observe(50,lanes(1.25,1.25,2.3,2.3)),"pending");
+ for(const at of [100,150,200,250,300])assert.equal(g.observe(at,lanes(1.25,1.25,2.3,2.3)),"pending");
+ assert.equal(g.observe(350,lanes(1.5,1.5,2.55,2.55)),"fail");assert.equal(g.cue,1.2);
+});
+test("a single outlier, decoder-sized reporting variation, incomplete seeking, and sparse observations never authorize an ambiguous-bank stop",()=>{
+ const g=new AmbiguousBankClockGuard(1);
+ const lanes=(...t:number[])=>t.map(currentTime=>({paused:false,seeking:false,ended:false,currentTime}));
+ assert.equal(g.observe(0,lanes(1,1,1,2)),"clear");
+ assert.equal(g.observe(50,lanes(1.1,1.19,1.19,1.28)),"clear");
+ assert.equal(g.observe(100,lanes(1,1,2,2)),"pending");
+ assert.equal(g.observe(700,lanes(1,1,2,2)),"pending");
+ assert.equal(g.observe(750,[...lanes(1,1,2),{...lanes(2)[0]!,seeking:true}]),"clear");
+ assert.equal(g.observe(800,lanes(1,1,2,2)),"pending");
+ assert.equal(g.observe(900,lanes(1,1,1,2)),"clear");
+});

@@ -69,7 +69,7 @@ import {measureSelectedVocalFrequency,createSelectedVocalFrequencyPlan} from "@w
 import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
 import {fitNativeTripletMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-triplet-restart";
 import {measureNativeMelodicCrossMeter} from "@workspace/arena/lib/waveyard/studio/native-melodic-cross-meter";
-import {fitNativeDrumAttackPreparation} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {fitNativeDrumAttackPreparation,fitNativeSelectiveHighDrumAttack} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
 import {measureDrumBandClock,drumBandClockPreserved} from "@workspace/arena/lib/waveyard/studio/drum-band-clock-evidence";
 import {fitNativeVariableDrum,type VerifiedClockOriginal} from "@workspace/arena/lib/waveyard/studio/native-variable-drum-fit";
 import {fitNativeDrumEntry} from "@workspace/arena/lib/waveyard/studio/native-drum-entry";
@@ -1711,6 +1711,7 @@ const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fi
 const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
 const nativeVocalBreakdownOpeningCache=new NativeAnalysisCache<ReturnType<typeof chooseNativeVocalBreakdownOpening>>(4);
 const automaticVocalOutroCache=new NativeAnalysisCache<ReturnType<typeof chooseAutomaticVocalOutro>>(4);
+const automaticVocalOutroHarmonyCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRoleHarmony>>(4);
 const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof inspectVocalGrooveOpening>>(4);
 const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
@@ -2721,6 +2722,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(physicalDrumRequested&&nativeOriginalDrums&&donorDrums&&variableOriginals.length===2&&!plan.nativeRepeatedDrumPocket&&!plan.nativeTripletDrumClock){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-variable-clock-v1",base,clocks,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
           try{plan=nativeVariableDrumCache.remember(key,()=>fitNativeVariableDrum(base,clocks,variableOriginals,nativeOriginalDrums!,selected),()=>true);}catch{plan=base;}
+        if(physicalDrumRequested&&donorDrums&&!plan.nativeDrumAttackProof&&!plan.nativeVariableDrumProof){
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["drum-selective-high-attack-v1",base,verifiedRoleMetadata(donorDrums)]);
+          try{plan=nativeDrumAttackCache.remember(key,()=>fitNativeSelectiveHighDrumAttack(base,selected,measureDrumBandClock),()=>true);}catch{plan=base;}
+        }
         if(physicalDrumRequested&&nativeOriginalDrums){const original=variableOriginals.find(o=>o.sourceId===nativeLeadId),drum=plan.roles.find(r=>r.role==="drums"&&!r.native),last=drum?.passes.at(-1);
           if(original&&drum?.passes.length===2&&last&&last.durationFrames>=5292&&last.durationFrames<=22050){const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["native-drum-quiet-tail-v1",base,original.checksum,nativeOriginalDrums.stemChecksumSha256,selected.map(verifiedRoleMetadata)]);
             try{plan=nativeDrumQuietTailCache.remember(key,()=>fitNativeDrumQuietTail({plan:base,selected,nativeDrums:nativeOriginalDrums!,leadOriginal:original}),()=>true);}catch{plan=base;}}
@@ -2765,6 +2770,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(body.nativeAutoVocalEnding===true){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["automatic-vocal-outro-v1",base,selected.map(verifiedRoleMetadata)]);
           try{const measured=automaticVocalOutroCache.remember(key,()=>chooseAutomaticVocalOutro(base,selected),()=>true);if(measured){plan=measured.plan;automaticVocalOutro=measured.proof;}}catch{ /* Keep the existing arrangement on unavailable evidence. */ }
+          // Harmony for a discarded repeat is not evidence about the actual
+          // once-only arrangement. Reinspect the selected, bound geometry for
+          // the plan response. The outro proof deliberately preserves the
+          // existing pitch, faders and first performance; a different musical
+          // recommendation is a separate audition, never a silent re-pitch.
+          if(automaticVocalOutro&&action==="plan"){
+            const actualPitch=plan.roles.find(r=>r.role==="vocals")!.pitchSemitones;
+            const retained=plan,harmonyKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+              ["automatic-outro-complete-harmony-v1",retained,clocks,roles,selected.map(verifiedRoleMetadata)]);
+            harmony={status:"unavailable",pitchSemitones:actualPitch,reason:"Harmony for the retained complete vocalist is unverified; the removed repeat supplies no evidence."};
+            try{
+              const checked=automaticVocalOutroHarmonyCache.remember(harmonyKey,
+                ()=>fitNativeRoleHarmony({plan:retained,clocks,roleSourceIds:roles,selected,fixedPlacement:true}),()=>true);
+              if(JSON.stringify(checked.plan)===JSON.stringify(retained)&&checked.harmony.pitchSemitones===actualPitch){
+                harmony={...checked.harmony,reason:"Complete vocalist once: "+checked.harmony.reason};
+              }else{
+                harmony={status:"unavailable",pitchSemitones:actualPitch,reason:"The complete-vocal harmonic assessment would change the selected performance. The verified automatic outro retains its original pitch, source timing and faders; audition a separate pitch variation if desired."};
+              }
+            }catch{ /* Do not reuse harmony from a removed audible passage. */ }
+          }
         }
         let recommendedBreakdownOpening:NativeVocalBreakdownOpeningProof|null=null;
         if(automaticVocalOutro&&(action==="plan"||body.nativeVocalBreakdownOpening===true)){

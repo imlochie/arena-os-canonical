@@ -25,7 +25,7 @@ import {PROTECTED_SPECTRAL_CLOCK_MODE,validateNativeProtectedSpectralPlan} from 
 import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 import {validateNativeExtendedVocalEntry} from "@workspace/arena/lib/waveyard/studio/native-extended-vocal-entry-geometry";
 import {validateFusedVocalPlan} from "@workspace/arena/lib/waveyard/studio/fused-vocal-geometry";
-import {validateNativeDrumAttackPlan} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
+import {validateNativeDrumAttackPlan,isDrumAttackRenderMode} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
 import {validateNativeVariableDrumPlan} from "@workspace/arena/lib/waveyard/studio/variable-drum-geometry";
 import type {NativeRoleClockPlan} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {validateNativeDrumQuietTailGeometry} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail-geometry";
@@ -251,14 +251,14 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
  if(body.nativeRolePlan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(body.nativeRolePlan))throw Error("The plan returned unverified vocal/backing timing.");
  if(!validateNativeStructuredRhythm(body.nativeRolePlan))throw Error("The plan returned unverified structured rhythm support.");
  if(!validateNativeRepeatedDrumPocket(body.nativeRolePlan))throw Error("The plan returned an unverified repeated drum pocket.");
- if((body.nativeRolePlan.nativeDrumAttackProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-attack-aligned-v1"))&&!validateNativeDrumAttackPlan(body.nativeRolePlan))throw Error("The plan returned an unverified drum preparation.");
+ if((body.nativeRolePlan.nativeDrumAttackProof||body.nativeRolePlan.roles.some(r=>isDrumAttackRenderMode(r.renderMode)))&&!validateNativeDrumAttackPlan(body.nativeRolePlan))throw Error("The plan returned an unverified drum preparation.");
  if((body.nativeRolePlan.nativeVariableDrumProof||body.nativeRolePlan.roles.some(r=>r.renderMode==="drum-variable-clock-v1"))&&!validateNativeVariableDrumPlan(body.nativeRolePlan))throw Error("The plan returned an unverified variable drum clock.");
  if((body.nativeRolePlan.nativeLocalVocal||body.nativeRolePlan.roles.some(r=>r.quietPhraseRotation!==undefined))&&!validateNativeLocalVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified local vocal phrase placement.");
  if((body.nativeRolePlan.nativeVocalIntensity||body.nativeRolePlan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(body.nativeRolePlan))throw Error("The plan returned an unverified vocal intensity clock.");
  if((body.nativeRolePlan.nativeFusedVocal||body.nativeRolePlan.roles.some(r=>r.renderMode==="fused-vocal-v1"))&&!validateFusedVocalPlan(body.nativeRolePlan))throw Error("The plan returned an unverified fused vocal preparation.");
  if((body.nativeRolePlan.nativeMelodicGroupClock?.spectralClockRender||body.nativeRolePlan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(payload.nativeBassRenderMode==="legacy"||!validateNativeProtectedSpectralPlan(body.nativeRolePlan)))throw Error("The plan returned an unverified protected spectral group.");
  if(!validateNativeInstrumentSpectralPlan(body.nativeRolePlan))throw Error("The plan returned an unverified Instruments spectral preparation.");
- const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="triplet-drum-level-anchored-v1"&&r.renderMode!=="drum-attack-aligned-v1"&&r.renderMode!=="drum-source-attack-gain-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1"&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
+ const prepared=body.nativeRolePlan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!=="triplet-drum-level-anchored-v1"&&!isDrumAttackRenderMode(r.renderMode)&&r.renderMode!=="drum-source-attack-gain-v1"&&r.renderMode!=="drum-variable-clock-v1"&&r.renderMode!=="fused-vocal-v1"&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  const fused=prepared[0];
  if(fused&&(prepared.length!==1||payload.nativeBassRenderMode==="legacy"||fused.role!=="bass"||(fused.renderMode==="fused-bass-v1"?body.nativeRolePlan.nativeFusedBass?.version!==fused.renderMode:(fused.renderMode!=="bass-source-envelope-v1"&&fused.renderMode!=="bass-source-envelope-v2")||body.nativeRolePlan.nativeMelodicGroupClock?.bassRenderMode!==fused.renderMode)))
   throw Error("The plan returned an unverified or unexpected bass preparation.");

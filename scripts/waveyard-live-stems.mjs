@@ -17,6 +17,7 @@ const sessionControlsOnly = process.argv.includes("--session-controls-only");
 const injectRecoveryPeerClockJump = process.argv.includes("--inject-recovery-peer-clock-jump");
 const injectStartupDrift=process.argv.includes("--inject-startup-drift");
 const injectPreflightDrift=process.argv.includes("--inject-preflight-drift");
+const injectAmbiguousBankClock=process.argv.includes("--inject-ambiguous-bank-clock");
 const transitionClockOnly=process.argv.includes("--transition-clock-only");
 const discoveryBankOnly=process.argv.includes("--discovery-bank-only");
 const outputProtectionOnly = process.argv.includes("--session-output-recovery-only");
@@ -46,7 +47,7 @@ if (process.argv.includes("--session-controls-matrix")) {
   const skippedEngines = [];
   for (const [engine,control] of [
     ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--transition-clock-only"],
+    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--transition-clock-only"],
     ["chromium","--discovery-bank-only"],
   ]) {
     console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
@@ -3406,6 +3407,46 @@ try {
       console.log("SESSION_PREFLIGHT_BANK_REOPEN "+engineName+" "+JSON.stringify({cue,rows,delayedAssetResponses:preflightReopenDelayCount}));
       if(injectPreflightDrift)assert.ok(preflightReopenDelayCount===1&&rows.some(r=>(r.readyAt??0)>1500),"the controlled reopen must exercise the old 1.5s decoder deadline using a real delayed response");
       assert.ok(rows.length===4&&rows.every(r=>r.loads===1&&r.plays.length>=1&&Math.abs(r.plays[0]-cue)<=.075),"a completed spontaneous recovery must explicitly reopen every native lane at the accepted paused cue");
+    }
+    if(injectAmbiguousBankClock){
+      // Inject two real decoder coordinate jumps, without overwriting the
+      // remaining peer clocks. A split bank with no majority may not choose
+      // either pair or repeatedly seek the other pair.
+      const fault=await page.evaluate(()=>{
+        const lanes=[...document.querySelectorAll('[data-role="current"] audio')],positions=lanes.map(a=>a.currentTime);
+        if(lanes.length!==4||lanes.some(a=>a.paused||a.seeking||a.ended)||Math.max(...positions)-Math.min(...positions)>.2)throw Error("Expected a running four-lane bank");
+        const desc=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime"),writes=[];
+        for(let i=0;i<lanes.length;i++)Object.defineProperty(lanes[i],"currentTime",{configurable:true,get(){return desc.get.call(this);},set(v){writes.push({lane:window.audioProbe.assetUrl(this),v,at:performance.now()});desc.set.call(this,v);}});
+        const began=performance.now();for(const a of lanes.slice(2))a.currentTime+=1.05;
+        const injected=writes.splice(0);
+        const evidence={splitAt:null,clocks:[]};const interval=setInterval(()=>{
+          const clocks=lanes.map(a=>a.currentTime);evidence.clocks=clocks;
+          if(evidence.splitAt===null&&lanes.every(a=>!a.seeking&&!a.ended&&!a.paused)&&Math.max(...clocks)-Math.min(...clocks)>=.5)evidence.splitAt=performance.now();
+        },10);
+        window.__ambiguousBankClock={finish(){clearInterval(interval);for(const a of lanes)delete a.currentTime;return {positions,injected,splitAt:evidence.splitAt===null?null:evidence.splitAt-began,elapsed:performance.now()-began,clocks:evidence.clocks,writes,paused:lanes.every(a=>a.paused),alerts:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent)};}};
+        return {positions,injected};
+      });
+      let stopped=false;try{await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false"&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>a.paused),null,{timeout:1500});stopped=true;}catch{}
+      const proof=await page.evaluate(()=>window.__ambiguousBankClock.finish());
+      console.log("SESSION_AMBIGUOUS_BANK_CLOCK "+engineName+" "+JSON.stringify({fault,proof,stopped}));
+      assert.ok(stopped&&proof.paused&&proof.splitAt!==null&&proof.elapsed<=1500,"a real second clock cluster must stop rather than keep audibly split lanes");
+      assert.ok(proof.alerts.some(s=>/clock|stem/i.test(s??"")),"the unresolved bank must expose an actionable error");
+      assert.equal(proof.writes.length,0,"do not seek either conflicting cluster");
+      // Explicit Play must reopen every now-untrusted decoder, not resume
+      // the advanced pair or seek the retained pair to the corrupt clock.
+      await page.evaluate(()=>{
+        const rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[]}));
+        for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}
+        window.__ambiguousRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};
+      });
+      await play.click();
+      await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="true"&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>!a.paused&&!a.dataset.waveyardRecovery),null,{timeout:10000});
+      const reopened=await page.evaluate(()=>window.__ambiguousRetry.finish());
+      console.log("SESSION_AMBIGUOUS_BANK_RETRY "+engineName+" "+JSON.stringify(reopened));
+      const accepted=reopened[0]?.plays[0];
+      assert.ok(Number.isFinite(accepted)&&accepted>=Math.min(...fault.positions)-.25&&accepted<=Math.max(...fault.positions)+.25,"retry must return near the last corroborated pre-split cue, not the advanced cluster");
+      assert.ok(reopened.length===4&&reopened.every(r=>r.loads===1&&r.plays.length>=1&&Math.abs(r.plays[0]-accepted)<=.075),"the complete bank must reopen at the one accepted cue");
+      await context.close();await browser.close();console.log("PASS: two incompatible native clock clusters stop without choosing either as source authority, then explicitly reopen together.");process.exit(0);
     }
     if(injectStartupDrift){
       // Actual wrong source coordinate, not a fake currentTime getter. A

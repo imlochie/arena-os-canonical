@@ -23,7 +23,7 @@ import {validateNativeVocalEndingGeometry,validVocalPlayOncePlacement,validateNa
 import {validateNativeVocalLoopTiming} from "./native-vocal-loop-timing-geometry";
 import {quietNativeVocalLoopJoin} from "./native-vocal-loop-timing";
 import {DRUM_SOURCE_ATTACK_GAIN_MODE,drumSourceAttackGainEligible} from "./native-drum-source-attack-gain";
-import {DRUM_ATTACK_RENDER_MODE,drumAttackTransformEligible,validateNativeDrumAttackPlan} from "./native-drum-attack-proof";
+import {isDrumAttackRenderMode,drumAttackTransformEligible,validateNativeDrumAttackPlan} from "./native-drum-attack-proof";
 import {FUSED_VOCAL_RENDER_MODE,fusedVocalTransformEligible,validateFusedVocalPlan} from "./fused-vocal-geometry";
 import {VARIABLE_DRUM_RENDER_MODE,validVariableClockPoints,validateNativeVariableDrumPlan} from "./variable-drum-geometry";
 import {nativeVolumeEvaluator} from "./native-volume-curve";
@@ -70,11 +70,11 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  if(placement.renderMode!==undefined&&(placement.native||!preparedRoleModeMatchesStem(placement.renderMode,placement.role)||
   placement.renderMode===VARIABLE_DRUM_RENDER_MODE&&(placement.pitchSemitones!==0||!placement.warpPoints||!validVariableClockPoints(placement.warpPoints,placement.preparedSourceFrames,placement.preparedOutputFrames))||
   placement.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE&&!drumSourceAttackGainEligible(placement.durationRatio,placement.pitchSemitones)||
-  placement.renderMode===DRUM_ATTACK_RENDER_MODE&&!drumAttackTransformEligible(placement.durationRatio,placement.pitchSemitones)||
+  isDrumAttackRenderMode(placement.renderMode)&&!drumAttackTransformEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===FUSED_INSTRUMENT_SPECTRAL_MODE&&!fusedInstrumentSpectralEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===FUSED_VOCAL_RENDER_MODE&&!fusedVocalTransformEligible(placement.durationRatio,placement.pitchSemitones)||
   placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE&&!vocalIntensityClockEligible(placement.durationRatio,placement.pitchSemitones)||
-  placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE&&!protectedSpectralClockEligible(placement.durationRatio,placement.pitchSemitones)))throw Error(placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?"Protected spectral role requires fitted bass or Instruments.":placement.renderMode===DRUM_ATTACK_RENDER_MODE||placement.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE||placement.renderMode===VARIABLE_DRUM_RENDER_MODE?"Prepared role version is only valid for fitted drums.":placement.renderMode===FUSED_VOCAL_RENDER_MODE||placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE?"Prepared role version is only valid for fitted vocals.":"Prepared role version is only valid for fitted bass.");
+  placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE&&!protectedSpectralClockEligible(placement.durationRatio,placement.pitchSemitones)))throw Error(placement.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?"Protected spectral role requires fitted bass or Instruments.":isDrumAttackRenderMode(placement.renderMode)||placement.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE||placement.renderMode===VARIABLE_DRUM_RENDER_MODE?"Prepared role version is only valid for fitted drums.":placement.renderMode===FUSED_VOCAL_RENDER_MODE||placement.renderMode===VOCAL_INTENSITY_CLOCK_MODE?"Prepared role version is only valid for fitted vocals.":"Prepared role version is only valid for fitted bass.");
  if(placement.quietPhraseRotation&&(placement.role!=="vocals"||placement.native||placement.pitchSemitones!==0||placement.renderMode!==undefined))throw Error("Invalid local vocal placement.");
  if(placement.renderMode!==VARIABLE_DRUM_RENDER_MODE&&placement.warpPoints!==undefined)throw Error("Unexpected prepared drum map.");
  if(placement.native&&placement.drumQuietTailGapFrames!==undefined)throw Error("Native role cannot omit its ending.");
@@ -163,13 +163,13 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if((plan.nativeVocalEnding||plan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(plan))throw Error("Invalid verified vocal ending.");
  if(plan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(plan))throw Error("Invalid verified vocal/backing timing.");
  if(plan.nativeExtendedVocalEntry&&!validateNativeExtendedVocalEntry(plan))throw Error("Invalid verified extended vocal entry.");
- if((plan.nativeDrumAttackProof||plan.roles.some(r=>r.renderMode===DRUM_ATTACK_RENDER_MODE))&&!validateNativeDrumAttackPlan(plan))throw Error("Invalid verified drum attack preparation.");
+ if((plan.nativeDrumAttackProof||plan.roles.some(r=>isDrumAttackRenderMode(r.renderMode)))&&!validateNativeDrumAttackPlan(plan))throw Error("Invalid verified drum attack preparation.");
  if((plan.nativeVariableDrumProof||plan.roles.some(r=>r.renderMode===VARIABLE_DRUM_RENDER_MODE))&&!validateNativeVariableDrumPlan(plan))throw Error("Invalid verified variable drum clock.");
  if((plan.nativeLocalVocal||plan.roles.some(r=>r.quietPhraseRotation!==undefined))&&!validateNativeLocalVocalPlan(plan))throw Error("Invalid verified native local vocal placement.");
  if((plan.nativeVocalIntensity||plan.roles.some(r=>r.renderMode===VOCAL_INTENSITY_CLOCK_MODE))&&!validateNativeVocalIntensityPlan(plan))throw Error("Invalid verified vocal intensity clock.");
  if((plan.nativeFusedVocal||plan.roles.some(r=>r.renderMode===FUSED_VOCAL_RENDER_MODE))&&!validateFusedVocalPlan(plan))throw Error("Invalid verified fused vocal preparation.");
  if((plan.nativeMelodicGroupClock?.spectralClockRender||plan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(!validateNativeProtectedSpectralPlan(plan)||!fusedBassLevelsAccepted(plan.nativeMelodicGroupClock!.bassLevels)||!pairedAttackQuartersAccepted(plan.nativeMelodicGroupClock!.actualPairedAttacks)))throw Error("Invalid verified protected spectral group preparation.");
- const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==TRIPLET_DRUM_LEVEL_MODE&&r.renderMode!==DRUM_ATTACK_RENDER_MODE&&r.renderMode!==DRUM_SOURCE_ATTACK_GAIN_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
+ const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==TRIPLET_DRUM_LEVEL_MODE&&!isDrumAttackRenderMode(r.renderMode)&&r.renderMode!==DRUM_SOURCE_ATTACK_GAIN_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
  if(modes.some(r=>r.renderMode==="fused-bass-v1")&&!fusedNativeBassPlan(plan))throw Error("Fused bass requires a coherent selected rhythm pair.");
  if(modes.some(r=>r.renderMode==="bass-source-envelope-v1"||r.renderMode==="bass-source-envelope-v2")||plan.nativeMelodicGroupClock?.bassRenderMode){
   const b=modes[0],o=plan.roles.find(r=>r.role==="other"),v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),proof=plan.nativeMelodicGroupClock;

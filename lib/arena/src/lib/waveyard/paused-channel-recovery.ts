@@ -138,3 +138,27 @@ export class PausedChannelRecovery {
   isPending(id:string){return this.pending.has(id);}
   settled(id:string){this.pending.delete(id);this.observed.delete(id);}
 }
+
+/** Two contradictory running clock clusters have no source authority. Do not
+ * let the first media element silently set the playhead or seek a healthy
+ * peer. A single outlier is handled by the ordinary strict-quorum guard;
+ * decoder-block-sized reporting variation alone is not a large split. */
+export class AmbiguousBankClockGuard {
+ private since:number|null=null;
+ private last:number|null=null;
+ constructor(private acceptedCue:number){}
+ get cue(){return this.acceptedCue;}
+ observe<T extends {paused:boolean;seeking:boolean;ended:boolean;currentTime:number}>(now:number,elements:readonly(T|null|undefined)[]):"clear"|"pending"|"fail"{
+  if(!Number.isFinite(now)||elements.length<3||elements.some(e=>!e||e.paused||e.seeking||e.ended||!Number.isFinite(e.currentTime))){
+   this.since=null;this.last=null;return "clear";
+  }
+  const quorum=selectRetainedPeerClock(elements);
+  if(quorum){this.acceptedCue=quorum.currentTime;this.since=null;this.last=null;return "clear";}
+  const times=elements.map(e=>e!.currentTime),spread=Math.max(...times)-Math.min(...times);
+  if(spread<.25){this.since=null;this.last=null;return "clear";}
+  // A long observation gap never proves continuous disagreement.
+  if(this.since===null||this.last===null||now-this.last>200||now<this.last)this.since=now;
+  this.last=now;
+  return now-this.since>=300?"fail":"pending";
+ }
+}

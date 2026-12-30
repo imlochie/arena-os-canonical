@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import liveStemWorkletUrl from "./live-stem-worklet.ts?worker&url";
 import { RESUME_TIMEOUT_MS, resumeWithin } from "./audio-context-resume";
 import { awaitPausedBankReopen, awaitStemPreroll, canStartPreparedLayers, seekMediaForStart, startMediaWithin, StemPlayReadiness, type MediaStartOutcome } from "./media-play-start";
-import { PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor, selectRecoveryPeerAnchor, selectRetainedPeerClock, RecoveredPeerClockGuard, RunningChannelDriftGuard } from "./paused-channel-recovery";
+import { AmbiguousBankClockGuard, PausedChannelRecovery, CHANNEL_RECOVERY_TIMEOUT_MS, selectRunningChannelAnchor, selectPrematureEndRecoveryAnchor, selectRecoveryPeerAnchor, selectRetainedPeerClock, RecoveredPeerClockGuard, RunningChannelDriftGuard } from "./paused-channel-recovery";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
 import { acquireSessionOutput } from "./session-output";
 import { connectOriginalPitchRoute, attachOriginalPitchProcessor, detachOriginalPitchProcessor } from "./library/source-pitch-route";
@@ -406,7 +406,7 @@ export function useStemTransport(
   // lifetime of an individual render's callback.
   const runningRecoveryGuards=useRef<{
     request:number;generation:number;bank:readonly string[];
-    channel:PausedChannelRecovery;peer:RecoveredPeerClockGuard;drift:RunningChannelDriftGuard;
+    channel:PausedChannelRecovery;peer:RecoveredPeerClockGuard;drift:RunningChannelDriftGuard;ambiguous:AmbiguousBankClockGuard;
   }|null>(null);
   const [playReadiness] = useState(() => new StemPlayReadiness());
   const wantsPlayback = useRef(false);
@@ -1356,7 +1356,7 @@ export function useStemTransport(
     const resetGuard=()=>{
       let state=runningRecoveryGuards.current;
       if(!state||state.request!==playRequest.current||state.generation!==laneRecoveryGeneration.current||state.bank!==playbackIds){
-        state={request:playRequest.current,generation:laneRecoveryGeneration.current,bank:playbackIds,channel:new PausedChannelRecovery(),peer:new RecoveredPeerClockGuard(),drift:new RunningChannelDriftGuard()};
+        state={request:playRequest.current,generation:laneRecoveryGeneration.current,bank:playbackIds,channel:new PausedChannelRecovery(),peer:new RecoveredPeerClockGuard(),drift:new RunningChannelDriftGuard(),ambiguous:new AmbiguousBankClockGuard(positionRef.current)};
         runningRecoveryGuards.current=state;
       }
       return state;
@@ -1516,8 +1516,17 @@ export function useStemTransport(
         document.visibilityState!=="visible"||context.current?.state!=="running")return;
       const ids=playbackIds.filter(id=>graphs.current[id]?.correctionNativeIds===null);
       const anchor=selectRetainedPeerClock(ids.map(id=>media.current[id]));
-      const {channel,drift}=resetGuard();
+      const {channel,drift,ambiguous}=resetGuard();
       const now=performance.now(),resyncedIds:string[]=[];
+      if(ambiguous.observe(now,ids.map(id=>media.current[id]))==="fail"){
+        // No strict majority: preserve the last accepted cue instead of
+        // publishing either conflicting cluster as the listening position.
+        // Mark the entire bank for one explicit complete decoder reopen.
+        for(const id of ids){const element=media.current[id];if(element)poisonedMedia.current.add(element);}
+        positionRef.current=ambiguous.cue;
+        setError("The stem clocks no longer agree. Playback stopped at the last verified position. Activate Play stems to retry.");
+        pause();return;
+      }
       for(const id of ids){
         const element=media.current[id];
         const delta=element&&anchor&&!channel.isPending(id)&&!element.paused&&!element.seeking&&!element.ended
