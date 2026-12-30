@@ -313,7 +313,9 @@ test("whole-song pocket notices surface actual coverage and first-pass limits wi
  const frequency="The verified original and isolated drum pulse frequencies support a 1.231x vocal duration instead of the uncorroborated 0.833x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.";
  const seam="The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.";
  const sparse="Backing repeat context: at 199.5s the original intro returns.";
- assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse]),[uncertain,limited,frequency,seam,sparse]);
+ const long="Long-song vocal pocket: independently checked local clock coverage 0%. Vocal articulation and placement correction were not verified; the original arrangement is unchanged.";
+ const rate="Independently observed local rhythm at the accepted vocal rate differs from the native backing (-3.8 to -2.8 BPM across 15 local anchors). This is a physical rate observation, not a verified vocal phase or permission to change the arrangement.";
+ assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse,long,rate,long]),[uncertain,limited,frequency,seam,sparse,long,rate]);
  assert.deepEqual(nativeWholePocketNotices(undefined),[]);
  assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
 });

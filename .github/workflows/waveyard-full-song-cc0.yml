@@ -40,6 +40,7 @@ on:
       - 'lib/arena/src/lib/waveyard/studio/drum-band-clock-*.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-vocal-ending-fit.test.ts'
       - 'lib/arena/src/lib/waveyard/studio/native-whole-vocal-pocket.test.ts'
+      - 'lib/arena/src/lib/waveyard/studio/fixed-band-local-pulse*.ts'
       - 'lib/arena/src/lib/waveyard/studio/local-band-phase.ts'
       - 'lib/arena/src/lib/waveyard/studio/drum-texture-context.ts'
       - 'lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts'

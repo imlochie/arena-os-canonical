@@ -376,7 +376,7 @@ export function nativeVocalTimingNotice(roles:readonly {
  * generic affine tempo-map notice. Never infer a verified groove from an
  * absent diagnostic, and retain the explicit first-pass-only qualification. */
 export function nativeWholePocketNotices(warnings:readonly unknown[]|undefined){
- const prefixes=["Whole-song vocal pocket:","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:"];
+ const prefixes=["Whole-song vocal pocket:","Long-song vocal pocket:","Independently observed local rhythm at the accepted vocal rate differs from the native backing","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:"];
  return [...new Set((warnings??[]).filter((w):w is string=>typeof w==="string"&&prefixes.some(p=>w.startsWith(p))))];
 }
 export function nativeHarmonyNotice(roles:readonly {role:string;native:boolean;pitchSemitones:number}[],harmony?:NativeHarmonyEvidence){

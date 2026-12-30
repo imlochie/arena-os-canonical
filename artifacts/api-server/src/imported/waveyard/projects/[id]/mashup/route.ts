@@ -79,7 +79,7 @@ import {fitSharedClockDrumRestart} from "@workspace/arena/lib/waveyard/studio/na
 import {analysePhysicalDrumSource,fitNativeDrumPhysicalClock,type PhysicalSourcePulse} from "@workspace/arena/lib/waveyard/studio/native-drum-physical-clock";
 import type {OrdinaryDeepPhysicalRateDecision} from "@workspace/arena/lib/waveyard/studio/mashup";
 import {measureDeepRateWitness,selectNativeDeepPhysicalRate,type DeepRateWitness} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate";
-import {weightedPulseEnvelope} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
+import {weightedPulseEnvelope,weightedPulseEnvelopeSet} from "@workspace/arena/lib/waveyard/studio/native-coherent-pulse";
 import {fitNativeMelodicRestart,type NativeMelodicRestartRefusal} from "@workspace/arena/lib/waveyard/studio/native-melodic-restart";
 import { fitNativeRoleHarmony } from "@workspace/arena/lib/waveyard/studio/native-role-harmony";
 import { recommendNativeInstrumentAlternative } from "@workspace/arena/lib/waveyard/studio/native-instrument-alternative";
@@ -2152,6 +2152,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const clocks:NativeRoleClock[]=[];
         const localVocalWitnesses:LocalVocalClockWitness[]=[];
         const localVocalRequested=!deepBacking&&selectedRoleSource("vocals")!==nativeLeadId&&physicalRoles.filter(r=>r!=="vocals").every(r=>selectedRoleSource(r)===nativeLeadId);
+        const longVocalObservation=localVocalRequested&&Math.max(vocals.durationMs,originalBed.durationMs)>WHOLE_VOCAL_PLACEMENT_MAX_SECONDS*1000;
         const subdivisionEvidence=new Map<string,BoundRecurringSubdivisionEvidence>();
         const inspectSubdivision=action==="plan"&&(body.nativeSourceSubdivisionContext===true||process.env.WAVEYARD_SOURCE_SUBDIVISION_CONTEXT==="1");
         const recoveredSourceClocks=new Set<string>();
@@ -2220,11 +2221,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             }catch{/* Do not grant an alternate rate from a failed measurement. */}
           }
           if(localVocalRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*WHOLE_VOCAL_REPORT_MAX_SECONDS){
-            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v4",clockKey]);
+            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["local-vocal-clock-witness-v5",clockKey,longVocalObservation]);
               localVocalWitnesses.push(nativeLocalWitnessCache.remember(key,()=>({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,
                 rawAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(verified.pcm)),drumAttacks:detectSpectralAttacks(downsampleToAnalysisPcm(drumPcm)),
                 ...(verified.pcm.length/2<=44100*WHOLE_VOCAL_PLACEMENT_MAX_SECONDS?{
-                rawTexture:analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm)).events,drumTexture:analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)).events}:{})}),()=>true));
+                rawTexture:analyseDrumTexture(downsampleToAnalysisPcm(verified.pcm)).events,drumTexture:analyseDrumTexture(downsampleToAnalysisPcm(drumPcm)).events}:{}),
+                ...(longVocalObservation?{longPulse:{raw:weightedPulseEnvelopeSet(verified.pcm),drums:weightedPulseEnvelopeSet(drumPcm)}}:{})}),()=>true));
             }catch{/* Advisory local clock evidence cannot block the base plan. */}
           }
           if(inspectSubdivision){try{
@@ -2573,7 +2575,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let wholeVocalPocket:WholeVocalPocketReport|null=null;
         if(body.nativeManualVocalEntryMs===undefined&&localVocalRequested&&localVocalWitnesses.length===2){
           const base=proposal.plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
-            ["whole-vocal-pocket-v6",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
+            ["whole-vocal-pocket-v7",base,clocks,localVocalWitnesses.map(w=>[w.sourceChecksumSha256,w.drumChecksumSha256]),selected.map(verifiedRoleMetadata)]);
           try{const result=wholeVocalPocketCache.remember(key,()=>fitWholeVocalPocket(base,clocks,selected,localVocalWitnesses),()=>true);
             proposal.plan=result.plan;wholeVocalPocket=result.report;}catch{/* No new placement is justified by failed evidence. */}
         }
@@ -2816,6 +2818,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(wholeVocalPocket.scope==="first-complete-vocal-pass"&&!plan.nativeVocalPlayOnce)subdivisionWarnings.push("Vocal pocket evidence covers the first complete performance only; the final repeated prefix still needs independent musical verification.");
           const finalVoice=plan.roles.find(r=>r.role==="vocals");
           const entryKept=wholeVocalPocket.proposedEntryFrame!==null&&finalVoice?.entryFrame===wholeVocalPocket.proposedEntryFrame;
+          const rate=wholeVocalPocket.localRateObservation;
+          if(rate?.status==="measured"&&finalVoice?.durationRatio===rate.acceptedRatio&&finalVoice.entryFrame===wholeVocalPocket.entryFrame&&!finalVoice.warpPoints&&!finalVoice.quietPhraseRotation){
+            const sorted=rate.rows.map(r=>r.differenceBpm).sort((a,b)=>a-b);
+            if(Math.abs(sorted[Math.floor(sorted.length/2)]??0)>=1&&Math.max(...sorted.map(Math.abs))>=1.5)
+              subdivisionWarnings.push("Independently observed local rhythm at the accepted vocal rate differs from the native backing ("+sorted[0]!.toFixed(1)+" to "+sorted.at(-1)!.toFixed(1)+" BPM across "+sorted.length+" local anchors). This is a physical rate observation, not a verified vocal phase or permission to change the arrangement.");
+          }
           const samePreparation=entryKept&&finalVoice?.pitchSemitones===0&&!finalVoice.renderMode&&!finalVoice.warpPoints&&!finalVoice.quietPhraseRotation;
           if(wholeVocalPocket.status==="improved"&&samePreparation)
             subdivisionWarnings.push("Whole-vocal entry follows independently verified local source and backing rhythms across all four quarters. Audition for musical feel.");

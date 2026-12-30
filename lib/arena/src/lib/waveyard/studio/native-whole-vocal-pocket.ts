@@ -10,6 +10,7 @@ import {measureDraftLocalClockSupport,type DraftLocalClockSupport} from "./draft
 import {inspectIndependentLocalPulse,type IndependentLocalPulseReport} from "./independent-local-pulse";
 import {inspectLocalBandPhase,type LocalBandPhaseReport} from "./local-band-phase";
 import type {SelectedAttack} from "./native-grid-phase";
+import {measureFixedBandLocalPulseIslands,compareLocalPulseIslandRates,type FixedBandLocalPulseIsland,type LocalPulseRateComparison} from "./fixed-band-local-pulse";
 
 /** Long source analysis is advisory only. Do not extend the range in
  * which a whole-vocal entry correction can alter an accepted arrangement. */
@@ -29,12 +30,19 @@ type WindowClockEvidence={
 };
 export type WholePocketPulseRelation={relation:"direct"|"lead-half-period"|"donor-half-period";donorPeriodMs:number;leadPeriodMs:number};
 type WindowEvidence={from:number;to:number;passIndex:number;donor:WindowClockEvidence;lead:WindowClockEvidence;pulseComparison?:WholePocketPulseRelation};
+export type LongVocalLocalRateObservation={
+ status:"measured"|"unverified";reason:string;sourceSeedBpm:number|null;leadSeedBpm:number|null;acceptedRatio:number;
+ sourceIslands:{band:string;startMs:number;endMs:number;anchorCount:number;heldOutCount:number}[];
+ leadIslands:{band:string;startMs:number;endMs:number;anchorCount:number;heldOutCount:number}[];
+ rows:LocalPulseRateComparison[];
+};
 export type WholeVocalPocketReport={
  status:"improved"|"unchanged"|"unverified";
  reason:string;verifiedWindows:number;attemptedWindows:number;coverage:number;
  entryFrame:number;proposedEntryFrame:number|null;windowEvidence?:WindowEvidence[];
  scope?:"first-complete-vocal-pass";
  longSourceObservation?:true;
+ localRateObservation?:LongVocalLocalRateObservation;
  baseline:Row[];candidate:Row[]|null;heldOutBeats:Row[];candidateHeldOutBeats:Row[]|null;
 };
 /** The accepted affine render may use a half/double source pulse family.
@@ -120,6 +128,24 @@ export function assessWholeVocalPocket(input:{sourceMs:number;ratio:number;entry
  if(JSON.stringify(actualBase.matchedIds)!==JSON.stringify(actualNext.matchedIds)||JSON.stringify(heldOutBase.matchedIds)!==JSON.stringify(heldOutNext.matchedIds)||!improves(baseline,candidate,32,55)||!improves(heldOutBeats,candidateHeldOutBeats,28,55))return {...next,status:"unchanged",reason:"Withheld beats and actual vocal articulations did not all improve."};
  return {...next,status:"improved",reason:"One offset improved separately observed articulations and withheld beats in all four quarters.",proposedEntryFrame:entryFrame+deltaFrame};
 }
+/** Advisory physical-rate evidence for the actual accepted first vocal pass.
+ * An exact ratio chooses the plausible donor beat family; it never chooses
+ * the measured result that best fits a mix. Separate source islands cannot
+ * establish a shared phase, absolute beat count or an automatic new map. */
+function observeLongVocalRate(input:{ratio:number;entryFrame:number;source:NativeRoleClock;lead:NativeRoleClock;sourceWitness:LocalVocalClockWitness;leadWitness:LocalVocalClockWitness;leadPasses:NativeRoleClockPlan["roles"][number]["passes"]}):LongVocalLocalRateObservation|undefined{
+ const {source,lead,ratio,entryFrame,sourceWitness,leadWitness,leadPasses}=input;
+ const a=sourceWitness.longPulse,b=leadWitness.longPulse;if(!a||!b||!Number.isFinite(ratio)||ratio<.75||ratio>1.33)return undefined;
+ const result:LongVocalLocalRateObservation={status:"unverified",reason:"No independent compatible local physical beat family was measured.",sourceSeedBpm:null,leadSeedBpm:null,acceptedRatio:ratio,sourceIslands:[],leadIslands:[],rows:[]};
+ const leadBpm=lead.bpm;if(!Number.isFinite(leadBpm)||leadBpm<50||leadBpm>220)return result;
+ const candidates=[source.bpm/2,source.bpm,source.bpm*2].filter(x=>x>=50&&x<=220&&Math.abs(x/leadBpm/ratio-1)<=.015);
+ if(candidates.length!==1)return result;
+ const seed=candidates[0]!;
+ const s=measureFixedBandLocalPulseIslands(a.raw,a.drums,seed,source.frames/44.1),l=measureFixedBandLocalPulseIslands(b.raw,b.drums,leadBpm,lead.frames/44.1);
+ const compact=(i:FixedBandLocalPulseIsland)=>({band:i.band,startMs:i.startMs,endMs:i.endMs,anchorCount:i.anchors.length,heldOutCount:i.heldOut.length});
+ const rows=compareLocalPulseIslandRates({source:s,lead:l,ratio,entryFrame,leadPasses});
+ return {...result,sourceSeedBpm:seed,leadSeedBpm:leadBpm,sourceIslands:s.map(compact),leadIslands:l.map(compact),rows,
+  ...(rows.length>=6?{status:"measured" as const,reason:"Independent fixed-band local physical rate witnesses overlap the accepted placement; cross-band phase and articulation remain unverified."}:{reason:"Insufficient overlapping independently observed rate islands; no missing clock inferred."})};
+}
 export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly NativeRoleClock[],selected:readonly NativeRolePcm[],witnesses:readonly LocalVocalClockWitness[]):{plan:NativeRoleClockPlan;report:WholeVocalPocketReport|null}{
  const v=plan.roles.find(r=>r.role==="vocals"),b=plan.roles.find(r=>r.role==="drums");
  if(!v||!b||v.native||!b.native||v.preparedSourceFrames<44100*45||v.preparedSourceFrames>44100*WHOLE_VOCAL_REPORT_MAX_SECONDS||b.preparedSourceFrames>44100*WHOLE_VOCAL_REPORT_MAX_SECONDS)return {plan,report:null};
@@ -195,7 +221,12 @@ export function fitWholeVocalPocket(plan:NativeRoleClockPlan,clocks:readonly Nat
  // Full-length local source evidence is useful even when this arrangement
  // is too long for the bounded correction lane. Do not allocate a second
  // long prepared vocal or touch its exact timing just to make a report.
- if(longReport)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),reason:"Long-source local clock evidence only; actual articulation-level placement correction was not attempted.",longSourceObservation:true,windowEvidence,...scope}};
+ if(longReport){
+ let localRateObservation:LongVocalLocalRateObservation|undefined;
+ try{localRateObservation=observeLongVocalRate({ratio,entryFrame:v.entryFrame,source:d,lead:l,sourceWitness:dw,leadWitness:lw,leadPasses:b.passes});}
+ catch{/* A failed optional physical-rate observation must not erase the already measured whole-vocal report. */}
+ return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),reason:"Long-source local clock evidence only; actual articulation-level placement correction was not attempted.",longSourceObservation:true,windowEvidence,...scope,...(localRateObservation?{localRateObservation}:{})}};
+ }
  if(covered<.75)return {plan,report:{...assessWholeVocalPocket({sourceMs,ratio,entryFrame:v.entryFrame,windows,attemptedWindows,attacks:[],seamsMs:b.passes.slice(1).map(p=>ms(p.timelineStartFrame))}),windowEvidence,...scope}};
  const prepared=prepareWholeRoleSource(voice.pcm,ratio,0);
  if(prepared.length!==v.preparedOutputFrames*2)return {plan,report:null};
