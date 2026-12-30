@@ -96,6 +96,7 @@ export type NativeRoleClockPlan={
  masterBpm:number;
  nativeDeepBacking?:true;
  nativeDeepPhysicalRate?:NativeDeepPhysicalRate;
+ nativeInstrumentRate?:import("./native-instrument-rate").NativeInstrumentRateProof;
  nativeBackingRestart?:NativeDeepBackingRestart;
  nativeDeepHarmony?:NativeDeepHarmony;
  nativeVocalPitchProof?:NativeVocalPitchProof;

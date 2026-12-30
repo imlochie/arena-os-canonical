@@ -1,3 +1,4 @@
+import {validateNativeInstrumentRatePlan} from "./native-instrument-rate";
 import {TRIPLET_DRUM_LEVEL_MODE} from "./native-triplet-drum-prepare";
 import {validateNativeTripletDrumClock,verifyNativeTripletRepeatEdges} from "./native-triplet-drum-geometry";
 import {validateSelectedVocalFrequencyPlan} from "./native-selected-vocal-rate-geometry";
@@ -135,6 +136,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  return out;
 }
 function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
+ if(!validateNativeInstrumentRatePlan(plan))throw Error("Invalid verified Instruments source rate.");
  if(plan.nativeSelectedVocalFrequency!==undefined&&!validateSelectedVocalFrequencyPlan(plan))throw Error("Invalid selected-vocal frequency audition geometry.");
  if(plan.nativeVocalBreakdownOpening!==undefined&&!verifyNativeVocalBreakdownOpening(plan))throw Error("Invalid backing breakdown opening geometry.");
  if((plan.nativeTripletDrumClock!==undefined||plan.roles.some(r=>r.renderMode===TRIPLET_DRUM_LEVEL_MODE))&&!validateNativeTripletDrumClock(plan))throw Error("Invalid verified triplet drum clock.");

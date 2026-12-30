@@ -1,3 +1,4 @@
+import {fitNativeInstrumentRate,measureInstrumentPhysicalWitness,type InstrumentPhysicalWitness} from "@workspace/arena/lib/waveyard/studio/native-instrument-rate";
 import {fitNativeTripletDrumClock} from "@workspace/arena/lib/waveyard/studio/native-triplet-drum-clock";
 import {measureNativeVocalRestReview,type NativeVocalRestReview} from "@workspace/arena/lib/waveyard/studio/native-vocal-rest-review";
 import {measureNativeVocalRoleCoverage,type NativeVocalRoleCoverage} from "@workspace/arena/lib/waveyard/studio/native-vocal-role-coverage";
@@ -1708,6 +1709,7 @@ const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDr
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeVariableDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVariableDrum>>(4);
 const nativeDeepRateCache=new NativeAnalysisCache<DeepRateWitness|null>(8);
+const nativeInstrumentRateCache=new NativeAnalysisCache<InstrumentPhysicalWitness|null>(8);
 const nativePhysicalSourceCache=new NativeAnalysisCache<PhysicalSourcePulse>(8);
 const nativePhysicalDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumPhysicalClock>>(4);
 const nativeSharedClockDrumCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitSharedClockDrumRestart>}>(4);
@@ -2129,6 +2131,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const physicalDrumRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===1&&replacementRoles[0]==="drums";
         const physicalOriginals:PhysicalSourcePulse[]=[];
         const deepRateWitnesses:DeepRateWitness[]=[];
+        const instrumentRateWitnesses:InstrumentPhysicalWitness[]=[];
+        const instrumentRateRequested=!deepBacking&&replacementRoles.length===1&&replacementRoles[0]==="other"&&roles.vocals===nativeLeadId;
         const variableOriginals:VerifiedClockOriginal[]=[];
         let nativeMelodicOriginal:ReturnType<typeof weightedPulseEnvelope>|null=null;
         let deepBassOriginal:Parameters<typeof fitNativeDeepBassBudget>[2]=null;
@@ -2157,6 +2161,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!assessed.ok)return Response.json({error:assessed.reason},{status:422});
           if(assessed.sharedPulseRecovery)recoveredSourceClocks.add(id);
           const metadata=assessed.metadata;
+          if(instrumentRateRequested&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
+            try{const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"source-clock",["instrument-physical-rate-v1",clockKey]);
+              const witness=nativeInstrumentRateCache.remember(key,()=>measureInstrumentPhysicalWitness({sourceId:id,sourceChecksumSha256:verified.checksumSha256,drumChecksumSha256:drumAsset.checksumSha256,selectedBpm:metadata.bpm,original:verified.pcm,drums:drumPcm}),()=>true);
+              if(witness)instrumentRateWitnesses.push(witness);
+            }catch{/* No rate correction from missing independent evidence. */}
+          }
           if(deepBacking&&verified.pcm.length/2>=44100*45&&verified.pcm.length/2<=44100*300){
             // A separated bank can change the detected tempo family without
             // changing the source recording. Independently measure the
@@ -2548,10 +2558,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const fitKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
           [proposal.plan,clocks,roles,selected.map(verifiedRoleMetadata),balanceMode,
             verifiedOriginalBass?[originalBassAsset!.id,originalBassAsset!.checksumSha256,verifiedOriginalBass.length/2]:null,
-            originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
+            instrumentRateWitnesses,originals.map(verifiedRoleMetadata),body.nativeBassRenderMode??"auto-source-envelope-v1",deepBassDonor?"deep-bass-budget":null,deepBassOriginal?.sourceChecksumSha256??null]);
         const fit=deepBacking?{plan:proposal.plan,harmony:{status:"unavailable",reason:"Deep guitar and piano harmonic fit is not yet verified; original pitch and backing levels retained.",pitchSemitones:0}}:nativeRoleFitCache.remember(fitKey,()=>{
           const result=coherentFit?{...coherentFit,plan:{...coherentFit.plan}}:fitNativeRoleHarmony({plan:proposal.plan,clocks,roleSourceIds:roles,selected,allowSourceEnvelope:body.nativeBassRenderMode===undefined,
             ...(verifiedOriginalBass?{originalNativeBass:verifiedOriginalBass}:{})});
+          if(instrumentRateRequested&&balanceMode==="none"&&result.harmony.status==="measured"){
+            const a=instrumentRateWitnesses.find(x=>x.sourceId===nativeLeadId),b=instrumentRateWitnesses.find(x=>x.sourceId!==nativeLeadId);
+            if(a&&b)try{result.plan=fitNativeInstrumentRate(result.plan,selected,a,b);}catch{/* Keep the previously verified plan. */}
+          }
           if(balanceMode!=="none")result.plan.groupBalance=deepBassDonor?fitNativeDeepBassBudget(result.plan,selected,deepBassOriginal):balanceMode==="vocal-space"?
             fitNativeVocalSpace(result.plan,selected,originals):fitNativeRoleGroupBalance(result.plan,selected,originals);
           return result;
@@ -2739,6 +2753,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           else if(wholeVocalPocket.status==="unchanged")
             subdivisionWarnings.push("Whole-song vocal pocket: measured local evidence covers "+Math.round(wholeVocalPocket.coverage*100)+"% of the inspected performance; no new reliable placement was applied. Audition for musical feel.");
         }
+        if(plan.nativeInstrumentRate)subdivisionWarnings.push("Independent original and isolated drum frequencies refine the Instruments clock. Actual prepared source attacks improve on held-out windows while retained vocal and bass support remain. Entry and repeat musical feel remain unverified.");
         if(plan.nativeLocalVocal)subdivisionWarnings.push("One quiet-bounded vocal phrase follows independently measured local source and backing groove; its sample values and the rest of the arrangement are unchanged.");
         if(plan.nativeVocalIntensity)subdivisionWarnings.push("Incoming vocal preparation preserves the measured source intensity, pitch contour, quiet gaps and improved attack timing; the selected arrangement clock remains unchanged.");
         if(plan.nativeMelodicGroupClock?.spectralClockRender)subdivisionWarnings.push("Bass and Instruments use a protected phase-continuous clock: measured full-source pitch, dynamics, spectral and paired-attack evidence passed. Audition for musical feel.");

@@ -2,6 +2,33 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2026-12-30 AEST: independently verified Instruments source-rate correction
+
+The ordinary complete Standard arrangement with one incoming Instruments
+role may retain a fractional error after a regression on the source beat
+grid. This narrowly scoped candidate keeps the accepted entry, pitch,
+source identity, first whole performance and native singer, drums and bass.
+It only uses an independently corroborated physical double-pulse frequency
+from complete original and isolated drums, fixed spectral groups, and a
+same-family bounded 0.3-percent rate correction. It does not infer a new
+metrical origin. The actual before/after prepared Instruments must improve
+timing on the same held-out active source windows without materially losing
+retained bass or singer support or active coverage. No rate proposal is
+accepted solely from a BPM estimate.
+
+A complete private real-source Instruments-only comparison reduced median
+held-out preparation drift from 35 ms to below the 10 ms analysis resolution
+and P90 from 85 ms to below that resolution (19 shared windows, 9 held out).
+The ordinary API planned and rendered the verified correction, Keep and
+reopen retained five exact editable clips; full 44.1 kHz export reproduced
+the preview within 0.36 of one 16-bit audio sample level on average, without
+clipping. An independent previously accepted full-song melodic-pair render
+remained byte-identical. This is actual source-timing evidence, not a claim
+of listening parity. Initial phrase placement, repetition and perceived
+groove are still independent open musical decisions; no reference song
+or song-specific offset is used by the planner. Private source recordings,
+private diagnostic fixtures and output audio are not in the repository.
+
 ## 2026-12-30 AEST: cross-meter melodic group with exact drum continuation
 
 An out-of-domain ordinary fit may miss a physically supported near-unity
