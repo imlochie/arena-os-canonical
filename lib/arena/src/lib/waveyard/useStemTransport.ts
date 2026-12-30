@@ -1,3 +1,4 @@
+import {exactOrdinaryRecoveryBank,ordinaryRecoveryBankKey,type OrdinaryRecoveryBank} from "./native-poisoned-bank-recovery";
 "use client";
 
 import { mediaPitchProperties, applyMediaPlaybackRate } from "./media-playback-settings";
@@ -336,6 +337,7 @@ export function useStemTransport(
   assetPool?: SessionAudioAssetPool,
   nativeCorrectionBanks: readonly NativeCorrectionBank[] = [],
   preferNativePcm = false,
+  ordinaryRecoveryBanks:readonly OrdinaryRecoveryBank[] = [],
 ) {
   // Polling may construct a fresh array for identical assets. Treat equal IDs
   // as the same deck so renders do not restart its audio clock or effects.
@@ -351,7 +353,16 @@ export function useStemTransport(
   bankDescriptorsRef.current = bankDescriptors;
   const preferNativePcmRef = useRef(preferNativePcm);
   preferNativePcmRef.current = preferNativePcm;
-  const nativePcm = useRef<{ clock: NativePcmBankClock; ids: readonly string[] } | null>(null);
+  const ordinaryBanksRef=useRef(ordinaryRecoveryBanks);ordinaryBanksRef.current=ordinaryRecoveryBanks;
+  const poisonedOrdinaryBanks=useRef(new Map<string,OrdinaryRecoveryBank|null>());
+  const rememberPoisonedOrdinaryBank=useCallback((ids:readonly string[])=>{
+    if(ids.length!==4&&ids.length!==6)return;
+    const key=JSON.stringify([...ids].sort());
+    if(poisonedOrdinaryBanks.current.has(key))return;
+    const bank=exactOrdinaryRecoveryBank(ordinaryBanksRef.current,ids);
+    poisonedOrdinaryBanks.current.set(key,bank?structuredClone(bank):null);
+  },[]);
+  const nativePcm = useRef<{ clock: NativePcmBankClock; ids: readonly string[];ordinaryRecovery?:true } | null>(null);
   const nativeSeekRestart = useRef<ReturnType<typeof setTimeout> | null>(null);
   const poisonedMedia=useRef(new WeakSet<HTMLMediaElement>());
   const recoveredLanes=useRef(new Map<string,{clock:RecoveredPcmLaneClock;graph:AudioGraph;element:HTMLAudioElement;gate:number;bank:readonly string[]}>());
@@ -457,7 +468,7 @@ export function useStemTransport(
       const graph = graphs.current[id];
       if (graph) graph.mediaGate.gain.value = preferNativePcmRef.current && graph.correctionNativeIds !== null ? 0 : 1;
       const element = media.current[id];
-      if (keepPosition && element) element.currentTime = seconds;
+      if (keepPosition && element && !session.ordinaryRecovery) element.currentTime = seconds;
     }
     if (keepPosition) { positionRef.current = seconds; setPosition(seconds); }
   }, []);
@@ -871,6 +882,7 @@ export function useStemTransport(
       if (!Number.isFinite(seconds)) return;
       laneRecoveryGeneration.current+=1;
       const hadRecovered=recoveredLanes.current.size>0;
+      const sampleRecovery=nativePcm.current?.ordinaryRecovery===true;
       if(hadRecovered)stopRecoveredLanes();
       const next = Math.min(
         duration || Number.MAX_SAFE_INTEGER,
@@ -882,7 +894,7 @@ export function useStemTransport(
         liveLayers.current?.pause();
         const request = ++playRequest.current;
         positionRef.current = next; setPosition(next);
-        for (const id of ids) { const element = media.current[id]; if (element) element.currentTime = next; }
+        for (const id of ids) { const element = media.current[id]; if (element&&!sampleRecovery) element.currentTime = next; }
         setPlaying(false); setStarting(true);
         nativeSeekRestart.current = setTimeout(() => {
           nativeSeekRestart.current = null;
@@ -893,7 +905,7 @@ export function useStemTransport(
       positionRef.current = next;
       for (const id of ids) {
         const element = media.current[id];
-        if (element && Math.abs(element.currentTime - next) > 0.015)
+        if (element && !poisonedOrdinaryBanks.current.has(JSON.stringify([...currentPlaybackIds.current].sort())) && Math.abs(element.currentTime - next) > 0.015)
           element.currentTime = next;
       }
       setPosition(next);
@@ -1119,10 +1131,18 @@ export function useStemTransport(
       if (playbackIds.length === 0) {
         throw new Error("No audio is ready. Import audio or wait for processing to finish.");
       }
+      const bankKey=JSON.stringify([...playbackIds].sort());
+      const poisoned=poisonedOrdinaryBanks.current.has(bankKey)||playbackIds.some(id=>{const e=media.current[id];return !!e&&poisonedMedia.current.has(e);});
+      const correction=exactNativePcmBank(playbackIds);
+      const ordinaryRequired=poisoned&&!correction&&(playbackIds.length===4||playbackIds.length===6);
+      if(ordinaryRequired)rememberPoisonedOrdinaryBank(playbackIds);
+      const pinned=ordinaryRequired?poisonedOrdinaryBanks.current.get(bankKey):null;
+      const currentRecovery=ordinaryRequired?exactOrdinaryRecoveryBank(ordinaryBanksRef.current,playbackIds):null;
+      const ordinaryRecovery=pinned&&currentRecovery&&ordinaryRecoveryBankKey(pinned)===ordinaryRecoveryBankKey(currentRecovery)?pinned:null;
       const elements = playbackIds.map((id) => {
         const element = media.current[id];
         if (!element) throw new Error(`Stem ${id} is not loaded. Reopen this track and retry.`);
-        if (element.error) throw new Error(`Stem ${id} could not be loaded. Check its source file and retry.`);
+        if (element.error&&!ordinaryRequired) throw new Error(`Stem ${id} could not be loaded. Check its source file and retry.`);
         applyMediaPlaybackRate(element, playbackRate.current, pitchPreserving.current);
         return element;
       });
@@ -1179,8 +1199,14 @@ export function useStemTransport(
       // already-paused bank as one bounded transaction, then seek all lanes
       // to the last accepted playhead after they are ready. This is not an
       // in-flight correction and must not change any accepted source IDs.
-      const poisoned=elements.some(element=>poisonedMedia.current.has(element));
-      if(poisoned){
+      if(ordinaryRequired){
+        stopClock();setPlaying(false);
+        for(const element of elements){element.pause();poisonedMedia.current.add(element);}
+        if(!ordinaryRecovery||Math.abs(playbackRate.current-1)>1e-6||keyShiftSemitones.current!==0||!context.current){
+          forcedPauseCue.current=positionRef.current;
+          throw Error("The retained stem bank cannot safely recover at this rate/key or with unverified source bytes. Restore original tempo/key and retry.");
+        }
+      }else if(poisoned){
         stopClock();setPlaying(false);
         const marker="native-reopen:"+request;
         for(const element of elements){
@@ -1212,9 +1238,9 @@ export function useStemTransport(
       const start = duration > 0 && positionRef.current >= duration - 0.01 ? 0 : positionRef.current;
       positionRef.current = start;
       setPosition(start);
-      if (exactNativePcmBank(playbackIds) && Math.abs(playbackRate.current - 1) <= 1e-6 && keyShiftSemitones.current === 0 && context.current) {
+      if ((ordinaryRecovery||exactNativePcmBank(playbackIds)) && Math.abs(playbackRate.current - 1) <= 1e-6 && keyShiftSemitones.current === 0 && context.current) {
         setNativePcmStatus("preparing"); setNativePcmNotice(null);
-        for (const element of elements) { element.pause(); element.currentTime = start; }
+        for (const element of elements) { element.pause(); if(!ordinaryRecovery)element.currentTime = start; }
         await liveLayers.current?.preparePausedStart(playbackIds);
         if (request !== playRequest.current) return;
         const audio = context.current;
@@ -1223,28 +1249,30 @@ export function useStemTransport(
           const seconds = frame / 44100;
           stopNativePcm(false);
           positionRef.current = seconds; setPosition(seconds);
-          for (const element of elements) element.currentTime = seconds;
+          for (const element of elements) if(!ordinaryRecovery)element.currentTime = seconds;
+          if(ordinaryRecovery)forcedPauseCue.current=seconds;
           if (error) setError(error instanceof Error ? error.message : "Native PCM playback stalled. Retry from the last complete window.");
           else setNativePcmEndCount(count => count + 1);
           pause();
         };
         const clock = new NativePcmBankClock(audio, (error, frame) => settlePcm(error, frame), () => settlePcm(null, clock.currentFrame()));
-        nativePcm.current = { clock, ids: [...playbackIds] };
+        nativePcm.current = { clock, ids: [...playbackIds],...(ordinaryRecovery?{ordinaryRecovery:true as const}:{}) };
         const lanes = playbackIds.map(id => {
           const graph = graphs.current[id]!;
           graph.mediaGate.gain.value = 0;
           return { id, url: "/api/assets/" + encodeURIComponent(id), input: graph.nativeBus };
         });
         try {
-          await clock.start(lanes, start);
+          await clock.start(lanes, start,ordinaryRecovery??undefined);
           if (request !== playRequest.current || nativePcm.current?.clock !== clock) { clock.stop(); return; }
           liveLayers.current?.sync(playbackIds);
-          for(const element of elements)poisonedMedia.current.delete(element);
+          if(!ordinaryRecovery)for(const element of elements)poisonedMedia.current.delete(element);
           setNativePcmStatus("shared"); setStarting(false); setPlaying(true);
           return;
         } catch (cause) {
           if (request !== playRequest.current || nativePcm.current?.clock !== clock) return;
           stopNativePcm(false);
+          if(ordinaryRecovery){forcedPauseCue.current=start;throw Error("Exact original stem recovery failed. Activate Play stems to retry. "+(cause instanceof Error?cause.message:""));}
           setNativePcmStatus("fallback");
           setNativePcmNotice(cause instanceof Error ? "Source correction disabled: " + cause.message : "Source correction disabled: shared PCM clock unavailable.");
         }
@@ -1326,7 +1354,7 @@ export function useStemTransport(
       );
       pause();
     }
-  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm,stopRecoveredLanes,stopClock]);
+  }, [applyInserts, applyMix, ensureGraph, playbackIds, masterVolume, pause, duration, setKeyShiftSemitones, settleSupersededRequest, playReadiness, exactNativePcmBank, stopNativePcm,stopRecoveredLanes,stopClock,rememberPoisonedOrdinaryBank]);
   replayCurrent.current = play;
 
   useEffect(() => {
@@ -1412,6 +1440,7 @@ export function useStemTransport(
       if(recoveredLanes.current.size){setError("More than one stem stopped during playback. Activate Play stems to retry.");pause();return;}
       const oldGate=graph.mediaGate.gain.value;
       poisonedMedia.current.add(element);
+      rememberPoisonedOrdinaryBank(playbackIds);
       graph.mediaGate.gain.value=0;
       // Stop only the divergent decoder; the peer clocks and faders remain
       // live. The exact source frames reopen on the shared context.
@@ -1436,6 +1465,7 @@ export function useStemTransport(
       });
     };
     const stopUntrustedBank=(cue:number)=>{
+      rememberPoisonedOrdinaryBank(playbackIds);
       for(const id of playbackIds){const element=media.current[id];if(element)poisonedMedia.current.add(element);}
       forcedPauseCue.current=cue;
       positionRef.current=cue;
@@ -1579,7 +1609,7 @@ export function useStemTransport(
     },50);
     clockId.current = requestAnimationFrame(tick);
     return ()=>{closed=true;clearInterval(driftTimer);for(const {element,listener} of endedListeners)element.removeEventListener("ended",listener);stopClock();};
-  }, [playbackIds, loop, pause, play, playing, seek, stopClock,duration,observeNativeBankClock]);
+  }, [playbackIds, loop, pause, play, playing, seek, stopClock,duration,observeNativeBankClock,rememberPoisonedOrdinaryBank]);
 
   useEffect(
     () => () => {

@@ -157,6 +157,208 @@ No subjective quality or reference-match claim. These results are an
 honest refusal improvement, not evidence that Stem.fm itself refuses or
 accepts this route.
 
+### SF-EXP-003 — variable native lead versus fixed electronic donor
+
+**Question:** Is a global 3:2 subdivision relationship sufficient to admit a
+rigid percussion donor over a live performance? Freeze Radiohead's
+*Weird Fishes / Arpeggi* original and full exact Deep four-role bank as lead.
+Select Gesaffelstein's *Hate or Glory* drums only (ABAA, SUP40). Then change
+only the donor to Kelela *Contact* (SUP42) as an independent controlled
+variation; do not tune the lead or manual timing.
+
+Reference normal search in authenticated UI displayed 153 BPM / D for
+Radiohead's track (different cover versions separate). The same recording
+edition remains unverified. The donor metadata above reports 103 BPM / Gm.
+Prior independent source measurements supported variable Radiohead pulse
+rather than a single fixed tempo. The Waveyard ordinary SUP40 production
+route returned 422: legacy 77.13 and 103.36 BPM imply 1.340 outside existing
+verified limit. The actual source-only independent original and isolated
+percussion diagnostic tested 20 fixed windows, with no contiguous accepted
+variable-anchor consensus. The projected lead 2× vs donor 3× rate would
+vary between 1.001 and 1.058 across measured windows. Donor source original
+corroborates ~309 BPM subdivision, but isolated donor drums do not establish
+stable whole-source 3× at the existing gate. Retained bass only supports
+a measured full-beat envelope in 5/20 windows; Other supports the doubled
+pulse in 12/20. These are separate selected-role evidence gaps. No automatic
+rate forced or external audio fetched. No listening verdict.
+
+**Hypothesis:** the displayed 153 BPM summarizes a variable performance;
+a rigid donor's subdivision can match its median but cannot define the
+changing lead clock or musical accents without independent ordinal and local
+phase evidence. Alternative: another legitimate meter choice may work, or
+the reference edition differs. Confidence high in source-specific diagnostic
+failure, low in Stem.fm's actual arrangement choice. A verified inverse map
+from stable donor to variable native lead is a different requirement from
+the existing donor-variable/lead-stable path. Preserve native vocals, bass
+and Other geometry and require actual complete rendered drum attacks and
+held-out phase across the introduction, ordinal transitions and tail before
+admitting it. Do not soften the ratio gate or hardcode 153/103.
+
+**Controlled donor variation SUP42 (Contact drums, same native lead):**
+ordinary unmodified product accepted 1.098x coarse placement and the complete
+5:38 arrangement. All exact sources/roles preserved; 14,911,488 frames,
+Keep/cold reopen/edit/restore/export succeeded, average 0.361 PCM16 levels.
+The actual prepared drum renderer was independently probed against the
+original native drum witness in 20 local variable-tempo windows. Only five
+qualified common full-beat witnesses (worst 196 ms), zero doubled-beat,
+eight triple-beat (worst 56 ms), and one quadruple-beat. A plausible 3:4
+polyrhythm could still be musical, but this is not verified and the candidate
+clearly lacks sustained measurable phase authority; do not call it musical
+success, or force a 0.83 rate based only on reference labels. Treat the
+difference from SUP40 as an ordinary admission-versus-refusal control.
+Human listening and genuine matched reference remain missing.
+
+### SF-EXP-004 — stable, longer percussion donor and native backing reprise
+
+**Question:** Can an independently measured steady donor clock improve
+the first and repeated retained native accompaniment when the donor drums
+outlast the singer? Libianca *People* lead, Gesaffelstein *Hate or Glory*
+donor drums only (ABAA, SUP41), both exact archived Deep four-role banks.
+No external reference output. User-facing ordinary product accepted and
+rendered 5:00.361 with the full vocal once and bass/Other reprise; 13,245,926
+frames, exact Keep/cold reopen/edit/restore/export, mean 0.349 PCM16 levels.
+The preview uses nominal 1.039996x drum duration, initial entry at zero
+and native backing reprise at 184.645079s. Full-source original and isolated
+drum doubled pulse agrees at 197.99 versus 205.99 BPM (physical 98.995 /
+102.995), so ratio 1.040406 is independently plausible. The actual prepared
+donor's qualified doubled-beat phase error rises from +45 to +107 ms
+before the native reprise; then approximately -90 to -51 ms, with a
+median absolute 69 ms across qualified windows. This diagnoses a possible
+drift **and** shared native restart error even though two global rates are
+close. No listening judgment; the repeated backing can be creative.
+
+The native bass/Other tails were quiet; Other's opening is active, so
+do not trim it. A separate clock-calibrated candidate may adjust the shared
+reprise with a positive gap and independently verify actual prepared drums'
+entry, rate and all retained-role phase across held-out windows. Never change
+the original vocalist, remove musical material, alter only one of the two
+native repeated roles, or accept a weaker full-beat relationship based on
+one good doubled subdivision. Existing drum entry fitter is restricted to
+unchanged native arrangement duration; this longer-donor case requires
+its own independently guarded shared backing reprise proof.
+
+**Exploratory candidate withheld:** actual prepared incoming PCM at measured
+1.040406x, entry approximately +42ms, common 212.742ms native backing gap
+after the quiet tails, yielded held-out qualified doubled-phase median
+78.9→6.1ms across 63 observations, no >15ms doubled regressions. But full
+beat witnesses had median 132.5→84.3ms across 70, worst 269.7→301.0ms
+and 31 regressions >15ms, concentrated after reprise. This is useful
+evidence of an ordinal/full-beat versus doubled-subdivision conflict, not
+an accepted timing map. Do not publish candidate, force the measured
+phase, or present as a better mashup. Investigate complementary bass/Other
+attacks and high/low drum accents at the reprise, independently verify actual
+prepared full-beat geometry on unrelated pairs, then integrate only if
+full arrangement improves without sacrificing half-beat coherence.
+
+**Independent attack-envelope challenge to the full-phase metric:** use
+alternate eight-beat windows to train a single drum entry and one common
+reprise gap from projected source onset correlations (fixed physical rate),
+then evaluate the actually prepared donor on disjoint held-out windows.
+This selected +40ms entry, 200ms shared gap. In 18 held-out first-pass
+windows, median three-band correlation with original native drum attack
+envelopes increased −0.105→0.450; in 11 separate held-out reprise windows
+−0.089→0.337. Measured low-band retained Bass correlation also increased
+−0.030→0.083 and 0.023→0.057; retained Other midband correlation
+−0.084→0.232 and −0.074→0.166. These are not calibrated taste scores,
+but distinct evidence beyond nearest beat/phase matching.
+Whole drum source actual preparation preserved attacks better: 34 matched,
+17 held out, timing median 45→10ms and P90 95→10ms, correlation
+.901→.939. No source-role identity changed; both Bass/Other repeat together;
+the original complete vocalist remains untouched. Independent per-role
+research render reconstructs the original ordinary baseline within
+0.271 PCM16 levels and produces a full alternate of 13,252,909 frames
+without clipping. The candidate is **not** an ordinary product decision,
+not saved/export accepted, and not proof of subjective improvement. The
+previous full-beat disagreement remains a real uncertainty; a level-matched
+blind research audition can test whether aggregate phase or actual attacks
+better predicts listener groove, before any general default behaviour.
+
+
+
+**Reference identity control:** the two archived LAB-07 The 27 Club × Hate
+or Glory reference files are not new independent comparators. Their decoded
+duration was 236.220 / 236.224s and zero-offset waveform correlation in
+six disjoint windows was .991–.999; both are effectively the same capture.
+Prior donor role/identity remained unverified. Do not inflate the reference
+count or retune based on it. Fresh same-role authorised recordings required.
+
+
+**SF-EXP-001 bank follow-up:** both exact Standard and independently produced
+Deep donor banks returned 422 for the same Admit It × Helicopter AABA route.
+At a diagnostic 134 BPM hypothesis, the first-quarter selected bass phase
+projected Standard errors 0/18.5/6.9/58.5 ms across four quarters, Deep
+0/15.2/9.0/17.8 ms. Deep improves this particular phase observation, but
+the final low-band bass phase strength remains weak (0.012), and neither
+bank's low-band full-rate witness establishes independent stable support.
+The broad/upper 268 subdivision does corroborate the meter ambiguity,
+not enough to trust bass timing, pitch or repeat geometry. Keep both
+refusals; no partial bank substitution, no selected-role stretch or render.
+
+### Official product documentation as a separate evidence class
+
+- [Key matching](https://help.stem.fm/articles/app-key-matching): documented
+  modes include closest Camelot compatibility, exact key matching, original
+  key preservation and automatic adjustment disabled. A visible distinction
+  between preservation and Off does not establish audible difference or
+  chord-aware scoring. Test role dependency and source pitch independently.
+- [Transition mode](https://help.stem.fm/articles/choosing-a-transition-mode):
+  modes choose longer, balanced or shorter sections and can reposition at
+  a mode change. This corroborates earlier playing-window observations, not
+  the paused-state mechanism or a guarantee of complete performances.
+- [DAW master track and badge](https://help.stem.fm/articles/starting-your-first-project-in-stem-daw):
+  product docs describe first-track master, per-song original→target tempo/key
+  badges and manual overrides affecting only that song. This is a potential
+  high-information observable for a user-authorised existing DAW project.
+  Do not infer the live player uses the same algorithm or that track-wide
+  key/tempo matching explains phrase selection. Prefer exact user-supplied
+  badges and authorized outputs to invented pitch/tempo measurements.
+
+### 31 Dec listener challenge: drum source texture is not a beat grid
+
+Three supplemental Waveyard-only auditions failed the owner's listening
+assessment. SUP33 (Tipsy native vocal/Bass/Other, People drums): both
+versions sound sporadic and hollow. SUP34 (Helicopter native
+vocal/Bass/Other, Lean On drums): rejected. SUP41 (People native
+vocal/Bass/Other, Hate or Glory drums): out of time/disconnected but
+the idea is more promising; no version preference established. None
+is a matched Stem.fm verdict, none counts as a listening win.
+
+Independent stereo fixed-band observations on the complete exact source
+estimates, normalized per accepted physical beat rather than seconds:
+
+| Case | Native / incoming prominent low impacts per beat | Other source evidence |
+| --- | --- | --- |
+| SUP33 | 1.069 / .236 | incoming low gaps P90 6.52 vs native 1.08 beats; same pattern in independent Standard isolated drums (.243 of native event density) |
+| SUP34 | 1.049 / .693 | relative to low-frequency power, donor 140–400 Hz body −9.54 dB, 2–8 kHz −10.52 dB versus native; four quarters corroborate |
+| SUP41 | .235 / .848 | donor has 3.60x the native low-frequency impact density; median relative phase improvement did not produce a listening success |
+
+The actual prepared SUP33 drums retained low impact counts and level
+within about 0.12 dB; selective high attacks did not change the
+underlying low rhythmic pattern. SUP34's prepared drums retain the
+same broad spectral contrast. Thus neither is evidence that more
+micro-timing correction will necessarily improve the arrangement. The
+S33 cross-model agreement supports source rhythm as a contributing
+explanation, not proof that either separation is perfect. S34 tonal
+contrast may arise from source production, role separation or both.
+No hypothesized drum technique/genre is inferred from these bands.
+
+Implement source-bound whole-performance stereo tone/density warning and
+explicit linked Drums+Bass audition option. This is musical decision
+context, not a reason to silently change the exact chosen stem. Native,
+incoming and retained role geometry must be bound to current verified
+identities. Compare four quarters and require persistent contrast; common
+gain and one changed section are negative controls. Product warnings are
+separate from persisted rendering. SUP43/44 controlled distinct lead and
+donor swaps can help test the specificity; no listening claims.
+
+The alternative configuration using both incoming drums and bass for
+SUP33 and SUP41 returned 422 in the ordinary route because the original
+and isolated pulses did not independently establish a common rhythm
+clock. Do not count harness success as accepted arrangements. Keep
+those refusals; investigate a cohesive full donor backing with the native
+vocal separately rather than forcing a mismatched pair. Any change of
+routing must be labeled as an alternative, not the same swap.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

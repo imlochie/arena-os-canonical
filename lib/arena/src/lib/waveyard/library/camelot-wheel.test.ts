@@ -170,3 +170,28 @@ test("optional vocal or backing audition focus ranks exact role evidence only wi
  assert.deepEqual(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"backing"}).map(r=>r.id),["low","unknown","high","wide"]);
  assert.match(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"vocal"})[0]!.vocalRoleLabel??"",/89% of active original/);
 });
+
+test("independent confident clock disagreement stays discoverable but is not advertised as a close fit",()=>{
+ const mk=(bpm:number)=>({bpm,bpmConfidence:.95,beatConfidence:.95,beatGridMs:Array.from({length:64},(_,i)=>Math.round(i*60000/bpm)),stemAssetId:"exact",sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),analysisEngine:"arena-js-stem-analysis",analysisEngineVersion:"test"});
+ const raw={musicalKey:"A minor",keyConfidence:.95,bpm:120,bpmConfidence:.90,beatConfidence:.9,isolatedDrumTempo:mk(90)};
+ const selected=discoverySourceEvidence(raw,{selectedDrumStemId:"exact"});
+ assert.equal(selected.bpm,120); // retain the observed full-mix label, not a guessed replacement tempo
+ assert.equal(describeDiscoveryTempo(lead,selected).tempo,"unknown");
+ assert.match(describeDiscoveryTempo(lead,selected).label,/120.*90|90.*120/);
+ const rows=rankCamelotDiscovery({lead,chosenCode:null,tracks:[{id:"conflict",title:"Conflicting",artist:"",...selected},candidate("close","A minor",.9,121,.9)]});
+ assert.deepEqual(rows.map(x=>x.id),["close","conflict"]); // never hide the creative option
+ assert.equal(describeDiscoveryTempo(selected,lead).tempo,"unknown");
+ const historical=discoverySourceEvidence(raw,{selectedDrumStemId:"old"});
+ assert.equal(describeDiscoveryTempo(lead,historical).tempo,"close");
+ const manual=discoverySourceEvidence(raw,{selectedDrumStemId:"exact",manualBpm:120});
+ assert.equal(describeDiscoveryTempo(lead,manual).tempo,"close");
+ assert.match(describeDiscoveryTempo(lead,manual).label,/\(set\)/);
+ const invalid=discoverySourceEvidence({...raw,isolatedDrumTempo:{...mk(90),beatGridMs:[0,1000]}},{selectedDrumStemId:"exact"});
+ assert.equal(describeDiscoveryTempo(lead,invalid).tempo,"close");
+ const sameFamily=discoverySourceEvidence({...raw,bpm:60,isolatedDrumTempo:mk(120)},{selectedDrumStemId:"exact"});
+ assert.equal(describeDiscoveryTempo(lead,sameFamily).tempo,"unknown");
+ assert.match(describeDiscoveryTempo(lead,sameFamily).label,/half|double|meter/i);
+ const weakHalf=discoverySourceEvidence({...raw,bpm:60,bpmConfidence:.3,isolatedDrumTempo:mk(120)},{selectedDrumStemId:"exact"});
+ assert.equal(describeDiscoveryTempo(lead,weakHalf).tempo,"close");
+ assert.equal(weakHalf.tempoSource,"isolated-drums"); // previously verified resolver remains respected
+});

@@ -1,3 +1,5 @@
+import {readVerifiedNativeRecoveryRange} from "../recovery-range";
+import {recoveryStemBinding} from "@workspace/arena/lib/waveyard/native-poisoned-bank-recovery";
 import { isUuid } from "@workspace/arena/lib/api/ids";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -120,6 +122,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (!asset) return Response.json({ error: "Audio asset not found." }, { status: 404 });
     await requireProjectRole(user.id, asset.projectId, "viewer");
     const search=new URL(request.url).searchParams;
+    if(search.has("nativeRecovery")){
+      let binding;try{binding=recoveryStemBinding(JSON.parse(search.get("nativeRecovery")!));}catch{}
+      if(!binding||!stem||stem.id!==binding.id||stem.sourceAssetId!==binding.sourceAssetId||stem.separationJobId!==binding.separationJobId||stem.stemType!==binding.role||
+        stem.checksumSha256!==binding.checksumSha256||stem.engine==="passthrough-unseparated"||stem.format!=="wav"||stem.codec!=="pcm_s16le"||stem.sampleRate!==44100||stem.channels!==2||
+        stem.fileSizeBytes!==binding.frames*4+44||stem.durationSeconds!==Math.round(binding.frames/44100))
+        return Response.json({error:"Native recovery source identity is no longer verified."},{status:409});
+      const localPath=getStorage().getLocalPath(stem.storageKey);
+      if(!localPath)return Response.json({error:"Exact local audio is unavailable for safe native recovery."},{status:422});
+      try{return await readVerifiedNativeRecoveryRange(localPath,binding,request.headers.get("range"),request.signal);}
+      catch{return Response.json({error:"Exact source bytes could not be verified for native recovery."},{status:422});}
+    }
     if(search.has("nativeClip")){
       if(!stem)return Response.json({error:"Prepared clips require a stem asset."},{status:400});
       return await preparedRoleRange(user.id,stem,search);

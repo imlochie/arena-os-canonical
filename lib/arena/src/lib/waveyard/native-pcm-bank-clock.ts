@@ -1,3 +1,4 @@
+import {validOrdinaryRecoveryBank,recoveryBindingKey,type OrdinaryRecoveryBank} from "./native-poisoned-bank-recovery";
 import { openPcm16WavRangeReader, type Pcm16WavRangeReader } from "./pcm16-wav-range-reader";
 
 /** Frame-bounded native playback for eligible, verified correction banks.
@@ -116,21 +117,26 @@ export class NativePcmBankClock {
     this.nextFrame = window.startFrame + window.frameCount;
   }
 
-  async start(lanes: readonly NativePcmLane[], positionSeconds: number): Promise<NativePcmClockStart> {
+  async start(lanes: readonly NativePcmLane[], positionSeconds: number,ordinaryRecovery?:OrdinaryRecoveryBank): Promise<NativePcmClockStart> {
     this.stop();
     const generation = this.generation;
     this.controller = new AbortController();
     const controller = this.controller;
     const deadline = setTimeout(() => controller.abort(), 10_000);
     try {
-      if (![5, 7].includes(lanes.length) || new Set(lanes.map(lane => lane.id)).size !== lanes.length || new Set(lanes.map(lane => lane.url)).size !== lanes.length
+      if ((ordinaryRecovery ? !validOrdinaryRecoveryBank(ordinaryRecovery)||JSON.stringify(lanes.map(l=>l.id).sort())!==JSON.stringify(ordinaryRecovery.stems.map(b=>b.id).sort()) : ![5,7].includes(lanes.length)) || new Set(lanes.map(lane => lane.id)).size !== lanes.length || new Set(lanes.map(lane => lane.url)).size !== lanes.length
         || lanes.some(lane => lane.input.context !== this.audio)) throw new Error("A complete distinct native PCM bank is required.");
       if (!Number.isFinite(positionSeconds) || positionSeconds < 0 || this.audio.state !== "running") throw new Error("Native PCM playback needs a running audio context and valid position.");
       this.lanes = [...lanes];
-      const readers = await Promise.all(lanes.map(lane => openPcm16WavRangeReader(lane.url, { fetch: this.fetcher, signal: this.requireGeneration(generation) })));
+      const readers = await Promise.all(lanes.map(lane => {
+        const binding=ordinaryRecovery?.stems.find(b=>b.id===lane.id);
+        if(ordinaryRecovery&&(!binding||lane.url!=="/api/assets/"+encodeURIComponent(binding.id)))throw new Error("Native recovery asset identity changed.");
+        const key=binding?recoveryBindingKey(binding):undefined;
+        return openPcm16WavRangeReader(key?lane.url+"?nativeRecovery="+encodeURIComponent(key):lane.url,{fetch:this.fetcher,signal:this.requireGeneration(generation),nativeRecoveryBinding:key});
+      }));
       this.requireGeneration(generation);
       const frames = readers[0]!.header.dataBytes / readers[0]!.header.blockAlign;
-      if (!Number.isSafeInteger(frames) || frames <= 0 || readers.some(({header:h}) => h.sampleRate !== SOURCE_RATE || h.channels !== 2 || h.blockAlign !== 4 || h.dataBytes / h.blockAlign !== frames)) throw new Error("Native PCM bank frame geometry disagrees.");
+      if (!Number.isSafeInteger(frames) || frames <= 0 || ordinaryRecovery&&frames!==ordinaryRecovery.stems[0]!.frames || readers.some(({header:h}) => h.sampleRate !== SOURCE_RATE || h.channels !== 2 || h.blockAlign !== 4 || h.dataBytes / h.blockAlign !== frames)) throw new Error("Native PCM bank frame geometry disagrees.");
       this.readers = readers;
       const splitter = this.audio.createChannelSplitter(lanes.length * 2);
       this.splitter = splitter;

@@ -26,6 +26,8 @@ export type Pcm16WavPlanes = {
 export type Pcm16WavRangeReaderOptions = {
   /** Maximum encoded PCM bytes accepted for any one frame-range request. Defaults to 1 MiB. */
   maxChunkBytes?: number;
+  /** Required only for checksum-bound explicit bank recovery. */
+  nativeRecoveryBinding?:string;
   /** Injectable fetch implementation, primarily for tests. */
   fetch?: typeof fetch;
   signal?: AbortSignal;
@@ -113,6 +115,7 @@ async function fetchRange(
   end: number,
   totalExpected: number | null,
   signal?: AbortSignal,
+  nativeRecoveryBinding?:string,
 ): Promise<{ bytes: Uint8Array; total: number }> {
   throwIfAborted(signal);
   const response = await awaitWithAbort(
@@ -124,6 +127,7 @@ async function fetchRange(
     void response.body?.cancel();
     throw new Error(`PCM16 WAV range request expected HTTP 206, received ${response.status}.`);
   }
+  if(nativeRecoveryBinding!==undefined&&response.headers.get("X-Waveyard-Native-Recovery")!==nativeRecoveryBinding){void response.body?.cancel();throw new Error("Native recovery source identity changed.");}
   const contentRange = parseHttpContentRange(response.headers.get("Content-Range"));
   if (
     !contentRange ||
@@ -154,7 +158,7 @@ export async function openPcm16WavRangeReader(
     throw new RangeError("maxChunkBytes must be a positive safe integer.");
   }
   const fetcher = options.fetch ?? fetch;
-  const headerResponse = await fetchRange(fetcher, url, 0, WAV_HEADER_BYTES - 1, null, options.signal);
+  const headerResponse = await fetchRange(fetcher, url, 0, WAV_HEADER_BYTES - 1, null, options.signal,options.nativeRecoveryBinding);
   const headerBytes = headerResponse.bytes;
   const headerBuffer = new ArrayBuffer(headerBytes.byteLength);
   new Uint8Array(headerBuffer).set(headerBytes);
@@ -170,7 +174,7 @@ export async function openPcm16WavRangeReader(
   ) {
     throw new Error("Unsupported or invalid PCM16 WAV header.");
   }
-  return createReader(url, header, fetcher, maxChunkBytes, options.signal);
+  return createReader(url, header, fetcher, maxChunkBytes, options.signal,options.nativeRecoveryBinding);
 }
 
 function createReader(
@@ -179,6 +183,7 @@ function createReader(
   fetcher: typeof fetch,
   maxChunkBytes: number,
   defaultSignal?: AbortSignal,
+  nativeRecoveryBinding?:string,
 ): Pcm16WavRangeReader {
   return {
     header,
@@ -205,7 +210,7 @@ function createReader(
 
       const byteStart = header.dataOffsetBytes + startFrame * header.blockAlign;
       const byteEnd = byteStart + byteLength - 1;
-      const { bytes } = await fetchRange(fetcher, url, byteStart, byteEnd, header.fileSizeBytes, signal);
+      const { bytes } = await fetchRange(fetcher, url, byteStart, byteEnd, header.fileSizeBytes, signal,nativeRecoveryBinding);
       throwIfAborted(signal);
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const planes = Array.from({ length: header.channels }, () => new Float32Array(frameCount));

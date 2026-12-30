@@ -519,7 +519,7 @@ export function nativeDirectionDecisionEvidence(reply:NativeAuditionPlanReply){
    b.sourceOffsetFrame+b.sourceDurationFrames<=r.preparedSourceFrames&&b.timelineStartFrame+b.durationFrames===plan.durationFrames;})&&
   backingRepeat.timelineFrame>=voice.entryFrame+.75*voice.preparedOutputFrames&&plan.durationFrames-backingRepeat.timelineFrame>=8*44100
   ?{repeatFrame:backingRepeat.timelineFrame,extensionFrames:plan.durationFrames-backingRepeat.timelineFrame,lastQuarterFraction:coverage.quarters[3]!}:null;
- const warnings=[...nativeWholePocketNotices(reply.warnings),...(reply.warnings??[]).filter(w=>typeof w==="string"&&(w.startsWith("Source groove context:")||w.startsWith("Vocal ending:")))];
+ const warnings=[...nativeWholePocketNotices(reply.warnings),...(reply.warnings??[]).filter(w=>typeof w==="string"&&(w.startsWith("Source groove context:")||w.startsWith("Drum texture contrast:")||w.startsWith("Vocal ending:")))];
  return {rate,vocalRepeat,backingRepeat,coverage,tail,harmony:nativeHarmonyNotice(plan.roles,reply.harmony),timing:voice&&Array.isArray(voice.passes)?nativeVocalTimingNotice(plan.roles):null,warnings:[...new Set(warnings)]};
 }
 

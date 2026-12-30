@@ -1,4 +1,5 @@
 "use client";
+import { ordinaryRecoveryBankFor } from "@workspace/arena/lib/waveyard/native-poisoned-bank-recovery";
 import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-bank-correction";
 
 
@@ -49,7 +50,7 @@ import {
   SessionSaveQueue,
 } from "@workspace/arena/lib/waveyard/library/session-save-queue";
 import Stem2Panel from "@/components/waveyard/stem2/Stem2Panel";
-import { discoverySourceEvidence,type DiscoveryEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
+import { discoverySourceEvidence, discoveryTempoConflict,type DiscoveryEvidence } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 import CamelotWheel from "./CamelotWheel";
 import SessionKeyMatchingControls from "./SessionKeyMatchingControls";
 import LiveStemSwapPicker, {
@@ -181,7 +182,7 @@ interface SessionTrackItem {
   queueItemId: string | null;
   track: { id: string; title: string; artist: string; durationSeconds: number };
   sourceAssetId: string | null;
-  stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number }>;
+  stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number; checksumSha256?:string;separationJobId?:string;pcmGeometry?:{frames:number;sampleRate:number;channels:number} }>;
   mixCorrectionAssetId: string | null;
   playback: { assetIds: string[]; kind: "stems" | "source" } | null;
   playbackPreference: "source" | "stems" | null;
@@ -903,6 +904,15 @@ export function getPersistedSwapSetup(
   };
 }
 
+/** Native, unchanged deck only: a kept clock, role swap or explicit tempo
+ * belongs to a different arrangement and cannot inherit the source conflict. */
+function nativeDeckDiscoveryConflict(item:SessionTrackItem|null,hasInstrumentalSwap:boolean,rate:number,kept:boolean,manual:boolean) {
+  if(!item||kept||hasInstrumentalSwap||rate!==1||manual)return undefined;
+  const playback=item.playback;
+  const drumId=playback?.kind==="stems"?item.stems.find(stem=>stem.stemType==="drums"&&playback.assetIds.includes(stem.id))?.id:null;
+  return discoveryTempoConflict(item.analysis,drumId);
+}
+
 function getStudioTrackReadiness(item: SessionTrackItem, library: LibraryTrackOption[]) {
   const separatedStems = item.stems.filter((stem) => stem.engine !== "passthrough-unseparated");
   if (separatedStems.length > 0) {
@@ -1187,7 +1197,8 @@ function SessionDeck({
   // the replacement is ready. In particular, a failed donor load must not
   // pause the source that is currently audible.
   const nativeCorrectionBanks = useMemo(() => [item, stagingTarget].flatMap(nativeCorrectionBankFor), [item, stagingTarget]);
-  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true);
+  const ordinaryRecoveryBanks = useMemo(() => [item,stagingTarget].flatMap(track=>{const bank=ordinaryRecoveryBankFor(track);return bank?[bank]:[];}),[item,stagingTarget]);
+  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const lead = preview ?? savedBlend;
   const comparing = !!lead;
@@ -1855,7 +1866,7 @@ function SessionDeck({
       data-role={active ? "current" : "next"}
     >
       {mediaNodes}
-      {item?.mixCorrectionAssetId && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? "Source reconstruction uses a shared sample clock." : transport.nativePcmStatus === "preparing" ? "Preparing the original stem clock." : transport.nativePcmNotice}</p>}
+      {(item?.mixCorrectionAssetId||transport.nativePcmStatus==="shared"||transport.nativePcmStatus==="preparing") && transport.nativePcmStatus !== "idle" && <p className="wy-deck-note" role="status" data-testid="native-pcm-status" data-clock={transport.nativePcmStatus}>{transport.nativePcmStatus === "shared" ? item?.mixCorrectionAssetId?"Source reconstruction uses a shared sample clock.":"Recovered original stems use a verified shared sample clock." : transport.nativePcmStatus === "preparing" ? "Preparing the original stem clock." : transport.nativePcmNotice}</p>}
       {savedBlend && previewError && <p role="alert">{previewError}</p>}
       {loadingLayers && <p className="wy-deck-note" role="status">Preparing live layers — the current audio keeps playing.</p>}
       {stagingTarget?.playback?.kind === "source" && (
@@ -5552,16 +5563,21 @@ export default function SessionExperience({
     || Math.abs(normalizeSessionPlaybackRate(playbackRate * currentSwapSetup.tempoMasterRate) - 1) < .00001);
   const nextKeyUsable = pitchPreserving
     || Math.abs(normalizeSessionPlaybackRate(playbackRate * nextSwapSetup.tempoMasterRate) - 1) < .00001;
+  const currentTempoConflict=useMemo(()=>nativeDeckDiscoveryConflict(currentItem,currentSwapSetup.hasInstrumentalSwap,currentSwapSetup.tempoMasterRate,!!savedClock||!!savedLead,currentItem!==null&&manualTempoCorrections[currentItem.track.id]!==undefined),
+    [currentItem,currentSwapSetup.hasInstrumentalSwap,currentSwapSetup.tempoMasterRate,savedClock,savedLead,manualTempoCorrections]);
+  const nextTempoConflict=useMemo(()=>nativeDeckDiscoveryConflict(nextItem,nextSwapSetup.hasInstrumentalSwap,nextSwapSetup.tempoMasterRate,!!nextItem?.transition.leadClock,nextItem!==null&&manualTempoCorrections[nextItem.track.id]!==undefined),
+    [nextItem,nextSwapSetup.hasInstrumentalSwap,nextSwapSetup.tempoMasterRate,manualTempoCorrections]);
   const currentDiscoveryEvidence = useMemo(() => ({
     key: leadKeyUsable ? leadEffectiveKey : null,
     keyConfidence: leadKeyUsable ? leadKeyConfidence : null,
     bpm: savedClock ? savedLead?.partnerBpm ?? null : currentSwapSetup.tempoMasterBpm,
     // The accepted alternate-lead map may vary over time. Do not rank it
     // as a verified single BPM merely because the original has that BPM.
-    bpmConfidence: savedClock ? null : currentSwapSetup.tempoMasterConfidence,
+    bpmConfidence: savedClock || currentTempoConflict ? null : currentSwapSetup.tempoMasterConfidence,
+    ...(currentTempoConflict?{tempoConflict:currentTempoConflict}:{}),
     manualTempo: !savedClock && currentItem !== null && currentSwapSetup.tempoMasterRate === 1
       && manualTempoCorrections[currentItem.track.id] !== undefined,
-  }), [leadKeyUsable,leadEffectiveKey,leadKeyConfidence,savedClock,savedLead,currentSwapSetup,currentItem,manualTempoCorrections]);
+  }), [leadKeyUsable,leadEffectiveKey,leadKeyConfidence,savedClock,savedLead,currentSwapSetup,currentItem,manualTempoCorrections,currentTempoConflict]);
   const nextDiscoveryEvidence = useMemo(() => ({
     key: nextItem && nextKeyUsable && !nextItem.transition.leadClock
       ? nextSwapSetup.fullBedDonorTrackId !== null
@@ -5574,8 +5590,9 @@ export default function SessionExperience({
         : nextSwapSetup.hasInstrumentalSwap ? null : nextNativeDeckKeyConfidence
       : null,
     bpm: nextItem?.transition.leadClock ? null : nextSwapSetup.tempoMasterBpm,
-    bpmConfidence: nextItem?.transition.leadClock ? null : nextSwapSetup.tempoMasterConfidence,
-  }), [nextItem,nextKeyUsable,nextSwapSetup,nextNativeDeckKey,nextKeyShift,nextNativeDeckKeyConfidence]);
+    bpmConfidence: nextItem?.transition.leadClock || nextTempoConflict ? null : nextSwapSetup.tempoMasterConfidence,
+    ...(nextTempoConflict?{tempoConflict:nextTempoConflict}:{}),
+  }), [nextItem,nextKeyUsable,nextSwapSetup,nextNativeDeckKey,nextKeyShift,nextNativeDeckKeyConfidence,nextTempoConflict]);
   const discoveryTracks = useMemo(() => {
     const backingChanges = new Set<string>(), drumChanges = new Set<string>(), vocalChanges=new Set<string>();
     for (const swap of session?.swaps ?? []) {

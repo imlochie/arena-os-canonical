@@ -113,6 +113,8 @@ export interface TrackStem {
   durationSeconds: number;
   /** Exact decoded PCM geometry when the stored canonical header is verified. */
   pcmGeometry?: StemPcmGeometry;
+  checksumSha256?: string;
+  separationJobId?: string;
 }
 
 export interface TrackAnalysis {
@@ -714,6 +716,7 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
       channels: stemAssets.channels,
       fileSizeBytes: stemAssets.fileSizeBytes,
       storageKey: stemAssets.storageKey,
+      checksumSha256: stemAssets.checksumSha256,
       separationJobId: stemAssets.separationJobId,
       model: stemAssets.model,
       createdAt: stemAssets.createdAt,
@@ -742,10 +745,10 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
   // to substitute the newer separation. Preserve current-bank compatibility.
   if(pinned?.historical && exactBankSeconds===null)return null;
   if(pin && !(await Promise.all(stemBank.map(stem=>storage.exists(stem.storageKey)))).every(Boolean))return null;
-  const toTrackStem = ({ id, stemType, engine, durationSeconds }: typeof stemRows[number]): TrackStem => {
+  const toTrackStem = ({ id, stemType, engine, durationSeconds, checksumSha256, separationJobId }: typeof stemRows[number]): TrackStem => {
     const pcmGeometry = geometries.get(id);
     return { id, stemType, engine, durationSeconds: pcmGeometry ? pcmGeometry.frames / pcmGeometry.sampleRate : durationSeconds,
-      ...(pcmGeometry ? { pcmGeometry } : {}) };
+      ...(pcmGeometry ? { pcmGeometry, ...(checksumSha256 && /^[a-f0-9]{64}$/.test(checksumSha256) ? {checksumSha256,separationJobId} : {}) } : {}) };
   };
   const visibleStemRows = stemBank.filter((stem) => stem.stemType !== "mix-correction").map(toTrackStem);
   const alternateStems = alternateRows.map(toTrackStem);

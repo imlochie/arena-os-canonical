@@ -54,8 +54,11 @@ export type DiscoveryEvidence = {
   bpmConfidence?: number | null;
   manualTempo?: boolean;
   tempoSource?: "isolated-drums" | "full-mix";
+  /** Independently confident, exact selected drum and full-mix estimates disagree. */
+  tempoConflict?: DiscoveryTempoConflict;
   vocalRole?: DiscoveryVocalRoleEvidence | null;
 };
+export type DiscoveryTempoConflict = { mixedBpm:number; isolatedBpm:number; relation:"half-double"|"disagree" };
 export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
 export type DiscoveryRoleFocus = "any" | "vocal" | "backing";
@@ -77,6 +80,11 @@ const validBpm = (value: number | null | undefined): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 40 && value <= 300;
 
 export function describeDiscoveryTempo(lead: DiscoveryEvidence, candidate: DiscoveryEvidence): { tempo: DiscoveryTempo; label: string } {
+  const conflict=lead.tempoConflict??candidate.tempoConflict;
+  if(conflict){
+    const mixed=Math.round(conflict.mixedBpm*10)/10,drums=Math.round(conflict.isolatedBpm*10)/10;
+    return {tempo:"unknown",label:`${lead.tempoConflict?"Current rhythm: ":""}${conflict.relation==="half-double"?"Half/double meter uncertain":"Tempo estimates disagree"} (${mixed} vs ${drums} BPM) · audition`};
+  }
   if (!validBpm(lead.bpm) || !validBpm(candidate.bpm)
     || !hasDiscoveryConfidence(lead.bpmConfidence) || !hasDiscoveryConfidence(candidate.bpmConfidence)) {
     return { tempo: "unknown", label: "Tempo uncertain" };
@@ -165,6 +173,20 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   return result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.roleOrder - b.roleOrder || a.index - b.index).map(x => x.row);
 }
 
+/** A strong independent isolated drum estimate can contradict an already
+ * confident mixed estimate even when the live playback resolver reasonably
+ * keeps its current master. Discovery must not turn that conflict into a
+ * confident recommendation. Reuse the actual isolated validator and previous
+ * selected-tempo rules; never infer a missing tempo or alter the player clock. */
+export function discoveryTempoConflict(analysis:Partial<LiveTempoAnalysisInput>|null|undefined,selectedDrumStemId:string|null|undefined):DiscoveryTempoConflict|undefined{
+  if(!analysis||!validBpm(analysis.bpm)||!hasDiscoveryConfidence(analysis.bpmConfidence))return undefined;
+  const isolated=bindIsolatedDrumTempoToStem({bpm:null,isolatedDrumTempo:analysis.isolatedDrumTempo},selectedDrumStemId).isolatedDrumTempo;
+  if(!isolated||!(/^[a-f0-9]{64}$/.test(isolated.sourceChecksumSha256)&&/^[a-f0-9]{64}$/.test(isolated.stemChecksumSha256))||isolated.sourceChecksumSha256===isolated.stemChecksumSha256)return undefined;
+  const checked=selectLiveTempoAnalysis({bpm:null,isolatedDrumTempo:isolated});
+  if(checked.evidenceSource!=="isolated-drums"||!validBpm(checked.bpm)||!hasDiscoveryConfidence(checked.bpmConfidence)||Math.abs(checked.bpm-analysis.bpm)/analysis.bpm<=.04)return undefined;
+  return {mixedBpm:analysis.bpm,isolatedBpm:checked.bpm,relation:isHalfDoubleTempoPair(analysis.bpm,checked.bpm)?"half-double":"disagree"};
+}
+
 /** A not-yet-playing queue/library row must not borrow its original key or
  * tempo for an independently assembled backing. The active decks supply
  * their actual resolved reference separately. */
@@ -185,11 +207,13 @@ export function discoverySourceEvidence(
       isolatedDrumTempo:analysis.isolatedDrumTempo,
     },input.selectedDrumStemId))
     : null;
+  const tempoConflict=tempoAvailable&&!manual?discoveryTempoConflict(analysis,input.selectedDrumStemId):undefined;
   return {key:keyAvailable?analysis?.musicalKey??null:null,
     keyConfidence:keyAvailable?analysis?.keyConfidence??null:null,
     bpm:tempoAvailable?(manual?input.manualBpm!:selected?.bpm??null):null,
-    bpmConfidence:tempoAvailable?(manual?1:selected?.bpmConfidence??null):null,
+    bpmConfidence:tempoAvailable?(manual?1:tempoConflict?null:selected?.bpmConfidence??null):null,
     manualTempo:manual,
+    ...(tempoConflict?{tempoConflict}:{}),
     tempoSource:!manual?selected?.evidenceSource:undefined,
     vocalRole:input.vocalsChanged||input.keptClock?null:boundDiscoveryVocalRole(analysis?.vocalRoleCoverage,input.selectedVocalStemId)};
 }

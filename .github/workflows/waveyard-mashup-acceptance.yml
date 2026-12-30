@@ -125,6 +125,10 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/ordinary-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-lead-role-clock.test.ts \
             ../lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts \
+            ../lib/arena/src/lib/waveyard/native-poisoned-bank-recovery.test.ts \
+            ../lib/arena/src/lib/waveyard/native-pcm-ordinary-recovery.test.ts \
+            ../artifacts/api-server/src/imported/assets/recovery-range.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-drum-role-contrast.test.ts \
             ../lib/arena/src/lib/waveyard/studio/drum-texture-context.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-source-attack-gain.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-structured-rhythm-geometry.test.ts \
@@ -179,11 +183,12 @@ jobs:
           evidence="$PWD/generated-artifacts/mashup-linux"
           mkdir -p "$evidence"
           scripts/node_modules/.bin/tsx --test --test-reporter=tap --test-force-exit \
-            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard|backing bank comparison measures exact Standard' \
+            --test-name-pattern='restoring a fitted version rebinds|kept alternate lead derives.*Standard|backing bank comparison measures exact Standard|native ordinary recovery serves exact authorized' \
             lib/arena/src/lib/waveyard/library/service.test.ts 2>&1 | tee "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - restoring a fitted version rebinds' "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - kept alternate lead derives.*Standard' "$evidence/kept-lead-db.txt"
           grep -qE '^ok [0-9]+ - backing bank comparison measures exact Standard' "$evidence/kept-lead-db.txt"
+          grep -qE '^ok [0-9]+ - native ordinary recovery serves exact authorized' "$evidence/kept-lead-db.txt"
           grep -qE '^# fail 0$' "$evidence/kept-lead-db.txt"
 
       # The route that serves the Studio. Runs its synthetic fixture path and

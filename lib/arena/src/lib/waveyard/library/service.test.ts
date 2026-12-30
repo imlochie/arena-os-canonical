@@ -7583,3 +7583,36 @@ test("discovery vocal-role coverage remains bound to the exact selected bank",as
   assert.equal((await sessionService.sessionTrackAnalysis(ownerId,track.id))?.vocalRoleCoverage??null,null);
   const old=await service.getTrack(ownerId,track.id,{trackId:track.id,stemAssetIds:mdx.map(s=>s.id),mixCorrectionAssetId:null});assert.equal(old?.analysis?.vocalRoleCoverage?.stemAssetId,oldVocal.id,"explicit historical bank retains only its own proof");
 });
+
+test("native ordinary recovery serves exact authorized local PCM ranges and refuses stale or changed bytes",async()=>{
+ const owner=(await import("../local-context")).LOCAL_OWNER_ID;
+ const {encodeWav16}=await import("../mixer/synth");
+ const {recoveryBindingKey}=await import("../native-poisoned-bank-recovery");
+ const route=await import(new URL("../../../../../../artifacts/api-server/src/imported/assets/[id]/route.ts",import.meta.url).href);
+ const sr=44100,frames=sr*2,roles=["vocals","drums","bass","other","guitar","piano"] as const;
+ const [project]=await db.db.insert(schema.projects).values({ownerId:owner,title:"Ordinary recovery range diagnostic",kind:"studio"}).returning();
+ const sum=new Float32Array(frames*2);
+ const make=(j:number)=>Float32Array.from({length:frames*2},(_,i)=>.04*Math.sin(2*Math.PI*(83+j*67)*Math.floor(i/2)/sr)*(i%2?-1:1));
+ const native=roles.map((_,i)=>make(i));for(const lane of native)for(let i=0;i<sum.length;i++)sum[i]!+=lane[i]!;
+ const stored=async(role:string,pcm:Float32Array)=>{const bytes=encodeWav16(pcm,sr),file=path.join(root!,"recovery-"+randomUUID()+".wav"),storageKey="native-recovery/"+project.id+"/"+role+".wav";writeFileSync(file,bytes);await getStorage().putFile(storageKey,file,"audio/wav");return {bytes,storageKey,checksumSha256:createHash("sha256").update(bytes).digest("hex"),fileSizeBytes:bytes.length};};
+ const raw=await stored("source",sum);
+ const [source]=await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:"Recovery diagnostic.wav",mimeType:"audio/wav",storageKey:raw.storageKey,checksumSha256:raw.checksumSha256,fileSizeBytes:raw.fileSizeBytes,durationSeconds:2,sampleRate:sr,channels:2,codec:"pcm_s16le"}).returning();
+ const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"native-recovery:"+randomUUID(),model:"deep_6s",metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256}),requestedDevice:"cpu",completedAt:new Date()}).returning();
+ for(const [i,role] of roles.entries()){
+  const f=await stored(role,native[i]!);
+  const [stem]=await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:role,engine:"demucs",model:"diagnostic",modelVersion:"1",storageKey:f.storageKey,checksumSha256:f.checksumSha256,fileSizeBytes:f.fileSizeBytes,durationSeconds:2,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"}).returning();
+  const binding={id:stem.id,sourceAssetId:source.id,separationJobId:job.id,role,checksumSha256:f.checksumSha256,frames},from=44+sr*4,to=from+399;
+  const request=(b:object,range:string)=>route.GET(new Request("http://localhost/api/assets/"+stem.id+"?nativeRecovery="+encodeURIComponent(JSON.stringify(b)),{headers:{Range:range}}),{params:Promise.resolve({id:stem.id})});
+  const r=await request(binding,`bytes=${from}-${to}`);assert.equal(r.status,206,await r.clone().text());
+  assert.equal(r.headers.get("X-Waveyard-Native-Recovery"),recoveryBindingKey(binding));
+  assert.deepEqual(new Uint8Array(await r.arrayBuffer()),f.bytes.slice(from,to+1));
+  assert.equal((await request({...binding,checksumSha256:"f".repeat(64)},`bytes=${from}-${to}`)).status,409);
+  assert.equal((await request({...binding,role:role==="vocals"?"bass":"vocals"},`bytes=${from}-${to}`)).status,409);
+  assert.equal((await request(binding,"bytes=0-99999999")).status,422);
+  const local=getStorage().getLocalPath(f.storageKey);assert(local);
+  const changed=Uint8Array.from(f.bytes);changed[from]=changed[from]!^1;writeFileSync(local,changed);
+  assert.equal((await request(binding,`bytes=${from}-${to}`)).status,422);
+  writeFileSync(local,f.bytes);
+  const retry=await request(binding,`bytes=${from}-${to}`);assert.equal(retry.status,206);assert.deepEqual(new Uint8Array(await retry.arrayBuffer()),f.bytes.slice(from,to+1));
+ }
+});
