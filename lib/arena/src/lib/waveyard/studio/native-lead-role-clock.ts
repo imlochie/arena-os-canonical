@@ -67,6 +67,8 @@ export type NativeRolePlacement={
  entryFrame:number;
  restartGapFrames?:number;
  vocalEndingGapFrames?:number;
+ /** Explicit structural partial-vocal outro, separate from a short ending. */
+ vocalStructuralOutroGapFrames?:number;
  /** Explicit user-selected complete-vocal-only arrangement. */
  vocalPlayOnce?:true;
  /** Automatic terminal prefix removal, preserving every complete pass. */
@@ -93,6 +95,7 @@ export type NativeRoleClockPlan={
  nativeVocalGrooveOpening?:import("./native-vocal-groove-opening-geometry").VocalGrooveOpeningProof;
  nativeVocalBreakdownOpening?:import("./native-vocal-breakdown-opening-geometry").NativeVocalBreakdownOpeningProof;
  nativeVocalEnding?:import("./native-vocal-ending-geometry").NativeVocalEndingProof;
+ nativeStructuralVocalOutro?:import("./native-structural-vocal-outro-geometry").StructuralVocalOutroProof;
  nativeDrumQuietTail?:import("./native-drum-quiet-tail-geometry").NativeDrumQuietTailProof;
  nativeVocalBackingTiming?:import("./native-vocal-loop-timing-geometry").NativeVocalBackingTiming;
  nativeDrumAttackProof?:BoundDrumAttackProof;

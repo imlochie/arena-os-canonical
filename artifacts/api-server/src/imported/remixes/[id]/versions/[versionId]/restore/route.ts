@@ -80,9 +80,12 @@ export async function POST(
     const rawMaps=rawSnapshot?.mashupPlan?.clipTimingMaps;
     const requiredKept=rawSnapshot?.mashupPlan?.requiredKeptLeadClipIds;
     const requiredQuiet=rawSnapshot?.mashupPlan?.requiredSelectedVocalQuietClipIds;
-    if(rawMaps!==undefined||requiredKept!==undefined||requiredQuiet!==undefined||rawSnapshot?.mashupPlan?.selectedVocalQuietReplay!==undefined||rawSnapshot?.mashupPlan?.selectedVocalQuietReplaySha256!==undefined){
+    const structural=rawSnapshot?.mashupPlan;
+    if(structural?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
+      return Response.json({error:"Stored structural vocal outro fingerprint is invalid."},{status:422});
+    if(structural?.nativeRolePlan?.nativeStructuralVocalOutro!==undefined||structural?.structuralVocalOutroSha256!==undefined||structural?.requiredStructuralVocalOutroClipIds!==undefined||rawMaps!==undefined||requiredKept!==undefined||requiredQuiet!==undefined||rawSnapshot?.mashupPlan?.selectedVocalQuietReplay!==undefined||rawSnapshot?.mashupPlan?.selectedVocalQuietReplaySha256!==undefined){
       const {parseSavedClipTimingMaps}=await import("@workspace/arena/lib/waveyard/studio/local-tempo-map");
-      if(!parseSavedClipTimingMaps(rawMaps,new Set(state.tracks.flatMap(t=>t.clips.flatMap(c=>c.id?[c.id]:[]))),requiredKept,requiredQuiet,{receipt:rawSnapshot?.mashupPlan?.selectedVocalQuietReplay,receiptSha256:rawSnapshot?.mashupPlan?.selectedVocalQuietReplaySha256}))
+      if(!parseSavedClipTimingMaps(rawMaps,new Set(state.tracks.flatMap(t=>t.clips.flatMap(c=>c.id?[c.id]:[]))),requiredKept,requiredQuiet,{receipt:rawSnapshot?.mashupPlan?.selectedVocalQuietReplay,receiptSha256:rawSnapshot?.mashupPlan?.selectedVocalQuietReplaySha256},{plan:structural?.nativeRolePlan,sha256:structural?.structuralVocalOutroSha256,ids:structural?.requiredStructuralVocalOutroClipIds}))
         return Response.json({error:"Stored accepted lead timing bindings are missing or invalid."},{status:422});
     }
     if(rawMaps!==undefined){

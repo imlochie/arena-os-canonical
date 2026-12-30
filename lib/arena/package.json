@@ -537,6 +537,7 @@
     "./lib/waveyard/studio/native-manual-vocal-cue": "./src/lib/waveyard/studio/native-manual-vocal-cue.ts",
     "./lib/waveyard/studio/native-automatic-vocal-outro-geometry": "./src/lib/waveyard/studio/native-automatic-vocal-outro-geometry.ts",
     "./lib/waveyard/studio/native-automatic-vocal-outro": "./src/lib/waveyard/studio/native-automatic-vocal-outro.ts",
+    "./lib/waveyard/studio/native-structural-vocal-outro": "./src/lib/waveyard/studio/native-structural-vocal-outro.ts",
     "./lib/waveyard/studio/native-tonal-outro": "./src/lib/waveyard/studio/native-tonal-outro.ts",
     "./lib/waveyard/studio/native-tonal-outro-geometry": "./src/lib/waveyard/studio/native-tonal-outro-geometry.ts",
     "./lib/waveyard/studio/native-drum-pulse-conflict": "./src/lib/waveyard/studio/native-drum-pulse-conflict.ts",

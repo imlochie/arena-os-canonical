@@ -1,3 +1,5 @@
+import {validateStructuralVocalOutro} from "./native-structural-vocal-outro-geometry";
+import {verifyStructuralVocalOutroAudio,verifyStructuralVocalOutroBacking} from "./native-structural-vocal-outro";
 import {automaticVocalOutroProofMatches} from "./native-automatic-vocal-outro-geometry";
 import {verifyCompleteVocalOutroAudio,verifyCompleteVocalOutroBacking} from "./native-automatic-vocal-outro";
 import {validateNativeMelodicPairRepeat} from "./native-melodic-pair-repeat-geometry";
@@ -87,6 +89,7 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
  if(placement.native&&placement.drumQuietTailGapFrames!==undefined)throw Error("Native role cannot omit its ending.");
  if(placement.vocalPlayOnce!==undefined&&!validVocalPlayOncePlacement(placement,frames))throw Error("Invalid complete vocal outro.");
  if(placement.native&&placement.vocalCompletePassesOutro!==undefined)throw Error("Native role cannot omit a terminal prefix.");
+ if(placement.native&&placement.vocalStructuralOutroGapFrames!==undefined)throw Error("Native role cannot have a structural vocal outro.");
  if(placement.native&&placement.vocalEndingGapFrames!==undefined)throw Error("Native role cannot have a vocal ending gap.");
  if(placement.native){
   const backingGap=placement.nativeBackingRestartGapFrames??0;
@@ -147,7 +150,8 @@ export function renderNativeRoleTrack(placement:NativeRolePlacement, source:Nati
   out.set(slice,p.timelineStartFrame*2);
   next=p.timelineStartFrame+p.durationFrames;
  }
- if(placement.vocalEndingGapFrames!==undefined){if(next!==frames-placement.vocalEndingGapFrames||!verifyVocalEndingAudio(placement,frames,source.pcm,fitted))throw Error("Unverified vocal ending gap.");}
+ if(placement.vocalStructuralOutroGapFrames!==undefined){if(next!==frames-placement.vocalStructuralOutroGapFrames||!verifyStructuralVocalOutroAudio(placement,frames,source.pcm,fitted))throw Error("Unverified structural vocal outro.");}
+ else if(placement.vocalEndingGapFrames!==undefined){if(next!==frames-placement.vocalEndingGapFrames||!verifyVocalEndingAudio(placement,frames,source.pcm,fitted))throw Error("Unverified vocal ending gap.");}
  else if(placement.drumQuietTailGapFrames!==undefined){if(next!==frames-placement.drumQuietTailGapFrames||!verifyQuietDrumTailAudio(placement,frames,fitted))throw Error("Unverified quiet drum ending.");}
  else if(placement.vocalCompletePassesOutro!==undefined){if(next!==placement.entryFrame+placement.vocalCompletePassesOutro*placement.preparedOutputFrames||!verifyCompleteVocalOutroAudio(placement,frames,source.pcm,fitted))throw Error("Unverified complete vocal passes outro.");}
  else if(placement.vocalPlayOnce===true){if(!validVocalPlayOncePlacement(placement,frames)||next!==placement.entryFrame+placement.preparedOutputFrames)throw Error("Invalid complete vocal outro.");}
@@ -170,6 +174,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if((plan.nativeCompleteVocalOutro!==undefined||plan.roles.some(r=>r.vocalCompletePassesOutro!==undefined))&&!automaticVocalOutroProofMatches(plan,plan.nativeCompleteVocalOutro))throw Error("Invalid verified complete vocal passes outro.");
  if((plan.nativeVocalPlayOnce!==undefined||plan.roles.some(r=>r.vocalPlayOnce!==undefined))&&!validateNativeVocalPlayOnce(plan))throw Error("Invalid complete vocal outro plan.");
  if((plan.nativeDrumQuietTail||plan.roles.some(r=>r.drumQuietTailGapFrames!==undefined))&&!validateNativeDrumQuietTailGeometry(plan))throw Error("Invalid verified drum quiet ending.");
+ if((plan.nativeStructuralVocalOutro||plan.roles.some(r=>r.vocalStructuralOutroGapFrames!==undefined))&&!validateStructuralVocalOutro(plan))throw Error("Invalid structural vocal outro plan.");
  if((plan.nativeVocalEnding||plan.roles.some(r=>r.vocalEndingGapFrames!==undefined))&&!validateNativeVocalEndingGeometry(plan))throw Error("Invalid verified vocal ending.");
  if(plan.nativeVocalBackingTiming&&!validateNativeVocalLoopTiming(plan))throw Error("Invalid verified vocal/backing timing.");
  if(plan.nativeExtendedVocalEntry&&!validateNativeExtendedVocalEntry(plan))throw Error("Invalid verified extended vocal entry.");
@@ -217,9 +222,10 @@ function verifyTripletRestartSource(plan:NativeRoleClockPlan,stems:readonly Nati
 }
 export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleRenderResult{
  if(!verifyCompleteVocalOutroBacking(plan,stems))throw Error("The measured complete-vocal outro no longer matches its backing.");
+ if(!verifyStructuralVocalOutroBacking(plan,stems))throw Error("The structural vocal outro no longer matches its backing.");
  verifyTripletRestartSource(plan,stems);
  if(!verifyNativeMelodicPairRepeatSources(plan,stems))throw Error("The verified melodic pair repeat no longer matches its source edges.");
- if(plan.deepVocalBalance?.status==="applied"||plan.nativeTonalOutroFade)throw Error("Native role automation requires the exact static renderer.");
+ if(plan.deepVocalBalance?.status==="applied"||plan.nativeTonalOutroFade||plan.nativeStructuralVocalOutro)throw Error("Native role automation requires the exact static renderer.");
  if(plan.nativeStructuredRhythm||plan.nativeDrumLeadIn!==undefined)throw Error("Rhythm lead-in support requires the exact static renderer.");
  const roles=verifiedPhysicalRoles(plan);
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
@@ -245,6 +251,7 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
  * and preserve the final source samples, including the end of the lead. */
 export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],onPrepared?:PreparedRoleObserver){
  if(!verifyCompleteVocalOutroBacking(plan,stems))throw Error("The measured complete-vocal outro no longer matches its backing.");
+ if(!verifyStructuralVocalOutroBacking(plan,stems))throw Error("The structural vocal outro no longer matches its backing.");
  verifyTripletRestartSource(plan,stems);
  if(!verifyNativeMelodicPairRepeatSources(plan,stems))throw Error("The verified melodic pair repeat no longer matches its source edges.");
  if(!validateNativeStructuredRhythm(plan))throw Error("Invalid structured rhythm evidence.");
@@ -261,6 +268,7 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
  const fadeEvaluate=fade?nativeVolumeEvaluator(nativeTonalOutroAutomation(fade),1):null;
  const fadeDelta=fade?new Float32Array((plan.durationFrames-fadeAt)*2):null;
  const sum=new Float32Array(plan.durationFrames*2);
+ let structuralPrior:{startFrame:number;prior:Float32Array;current:Float32Array}|null=null;
  if(plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningSource(plan,stems))throw Error("The measured backing opening no longer matches its source.");
  for(const role of verifiedPhysicalRoles(plan)){
    const p=plan.roles.find(r=>r.role===role);
@@ -268,7 +276,17 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    if(!p||matches.length!==1||p.native&&p.sourceId!==plan.leadSourceId)throw Error("Invalid selected role.");
    if(plan.nativeVocalBackingTiming&&p.native&&!quietNativeVocalLoopJoin(matches[0]!.pcm))throw Error("The selected backing restart edges are not quiet.");
    if(plan.nativeDrumQuietTail&&p.native&&!verifyRetainedDrumTailSource(p,matches[0]!))throw Error("Native ending is no longer quiet.");
-   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");if(fade&&!verifyFittedTonalOutroPreparedRole(plan,r,prepared))throw Error("The prepared melodic group no longer verifies the measured outro cut.");if(!verifyNativeMelodicPairRepeatPrepared(plan,r,prepared))throw Error("The prepared melodic pair repeat no longer matches its measured quiet edges.");onPrepared?.(r,prepared);});
+   const pcm=renderNativeRoleTrack(p,matches[0]!,plan.durationFrames,(r,prepared)=>{if(r.role==="vocals"&&plan.nativeVocalGrooveOpening&&!verifyVocalGrooveOpeningOutput(plan,prepared))throw Error("The prepared vocal no longer matches its measured opening.");if(r.role==="drums"&&fade&&!verifyTonalOutroPreparedDrum(plan,prepared))throw Error("The prepared donor no longer verifies its quiet outro.");if(fade&&!verifyFittedTonalOutroPreparedRole(plan,r,prepared))throw Error("The prepared melodic group no longer verifies the measured outro cut.");if(!verifyNativeMelodicPairRepeatPrepared(plan,r,prepared))throw Error("The prepared melodic pair repeat no longer matches its measured quiet edges.");
+    if(r.role==="vocals"&&plan.nativeStructuralVocalOutro){
+      const proof=plan.nativeStructuralVocalOutro;
+      if(!verifyStructuralVocalOutroAudio(r,plan.durationFrames,matches[0]!.pcm,prepared,proof))throw Error("The structural vocal outro no longer matches its measured source.");
+      const last=r.passes.at(-1)!,start=Math.max(0,last.durationFrames-Math.ceil(.008*44100)-1);
+      const extent={sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,timelineStartFrame:last.timelineStartFrame,clipFrames:last.durationFrames,pitchSemitones:0,taper:true};
+      const prior=cropPreparedRole(prepared,{...extent,clipFrames:proof.oldPreparedCutFrame},start,proof.oldPreparedCutFrame),current=cropPreparedRole(prepared,extent,start,last.durationFrames);
+      if(!prior||!current)throw Error("The original vocal tail could not verify unchanged master headroom.");
+      structuralPrior={startFrame:last.timelineStartFrame+start,prior,current};
+    }
+    onPrepared?.(r,prepared);});
    const support=intro.find(l=>l.role===role);
    if(support){
      const native=stems.filter(s=>s.role===support.role&&s.sourceId===support.nativeSourceId);
@@ -288,7 +306,13 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
  for(const lane of intro){const native=stems.find(s=>s.role===lane.role&&s.sourceId===lane.nativeSourceId)!;addNativeRhythmIntro(sum,lane,native,plan.groupBalance?.volume.vocals??1);}
  // Never increase the master because the final fade removed the previous
  // loudest tail. Preserve the original gain and earlier mix when possible.
- const priorPeakDb=fadeDelta?truePeakDb(sum,44100):null;
+ let priorPeakDb=fadeDelta?truePeakDb(sum,44100):null;
+ if(plan.nativeStructuralVocalOutro){
+   if(!structuralPrior)throw Error("The original structural vocal tail was not prepared.");
+   const old=Float32Array.from(sum),{startFrame,prior,current}=structuralPrior as {startFrame:number;prior:Float32Array;current:Float32Array};
+   for(let i=0;i<prior.length;i++)old[startFrame*2+i]+=prior[i]!-(current[i]??0);
+   priorPeakDb=truePeakDb(old,44100);
+ }
  if(fadeDelta)for(let i=0;i<fadeDelta.length;i++)sum[fadeAt*2+i]!+=fadeDelta[i]!;
  const peakDb=Math.max(priorPeakDb??-Infinity,truePeakDb(sum,44100));
  // Match the precision stored by the existing worker's volume filter.

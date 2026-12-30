@@ -45,7 +45,8 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
   let map:PersistedClipTempoMap|undefined;
   try {
     const plan=JSON.parse(version?.snapshot??"{}").mashupPlan;
-    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds,plan?.requiredSelectedVocalQuietClipIds,{receipt:plan?.selectedVocalQuietReplay,receiptSha256:plan?.selectedVocalQuietReplaySha256})?.get(clipId);
+    if(plan?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(plan.nativeRolePlan??null)).digest("hex")!==plan.structuralVocalOutroSha256)throw Error("Invalid structural outro fingerprint.");
+    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds,plan?.requiredSelectedVocalQuietClipIds,{receipt:plan?.selectedVocalQuietReplay,receiptSha256:plan?.selectedVocalQuietReplaySha256},{plan:plan?.nativeRolePlan,sha256:plan?.structuralVocalOutroSha256,ids:plan?.requiredStructuralVocalOutroClipIds})?.get(clipId);
   }catch{}
   if(!map?.preparedRole||!original||original.projectId!==stem.projectId||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
     !row.clip.tempoSyncEnabled||row.clip.sourceRate!==null||row.clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||

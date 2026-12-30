@@ -949,6 +949,50 @@ corroborated source rate, not complete musical compatibility. Confidence:
 high in the measured source family's physical correction, low in
 cross-song placement, no listening acceptance.
 
+## EXP-034 — guarded natural partial-repeat ending
+
+S66 Lean On × Joji had an active interruption after its complete first
+vocal performance, with no independently quiet short boundary inside
+the existing 800-ms correction limit and no eligible complete-pass
+outro (the alternative instrumental tail would exceed 60 seconds).
+Neither the existing short correction nor complete-performance outro
+thresholds were widened. The explicit automatic-ending option now
+allows a separate structural partial-repeat choice, only over verified
+original native four-role geometry, after the existing choices refuse.
+The structural search is fixed at 5-ms intervals, permits 8–60 seconds
+and no more than 30% of the timeline, checks at least 70% active native
+backing, bounds each source and the timeline to 300 seconds, and
+refuses after 512 expensive candidates.
+
+In the exact source-bound S66 route, the retained repeat ends 23.225
+seconds before the original accompaniment ends. The complete first
+performance and preceding actual PCM prefix remain intact: zero PCM16
+difference through frame 9,150,911, excluding the new <=8-ms end taper.
+At the independently measured retained boundary, original vocal RMS/peak
+were -45.92/-33.14 dB and actual prepared vocal RMS/peak -47.09/-33.24
+dB; neither had a detected high-confidence pitched frame or attack
+within 120 ms. The native accompaniment remained active for 18.0 seconds
+(77.5%) of the new tail. All three native backing roles, source rate,
+entry, pitch, length and previous common-prefix gain were unchanged.
+The alternative is a different arrangement, not a word-boundary or
+verified cross-song phrase-pocket claim.
+
+The final bounded candidate passed ordinary plan, render, Keep, cold
+reopen, exact independently prepared range checks on all five clips,
+independent Bass pan edit, explicit version restore and complete WAV
+export (10,175,488 frames; mean preview/export difference .35429 PCM16
+levels); stale receipt returned 409. A newly saved structural proof
+binds all five clip maps and exact original roles, revalidated on
+render, range access, restore and export. Earlier unaffected SUP45
+ordinary full-song control retained an exactly byte-identical preview
+and passed lifecycle/export at 10,614,575 frames. Deterministic budget
+regression refuses a long run of early quiet candidates with
+insufficient backing even though a separately isolated later rest
+qualifies. No new comparison against external playback, harmonic or
+pocket acceptance, or subjective listening verdict; S65 remains
+unverified and the prior full arrangement remains independently
+available.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

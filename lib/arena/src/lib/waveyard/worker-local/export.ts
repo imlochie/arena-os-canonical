@@ -1,3 +1,6 @@
+import {verifyStructuralVocalOutroAudio,verifyStructuralVocalOutroBacking} from "../studio/native-structural-vocal-outro";
+import type {NativeRoleClockPlan} from "../studio/native-lead-role-clock";
+import type {NativeRolePcm} from "../studio/native-lead-role-render";
 /**
  * Local export job handler — a faithful port of the worker's processExport
  * WAV path (waveyard-worker/apps/worker/src/export.ts): snapshot parsing,
@@ -96,6 +99,7 @@ type ExportSnapshot = {
   automation: RemixAutomationLane[];
   instantMix?: NonNullable<ReturnType<typeof parseInstantMixContract>>;
   nativeSourceReconstruction?: true;
+  structuralOutroPlan?:NativeRoleClockPlan;
 };
 
 export class ExportFailure extends Error {
@@ -176,7 +180,10 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
     if(track&&typeof track==="object"&&Array.isArray(track.clips))
       for(const clip of track.clips)if(clip&&typeof clip.id==="string")liveClipIds.add(clip.id);
   }
-  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredKeptLeadClipIds:undefined,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredSelectedVocalQuietClipIds:undefined,{receipt:(rawMashupPlan as Record<string,unknown>|undefined)?.selectedVocalQuietReplay,receiptSha256:(rawMashupPlan as Record<string,unknown>|undefined)?.selectedVocalQuietReplaySha256});
+  const structural=rawMashupPlan as Record<string,unknown>|undefined;
+  if(structural?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
+    throw new ExportFailure("invalid_snapshot","Saved structural vocal outro fingerprint is invalid.");
+  const mapByClipId=parseSavedClipTimingMaps(rawBindings,liveClipIds,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredKeptLeadClipIds:undefined,rawMashupPlan&&typeof rawMashupPlan==="object"?(rawMashupPlan as Record<string,unknown>).requiredSelectedVocalQuietClipIds:undefined,{receipt:(rawMashupPlan as Record<string,unknown>|undefined)?.selectedVocalQuietReplay,receiptSha256:(rawMashupPlan as Record<string,unknown>|undefined)?.selectedVocalQuietReplaySha256},{plan:structural?.nativeRolePlan,sha256:structural?.structuralVocalOutroSha256,ids:structural?.requiredStructuralVocalOutroClipIds});
   if(!mapByClipId)throw new ExportFailure("invalid_snapshot","Saved prepared clip timing bindings are invalid or duplicated.");
   const tracks = value.tracks.map((track): SnapshotTrack => {
     if (!track || typeof track !== "object") throw new ExportFailure("invalid_snapshot", "Persisted remix track is invalid.");
@@ -288,6 +295,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
   }
   return {
     ...(instantMix ? {instantMix} : {}),
+    ...(structural?.structuralVocalOutroSha256!==undefined?{structuralOutroPlan:structural.nativeRolePlan as NativeRoleClockPlan}:{}),
     ...(reconstruction !== undefined ? {nativeSourceReconstruction: true as const} : {}),
     masterVolume: finite(value.masterVolume, 0, 2),
     tempoBpm,
@@ -529,6 +537,26 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     const hasSolo = snapshot.tracks.some((track) => track.solo && !track.muted);
     const referencedIds = [...new Set(snapshot.tracks.flatMap(track => [track.stemAssetId, ...track.clips.map(clip => clip.stemAssetId)]))];
     const referencedStems = referencedIds.length ? await db.select().from(stemAssets).where(inArray(stemAssets.id, referencedIds)) : [];
+    if(snapshot.structuralOutroPlan){
+      const p=snapshot.structuralOutroPlan,verified:NativeRolePcm[]=[];
+      for(const [i,r] of p.roles.entries()){
+        const candidates=referencedStems.filter(s=>s.sourceAssetId===r.sourceId&&s.stemType===r.role&&s.checksumSha256===r.stemChecksumSha256);
+        if(candidates.length!==1)throw new ExportFailure("asset_changed","The structural vocal outro no longer has its complete original bank.");
+        const stem=candidates[0]!;
+        const [source]=await db.select().from(sourceAssets).where(eq(sourceAssets.id,stem.sourceAssetId)).limit(1);
+        if(!source||source.checksumSha256!==r.sourceChecksumSha256||source.projectId!==stem.projectId||stem.projectId!==job.projectId)throw new ExportFailure("asset_changed","The structural vocal outro source changed.");
+        const path=join(temporaryDirectory,"structural-source-"+i+".wav");await storage.getToFile(stem.storageKey,path);
+        if(await checksumFile(path)!==r.stemChecksumSha256)throw new ExportFailure("asset_changed","The structural vocal outro stem bytes changed.");
+        const decoded=decodeWav16(new Uint8Array(await readFile(path)));
+        if(!decoded||decoded.sampleRate!==44100||decoded.frames!==r.preparedSourceFrames||decoded.channels!==2)throw new ExportFailure("asset_changed","The structural outro source frame geometry changed.");
+        if(r.role==="vocals"){
+          const prepared=prepareWholeRoleSource(decoded.samples,r.durationRatio,r.pitchSemitones);
+          if(!verifyStructuralVocalOutroAudio(r,p.durationFrames,decoded.samples,prepared,p.nativeStructuralVocalOutro))throw new ExportFailure("asset_changed","The structural vocal outro quiet boundary no longer verifies.");
+        }
+        verified.push({sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemChecksumSha256:r.stemChecksumSha256,role:r.role,sampleRate:44100,pcm:decoded.samples});
+      }
+      if(!verifyStructuralVocalOutroBacking(p,verified))throw new ExportFailure("asset_changed","The structural vocal outro backing evidence changed.");
+    }
     const residualId = eligibleNativeResidualTrackId(snapshot.tracks, referencedStems, snapshot.automation);
     const activeTracks = filterNativeResidualTracks(snapshot.tracks, referencedStems, snapshot.automation).filter((track) => !track.muted && (!hasSolo || track.solo)).sort((left, right) => left.sortOrder - right.sortOrder);
     const clips = activeTracks.flatMap((track) => track.clips.map((clip) => ({ ...clip, track })));
