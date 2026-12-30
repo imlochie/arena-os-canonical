@@ -316,7 +316,8 @@ test("whole-song pocket notices surface actual coverage and first-pass limits wi
  const long="Long-song vocal pocket: independently checked local clock coverage 0%. Vocal articulation and placement correction were not verified; the original arrangement is unchanged.";
  const rate="Independently observed local rhythm at the accepted vocal rate differs from the native backing (-3.8 to -2.8 BPM across 15 local anchors). This is a physical rate observation, not a verified vocal phase or permission to change the arrangement.";
  const outro="Native tonal outro: only repeated Bass and Instruments fade over four beat periods.";
- assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse,long,rate,long,outro,outro]),[uncertain,limited,frequency,seam,sparse,long,rate,outro]);
+ const budget="Source bank low-end loss: the native song loses 4.7 / 3.5 dB across its two original halves before fitting. Compare a complete alternate separation before judging this arrangement.";
+ assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse,long,rate,long,outro,outro,budget,budget]),[uncertain,limited,frequency,seam,sparse,long,rate,outro,budget]);
  assert.deepEqual(nativeWholePocketNotices(undefined),[]);
  assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
 });

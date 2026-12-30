@@ -402,6 +402,48 @@ pitch/phrase alignment remain unverified. Do not send as a successful
 listening comparison. Preserve the earlier user-approved mixes and
 investigate an independently supported physical rhythm relationship.
 
+## Source-bank evidence: hollow low end is not always a clock problem
+
+SUP33 (A Bar Song × People, incoming Drums) received a negative listener
+verdict on both trials: hollow, sporadic drums. Auditing the exact source
+banks before any stretching finds that the native four-role bank sums
+to 4.67 / 3.45 dB less low-frequency energy in the two original halves;
+the deficit occurs in 98.8% / 96.9% of analysed windows. The independently
+recovered People production Standard bank loses 3.20 / 3.89 dB, while
+the complete Deep four-role bank differs by only -0.055 / -0.046 dB.
+The exact production Standard four estimates plus its mixed reconstruction
+correction reconstruct a gain-scaled original to -80.2 dB residual.
+This is evidence that some original content was omitted from the four
+separate role estimates, not ground truth for which individual role
+contains it. Never add the whole mixed correction to a stem swap: it
+can bring back the discarded original drummer or singer.
+
+The incoming People's low-impact density remains only about 22–24% of
+the native Tipsy rhythm across the two independent separation families.
+A different backend alone cannot establish an appropriate groove.
+An additional cross-model percussion-bleed review corroborates nine
+Deep candidate events (0.54s combined) and one Standard event (0.06s);
+those sparse events do not explain or repair the entire performance.
+The latest ordinary plan surfaces the exact native-bank loss before
+fitting and directs the listener to an explicit complete-bank comparison;
+the original rejected render remains byte-identical and its save, cold
+reopen, independent edit/restore and export pass. This is a diagnosis,
+not an audible repair. SUP34 (Helicopter × Lean On) did not show the
+same systematic four-role bank deficit. Keep its donor texture issue
+separate. SUP41 (People × Hate or Glory) was also rejected as disconnected
+but with more creative potential; preserve it as a musical development
+case rather than an approved render. No new subjective acceptance.
+
+SUP46 (Contact × E.G.G.M.A.N., incoming vocals) and SUP47 (E.G.G.M.A.N.
+× The 27 Club, incoming vocals) both completed the ordinary full-length
+save/reopen/edit/export lifecycle, but independent whole-performance
+phase/harmony coverage did not substantiate either arrangement. In SUP46,
+original and isolated upper subdivision frequencies support a possible
+near-unity 1.047x duration instead of the accepted 0.782x estimate;
+bandwise ordinal, held-out phase and harmonic verification did not pass.
+This is a rejected hypothesis, not a musical decision to publish.
+Do not promote these outputs or tune the locked holdout set.
+
 ## Highest-information next queue
 
 Priority is expected information gain per authorised access time. Lock

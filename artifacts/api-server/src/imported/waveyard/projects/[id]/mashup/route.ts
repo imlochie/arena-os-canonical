@@ -2172,6 +2172,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         let nativeFullOriginal:Float32Array|null=null;
         let donorFullOriginal:Float32Array|null=null;
         let nativeRhythmSourceBudget:NativeRhythmSourceBudget|undefined;
+        const ordinarySourceBudgets:{position:"native"|"incoming";budget:NativeRhythmSourceBudget}[]=[];
         const coherentGroupRequested=!deepBacking&&roles.vocals===nativeLeadId&&roles.other===nativeLeadId&&roles.drums!==nativeLeadId&&roles.bass===roles.drums;
         const physicalDrumRequested=!deepBacking&&nativeLeadId===vocalsId&&replacementRoles.length===1&&replacementRoles[0]==="drums";
         const physicalOriginals:PhysicalSourcePulse[]=[];
@@ -2265,8 +2266,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             selected.push({sourceId:id,sourceChecksumSha256:verified.checksumSha256,stemChecksumSha256:asset.checksumSha256,role,sampleRate:44100,pcm});
             if(action==="plan"&&role==="vocals")vocalRoleCoverage=measureNativeVocalRoleCoverage(verified.pcm,verified.checksumSha256,selected.at(-1)!);
           }
-          if((coherentGroupRequested&&id!==nativeLeadId)||(deepBacking&&id===bedId)){
-            // Audit the complete donor or native Deep backing against its exact original.
+          const budgetForPlan=(coherentGroupRequested&&id!==nativeLeadId)||(deepBacking&&id===bedId);
+          const ordinaryBankAudit=action==="plan"&&(physicalDrumRequested||localVocalRequested);
+          if(budgetForPlan||ordinaryBankAudit){
+            // Audit both complete selected banks for the ordinary role audition,
+            // or the existing complete donor/native Deep backing diagnostic.
             // This is diagnostic evidence, not a boost, cut, or source change.
             const budgetBank=selected.filter(s=>s.sourceId===id);
             for(const role of deepBacking?NATIVE_DEEP_ROLES:NATIVE_ROLES){
@@ -2277,7 +2281,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             }
             const budgetKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
               [deepBacking?"original-low-budget-deep-instruments-v1":"original-low-budget-v1",id,verified.checksumSha256,clock.frames,budgetBank.map(verifiedRoleMetadata)]);
-            nativeRhythmSourceBudget=nativeRhythmSourceBudgetCache.remember(budgetKey,()=>measureNativeRhythmSourceBudget({sourceId:id,sourceChecksumSha256:verified.checksumSha256,pcm:verified.pcm},budgetBank),value=>value.status!=="unverified");
+            const measuredBudget=nativeRhythmSourceBudgetCache.remember(budgetKey,()=>measureNativeRhythmSourceBudget({sourceId:id,sourceChecksumSha256:verified.checksumSha256,pcm:verified.pcm},budgetBank),value=>value.status!=="unverified");
+            if(budgetForPlan)nativeRhythmSourceBudget=measuredBudget;
+            if(ordinaryBankAudit)ordinarySourceBudgets.push({position:id===nativeLeadId?"native":"incoming",budget:measuredBudget});
           }
           if(deepVocalBalance){
             if(id===bedId){
@@ -2845,6 +2851,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           try{plan=nativeTonalOutroCache.remember(key,()=>fitNativeTonalOutroFade(plan,selected),()=>true);}catch{/* Preserve the complete unmodified arrangement on uncertain ending evidence. */}
         }
         const subdivisionWarnings:string[]=[];
+        // Loss in an exact complete bank precedes any selected-role stretch.
+        // Do not pad the retained mix with a mixed reconstruction residual:
+        // that can reintroduce the very drums/vocal the user discarded.
+        for(const {position,budget} of ordinarySourceBudgets)if(budget.status==="measured-loss"&&budget.halves)subdivisionWarnings.push(
+          "Source bank low-end loss: the "+(position==="native"?"native song":"incoming song")+" loses "+budget.halves.map(h=>Math.abs(h.combinedDeltaDb).toFixed(1)).join(" / ")+" dB across its two original halves before fitting. Compare a complete alternate separation before judging this arrangement. This measures all four roles together, not which instrument is missing; no mixed correction or fader boost was added.");
+
         if(plan.nativeMelodicPairRepeat)subdivisionWarnings.push("Coherent melodic reprise: both incoming Bass and Instruments keep their entire first performance. Their next repeat starts together after a "+Math.round(plan.nativeMelodicPairRepeat.gapFrames/44.1)+" ms verified quiet-boundary correction; held-out repeat phase improves in both roles. Original singer and drums remain untouched.");
         if(plan.nativeTonalOutroFade)subdivisionWarnings.push(plan.nativeTonalOutroFade.version==="fitted-tonal-outro-fade-v1"?"Native tonal outro: the completed original singer and drums are independently quiet, while the repeated incoming Bass and Instruments would cut active notes. Fade both linked fitted tonal tracks over four physical beat periods without changing their pitch, timing, source or the native performance.":"Native tonal outro: the complete incoming drums are independently quiet at the end, while repeated Bass and Instruments would cut active notes. Fade only those two retained tonal tracks over four physical beat periods; all source timing, the complete singer and drum performance are unchanged.");
         if(plan.nativeVocalBreakdownOpening)subdivisionWarnings.push("The full prepared vocal enters after the measured backing breakdown. Full backing and rhythm support improve in all four quarters; the original singer, backing and comparison faders are retained. Local rhythm phase and harmonic fit remain unverified.");

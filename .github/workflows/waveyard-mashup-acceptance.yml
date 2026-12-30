@@ -62,7 +62,9 @@ jobs:
         # suite died at `migrate()` with ERR_MODULE_NOT_FOUND — masked in CI by
         # an uncaught PostgreSQL shutdown notice that made it look like a
         # teardown race.
-        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/api-server..." --filter "@workspace/desktop..."
+        # The native-source audition suite also imports the actual web helper
+        # from its own workspace; install its declared dependency graph.
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/api-server..." --filter "@workspace/desktop..." --filter "@workspace/arenaforge..."
 
       - name: Provide PostgreSQL server binaries and ffmpeg/ffprobe
         shell: bash
@@ -121,6 +123,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-instrument-render-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/full-length-instrument-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-bank-comparison.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-rhythm-source-budget.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/ordinary-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-lead-role-clock.test.ts \
