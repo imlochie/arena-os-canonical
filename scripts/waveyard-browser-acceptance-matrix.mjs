@@ -1,8 +1,10 @@
-// Test orchestration only. All original cases remain in order. The first
-// failure determines the final nonzero result, but never hides later evidence.
+// Test orchestration only. Run controls on a proven native baseline and keep
+// later browser evidence visible even when an earlier case fails.
 export const SESSION_CONTROLS_CASES=Object.freeze([
-  ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-  ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--inject-intermittent-spread"],["webkit","--transition-clock-only"],
+  ["firefox",null],["firefox","--inject-recovery-peer-clock-jump"],
+  ["firefox","--inject-startup-drift"],["firefox","--inject-preflight-drift"],["firefox","--poisoned-six-role"],["firefox","--inject-stale-bank-clock"],["firefox","--inject-persistent-stale-bank-clock"],["firefox","--inject-ambiguous-bank-clock"],["firefox","--inject-no-authority-staircase"],["firefox","--inject-intermittent-spread"],
+  ["firefox","--native-fault-recovery"],["firefox","--native-fault-six"],["firefox","--native-fault-refusal"],["firefox","--native-fault-cancel"],["firefox","--native-fault-unverified"],["firefox","--native-fault-donor"],
+  ["webkit","--transition-clock-only"],
   ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
   ["chromium","--discovery-bank-only"],
   ["webkit","--protected-vocal-timing-only"],

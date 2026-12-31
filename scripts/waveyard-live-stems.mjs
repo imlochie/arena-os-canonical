@@ -1296,7 +1296,15 @@ try {
     }
     const recoveryKey=new URL(route.request().url()).searchParams.get("nativeRecovery");
     if(recoveryKey&&rejectRecoveryRange&&id==="a-other"){requestTrace.responseStatus=422;return route.fulfill({status:422,body:"test verified source unavailable"});}
-    if(recoveryKey){const b=JSON.parse(recoveryKey);const p=pausedNextCueOnly&&id.startsWith("b-")?"b":"a";assert.equal(b.id,id);assert.equal(b.sourceAssetId,p+"-source");assert.equal(b.separationJobId,p+"-job");assert.equal(b.role,id.slice(2));assert.equal(b.frames,(p==="b"?30:60)*44100);assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));}
+    if(recoveryKey){
+      const b=JSON.parse(recoveryKey),p=pausedNextCueOnly&&id.startsWith("b-")?"b":"a";
+      const selected=session.tracks.find(track=>track.id===p),stem=selected?.stems.find(item=>item.id===id);
+      assert.ok(selected&&stem,`recovery must bind a selected source stem: ${id}`);
+      assert.equal(b.id,id);assert.equal(b.sourceAssetId,selected.sourceAssetId);
+      assert.equal(b.separationJobId,stem.separationJobId);assert.equal(b.role,stem.stemType);
+      assert.equal(b.frames,stem.pcmGeometry.frames);
+      assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));
+    }
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     if(localVerifiedLifecycle&&recoveryKey){
       const binding=JSON.parse(recoveryKey),selected=session.tracks.find(t=>t.id===session.currentSessionTrackId);

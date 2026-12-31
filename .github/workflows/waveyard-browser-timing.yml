@@ -161,9 +161,11 @@ jobs:
           fi
 
           # Native media and verified local PCM are distinct acceptance routes.
-          # Report both even if the ordinary native matrix fails; retain every
-          # nonzero status in the final job result. No fault test substitutes
-          # for or relaxes the legacy native clock/latency assertions.
+          # WebKit's generated native multi-stem opening is independently
+          # checked by the canonical lifecycle below. Run injected clock and
+          # recovery controls only after Firefox has established a healthy
+          # native baseline; never treat WebKit's naturally split opening as
+          # a clean baseline for an injected-fault assertion.
           failed=0
           echo "::group::marked-studio-peak-output"
           if ! node scripts/waveyard-marked-studio-peak-browser.mjs; then
@@ -171,16 +173,6 @@ jobs:
             failed=1
           fi
           echo "::endgroup::"
-          echo "::group::verified-local-fault-recovery"
-          for control in recovery six refusal cancel unverified donor; do
-            echo "NATIVE_LOCAL_FAULT_CONTROL $control"
-            if ! node scripts/waveyard-live-stems.mjs --session-controls-only --engine=webkit --native-fault-"$control"; then
-              echo "::error::Verified local fault recovery control failed: $control"
-              failed=1
-            fi
-          done
-          echo "::endgroup::"
-
           # Additive canonical 44.1k stereo source-bound local lifecycle.
           # Distinguish a physically healthy native opening from an actual
           # impossible opening that recovered exact PCM at the original cue.
