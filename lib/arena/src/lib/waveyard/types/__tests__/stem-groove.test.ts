@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { assessPerformancePhase, measureStemGroove, compareStemGrooves, proposeGrooveEntryShift, type GrooveOnset } from "../stem-groove";
 import { planMashup, renderMashupWithBus, type MashupSourceProfile } from "../../studio/mashup";
 import { encodeWav16 } from "../../mixer/synth";
+import { LOCAL_VOCAL_ANALYSIS_ENGINE, LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION } from "../vocal-analysis";
+import type { MusicalEvidencePacket } from "../../studio/musical-evidence";
 import { ANALYSIS_PCM_RATE, detectDrumTransients, detectSpectralAttacks } from "../../worker-local/analysis-engine";
 
 const grid = Array.from({ length: 25 }, (_, i) => i * 500);
@@ -139,6 +141,67 @@ test("a same-role groove proposal cannot override source-relative vocal delivery
   assert.equal(result.plan.crossStemGroove?.appliedEntryShiftMs, 0);
   assert.ok(result.plan.crossStemGroove?.performanceProtection.some((assessment) => assessment.preserveEntry),
     JSON.stringify(result.plan.crossStemGroove));
+});
+
+test("current selected vocal pitch continuity protects a dense singer when coarse activity is empty", () => {
+  const intervals = [250, 1250, 2250, 3250, 4250, 5250, 6250, 7250].map(startMs =>
+    ({ startMs, endMs: startMs + 150, confidence: 0.95 }));
+  const sourceHash = "a".repeat(64), stemHash = "b".repeat(64);
+  const selected = { stemAssetId: "voice-role", stemChecksumSha256: stemHash };
+  const provenance = { analysisId: "voice-analysis", analysisEngine: LOCAL_VOCAL_ANALYSIS_ENGINE,
+    analysisEngineVersion: LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION, sourceChecksumSha256: sourceHash,
+    subject: "separated-stem", stemType: "vocals", stemAssetId: selected.stemAssetId,
+    stemChecksumSha256: stemHash, persistence: "database" } as const;
+  const absent = { status: "unavailable", reason: "generated test" } as const;
+  const packet = {
+    format: "waveyard-musical-evidence-v1",
+    source: { assetId: "voice-source", checksumSha256: sourceHash, durationMs: 10000 },
+    features: {
+      tempo: absent, key: absent, beatGrid: absent, sections: absent, harmony: absent,
+      drumEvents: absent, bassAttacks: absent,
+      vocalActivityIntervals: { status: "measured", value: [], provenance },
+      vocalPhrases: { status: "measured", value: intervals, provenance },
+    },
+  } satisfies MusicalEvidencePacket;
+  const donorBass = profile("bass", [0, 0.5], 30);
+  const vocals = source("vocals", { sourceAssetId: "voice-source", sourceChecksumSha256: sourceHash,
+    beatGridMs: grid, beatConfidence: 0.95, stemGrooves: [donorBass],
+    evidence: packet, selectedVocalStemIdentity: selected });
+  const initial = planMashup({ ...vocals, stemGrooves: undefined }, source("instrumental"), { strategy: "continuous" });
+  assert.ok(initial.ok);
+  const first = initial.plan.segments[0]!;
+  const offset = first.mashupStartMs - first.vocalsFromMs;
+  const targetGrid = grid.map(at => at + offset);
+  const bass = measureStemGroove("bass", events([0, 0.5]).map(event =>
+    ({ ...event, timestampMs: event.timestampMs + offset })), targetGrid, 0.95);
+  const bed = source("instrumental", { beatGridMs: targetGrid, beatConfidence: 0.95, stemGrooves: [bass] });
+  const legacy = planMashup({ ...vocals, selectedVocalStemIdentity: undefined }, bed, { strategy: "continuous" });
+  assert.ok(legacy.ok);
+  assert.notEqual(legacy.plan.crossStemGroove?.appliedEntryShiftMs, 0,
+    JSON.stringify(legacy.plan.crossStemGroove));
+  const protectedPlan = planMashup(vocals, bed, { strategy: "continuous" });
+  assert.ok(protectedPlan.ok);
+  assert.equal(protectedPlan.plan.crossStemGroove?.appliedEntryShiftMs, 0);
+  assert.ok(protectedPlan.plan.crossStemGroove?.performanceProtection.some(x => x.status === "measured" && x.preserveEntry),
+    JSON.stringify(protectedPlan.plan.crossStemGroove));
+  // Within the original tolerance, measured selected-vocal phase may
+  // permit an independently justified correction; this is not a blanket veto.
+  const smallProposal={...vocals,stemGrooves:[profile("bass",[0,0.5],20)]};
+  const eligible=planMashup(smallProposal,bed,{strategy:"continuous"});
+  assert.ok(eligible.ok);
+  assert.equal(eligible.plan.crossStemGroove?.appliedEntryShiftMs,-20);
+  assert.ok(eligible.plan.crossStemGroove?.performanceProtection.every(x=>x.status==="measured"&&!x.preserveEntry));
+  for (const selectedVocalStemIdentity of [
+    null,
+    { ...selected, stemAssetId: "other-voice" },
+    { ...selected, stemChecksumSha256: "c".repeat(64) },
+  ]) {
+    const stale = planMashup({ ...vocals, selectedVocalStemIdentity }, bed, { strategy: "continuous" });
+    assert.ok(stale.ok);
+    assert.equal(stale.plan.crossStemGroove?.appliedEntryShiftMs, 0);
+    assert.ok(stale.plan.crossStemGroove?.performanceProtection.every(x => x.status === "unavailable"));
+    assert.match(stale.plan.crossStemGroove!.decision, /does not verify/);
+  }
 });
 
 function source(role: "vocals" | "instrumental", overrides: Partial<MashupSourceProfile> = {}): MashupSourceProfile {

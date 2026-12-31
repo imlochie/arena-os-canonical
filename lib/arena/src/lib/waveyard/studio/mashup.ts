@@ -61,6 +61,8 @@ import {
 } from "../types/harmony-analysis";
 import {
   MIN_VOCAL_ACTIVITY_CONFIDENCE,
+  LOCAL_VOCAL_ANALYSIS_ENGINE,
+  LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION,
   type VocalActivityInterval,
   type VocalPhrase,
   type VocalPitchFrame,
@@ -104,6 +106,8 @@ export type MashupSourceProfile = {
   role: "vocals" | "instrumental";
   sourceAssetId?: string;
   sourceChecksumSha256?: string;
+  /** Exact request-selected separated vocal, independent of the latest analysis row. */
+  selectedVocalStemIdentity?: { stemAssetId: string; stemChecksumSha256: string } | null;
   bpm: number | null;
   bpmConfidence?: number | null;
   /**
@@ -3849,6 +3853,49 @@ export function planMashup(
  * Reconsider all available retained/donor drum/bass pairs. Only translate the
  * donor group together; never change relative vocal/instrumental source timing.
  */
+function selectVocalPerformanceProtection(vocals: MashupSourceProfile): {
+  intervals: readonly VocalPhrase[];
+  kind: "activity" | "pitch-continuity" | "unavailable" | "legacy";
+} {
+  const selected = vocals.selectedVocalStemIdentity;
+  // Library-only callers without current selected audio retain the legacy path.
+  if (selected === undefined) return { intervals: vocals.vocalActivityIntervals ?? [], kind: "legacy" };
+  if (selected === null) return { intervals: [], kind: "unavailable" };
+  const packet = vocals.evidence;
+  if (!packet || packet.format !== "waveyard-musical-evidence-v1"
+    || !vocals.sourceAssetId || !/^[a-f0-9]{64}$/.test(vocals.sourceChecksumSha256 ?? "")
+    || packet.source.assetId !== vocals.sourceAssetId
+    || packet.source.checksumSha256 !== vocals.sourceChecksumSha256
+    || !selected.stemAssetId || !/^[a-f0-9]{64}$/.test(selected.stemChecksumSha256)) {
+    return { intervals: [], kind: "unavailable" };
+  }
+  const bound = (feature: typeof packet.features.vocalPhrases | typeof packet.features.vocalActivityIntervals) => {
+    if (feature?.status !== "measured") return [];
+    const p = feature.provenance;
+    if (p.subject !== "separated-stem" || p.stemType !== "vocals"
+      || p.persistence !== "database" || !p.analysisId
+      || p.analysisEngine !== LOCAL_VOCAL_ANALYSIS_ENGINE
+      || p.analysisEngineVersion !== LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION
+      || p.sourceChecksumSha256 !== vocals.sourceChecksumSha256
+      || p.stemAssetId !== selected.stemAssetId
+      || p.stemChecksumSha256 !== selected.stemChecksumSha256) return [];
+    return feature.value.filter(interval => Number.isSafeInteger(interval.startMs)
+      && Number.isSafeInteger(interval.endMs)
+      && interval.startMs >= 0 && interval.endMs > interval.startMs
+      && interval.endMs <= vocals.durationMs
+      && Number.isFinite(interval.confidence) && interval.confidence >= 0.8 && interval.confidence <= 1);
+  };
+  const activity = bound(packet.features.vocalActivityIntervals);
+  if (activity.length > 0) return { intervals: activity, kind: "activity" };
+  // Dense continuous vocals may have too little dynamic range for the coarse
+  // energy detector. Pitch continuity is timing evidence, not lyric timing;
+  // it may veto an unrelated group translation, never introduce one.
+  const continuity = bound(packet.features.vocalPhrases);
+  return continuity.length > 0
+    ? { intervals: continuity, kind: "pitch-continuity" }
+    : { intervals: [], kind: "unavailable" };
+}
+
 function applyCrossStemGroove(plan: MashupPlan, vocals: MashupSourceProfile, bed: MashupSourceProfile): void {
   if (!vocals.stemGrooves?.length && !bed.stemGrooves?.length) return;
   const first = plan.segments[0];
@@ -3906,14 +3953,21 @@ function applyCrossStemGroove(plan: MashupPlan, vocals: MashupSourceProfile, bed
   const sourceGrid = trustedProfileBeatGrid(vocals);
   const targetGrid = trustedProfileBeatGrid(bed)
     ?.map((at) => at * (plan.bedStretchRatio ?? 1));
+  const vocalProtection = selectVocalPerformanceProtection(vocals);
   const performanceProtection = shift === 0 ? [] : plan.segments.map((segment) =>
-    assessPerformancePhase(vocals.vocalActivityIntervals ?? [], sourceGrid, targetGrid, {
+    assessPerformancePhase(vocalProtection.intervals, sourceGrid, targetGrid, {
       sourceFromMs: segment.vocalsFromMs, sourceToMs: segment.vocalsToMs,
       entryMs: segment.mashupStartMs, stretchRatio: plan.vocalsStretchRatio, proposedShiftMs: shift,
     }));
   if (performanceProtection.some((assessment) => assessment.preserveEntry)) {
     shift = 0;
     decision = "Preserve the human performance: the percussion/melodic proposal worsens measured source-relative vocal timing.";
+  } else if (shift !== 0 && vocalProtection.kind !== "legacy" && (
+    vocalProtection.kind === "unavailable"
+    || performanceProtection.some(assessment => assessment.status !== "measured")
+  )) {
+    shift = 0;
+    decision = "Preserve the current vocal entry: exact selected-vocal activity/continuity does not verify the proposed group translation across every pass.";
   }
   if (shift !== 0) {
     plan.segments = plan.segments.map((segment) => ({

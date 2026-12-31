@@ -68,7 +68,10 @@ export async function loadSourceProfile(
   sourceAssetId: string,
   role: "vocals" | "instrumental",
   database: any = db,
-  options: { separationJobId?: string } = {},
+  options: { separationJobId?: string;
+    /** null is an ordinary route without a valid selected vocal; undefined is a legacy direct caller. */
+    selectedVocalStem?: {id:string;checksumSha256:string;separationJobId:string}|null;
+  } = {},
 ): Promise<MashupSourceProfile | null> {
   const [asset] = await database
     .select({
@@ -206,8 +209,21 @@ export async function loadSourceProfile(
   }));
 
   const vocalEvidence = role === "vocals"
-    ? await loadCurrentVocalEvidence(database, projectId, sourceAssetId, asset.checksumSha256, checkedDurationMs)
+    ? await loadCurrentVocalEvidence(database, projectId, sourceAssetId, asset.checksumSha256, checkedDurationMs,
+        options.selectedVocalStem, options.separationJobId)
     : null;
+  // Source structural measurements are still useful. Only isolated voice
+  // context must agree with the exact selected bank/analysis before ranking.
+  if(role==="vocals" && options.selectedVocalStem!==undefined)for(const section of sections) {
+    const fp=section.passageFingerprint;
+    if(!fp)continue;
+    const v=fp.vocalActivity;
+    if(v.status==="measured" && (!vocalEvidence || v.value.stemAssetId!==vocalEvidence.provenance.stemAssetId
+      || v.value.stemChecksumSha256!==vocalEvidence.provenance.stemChecksumSha256
+      || v.value.analysisId!==vocalEvidence.provenance.analysisId)) {
+      fp.vocalActivity={status:"unavailable",reason:"No checksum-current selected-vocal section activity."};
+    }
+  }
 
   let parsedGrid: number[] | null = null;
   if (analysis?.beatGrid) {
@@ -353,6 +369,8 @@ export async function loadSourceProfile(
     role,
     sourceAssetId: asset.id,
     sourceChecksumSha256: asset.checksumSha256,
+    ...(role==="vocals" && options.selectedVocalStem!==undefined ? {selectedVocalStemIdentity:
+      options.selectedVocalStem ? {stemAssetId:options.selectedVocalStem.id,stemChecksumSha256:options.selectedVocalStem.checksumSha256} : null} : {}),
     bpm: evidence.features.tempo.status === "measured" ? evidence.features.tempo.value.bpm : null,
     bpmConfidence: evidence.features.tempo.status === "measured" ? evidence.features.tempo.value.confidence : null,
     // The pulse family is derived from the stored tempo rather than persisted:
@@ -478,9 +496,9 @@ async function loadCurrentStemHarmonyEvidence(
 }
 
 /**
- * Mashup planning may use only phrase intervals from the latest vocal stem
- * when both its separation run and checksum-bound local analysis completed.
- * Older or mismatched analysis is treated as unavailable, never reused.
+ * Mashup planning binds voice analysis to the exact request-selected
+ * vocal stem. A legacy direct caller can use the latest stem, but the
+ * ordinary route must never borrow an analysis from a different bank.
  */
 async function loadCurrentVocalEvidence(
   database: any,
@@ -488,12 +506,15 @@ async function loadCurrentVocalEvidence(
   sourceAssetId: string,
   sourceChecksumSha256: string,
   durationMs: number,
+  selected: {id:string;checksumSha256:string;separationJobId:string}|null|undefined,
+  selectedJobId?: string,
 ): Promise<{
   phrases: VocalPhrase[];
   activityIntervals: VocalActivityInterval[];
   pitchFrames: VocalPitchFrame[] | null;
   provenance: MusicalEvidenceProvenance;
 } | null> {
+  if(selected===null || selected && selectedJobId!==undefined && selected.separationJobId!==selectedJobId)return null;
   const [stem] = await database
     .select({
       id: stemAssets.id,
@@ -505,17 +526,25 @@ async function loadCurrentVocalEvidence(
       eq(stemAssets.projectId, projectId),
       eq(stemAssets.sourceAssetId, sourceAssetId),
       eq(stemAssets.stemType, "vocals"),
+      ...(selected ? [eq(stemAssets.id,selected.id),eq(stemAssets.checksumSha256,selected.checksumSha256),
+        eq(stemAssets.separationJobId,selected.separationJobId)] : selectedJobId ? [eq(stemAssets.separationJobId,selectedJobId)] : []),
     ))
     .orderBy(desc(stemAssets.createdAt), desc(stemAssets.id))
     .limit(1);
   if (!stem) return null;
 
   const [separation] = await database
-    .select({ status: processingJobs.status })
+    .select({ status: processingJobs.status, metadata:processingJobs.metadata,type:processingJobs.type })
     .from(processingJobs)
-    .where(eq(processingJobs.id, stem.separationJobId))
+    .where(and(eq(processingJobs.id, stem.separationJobId),eq(processingJobs.projectId,projectId),
+      eq(processingJobs.sourceAssetId,sourceAssetId)))
     .limit(1);
   if (separation?.status !== "complete") return null;
+  if(selected || selectedJobId) {
+    if(separation.type!=="separation" && separation.type!=="separation-repair")return null;
+    try { if(JSON.parse(separation.metadata??"{}")?.sourceChecksumSha256!==sourceChecksumSha256)return null; }
+    catch { return null; }
+  }
 
   const [analysis] = await database
     .select({

@@ -2034,9 +2034,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       // `bed` is deliberately reassignable: when a bed role is removed, the
       // planner must not use timing/section evidence from that removed role.
       // Donor stems remain on their own source clock until placement.
+      const planningVocalsStem = resolvedVocalSource.allStems.find((stem) => stem.stemType === "vocals");
+      const selectedVocalStem = planningVocalsStem && planningVocalsStem.projectId===projectId
+        && planningVocalsStem.sourceAssetId===vocalsId
+        && planningVocalsStem.separationJobId===resolvedVocalSource.info.separationJobId
+        && /^[a-f0-9]{64}$/.test(planningVocalsStem.checksumSha256??"")
+        ? {id:planningVocalsStem.id,checksumSha256:planningVocalsStem.checksumSha256,separationJobId:planningVocalsStem.separationJobId}
+        : null;
       const [vocals, originalBed] = await Promise.all([
         loadSourceProfile(projectId, vocalsId, "vocals", db, {
           separationJobId: resolvedVocalSource.info.separationJobId,
+          selectedVocalStem,
         }),
         loadSourceProfile(projectId, bedId, "instrumental", db, {
           separationJobId: resolvedBedSource.info.separationJobId,
@@ -3271,7 +3279,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         plannedBeatConfidence: number | null;
       } | null = null;
       {
-        const planningVocalsStem = resolvedVocalSource.allStems.find((stem) => stem.stemType === "vocals");
         const resolved = await resolveStemComposition({
           projectId,
           vocalsId,

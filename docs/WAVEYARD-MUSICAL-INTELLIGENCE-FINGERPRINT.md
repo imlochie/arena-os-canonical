@@ -1974,3 +1974,75 @@ the equivalent actual local DB step, including the retained legacy
 descriptive context and the Keep–Studio pathway. The focused consumer
 checks and actual route validation demonstrate corrected coordinate use,
 not a new subjective music comparison or verified native mashup parity.
+
+### EXP-041 — distinguish a dense vocalist from unavailable acoustic activity
+
+The previously unattempted directed source pairing, Hate or Glory native
+Drums/Bass/Other with Mollasseo vocals (BAAA), was tested with the actual
+ordinary user-facing native plan request on exact archived production
+source/role audio. It accepted a source-complete first vocal and a
+shortened additional reprise; no new audio was rendered. The actual
+selected source's coarse vocal activity detector returned zero intervals,
+despite 69 original and 65 prepared voiced continuity runs and 106
+protected articulation observations. The dense selected vocal has 30ms
+energy-window p20 −23.98 dB and p75 −15.04 dB (8.94 dB dynamic range,
+below the existing 12 dB threshold). Absent coarse activity is not
+evidence that the vocalist is quiet.
+
+The actual full Native plan had pitch zero and fitted duration ratio
+0.877195, entry 881 frames. An independently corroborated physical
+source/target ratio of 0.873955 changes the first prepared performance
+by 23,983 frames (approximately 0.544s). Both preparations preserved
+106/106 measured vocal articulations, but the frequency-only correction
+worsened held-out actual source-relative phase. Median first-pass
+full-phase discrepancy 164→197 ms, nine of nine windows regressed;
+held-out second-pass double-pulse discrepancy 109→141 ms, and isolated
+double-pulse median 61.7→136.5 ms. No independently measured full harmonic
+core admits the correction. The actual ordinary structural outro ends
+the *additional* repeat at independently verified quiet source and
+prepared coordinates, leaves the original accompaniment playing, and
+does not truncate the first full singer; the actual native ending is
+not caused by absence of coarse activity. No alternate rate or musical
+output accepted.
+
+A distinct generic cross-stem groove path used only raw coarse activity
+intervals to protect an already placed vocalist from an unrelated group
+translation. If coarse activity is unavailable, exact current selected
+vocal voiced continuity can still defensively identify timing evidence.
+This is not lyric, word or syllable recognition. The fallback must bind
+the actual selected separated vocal asset, its current source/stem
+checksums and database analysis provenance; a different model-bank
+vocal or stale evidence must never override the selected performance.
+A protected source-relative entrance can veto an unsupported group
+translation, but cannot introduce one. Hold an unsupported translation
+when the current selected role cannot verify every affected passage.
+No native automatic candidate or legacy complete-source receipt is
+changed by this correction.
+
+The selected-vocal profile loader also previously read the latest published
+vocal regardless of which separation bank was selected. An authenticated
+ordinary generic layered P1 plan using real source and stem workers had 66
+selected vocalist continuity runs (64 confident), zero coarse intervals.
+A later quarantined, wrong-source-checksum vocal bank would have replaced
+that evidence under the old loader. The corrected loader retains the actual
+selected earlier bank and analysis, rejects the invalid later bank explicitly,
+and the actual plan and geometry are identical before and after insertion.
+Current selected-vocal section activity likewise requires the exact selected
+stem and current analysis identity; otherwise it is unavailable.
+
+In an independently generated non-musical calibrated authenticated route,
+actual worker voice analysis returned 12 continuity runs, zero coarse
+intervals. The existing 25 ms relative-phase allowance remains: 46 independent
+measured role attacks supported an 11 ms shift, relative voice error 19→30 ms,
+and the proposal remained applied. A 31 ms proposal raises error 19→50 ms,
+and is vetoed. Removing only selected vocal evidence also prevents an otherwise
+supported 30 ms proposal. These are plan-only route checks, not listening
+approval or an assertion of a newly improved real-song performance.
+
+A separate prospective Tame Impala / Black Taffy instruments-only route refused
+placement: the physical subdivision does not establish the retained target
+clock over the entire track. Retained bass/vocal harmonic evidence favored
+−3 semitones, whereas independently qualified original (discarded) Other/raw
+context favored +2; neither satisfied full independent coverage. No pitch or
+repetition compromise was admitted. A source-only recurring seam is not a
+verified target arrangement. No music output or new listening comparison.
