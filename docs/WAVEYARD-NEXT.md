@@ -28,6 +28,24 @@ missing; the browser session-control regression remains unverified there.
 Do not claim the 11 CI cases are resolved until a real WebKit rerun verifies
 the complete control and recovery path.
 
+### Continued checkpoint — 2027-01-01: library source-fit and cancellation
+
+From `9452d7f66c8fdea94b2fa4be44cb9859cb0fb865`, implementation commit
+`99350dbcf3dce8c7c12318866b003f5bcbed0ebd` exposes the existing explicit
+source-fit action to eligible library-only vocal and drum donors. The synthetic
+Chromium player test fetched current donor analysis, saved the exact vocal and
+drum assets with their individual fitted cues, and confirmed that fitting did
+not play or seek the lead or change its track list. It is a source-fit UI
+result, not evidence of real-song compatibility.
+
+The same checkpoint handles rejected stream-reader cleanup after PCM range
+cancellation. Its new regression and local Chromium preflight fault replay pass;
+the replay proved exact-source recovery and a safe refused-range retry. The
+Firefox native-fault and WebKit lifecycle cases must still pass on the
+configured GitHub Actions host before considering the reliability gate closed.
+See [the current handoff](HANDOFF.md#2027-01-01-aest-measured-library-fit-for-vocals-and-drums)
+for full commands and test counts.
+
 ## Historical starting instructions (superseded by current notice above)
 
 Fetch **`origin/waveyard/shared-handoff`**. Bring it into a clean task branch or a fresh Replit import; if an existing workspace has uncommitted work, leave that workspace alone. Read [the repo agent instructions](../AGENTS.md). The old donor-integrity ref is for compatibility only, and the old Replit memory-ownership branch stays separate. Do not merge or rebase either into a fresh task. Commit or propose only the specific new work back to the shared branch and update this page with the exact test result.

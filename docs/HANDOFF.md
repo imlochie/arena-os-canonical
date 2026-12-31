@@ -2,6 +2,53 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2027-01-01 AEST: measured library fit for vocals and drums
+
+On task branch `replit/waveyard-experience-20270101`, base
+`9452d7f66c8fdea94b2fa4be44cb9859cb0fb865`, implementation commit
+`99350dbcf3dce8c7c12318866b003f5bcbed0ebd`. The player now exposes the
+existing explicit source-fit action for eligible library-only candidates.
+Clicking it loads current source analysis, runs the existing role fit against
+the active lead and backing, and saves only the selected role after a positive
+fit. It refuses a saved donor when that role's selected source asset has
+changed. It does not add/reorder tracks, move the player, start playback, or
+change ranking or matching logic.
+
+Generated-audio Chromium acceptance saved a library vocal at donor 7.8 s / lead
+3.8 s and drums at donor 4.0 s / lead 0 s. Both retained the exact role asset,
+unity stretch, pitch and gain; the player stayed paused at 0 s and the other
+roles were untouched. This proves the UI-to-fit/save path on synthetic signals,
+not musical compatibility or listening quality.
+
+The native PCM reader now handles rejected stream-cancellation cleanup promises
+while still rejecting the canceled read itself. This removed an unhandled
+`AbortError` after an intentionally refused recovery range. The regression
+reproduces an abort while a bounded body read is pending and a rejected
+`reader.cancel()` cleanup.
+
+Local verification passed: workspace typecheck; 45 focused passage/range/matrix
+tests; five startup classification/trace tests; both browser scripts passed
+`node --check`; `git diff --check`; generated-audio Chromium library-fit and
+preflight-recovery replays. The preflight replay verified exact recovered PCM,
+shared stem clocks, explicit range refusal, and retry. Exact commands:
+
+```sh
+pnpm run typecheck
+pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/live-passage.test.ts ../lib/arena/src/lib/waveyard/pcm16-wav-range-reader.test.ts ../scripts/waveyard-browser-acceptance-matrix.test.mjs
+node --test scripts/waveyard-native-startup-fault-classification.test.mjs scripts/waveyard-native-startup-trace-summary.test.mjs
+WAVEYARD_APP_BASE_URL=http://localhost:19745 WAVEYARD_REQUIRE_BROWSER_ENGINES=1 node scripts/waveyard-live-stems.mjs --session-controls-only --library-fit-check-only --engine=chromium
+WAVEYARD_APP_BASE_URL=http://localhost:19745 WAVEYARD_REQUIRE_BROWSER_ENGINES=1 node scripts/waveyard-live-stems.mjs --session-controls-only --inject-preflight-drift --engine=chromium
+```
+
+The preceding Actions run `53038436445` passed WebKit's healthy timing,
+four-/six-role banks, protected vocal, and paused-Next controls. It did not pass
+the full matrix: Firefox preflight cancellation raised an unhandled range-reader
+cleanup error, and five Firefox native-fault cases waited for a WebKit-only
+preference control. The reader cleanup and browser-specific control checks are
+fixed locally. The WebKit-enabled workflow has not yet rerun this commit; its
+Firefox fault controls and WebKit native recovery remain the next verification
+gate. No real-song or human listening comparison was run.
+
 ## 2027-01-01 AEST: continuous selected-drum discovery and WebKit startup evidence
 
 Local task branch `replit/waveyard-experience-20270101` starts at
