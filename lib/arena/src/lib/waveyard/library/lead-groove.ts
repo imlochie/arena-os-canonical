@@ -1,3 +1,4 @@
+import { sectionMeasurementGrid, type SectionClockCarrier } from "../types/section-clock-witness";
 import { shareStablePulse } from "./live-passage";
 import { measuredRhythmBeatLevels } from "./recipient-drum-rests";
 import type { SourceSection } from "../types/source-sections";
@@ -48,7 +49,7 @@ function interpolate(from: number[], to: number[], t: number) {
   return to[i]! + fraction * (to[i + 1]! - to[i]!);
 }
 
-type MeasuredPart = { beatGridMs: number[] | null; sections?: SourceSection[] | null };
+type MeasuredPart = SectionClockCarrier & { sections?: SourceSection[] | null };
 
 /** Use the actual selected asset and its own analysis grid. A rest shared
  * by both songs is intentional. Missing measurements never imply silence. */
@@ -59,7 +60,7 @@ export function firstRhythmGap(
   const { role } = route;
   if (role !== "drums" && role !== "bass") return;
   const reader = (part: MeasuredPart, id: string) => {
-    const grid = part.beatGridMs;
+    const grid = sectionMeasurementGrid(part);
     const levels = measuredRhythmBeatLevels(grid, part.sections, id, role);
     return (ms: number) => grid && grid.length > 1 && ms >= grid[0]! && ms < grid[grid.length - 1]!
       ? levels.get(interval(grid, ms)) : undefined;

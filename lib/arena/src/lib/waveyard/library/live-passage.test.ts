@@ -59,6 +59,11 @@ test("level match uses the selected four bars, ignores missing measurements and 
   voice(a,"lead",-22);
   voice(b,"guest",-14);
   assert.equal(gain(), 10 ** (-4/20));
+  // Structure was measured before an independent transport pulse was chosen.
+  const alternateGrid=b.beatGridMs.map(ms=>ms+12000);
+  const witnessed={...b,beatGridMs:alternateGrid,sectionOrdinalClock:{beatsMs:b.beatGridMs,confidence:.9}};
+  assert.equal(fittedLevelGain(a,witnessed,a.beatGridMs,"vocals","lead","guest",4000,4000,5/6),10**(-4/20));
+  assert.equal(fittedLevelGain(a,{...witnessed,sectionOrdinalClock:null},a.beatGridMs,"vocals","lead","guest",4000,4000,5/6),1);
   assert.equal(gain(0), 1);
   voice(b,"guest",-30);
   assert.equal(gain(), 10 ** (2/20));

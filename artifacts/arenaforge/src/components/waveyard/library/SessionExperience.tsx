@@ -1,4 +1,5 @@
 "use client";
+import { sectionMeasurementGrid } from "@workspace/arena/lib/waveyard/types/section-clock-witness";
 import { ordinaryRecoveryBankFor } from "@workspace/arena/lib/waveyard/native-poisoned-bank-recovery";
 import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-bank-correction";
 
@@ -211,6 +212,12 @@ interface SessionTrackItem {
 }
 
 type SessionTrackAnalysis = NonNullable<SessionTrackItem["analysis"]>;
+// An older server can omit the new field. This is not an in-process
+// diagnostic fixture: browser ordinal consumers must fail closed.
+function strictSectionAnalysis<T extends SessionTrackAnalysis | null | undefined>(analysis: T): T {
+  return analysis && analysis.sectionOrdinalClock === undefined
+    ? {...analysis,sectionOrdinalClock:null} : analysis;
+}
 type DonorEntryAnalysisEvidence = {
   analysis: SessionTrackAnalysis | null;
   vocalStemDurationMs: number | null;
@@ -617,11 +624,11 @@ export function getPersistedSwapSetup(
     recipientBeatGridMs: item.analysis?.beatGridMs,
     recipientBeatConfidence: item.analysis?.beatConfidence ?? null,
     recipientSections: item.analysis?.sections,
-    recipientSectionOrdinalClock: item.analysis?.sectionOrdinalClock,
+    recipientSectionOrdinalClock: item.analysis?.sectionOrdinalClock ?? null,
     activeDrumBeatGridMs: rhythmClockSourceBeatGrid,
     activeDrumBeatConfidence: drumDonorTempo?.beatConfidence ?? null,
     activeDrumSections: drumDonorAnalysis?.sections,
-    activeDrumSectionOrdinalClock: drumDonorAnalysis?.sectionOrdinalClock,
+    activeDrumSectionOrdinalClock: drumDonorAnalysis?.sectionOrdinalClock ?? null,
   });
   const tempoMasterBpm = tempoMaster?.master === "donor-drums" && !masterWouldExceedPlaybackBounds
     ? tempoMaster.donorBpm
@@ -734,18 +741,18 @@ export function getPersistedSwapSetup(
       : hasInstrumentalSwap ? null : item.analysis?.keyConfidence;
     const sectionAlignment = ratio === null ? null : liveStemSectionAlignment(
       sectionClock.sections,
-      donorAnalysis?.sections,
+      donorAnalysis?.sectionOrdinalClock ? donorAnalysis.sections : null,
       swap.atSeconds,
       ratio,
       {
         recipientBeatGridMs: sectionClock.beatGridMs,
-        donorBeatGridMs: donorAnalysis?.sectionOrdinalClock === undefined ? donorTempo.beatGridMs : donorAnalysis.sectionOrdinalClock?.beatsMs ?? null,
+        donorBeatGridMs: donorAnalysis?.sectionOrdinalClock?.beatsMs ?? null,
         recipientBpm: recipientTempo.bpm,
         donorBpm: donorTempo.bpm,
         recipientBpmConfidence: recipientTempo.confidence,
         donorBpmConfidence: donorTempo.confidence,
         recipientBeatConfidence: sectionClock.beatConfidence,
-        donorBeatConfidence: donorAnalysis?.sectionOrdinalClock === undefined ? donorTempo.beatConfidence : donorAnalysis.sectionOrdinalClock?.confidence ?? null,
+        donorBeatConfidence: donorAnalysis?.sectionOrdinalClock?.confidence ?? null,
         recipientKey: alignmentRecipientKey,
         donorKey: donorAnalysis?.musicalKey ?? null,
         recipientKeyConfidence: alignmentRecipientKeyConfidence,
@@ -804,7 +811,7 @@ export function getPersistedSwapSetup(
           fittedGains[swap.stemType] = swap.fittedGain;
         } else if (heard) fittedGains[swap.stemType] = heard.fittedGain;
         else if (donorAnalysis && item.analysis && recipientTempo.beatGridMs) {
-          fittedGains[swap.stemType] = fittedLevelGain(item.analysis, donorAnalysis,
+          fittedGains[swap.stemType] = fittedLevelGain(strictSectionAnalysis(item.analysis), strictSectionAnalysis(donorAnalysis),
             recipientTempo.beatGridMs, swap.stemType, original.id, donorStem.id, swap.atSeconds * 1000,
             offsetPlan.offsetSeconds * 1000, ratio);
         }
@@ -1413,8 +1420,8 @@ function SessionDeck({
 
   const recipientRestPlans = useMemo(() => new Map((item?.stems ?? [])
     .filter(stem => stem.stemType === "drums" || stem.stemType === "percussion")
-    .map(stem => [stem.id, planRecipientDrumRests(item?.analysis?.beatGridMs, item?.analysis?.sections, stem.id)] as const)),
-  [item?.stems, item?.analysis?.beatGridMs, item?.analysis?.sections]);
+    .map(stem => [stem.id, planRecipientDrumRests(item?.analysis ? sectionMeasurementGrid(strictSectionAnalysis(item.analysis)) : null, item?.analysis?.sections, stem.id)] as const)),
+  [item?.stems, item?.analysis?.beatGridMs, item?.analysis?.sections, item?.analysis?.sectionOrdinalClock]);
 
   const swapKey = JSON.stringify(assetIds.filter((id) => id !== item?.mixCorrectionAssetId).map((id) => {
     const stemType = stemTypeByAsset.get(id) ?? "source";
@@ -3063,8 +3070,8 @@ export default function SessionExperience({
       const originalRoute = witnessedLeadRoute(fixed, route);
       if (originalRoute) route.gapMs = originalRoute.gapMs;
       else if (currentItem.analysis && pairTrack.analysis) {
-        route.gapMs = firstRhythmGap(host.beatGridMs, route, start * 1000, currentItem.analysis,
-          saved.fromStemAssetId, pairTrack.analysis, stem.id);
+        route.gapMs = firstRhythmGap(host.beatGridMs, route, start * 1000, strictSectionAnalysis(currentItem.analysis),
+          saved.fromStemAssetId, strictSectionAnalysis(pairTrack.analysis), stem.id);
       }
       routes.push(route);
     }
@@ -3080,7 +3087,7 @@ export default function SessionExperience({
       > LIVE_STEM_PITCH_LOCK_SESSION_BUDGET_BYTES;
     const drums = routes.find(r => r.role === "drums");
     const rests = drums && pairTrack.analysis
-      ? planRecipientDrumRests(pairTrack.analysis.beatGridMs, pairTrack.analysis.sections, activeSwaps.drums ?? "")
+      ? planRecipientDrumRests(sectionMeasurementGrid(strictSectionAnalysis(pairTrack.analysis)), pairTrack.analysis.sections, activeSwaps.drums ?? "")
       : null;
     const drumBreaks = drums ? (rests ?? []).map(rest => rest.startMs * drums.stretch - drums.offsetMs)
       .filter(ms => ms >= Math.max(start * 1000, drums.startMs) && ms < plan.groove.endMs)
@@ -6226,8 +6233,8 @@ export default function SessionExperience({
         stemType,
         donorStemDurationMs,
         recipientBeatGridMs: currentSwapSetup.sectionClock.beatGridMs,
-        donorBeatGridMs: donorAnalysis.sectionOrdinalClock === undefined ? donorAnalysis.beatGridMs : donorAnalysis.sectionOrdinalClock?.beatsMs ?? null,
-        donorBeatConfidence: donorAnalysis.sectionOrdinalClock === undefined ? donorAnalysis.beatConfidence : donorAnalysis.sectionOrdinalClock?.confidence ?? null,
+        donorBeatGridMs: donorAnalysis.sectionOrdinalClock?.beatsMs ?? null,
+        donorBeatConfidence: donorAnalysis.sectionOrdinalClock?.confidence ?? null,
         recipientVocalActivityStartsMs,
         donorVocalActivityStartsMs: donorAnalysis.vocalActivityStartsMs,
         recipientVoicedPhraseStartsMs,
@@ -6246,7 +6253,7 @@ export default function SessionExperience({
       return {
         candidates: donorStemDurationMs === null ? [] : liveStemSectionAlignmentCandidates(
           currentSwapSetup.sectionClock.sections,
-          donorAnalysis.sections,
+          donorAnalysis.sectionOrdinalClock ? donorAnalysis.sections : null,
           currentPositionSeconds,
           stretchRatio,
           candidateEvidence,
@@ -6286,7 +6293,7 @@ export default function SessionExperience({
       const voice = donor.stems.find((s) => s.stemType === "vocals");
       if (!voice || !source || !deck.hasStemChannels) return null;
       const clock = () => deck.transport.currentPosition() * 1000;
-      const match = matchUpcomingVocalEntry(currentItem.analysis, donor.analysis, clock(), voice.durationSeconds * 1000);
+      const match = matchUpcomingVocalEntry(strictSectionAnalysis(currentItem.analysis), strictSectionAnalysis(donor.analysis), clock(), voice.durationSeconds * 1000);
       if (!match) return null;
       const sequence = pendingSwapRequestSequenceRef.current;
       const choice = vocalChoiceRef.current;
@@ -6329,7 +6336,7 @@ export default function SessionExperience({
       const clock = tempoForTrack(source.track.id, source.analysis, manualTempoCorrections);
       if (clock.corrected) return false;
       backing.push({
-        role, part: source.analysis, clock, stemAssetId, offsetMs: offset * 1000, stretch, shift,
+        role, part: strictSectionAnalysis(source.analysis), clock, stemAssetId, offsetMs: offset * 1000, stretch, shift,
         startsAtMs: role === "vocals" ? saved.atSeconds * 1000 : undefined,
         levelGain: currentSwapSetup.fittedGains[role],
       });
@@ -6348,7 +6355,7 @@ export default function SessionExperience({
       && savedDrums.passageShift === 0 && savedDrums.donorEntryOffsetMs != null
       && drumOffset != null && drumStretch != null
       ? {
-        part: drumDonor.analysis, originalAssetId: originalDrums.id, stemAssetId: savedDrums.toStemAssetId,
+        part: strictSectionAnalysis(drumDonor.analysis), originalAssetId: originalDrums.id, stemAssetId: savedDrums.toStemAssetId,
         offsetMs: drumOffset * 1000, stretch: drumStretch, startsAtMs: savedDrums.atSeconds * 1000,
       } : undefined;
     const noVocalOverDrumsStatus = "The selected drums go quiet under the matching vocal. Try a different drum passage. Your blend is unchanged.";
@@ -6376,8 +6383,8 @@ export default function SessionExperience({
       })
       : undefined;
     const drumFitAt = (donor: SessionTrackItem, nowMs: number, priorOffsetMs?: number) => {
-      const host = currentItem.analysis;
-      const guest = donor.analysis;
+      const host = strictSectionAnalysis(currentItem.analysis);
+      const guest = strictSectionAnalysis(donor.analysis);
       const donorDrums = donor.stems.find((stem) => stem.stemType === "drums");
       const leadDrums = currentItem.stems.find((stem) => stem.stemType === "drums");
       const { tempo, ratio } = passageTempo(donor);
@@ -6398,8 +6405,8 @@ export default function SessionExperience({
     const prepareInstrumentalFit = (donorId: string) => {
       const deck = decksRef.current[activeDeck];
       const donor = instrumentalWarmupDonor;
-      const host = currentItem.analysis;
-      const guest = donor?.analysis;
+      const host = strictSectionAnalysis(currentItem.analysis);
+      const guest = strictSectionAnalysis(donor?.analysis);
       if (!donor || !host || !guest || donor.track.id !== donorId || deck?.itemId !== currentItem.id
         || !deck.transport.playing || !deck.hasStemChannels) return false;
       const source = currentItem.stems.find((stem) => stem.stemType === stemType);
@@ -6439,8 +6446,8 @@ export default function SessionExperience({
       const clickedAt = performance.now();
       const donor = donors.find((item) => item.track.id === donorId);
       const deck = decksRef.current[activeDeck];
-      const host = currentItem.analysis;
-      const guest = donor?.analysis;
+      const host = strictSectionAnalysis(currentItem.analysis);
+      const guest = strictSectionAnalysis(donor?.analysis);
       const incoming = donor?.stems.find((s) => s.stemType === stemType);
       const source = currentItem.stems.find((s) => s.stemType === stemType);
       if (!donor || !host || !guest || deck?.itemId !== currentItem.id || !deck.hasStemChannels
@@ -6765,10 +6772,10 @@ export default function SessionExperience({
             if (!saveData && deck?.itemId === currentItem.id && deck.transport.playing && source && currentItem.analysis
               && !activeVocalSwap && fitAvailable) {
               const now = deck.transport.currentPosition() * 1000;
-              const host = currentItem.analysis;
+              const host = strictSectionAnalysis(currentItem.analysis);
               for (const donor of donors) {
                 const voice = donor.stems.find((s) => s.stemType === "vocals");
-                const guest = donor.analysis;
+                const guest = strictSectionAnalysis(donor.analysis);
                 if (!voice || !guest || !voice.durationSeconds || voice.durationSeconds > 180) continue;
                 const { tempo, ratio } = passageTempo(donor);
                 if (ratio === null) continue;

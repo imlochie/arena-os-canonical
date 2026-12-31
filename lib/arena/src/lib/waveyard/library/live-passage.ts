@@ -1,10 +1,10 @@
+import { sectionMeasurementGrid, type SectionClockCarrier } from "../types/section-clock-witness";
 import type { SourceSection } from "../types/source-sections";
 import { DRUM_LEVEL_CELLS_PER_BEAT } from "../types/passage-compatibility";
 import { measuredDrumBeatLevels } from "./recipient-drum-rests";
 
 type Run = { startMs: number; endMs: number; confidence: number };
-type Part = {
-  beatGridMs: number[] | null;
+type Part = SectionClockCarrier & {
   sections: SourceSection[] | null;
   voicedPhraseIntervals: Run[] | null;
 };
@@ -149,7 +149,7 @@ function validClock(clock: Clock) {
 // An isolated percussion pulse can have a different beat count from the source.
 function project(part: Part, grid: number[], selectedAsset?: string, measuredDrums?: Set<number>, bassLevels?: Map<number, number>, otherLevels?: Map<number, number>) {
   const timeline: Beat[] = Array.from({ length: grid.length }, () => ({}));
-  const source = part.beatGridMs;
+  const source = sectionMeasurementGrid(part);
   if (!source) return timeline;
   let i = 0;
   for (const s of part.sections ?? []) {
@@ -488,7 +488,7 @@ function pitchedBedLevel(beat: Beat, faders: Readonly<Record<string, number>>) {
 }
 
 function drumLevelReader(part: Part, assetId: string) {
-  const times = part.beatGridMs;
+  const times = sectionMeasurementGrid(part);
   if (!times?.length) return null;
   const levels = measuredDrumBeatLevels(times, part.sections, assetId);
   if (!levels.size) return null;
@@ -503,7 +503,7 @@ function drumLevelReader(part: Part, assetId: string) {
  * separately verified double-time clock. Unknown or overlapping disagreement
  * cannot become evidence of a quiet beat. */
 function drumSubBeatReader(part: Part, assetId: string) {
-  const grid = part.beatGridMs;
+  const grid = sectionMeasurementGrid(part);
   if (!grid?.length) return null;
   const levels = new Map<number, number[]>();
   for (const section of part.sections ?? []) {
@@ -584,7 +584,7 @@ export function findLivePassages(
     !["vocals", "bass", "other", "drums"].includes(role)
   )
     return [];
-  if (!recipient.beatGridMs?.length || !donor.beatGridMs?.length) return [];
+  if (!sectionMeasurementGrid(recipient)?.length || !sectionMeasurementGrid(donor)?.length) return [];
   const a = host.beatGridMs!,
     b = guest.beatGridMs!;
   const period = 60000 / host.bpm!;

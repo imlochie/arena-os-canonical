@@ -50,3 +50,15 @@ export function parseSectionGridWitness(raw: unknown): SectionGridWitness | unde
     confidence:i.confidence as number|null, authority, beatsMs:i.beatsMs as number[],
   } };
 }
+
+/** Resolve measured ordinal coordinates separately from the playback clock.
+ * Undefined is an in-process legacy caller; persisted API responses explicitly
+ * use null when the worker's exact ordinal witness is unavailable. */
+export type SectionClockCarrier = {
+  beatGridMs: number[] | null;
+  sectionOrdinalClock?: { beatsMs: number[]; confidence: number | null } | null;
+};
+export function sectionMeasurementGrid(part: SectionClockCarrier): number[] | null {
+  return part.sectionOrdinalClock === undefined ? part.beatGridMs
+    : part.sectionOrdinalClock?.beatsMs ?? null;
+}

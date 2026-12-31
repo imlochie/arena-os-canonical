@@ -105,6 +105,9 @@ test("measured rhythm gaps end the blend before an active section loses a part",
   const donor = measured("b", Array(80).fill(-22).fill(-90, 48, 52));
   const gapMs = firstRhythmGap(grid, route, 0, original, "a", donor, "b");
   assert.equal(gapMs, 20000);
+  const differentTransport={...donor,beatGridMs:grid.map(ms=>ms+1000),sectionOrdinalClock:{beatsMs:grid,confidence:.9}};
+  assert.equal(firstRhythmGap(grid,route,0,original,"a",differentTransport,"b"),20000);
+  assert.equal(firstRhythmGap(grid,route,0,original,"a",{...differentTransport,sectionOrdinalClock:null},"b"),undefined);
   const check = (cue: number) => planLeadGroove(grid, grid, cue, 1, [{ ...route, gapMs }], .8, 1.2);
   assert.equal(check(0).groove?.endMs, 20000);
   assert.match(check(15000).problem!, /bass.*20.00/);

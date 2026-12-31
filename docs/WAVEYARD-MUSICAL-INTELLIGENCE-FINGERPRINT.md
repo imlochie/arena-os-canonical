@@ -1943,3 +1943,34 @@ does not require reimport or delete them before the worker succeeds.
 legacy refresh and live-session controls. This is decision-coordinate
 integrity and a practical way to regenerate older source analysis, not
 a claimed listening improvement or proof of musical passage suitability.
+
+**Follow-up live-consumer coordinate check.** The hosted kept-alternate-
+lead Standard test exposed a real distinction: checksum-current earlier
+section-wide role energy/texture remains useful descriptive evidence
+even if an exact ordinal grid is unavailable. Its generated PCM
+fixture had measured actual per-beat levels but did not include the
+worker grid witness; it now binds its genuine measurement grid, rather
+than weakening its assertion. The actual legacy session round trip
+retains measured section-level descriptors, but strips unproved
+beat-indexed tones/RMS/subbeat/window and boundary-index metadata.
+The verified structural clock is mandatory on browser ordinal consumers,
+including when a mixed older server payload omits the witness.
+
+The audit also found actual live passage projection, per-beat/subbeat
+drum level and rest detection, retained-role gain fit, source vocal
+entrance, and rhythm-gap consumers still mapping stored structural
+measurements onto the physical transport grid. These read the independent
+validated section measurement grid now; unproved coordinates abstain
+instead of becoming a misleading gain, rest, or phrase-placement cue.
+An actual playback/transport clock still governs playback itself, and
+previously accepted persisted timing and gain remain explicit. The
+memoized rest plan includes the new structural witness dependency so
+a refreshed analysis is not ignored. Generated alternate-clock tests
+verify the same measured role gain and rest location despite a different
+transport grid; legacy missing witness does not invent an ordinal fit.
+
+The original failed hosted DB test passed along with all five tests in
+the equivalent actual local DB step, including the retained legacy
+descriptive context and the Keep–Studio pathway. The focused consumer
+checks and actual route validation demonstrate corrected coordinate use,
+not a new subjective music comparison or verified native mashup parity.

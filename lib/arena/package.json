@@ -624,6 +624,7 @@
     "./lib/waveyard/types/musical-key": "./src/lib/waveyard/types/musical-key.ts",
     "./lib/waveyard/types/musical-meeting-points": "./src/lib/waveyard/types/musical-meeting-points.ts",
     "./lib/waveyard/types/section-arrangement": "./src/lib/waveyard/types/section-arrangement.ts",
+    "./lib/waveyard/types/section-clock-witness": "./src/lib/waveyard/types/section-clock-witness.ts",
     "./lib/waveyard/types/source-acquisition": "./src/lib/waveyard/types/source-acquisition.ts",
     "./lib/waveyard/types/source-sections": "./src/lib/waveyard/types/source-sections.ts",
     "./lib/waveyard/types/visual-state": "./src/lib/waveyard/types/visual-state.ts",

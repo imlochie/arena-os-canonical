@@ -6687,9 +6687,12 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
       analysisEngine:"diagnostic-pcm-levels",analysisEngineVersion:"1",sourceChecksumSha256:source.checksumSha256,
     }).returning();
     const last=beatGrid.length-1,unavailable={status:"unavailable",reason:"not measured by this level-only control"};
-    await db.db.insert(schema.sourceSections).values({
-      id:randomUUID(),projectId:track.studioProjectId,sourceAssetId:source.id,sourceAnalysisId:analysis.id,
-      sourceSectionAnalysisId:sectionAnalysis.id,sectionIndex:0,startMs:0,endMs:beatGrid[last]!,startBeatIndex:0,
+    const {attachSectionGridWitness}=await import("../studio/section-clock-provenance");
+    // The diagnostic section's level and pitch bins above were measured on
+    // exactly this supplied grid. Preserve that identity just as the worker
+    // does, rather than treating its source-section endpoints as evidence.
+    const fixtureSection = attachSectionGridWitness([{
+      id:randomUUID(),sectionIndex:0,startMs:0,endMs:beatGrid[last]!,startBeatIndex:0,
       endBeatIndex:last,startBar:1,endBar:Math.ceil(last/4),label:"section",labelConfidence:.9,structuralConfidence:.9,
       analysisEngine:"diagnostic-pcm-levels",analysisEngineVersion:"1",sourceChecksumSha256:source.checksumSha256,
       passageFingerprint:{schemaVersion:3,engine:PASSAGE_FINGERPRINT_ENGINE,engineVersion:PASSAGE_FINGERPRINT_ENGINE_VERSION,
@@ -6697,7 +6700,10 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
         rhythm:unavailable,chroma:unavailable,beatPhase:unavailable,energy:unavailable,downbeatConfidence:unavailable,
         vocalActivity:unavailable,instrumentalDensity:unavailable,
         stemActivity:{status:"measured",method:"actual generated stereo PCM RMS",confidence:1,value:activity}},
-    });
+    }],{sourceChecksumSha256:source.checksumSha256,sourceAnalysisId:analysis.id,sectionAnalysisId:sectionAnalysis.id,
+      durationMs:seconds*1000,confidence:analysis.beatConfidence,authority:{kind:"source"},beatsMs:beatGrid})[0]!;
+    await db.db.insert(schema.sourceSections).values({...fixtureSection,projectId:track.studioProjectId,
+      sourceAssetId:source.id,sourceAnalysisId:analysis.id,sourceSectionAnalysisId:sectionAnalysis.id});
     return { track, stems, beatGrid, seconds, correctionId };
   };
   const a = await seed("Keep-clock A"+(deep?" Deep":""), 24, 120, [311, 733, 230, 997, 1050, 1160]);
@@ -6722,6 +6728,21 @@ for (const deep of [false,true]) test("kept alternate lead derives the exact pla
   const guestAnalysis=before.tracks.find(t=>t.track.id===b.track.id)!.analysis!;
   assert.ok(hostAnalysis.sections?.[0]?.passageFingerprint?.stemActivity.status==="measured");
   assert.ok(guestAnalysis.sections?.[0]?.passageFingerprint?.stemActivity.status==="measured");
+  assert.deepEqual(hostAnalysis.sectionOrdinalClock?.beatsMs,a.beatGrid);
+  assert.deepEqual(guestAnalysis.sectionOrdinalClock?.beatsMs,b.beatGrid);
+  // Actual legacy DB round trip: section-wide diagnostics remain visible,
+  // but a per-ordinal fit cannot use an unproved grid.
+  const guestRow=guestAnalysis.sections![0]!;
+  const priorFingerprint=guestRow.passageFingerprint!;
+  const legacyFingerprint={...priorFingerprint};delete legacyFingerprint.sectionGridWitness;
+  await db.db.update(schema.sourceSections).set({passageFingerprint:legacyFingerprint}).where(eq(schema.sourceSections.id,guestRow.id));
+  const legacyReview=(await sessions.getSession(owner,original.id)).tracks.find(t=>t.track.id===b.track.id)!.analysis!;
+  assert.equal(legacyReview.sectionOrdinalClock,null);
+  const legacyActivity=legacyReview.sections?.[0]?.passageFingerprint?.stemActivity;
+  assert.ok(legacyActivity?.status==="measured");
+  assert.ok(legacyActivity.value.every(role=>Number.isFinite(role.sectionRmsDb)&&role.beatTones===undefined));
+  assert.equal(fittedLevelGain(hostAnalysis,legacyReview,a.beatGrid,"bass",a.stems.get("bass")!,b.stems.get("bass")!,0,0,.9),1);
+  await db.db.update(schema.sourceSections).set({passageFingerprint:priorFingerprint}).where(eq(schema.sourceSections.id,guestRow.id));
   for(const spec of specs) spec.fittedGain=fittedLevelGain(hostAnalysis,guestAnalysis,a.beatGrid,spec.stemType,
     a.stems.get(spec.stemType)!,b.stems.get(spec.stemType)!,spec.atSeconds*1000,spec.donorEntryOffsetMs*.9-spec.atSeconds*1000,.9);
   assert(specs[0]!.fittedGain<.8&&specs[2]!.fittedGain<.9,"actual fitted Bass and Other trim must be non-unity");

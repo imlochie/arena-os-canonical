@@ -3087,10 +3087,23 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
           activeDrumAssetId:detail.stems.find(stem=>stem.stemType==="drums" || stem.stemType==="percussion")?.id ?? null,
         });
         if (sectionOrdinalClock) sections = candidates;
-        // Legacy rows can still expose their absolute markers, but not their
-        // unproven ordinal fingerprints or placement evidence.
-        else if (sourceSectionsAreValid(candidates, beatGridMs, durationMs))
-          sections = candidates.map(section=>({...section, passageFingerprint:null}));
+        // Legacy rows can still expose absolute markers and checksum-current
+        // section-wide descriptions. Remove clock-indexed arrays and windows;
+        // live placement consumers additionally require a verified clock.
+        else if (sourceSectionsAreValid(candidates, beatGridMs, durationMs)) {
+          sections=candidates;
+          for(const section of sections) {
+            const f=section.passageFingerprint;
+            if(!f)continue;
+            delete f.sectionGridWitness; delete f.rollingWindows;
+            if(f.vocalActivity.status==="measured")delete f.vocalActivity.value.entryBeds;
+            if(f.stemActivity.status==="measured")for(const role of f.stemActivity.value){
+              delete role.beatTones; delete role.bassBeatRmsDb; delete role.otherBeatRmsDb;
+              delete role.drumBeatRmsDb; delete role.drumSubBeatRmsDb;
+              role.boundaryChanges=[];
+            }
+          }
+        }
       }
     }
   }

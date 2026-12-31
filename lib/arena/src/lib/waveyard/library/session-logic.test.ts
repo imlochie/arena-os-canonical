@@ -528,7 +528,7 @@ test("live section clock uses exact worker ordinal witness, never the newer tran
   const legacy=resolveLiveStemSectionClock({...input,recipientSectionOrdinalClock:null});
   assert.equal(legacy.beatGridMs,null);
   assert.equal(legacy.beatConfidence,null);
-  assert.equal(legacy.sections?.[0]?.startMs,50);
+  assert.equal(legacy.sections,null,"legacy markers remain available in the analysis payload, not to ordinal placement");
 });
 
 test("live stem section phase aligns corresponding, structurally compatible sections", () => {

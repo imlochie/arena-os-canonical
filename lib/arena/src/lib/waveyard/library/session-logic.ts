@@ -1,3 +1,4 @@
+import { sectionMeasurementGrid, type SectionClockCarrier } from "../types/section-clock-witness";
 import type { SectionOrdinalClock } from "../studio/section-ordinal-clock";
 /**
  * Session-layer pure logic (docs/waveyard-evolution-plan.md P3).
@@ -651,7 +652,7 @@ export function resolveLiveStemSectionClock(input: {
     beatConfidence: typeof beatConfidence === "number" && Number.isFinite(beatConfidence)
       ? beatConfidence
       : null,
-    sections: projectLiveStemSectionsToCommonClock(witness === null ? sections?.map(section=>({...section,passageFingerprint:null})) : sections, projectedRatio),
+    sections: witness === null ? null : projectLiveStemSectionsToCommonClock(sections, projectedRatio),
     basis,
   };
 }
@@ -1693,18 +1694,18 @@ export function liveStemCandidateDonorEntryMs(
   return Math.min(candidate.donorWindowEndMs - 1, Math.max(candidate.donorWindowStartMs, Math.round(donorMs)));
 }
 
-type VocalEntryTrack = {
-  beatGridMs: number[] | null;
+type VocalEntryTrack = SectionClockCarrier & {
   beatConfidence: number | null;
   sections: LiveStemSection[] | null;
   voicedPhraseIntervals: VocalInterval[] | null;
 };
 
 function vocalEntrances(track: VocalEntryTrack) {
-  const grid = orderedBeatGrid(track.beatGridMs);
+  const grid = orderedBeatGrid(sectionMeasurementGrid(track));
+  const confidence=track.sectionOrdinalClock===undefined ? track.beatConfidence : track.sectionOrdinalClock?.confidence ?? null;
   const runs = track.voicedPhraseIntervals;
-  if (!grid || !runs?.length || !Number.isFinite(track.beatConfidence)
-    || track.beatConfidence! < 0.6 || track.beatConfidence! > 1) return [];
+  if (!grid || !runs?.length || !Number.isFinite(confidence)
+    || confidence! < 0.6 || confidence! > 1) return [];
   return (track.sections ?? []).flatMap((section) => {
     if (!section.sourceChecksumSha256) return [];
     const evidence = parsePassageFingerprint(section.passageFingerprint, {
