@@ -165,6 +165,12 @@ jobs:
           # nonzero status in the final job result. No fault test substitutes
           # for or relaxes the legacy native clock/latency assertions.
           failed=0
+          echo "::group::marked-studio-peak-output"
+          if ! node scripts/waveyard-marked-studio-peak-browser.mjs; then
+            echo "::error::Marked Studio shared peak/latency acceptance failed."
+            failed=1
+          fi
+          echo "::endgroup::"
           echo "::group::verified-local-fault-recovery"
           for control in recovery six refusal cancel unverified donor; do
             echo "NATIVE_LOCAL_FAULT_CONTROL $control"

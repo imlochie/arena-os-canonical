@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {readSessionPeakMixContract,sessionPeakInitialBankBindingsMatch} from "@workspace/arena/lib/waveyard/studio/session-peak-mix-contract";
 import { isUuid } from "@workspace/arena/lib/api/ids";
 
 import { SOURCE_DURATION_ROUNDING_TOLERANCE_MS } from "@workspace/arena/lib/waveyard/types/clip-editing";
@@ -53,7 +54,7 @@ export async function POST(
     ]))];
     const referencedStems = referencedStemIds.length
       ? await db
-      .select({ id: stemAssets.id, durationSeconds: stemAssets.durationSeconds, projectId: stemAssets.projectId, sourceAssetId:stemAssets.sourceAssetId, checksumSha256:stemAssets.checksumSha256,channels:stemAssets.channels,format:stemAssets.format })
+      .select({ id: stemAssets.id, durationSeconds: stemAssets.durationSeconds, projectId: stemAssets.projectId, sourceAssetId:stemAssets.sourceAssetId, checksumSha256:stemAssets.checksumSha256,channels:stemAssets.channels,format:stemAssets.format,stemType:stemAssets.stemType,separationJobId:stemAssets.separationJobId,sampleRate:stemAssets.sampleRate,codec:stemAssets.codec,fileSizeBytes:stemAssets.fileSizeBytes })
       .from(stemAssets)
       .where(inArray(stemAssets.id, referencedStemIds))
       : [];
@@ -81,6 +82,16 @@ export async function POST(
     const requiredKept=rawSnapshot?.mashupPlan?.requiredKeptLeadClipIds;
     const requiredQuiet=rawSnapshot?.mashupPlan?.requiredSelectedVocalQuietClipIds;
     const structural=rawSnapshot?.mashupPlan;
+    const peak=readSessionPeakMixContract(structural);
+    if(peak.status==="invalid"||peak.status==="valid"&&createHash("sha256").update(peak.canonical).digest("hex")!==peak.sha256)
+      return Response.json({error:"Stored protected Session mix contract is invalid."},{status:422});
+    if(peak.status==="valid"){
+      const sourceIds=[...new Set(referencedStems.map(s=>s.sourceAssetId))];
+      const sources=sourceIds.length?await db.select({id:sourceAssets.id,projectId:sourceAssets.projectId,checksumSha256:sourceAssets.checksumSha256})
+        .from(sourceAssets).where(inArray(sourceAssets.id,sourceIds)):[];
+      if(!sessionPeakInitialBankBindingsMatch(peak.contract,referencedStems,sources))
+        return Response.json({error:"Stored protected Session mix source changed."},{status:422});
+    }
     if(structural?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
       return Response.json({error:"Stored structural vocal outro fingerprint is invalid."},{status:422});
     if(structural?.structuredBassPreparationSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuredBassPreparationSha256)
@@ -199,7 +210,7 @@ export async function POST(
       }).returning({id:remixVersions.id});
       return saved?.id ?? null;
     });
-    return Response.json({ ok: true, restoredCheckpointId:checkpoint });
+    return Response.json({ ok: true, restoredCheckpointId:checkpoint,...(peak.status==="valid"?{sessionPeakMixContract:peak.contract}:{}) });
   } catch (error) {
     if (error instanceof Response) return error;
     console.error("remix restore failed", error);

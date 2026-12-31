@@ -57,6 +57,11 @@ import { encodeMidiFile, parseStandardMidiFile } from "../midi-file";
 import { automatedTrackBusFilters, atempoFilterChain, ffmpegClipDelay, ffmpegFadeFilters, mixSumFilters, padToTimeline, pitchFilterChain, requiredSourceDurationMs, resolveKeySync, sourceDurationFits, tempoRatio, timelineSampleCount } from "./render-helpers";
 import { SOURCE_DURATION_ROUNDING_TOLERANCE_MS } from "../types/clip-editing";
 import { isClipFadeShape, type ClipFadeShape } from "../fades";
+import { readSessionPeakMixContract, sessionPeakInitialFrameExtent, sessionPeakInitialBankBindingsMatch,
+  sessionPeakMixSupport, type SessionPeakMixContract } from "../studio/session-peak-mix-contract";
+import { canonicalSessionPeakWavFrames, sessionPeakStaticClipFilter } from "./session-peak-static-render";
+import { renderOfflineStereoPeak } from "./offline-stereo-peak-render";
+import { parsePcm16WavHeader } from "../arrangement-preview-segments";
 
 type SnapshotClip = {
   id: string | null;
@@ -100,6 +105,7 @@ type ExportSnapshot = {
   instantMix?: NonNullable<ReturnType<typeof parseInstantMixContract>>;
   nativeSourceReconstruction?: true;
   structuralOutroPlan?:NativeRoleClockPlan;
+  sessionPeakMix?: SessionPeakMixContract;
 };
 
 export class ExportFailure extends Error {
@@ -179,6 +185,16 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
   for(const track of value.tracks){
     if(track&&typeof track==="object"&&Array.isArray(track.clips))
       for(const clip of track.clips)if(clip&&typeof clip.id==="string")liveClipIds.add(clip.id);
+  }
+  const sessionPeak = readSessionPeakMixContract(rawMashupPlan);
+  if (sessionPeak.status === "invalid" || (sessionPeak.status === "valid" &&
+      createHash("sha256").update(sessionPeak.canonical).digest("hex") !== sessionPeak.sha256)) {
+    throw new ExportFailure("invalid_snapshot", "The saved Session peak mix contract is invalid.");
+  }
+  if (sessionPeak.status === "valid") {
+    const support = sessionPeakMixSupport(sessionPeak.contract, value);
+    if (!support.supported) throw new ExportFailure("session_peak_mix_unsupported",
+      support.reason ?? "This Session peak mix edit is not supported by exact export.");
   }
   const structural=rawMashupPlan as Record<string,unknown>|undefined;
   if(structural?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
@@ -297,6 +313,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
   }
   return {
     ...(instantMix ? {instantMix} : {}),
+    ...(sessionPeak.status === "valid" ? {sessionPeakMix:sessionPeak.contract} : {}),
     ...(structural?.structuralVocalOutroSha256!==undefined?{structuralOutroPlan:structural.nativeRolePlan as NativeRoleClockPlan}:{}),
     ...(reconstruction !== undefined ? {nativeSourceReconstruction: true as const} : {}),
     masterVolume: finite(value.masterVolume, 0, 2),
@@ -304,7 +321,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
     requiredBedTempoStemIds: requiredBedTempoStemIds as string[],
     targetKey: normaliseMusicalKey(value.targetKey),
     tracks,
-    automation,
+    automation:sessionPeak.status === "valid" ? [] : automation,
   };
 }
 
@@ -559,6 +576,19 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       }
       if(!verifyStructuralVocalOutroBacking(p,verified))throw new ExportFailure("asset_changed","The structural vocal outro backing evidence changed.");
     }
+    if (snapshot.sessionPeakMix) {
+      if (job.sampleRate !== snapshot.sessionPeakMix.sampleRate || job.channels !== snapshot.sessionPeakMix.channels)
+        throw new ExportFailure("session_peak_mix_unsupported", "This Session peak mix requires the saved stereo 44.1 kHz output geometry.");
+      const referencedOriginalRoles=snapshot.sessionPeakMix.initialRoles.filter(role=>referencedIds.includes(role.stemAssetId));
+      if (referencedOriginalRoles.length) {
+        const [original] = await db.select().from(sourceAssets).where(eq(sourceAssets.id,snapshot.sessionPeakMix.sourceAssetId)).limit(1);
+        if (!original || referencedOriginalRoles.some(role=>!referencedStems.some(stem=>stem.id===role.stemAssetId)) ||
+            !sessionPeakInitialBankBindingsMatch(snapshot.sessionPeakMix,referencedStems,[original]))
+          throw new ExportFailure("asset_changed", "The referenced original Session peak mix source bank no longer matches its saved identity.");
+      }
+      if (referencedStems.some(stem=>stem.stemType==="mix-correction" || stem.engine==="waveyard-source-residual"))
+        throw new ExportFailure("session_peak_mix_unsupported", "Source reconstruction cannot be combined with the Session peak mix contract.");
+    }
     const residualId = eligibleNativeResidualTrackId(snapshot.tracks, referencedStems, snapshot.automation);
     const activeTracks = filterNativeResidualTracks(snapshot.tracks, referencedStems, snapshot.automation).filter((track) => !track.muted && (!hasSolo || track.solo)).sort((left, right) => left.sortOrder - right.sortOrder);
     const clips = activeTracks.flatMap((track) => track.clips.map((clip) => ({ ...clip, track })));
@@ -575,11 +605,29 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     : [];
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const inputPaths = new Map<string, string>();
+  const sessionPeakFrames = new Map<string,number>();
   for (const [index, stem] of stems.entries()) {
     const inputPath = join(temporaryDirectory, `stem-${index}.wav`);
     await storage.getToFile(stem.storageKey, inputPath);
     if (residualId !== null && await checksumFile(inputPath) !== stem.checksumSha256)
       throw new ExportFailure("asset_changed", "The source reconstruction bank changed after separation. Reopen without reconstruction or re-separate the source.");
+    if (snapshot.sessionPeakMix) {
+      const source=sourceById.get(stem.sourceAssetId);
+      if (!source || source.projectId!==stem.projectId || stem.sampleRate!==44100 ||
+          stem.channels!==2 || stem.codec!=="pcm_s16le" || await checksumFile(inputPath)!==stem.checksumSha256)
+        throw new ExportFailure("asset_changed", "A selected Session peak mix stem no longer matches its saved source bytes.");
+      const fd=await open(inputPath,"r");
+      let frames:number|null;
+      try {
+        const stat=await fd.stat(), header=Buffer.alloc(44);
+        if (stat.size!==stem.fileSizeBytes || (await fd.read(header,0,44,0)).bytesRead!==44) frames=null;
+        else frames=canonicalSessionPeakWavFrames(header,stat.size);
+      } finally {await fd.close();}
+      const initial=snapshot.sessionPeakMix.initialRoles.find(role=>role.stemAssetId===stem.id);
+      if (frames===null || (initial && frames!==initial.sourceFrames))
+        throw new ExportFailure("asset_changed", "A selected Session peak mix stem no longer has its verified frame geometry.");
+      sessionPeakFrames.set(stem.id,frames);
+    }
     inputPaths.set(stem.id, inputPath);
   }
 
@@ -755,7 +803,7 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
         );
       keyShiftByClip.set(index, resolution.semitones);
     }
-    if (!mappedInputByClipIndex.has(index) && !sourceDurationFits(
+    if (!snapshot.sessionPeakMix && !mappedInputByClipIndex.has(index) && !sourceDurationFits(
       clip.sourceOffsetMs,
       clip.durationMs,
       tempoByClip.get(index)?.ratio ?? 1,
@@ -782,10 +830,22 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     const exactRoles=clips.some(clip=>clip.localTempoMap?.preparedRole);
     if(exactRoles&&(!clips.every(clip=>clip.localTempoMap?.preparedRole)||job.sampleRate!==44100))
       throw new ExportFailure("native_role_clock_unavailable","Native role export requires matching 44.1kHz exact clip maps on all active tracks.");
-    const timelineSamples=exactRoles?Math.max(...clips.map(clip=>{
+    const sessionPeakExtents=snapshot.sessionPeakMix?clips.map(clip=>{
+      const initial=sessionPeakInitialFrameExtent(snapshot.sessionPeakMix!,clip.track,clip);
+      const startFrame=initial?.timelineStartFrame??Math.round(clip.timelineStartMs*44.1);
+      const sourceOffsetFrame=initial?.sourceOffsetFrame??Math.round(clip.sourceOffsetMs*44.1);
+      const clipFrames=initial?.clipFrames??Math.round(clip.durationMs*44.1);
+      if (clipFrames<=0 || sourceOffsetFrame+clipFrames>(sessionPeakFrames.get(clip.stemAssetId)??0))
+        throw new ExportFailure("invalid_snapshot", "An edited Session peak mix clip exceeds its verified source sample range.");
+      return {startFrame,sourceOffsetFrame,clipFrames};
+    }):null;
+    const timelineSamples=sessionPeakExtents?Math.max(...sessionPeakExtents.map(c=>c.startFrame+c.clipFrames)):
+      exactRoles?Math.max(...clips.map(clip=>{
       const p=clip.localTempoMap!.preparedRole!;return p.timelineStartFrame+p.clipFrames;
     })):timelineSampleCount(clips,job.sampleRate);
     const filters = clips.map((clip, index) => {
+      if (sessionPeakExtents) return sessionPeakStaticClipFilter({inputIndex:inputIndex.get(clip.stemAssetId)!,
+        ...sessionPeakExtents[index]!,timelineFrames:timelineSamples,gain:clip.gain,trackVolume:clip.track.volume,pan:clip.track.pan,label:`clip${index}`});
       const exact=clip.localTempoMap?.preparedRole;
       if(exactRoles&&exact){
         const mapped=mappedInputByClipIndex.get(index);
@@ -913,9 +973,11 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
     // millisecond durations may otherwise produce a surplus/missing frame
     // at the end of an odd-length arrangement. Pin the mixed stream to
     // the same exact output frame count before quantizing it.
-    filters.push(`[premaster]volume=${snapshot.masterVolume.toFixed(6)},apad=whole_len=${timelineSamples},atrim=end_sample=${timelineSamples},aresample=out_sample_fmt=s16:dither_method=triangular_hp[mix]`);
+    if (snapshot.sessionPeakMix) filters.push(`[premaster]volume=${snapshot.masterVolume},apad=whole_len=${timelineSamples},atrim=end_sample=${timelineSamples},aformat=sample_fmts=flt:channel_layouts=stereo[mix]`);
+    else filters.push(`[premaster]volume=${snapshot.masterVolume.toFixed(6)},apad=whole_len=${timelineSamples},atrim=end_sample=${timelineSamples},aresample=out_sample_fmt=s16:dither_method=triangular_hp[mix]`);
 
     const outputPath = join(temporaryDirectory, "export.wav");
+    const premasterPath = join(temporaryDirectory,"session-premaster.f32");
     const args = [
       "-y",
       ...stems.flatMap((stem) => ["-i", inputPaths.get(stem.id)!]),
@@ -928,15 +990,33 @@ export async function handleExportJob(payloadInput: Record<string, unknown>): Pr
       "[mix]",
       "-vn",
       "-c:a",
-      "pcm_s16le",
+      snapshot.sessionPeakMix ? "pcm_f32le" : "pcm_s16le",
       "-ar",
       String(job.sampleRate),
       "-ac",
       String(job.channels),
-      outputPath,
+      ...(snapshot.sessionPeakMix?["-f","f32le",premasterPath]:[outputPath]),
     ];
     const ffmpeg = await requireTool("ffmpeg");
     await exec(ffmpeg.path, args, { cwd: temporaryDirectory });
+    if (snapshot.sessionPeakMix) {
+      const limitedPath=join(temporaryDirectory,"session-limited.f32");
+      await renderOfflineStereoPeak({inputPath:premasterPath,outputPath:limitedPath,frames:timelineSamples,
+        sampleRate:job.sampleRate,ceiling:snapshot.sessionPeakMix.ceiling});
+      await exec(ffmpeg.path,["-y","-f","f32le","-ar",String(job.sampleRate),"-ac","2","-i",limitedPath,
+        "-af","aresample=out_sample_fmt=s16:dither_method=triangular_hp","-c:a","pcm_s16le","-ar",String(job.sampleRate),"-ac","2",outputPath],{cwd:temporaryDirectory});
+      // Quantization must preserve the exact sample extent, including the
+      // final lookahead-drained samples. FFmpeg WAV may include metadata
+      // chunks; probeAudio rounds duration to ms and cannot prove this.
+      const fd=await open(outputPath,"r");
+      try {
+        const stat=await fd.stat(), header=new Uint8Array(Math.min(stat.size,65536));
+        const read=await fd.read(header,0,header.length,0);
+        const wav=read.bytesRead===header.length?parsePcm16WavHeader(header.buffer,stat.size):null;
+        if (!wav || wav.sampleRate!==job.sampleRate || wav.channels!==2 || wav.dataBytes!==timelineSamples*4)
+          throw new ExportFailure("session_peak_mix_render_failed", "The Session peak mix encoder changed the exact render extent.");
+      } finally {await fd.close();}
+    }
 
     await updateJob(job.id, { status: "finalizing", stage: "validating" });
     const metadata = await validateAudio(outputPath);

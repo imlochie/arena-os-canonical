@@ -20,6 +20,7 @@ import type { SectionOrdinalClock } from "../studio/section-ordinal-clock";
 import type {DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
 import type {DiscoveryDrumTextureEvidence} from "./discovery-drum-texture";
 import { randomUUID,createHash } from "node:crypto";
+import { parseSessionPeakMixContract, sessionPeakMixSupport } from "../studio/session-peak-mix-contract";
 import { freemem } from "node:os";
 import { captureKeptLeadGeometry,parseKeptClockHandoff,type KeptClockHandoff } from "./kept-lead-geometry";
 import {createKeptLeadReplayReceipt,type KeptReplayClip,type KeptReplaySource,type KeptLeadReplayReceipt} from "./kept-lead-replay";
@@ -44,6 +45,7 @@ import {
   listenSessionTracks,
   queueItems,
   projects,
+  processingJobs,
   drumAnalyses,
   drumEvents,
   bassAnalyses,
@@ -2625,6 +2627,57 @@ export async function sendSessionToStudio(
         : "No selected session entry has audio the Studio can bind (needs separated stems or the full-source bridge). No Studio project was created. Restore or re-separate the tracks in the Library, or remove them from the selection, then retry.",
     );
   }
+  // Certify the complete exact native playback bank, never just four rows.
+  const verifiedPeakBank = await (async () => {
+    const entry=selectedTracks.length===1?selectedTracks[0]:null;
+    const roleOrder=["vocals","drums","bass","other"] as const;
+    if(!entry||keptClock||pinnedClock||keptReplay||refused.length||entry.mixCorrectionAssetId||entry.transition.performance?.isolatedStem
+      ||entry.playback?.kind!=="stems"||!entry.sourceAssetId||detail.swaps.some(s=>s.sessionTrackId===entry.id)
+      ||bindable.length!==4||entry.playback.assetIds.length!==4
+      ||!roleOrder.every(role=>bindable.filter(b=>b.stemType===role).length===1)
+      ||bindable.some(b=>b.sessionTrack.id!==entry.id||!entry.playback!.assetIds.includes(b.stemId)
+        ||b.timelineStartMs!==0||b.sourceOffsetMs!==0||b.fadeInMs!==0||b.fadeOutMs!==0
+        ||b.tempoSyncEnabled||b.keySyncEnabled||b.pitchShiftSemitones!==null||b.sourceRate!==null||(b.fittedGain??1)!==1))return null;
+    const [source]=await db.select({asset:sourceAssets}).from(sourceAssets)
+      .innerJoin(projects,eq(projects.id,sourceAssets.projectId))
+      .where(and(eq(sourceAssets.id,entry.sourceAssetId),eq(projects.ownerId,ownerId))).limit(1);
+    if(!source||!/^[a-f0-9]{64}$/.test(source.asset.checksumSha256)
+      ||source.asset.fileSizeBytes<=0||source.asset.fileSizeBytes>256*1024*1024)return null;
+    const selected=await db.select().from(stemAssets).where(inArray(stemAssets.id,bindable.map(b=>b.stemId)));
+    const jobId=selected[0]?.separationJobId;
+    if(!jobId||selected.length!==4||selected.some(s=>s.separationJobId!==jobId))return null;
+    const [job]=await db.select().from(processingJobs).where(and(eq(processingJobs.id,jobId),
+      eq(processingJobs.projectId,source.asset.projectId),eq(processingJobs.sourceAssetId,source.asset.id),
+      eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete"),eq(processingJobs.stage,"complete"))).limit(1);
+    if(!job||!["stems_4","deep_4s"].includes(job.model))return null;
+    const engine=job.model==="stems_4"?"mdx":"demucs";
+    let metadata:Record<string,unknown>;
+    try{metadata=JSON.parse(job.metadata);}catch{return null;}
+    if(!metadata||metadata.sourceChecksumSha256!==source.asset.checksumSha256
+      ||metadata.model!==undefined&&metadata.model!==job.model||metadata.engine!==undefined&&metadata.engine!==engine
+      ||metadata.outputCount!==undefined&&metadata.outputCount!==4
+      ||metadata.stems!==undefined&&(!Array.isArray(metadata.stems)||metadata.stems.length!==4||!roleOrder.every(r=>(metadata.stems as unknown[]).includes(r))))return null;
+    const siblings=await db.select().from(stemAssets).where(eq(stemAssets.separationJobId,jobId));
+    if(siblings.length!==4)return null;
+    const models:Record<string,string>={vocals:"kim_vocal_2",drums:"kuielab_b_drums",bass:"kuielab_b_bass",other:"kuielab_b_other"};
+    const ordered=roleOrder.map(role=>siblings.find(s=>s.stemType===role));
+    if(ordered.some((s,i)=>!s||!bindable.some(b=>b.stemId===s.id&&b.stemType===roleOrder[i])
+      ||s.sourceAssetId!==source.asset.id||s.projectId!==source.asset.projectId||s.engine!==engine
+      ||s.model!==(job.model==="deep_4s"?"deep_4s":models[s.stemType])||!s.modelVersion
+      ||!/^[a-f0-9]{64}$/.test(s.checksumSha256)||s.fileSizeBytes<=44||s.fileSizeBytes>44+44100*900*4))return null;
+    const bank=ordered.filter((s):s is typeof stemAssets.$inferSelect=>!!s);
+    try{
+      const frames=(await readExactStemGeometryFromStorage(bank[0]!,handoffStorage))?.frames;
+      if(!frames||frames>44100*900||Math.round(frames/44100)!==source.asset.durationSeconds
+        ||bindable.some(b=>b.durationMs!==Math.round(frames/44.1)))return null;
+      await handoffStorage.verifyObject(source.asset.storageKey,{sha256:source.asset.checksumSha256,byteLength:source.asset.fileSizeBytes});
+      for(const stem of bank){
+        if((await readExactStemGeometryFromStorage(stem,handoffStorage))?.frames!==frames)return null;
+        await handoffStorage.verifyObject(stem.storageKey,{sha256:stem.checksumSha256,byteLength:stem.fileSizeBytes});
+      }
+      return {source:source.asset,jobId,bank,frames,roleOrder};
+    }catch{return null;}
+  })();
   const effectiveTransformPlan = transformPlan !== null
     && bindable.some((entry) => entry.sessionTrack.id === transformPlan.sessionTrackId)
     ? verifiedKept ? {
@@ -2701,6 +2754,30 @@ export async function sendSessionToStudio(
         name: "Native source reconstruction", snapshot: JSON.stringify({...snapshot, mashupPlan: {
           nativeSourceReconstruction: {version: 1, correctionStemAssetId: correction.stemId, nativeStemAssetIds: correction.sessionTrack.stems.map(s=>s.id)}
         }})});
+    }
+    if(verifiedPeakBank&&!correction&&!keptReplay){
+      const [state]=await tx.select().from(remixSessions).where(eq(remixSessions.id,remix.id)).limit(1);
+      if(!state)throw new Error("Protected Session mix is missing.");
+      const initialRoles=verifiedPeakBank.bank.map((stem,i)=>{
+        const track=createdTracks.find(t=>t.stemAssetId===stem.id)!;
+        const clip=createdClips.find(c=>c.remixTrackId===track.id)!;
+        return {role:verifiedPeakBank.roleOrder[i],stemAssetId:stem.id,stemChecksumSha256:stem.checksumSha256,
+          sourceFrames:verifiedPeakBank.frames,remixTrackId:track.id,clipId:clip.id,
+          timelineStartFrame:0,sourceOffsetFrame:0,clipFrames:verifiedPeakBank.frames,durationMs:clip.durationMs,
+          initialTrackVolume:track.volume,initialPan:0,initialClipGain:1};
+      });
+      const contract=parseSessionPeakMixContract({version:1,panLaw:"webaudio-stereo-panner-v1",
+        peakLaw:"session-output-peak-v1",sampleRate:44100,channels:2,ceiling:.98,
+        sourceAssetId:verifiedPeakBank.source.id,sourceChecksumSha256:verifiedPeakBank.source.checksumSha256,
+        separationJobId:verifiedPeakBank.jobId,sourceFrames:verifiedPeakBank.frames,initialRoles,initialMasterVolume:1});
+      const snapshot=buildVersionSnapshot({remix:state,tracks:createdTracks,clips:createdClips,automation:[]});
+      if(contract&&state.masterVolume===1&&createdTracks.every(t=>t.pan===0&&!t.phaseInverted)
+        &&createdClips.every(c=>c.gain===1)&&sessionPeakMixSupport(contract,snapshot).initialSourceExact){
+        await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:ownerId,
+          name:"Verified Session peak mix",snapshot:JSON.stringify({...snapshot,mashupPlan:{
+            sessionPeakMixContract:contract,sessionPeakMixContractSha256:createHash("sha256").update(JSON.stringify(contract)).digest("hex")
+          }})});
+      }
     }
   });
 

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {readSessionPeakMixContract,sessionPeakInitialBankBindingsMatch,type SessionPeakMixContract} from "@workspace/arena/lib/waveyard/studio/session-peak-mix-contract";
 import { isUuid } from "@workspace/arena/lib/api/ids";
 
 import { nearestBeat } from "@workspace/arena/lib/waveyard/types";
@@ -146,6 +147,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const stemById = new Map(stems.map((stem) => [stem.id, stem]));
   const mapByClipId = new Map<string, PersistedClipTempoMap>();
+  let sessionPeakMixContract:SessionPeakMixContract|undefined;
   let instantMixContract: import("@workspace/arena/lib/waveyard/studio/instant-mix-contract").InstantMixContract | null = null;
   for (const { snapshot } of mapVersions) {
     let parsed: unknown;
@@ -157,6 +159,11 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     const mashupPlan = (parsed as Record<string, unknown>).mashupPlan;
     if (!mashupPlan || typeof mashupPlan !== "object" || Array.isArray(mashupPlan)) continue;
+    const peak=readSessionPeakMixContract(mashupPlan);
+    if(peak.status==="invalid"||peak.status==="valid"&&(createHash("sha256").update(peak.canonical).digest("hex")!==peak.sha256
+      ||stems.length!==referencedStemIds.length||!sessionPeakInitialBankBindingsMatch(peak.contract,stems,sources)))
+      throw Response.json({error:"The saved protected Session mix contract is invalid or its source changed."},{status:422});
+    if(peak.status==="valid")sessionPeakMixContract=peak.contract;
     const rawMix = (mashupPlan as Record<string, unknown>).instantMixContract;
     if (rawMix !== undefined) {
       const {parseInstantMixContract} = await import("@workspace/arena/lib/waveyard/studio/instant-mix-contract");
@@ -214,6 +221,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
   return {
     remix,
     ...(instantMixContract ? {instantMixContract} : {}),
+    ...(sessionPeakMixContract ? {sessionPeakMixContract} : {}),
     tracks: tracks.map((track) => ({
       ...track,
       inserts: parseStoredInserts(track.inserts),

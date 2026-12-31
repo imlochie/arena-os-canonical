@@ -229,6 +229,26 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
       if (arrangementPreview.playing || arrangementPreview.pending) arrangementPreview.pause();
     }
   }, [correctionScopeKey, arrangementPreview.playing, arrangementPreview.pending, arrangementPreview.pause]);
+  // A marked preview cannot continue with an old scheduled gain, pan, or clip
+  // after an edit. Pause once at its audible position rather than repeatedly
+  // restarting the PCM range graph on every slider event.
+  const protectedPreviewSignature=useMemo(()=>remix?.sessionPeakMixContract!==undefined?JSON.stringify({
+    id:remix.id,contract:remix.sessionPeakMixContract,master:remix.masterVolume,
+    masterInserts:remix.masterInserts??[],loop:[remix.loopStartMs,remix.loopEndMs],
+    automation:remix.automation.map(l=>({remixTrackId:l.remixTrackId,parameter:l.parameter,points:l.points})),
+    tracks:remix.tracks.map(t=>({id:t.id,stemAssetId:t.stemAssetId,volume:t.volume,pan:t.pan,
+      muted:t.muted,solo:t.solo,phaseInverted:t.phaseInverted??false,inserts:t.inserts??[],
+      clips:t.clips.map(c=>({id:c.id,stemAssetId:c.stemAssetId,timelineStartMs:c.timelineStartMs,durationMs:c.durationMs,
+        sourceOffsetMs:c.sourceOffsetMs,gain:c.gain,fadeInMs:c.fadeInMs,fadeOutMs:c.fadeOutMs,
+        tempoSyncEnabled:c.tempoSyncEnabled,keySyncEnabled:c.keySyncEnabled,pitchShiftSemitones:c.pitchShiftSemitones??null,
+        sourceRate:c.sourceRate??null,localTempoMap:c.localTempoMap,chopStepIndex:c.chopStepIndex??null,chopSampleDurationMs:c.chopSampleDurationMs??null}))}))
+  }):null,[remix]);
+  const priorProtectedPreviewSignature=useRef(protectedPreviewSignature);
+  useLayoutEffect(()=>{
+    const prior=priorProtectedPreviewSignature.current;
+    priorProtectedPreviewSignature.current=protectedPreviewSignature;
+    if((prior!==null||protectedPreviewSignature!==null)&&prior!==protectedPreviewSignature&&(arrangementPreview.playing||arrangementPreview.pending))arrangementPreview.pauseForProtectedEdit();
+  },[protectedPreviewSignature,arrangementPreview.playing,arrangementPreview.pending,arrangementPreview.pauseForProtectedEdit]);
   const draftAuditionActive=useRef(false);
   const sourceById = useMemo(
     () => new Map(sources.map((source) => [source.id, source])),
@@ -417,7 +437,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
         return;
       }
       if (remixRef.current?.id !== next.id) return;
-      const persisted = remixFromResponse(body);
+      const persisted = remixFromResponse(body,next);
       serverVersionRef.current = persisted.version;
       if (revision !== saveRevision.current) {
         const latest = remixRef.current;
@@ -488,7 +508,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
       const response = await fetch(`/api/remixes/${id}`, { cache: "no-store" });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) { setSaveState("failed"); return false; }
-      const next = remixFromResponse(body);
+      const next = remixFromResponse(body,remixRef.current??undefined);
       remixRef.current = next;
       serverVersionRef.current = next.version;
       setRemix(next);
@@ -562,7 +582,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
         return;
       }
       if (revision !== saveRevision.current || remixRef.current?.id !== draft.id) return;
-      const latest = remixFromResponse(body);
+      const latest = remixFromResponse(body,draft);
       setRecoveryDraft(draft);
       setRecoveryDraftConflicts(true);
       remixRef.current = latest;
@@ -688,7 +708,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
     const trackPatch = { ...persistable, ...(phaseInvert !== undefined ? { phaseInverted: phaseInvert } : {}) };
     // This remains the source-stem inspection mixer. Arrangement tracks have independent controls in the timeline.
     const nextRemix = changeRemix((current) => ({ ...current, tracks: current.tracks.map((track) => track.stemAssetId === id ? { ...track, ...trackPatch } : track) }));
-    if (patch.muted !== undefined && nextRemix && (arrangementPreview.playing || arrangementPreview.pending)) {
+    if (patch.muted !== undefined && nextRemix && nextRemix.sessionPeakMixContract===undefined && (arrangementPreview.playing || arrangementPreview.pending)) {
       void arrangementPreview.play(prepareArrangementPreview(nextRemix), transport.position * 1000);
     }
   };
@@ -838,9 +858,14 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
   };
   const duplicateTrack = async (sourceTrackId: string) => {
     if (!remix) return;
+    const protectedMix=remix.sessionPeakMixContract!==undefined;
+    if(protectedMix&&(arrangementPreview.playing||arrangementPreview.pending))arrangementPreview.pauseForProtectedEdit();
     const response = await fetch(`/api/remixes/${remix.id}/tracks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceTrackId }) });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) { setSaveState("failed"); return; }
+    // The track creation endpoint returns only partial state. Rehydrate the
+    // full protected contract and exact source metadata after this copy.
+    if(protectedMix){await loadRemix(remix.id);return;}
     const next = remixFromResponse(body);
     // Track creation is an explicit server-side operation; reset history so an
     // old PUT cannot accidentally reconcile away the newly duplicated track.
@@ -911,7 +936,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
     remixRef.current = next;
     setRemix(next);
     queuePersist(next);
-    if (arrangementPreview.playing || arrangementPreview.pending)
+    if (next.sessionPeakMixContract===undefined && (arrangementPreview.playing || arrangementPreview.pending))
       void arrangementPreview.play(prepareArrangementPreview(next), transport.position * 1000);
     return null;
   }, [arrangementPreview, persist, prepareArrangementPreview, queuePersist, record, reset, transport.position]);

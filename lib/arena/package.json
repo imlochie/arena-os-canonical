@@ -443,6 +443,7 @@
     "./lib/waveyard/studio/mashup-bed": "./src/lib/waveyard/studio/mashup-bed.ts",
     "./lib/waveyard/studio/mashup-bed.test": "./src/lib/waveyard/studio/mashup-bed.test.ts",
     "./lib/waveyard/studio/mashup.test": "./src/lib/waveyard/studio/mashup.test.ts",
+    "./lib/waveyard/studio/session-peak-mix-contract": "./src/lib/waveyard/studio/session-peak-mix-contract.ts",
     "./lib/waveyard/studio/local-tempo-map": "./src/lib/waveyard/studio/local-tempo-map.ts",
     "./lib/waveyard/studio/prepared-range-binding": "./src/lib/waveyard/studio/prepared-range-binding.ts",
     "./lib/waveyard/studio/draft-tempo-map-translation": "./src/lib/waveyard/studio/draft-tempo-map-translation.ts",

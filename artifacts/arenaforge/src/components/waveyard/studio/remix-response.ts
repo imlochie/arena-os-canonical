@@ -8,14 +8,15 @@ import type { ArrangementPreviewAssetMetadata } from "@workspace/arena/lib/wavey
  * than dropping the field altogether.
  */
 export type PersistedRemixResponse = {
-  remix: Omit<Remix, "tracks" | "automation" | "previewAssets" | "instantMixContract">;
+  remix: Omit<Remix, "tracks" | "automation" | "previewAssets" | "instantMixContract" | "sessionPeakMixContract">;
   instantMixContract?: Remix["instantMixContract"];
+  sessionPeakMixContract?: unknown;
   tracks: Remix["tracks"];
   automation: Remix["automation"];
   stems?: ArrangementPreviewAssetMetadata[];
 };
 
-export function remixFromResponse(response: PersistedRemixResponse): Remix {
+export function remixFromResponse(response: PersistedRemixResponse, prior?:Remix): Remix {
   const raw = response.remix as { masterInserts?: unknown };
   let masterInserts: Remix["masterInserts"];
   if (typeof raw.masterInserts === "string") {
@@ -34,6 +35,11 @@ export function remixFromResponse(response: PersistedRemixResponse): Remix {
     tracks: response.tracks,
     automation: response.automation,
     ...(response.instantMixContract ? {instantMixContract:response.instantMixContract} : {}),
+    ...(response.sessionPeakMixContract !== undefined
+      ? {sessionPeakMixContract:response.sessionPeakMixContract}
+      : prior?.id===response.remix.id&&prior.sessionPeakMixContract!==undefined
+        ? {sessionPeakMixContract:null} // A known protected arrangement may not silently degrade.
+        : {}),
     previewAssets: Array.isArray(response.stems) ? response.stems : [],
   };
 }

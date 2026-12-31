@@ -2290,3 +2290,71 @@ early failure followed by successful later controls, required-engine absence,
 optional skips, child errors/signals, and all original case identifiers.
 This does not make the failing WebKit coverage green; it makes the next
 hosted verdict more complete and actionable.
+
+### EXP-052 — the Session-to-Studio output law is part of the arrangement
+
+A previously archived, complete Standard four-role source bank (no residual
+support lane) was imported into a disposable normal one-source Session. The
+ordinary Session handoff, cold reopen and independent Studio faders worked,
+but its full WAV export used the historical mono-style equal-power center
+law. The exported gain fitted 0.707092 (approximately −3.01 dB relative to
+the unweighted bank). The complete original source and the summed bank were
+measured separately; no missing reconstruction residual was invented.
+
+Actual 44.1 kHz stereo browser measurements of the ordinary Session's exact
+shared PCM path and Studio's old Arrangement Preview corroborated unity in
+qualified source-aligned windows. The Session's shared output limiter had a
+measured 233-frame delay. The complete bank peak was 1.06964 with ten sample
+values exceeding unity, so replacing the historical export gain with an
+unprotected sum would not reproduce the Session safely.
+
+The new **verified Session peak mix** contract is restricted at issuance to a
+complete, exact owned four-role native bank, ordinary one-track handoff,
+unchanged source geometry, no transforms/swaps/residual, and independently
+verified source/role bytes. It persists the output law separately from the
+initial role/track/clip identities and source frame extent. Old snapshots,
+existing residual and Instant Mashup contracts retain their own laws. For a
+new marked version the static stereo panner implements the actual Web Audio
+crossfeed law, the browser uses the same stereo-linked output limiter, and
+export applies that limiter to float audio before one PCM16 dither stage,
+compensating its lookahead and draining the exact final samples. No static
+whole-song normalization is introduced.
+
+Actual complete source control: all five protected exports retained exactly
+8,982,976 source frames and zero clipped samples. Mean PCM16 delta from the
+independent bank sum and shared offline limiter was 0.252 at unity, 0.372
+with Drums halved, 0.370 with both Drums and Vocals halved, and 0.404 with
+independent Drum pan crossfeed; restored unity was byte-identical. At unity
+the protected peak was 0.911407. This removes the observed center-level
+error while preserving source duration and independent static edits.
+
+A generated real browser acceptance verified all 94,487 program frames
+against the same shared limiter with zero premaster/post error, actual delay
+233 frames, peak 1.56961 reduced to 0.76550, exact final-frame drain and
+source cursor. Static asymmetric pan/fader edits, fresh loop/seek processor,
+stale-range cancellation and legacy direct path were independently checked.
+The first version of the fixed-rate generated fixture failed to initialize
+on WPE; the actual default 44.1 kHz fixture passed without weakening its
+sample-equality gate. Other device rates are not a sample-identical claim.
+
+The initial marked contract deliberately limits Preview/Export to currently
+verified static raw stereo state. Unverified automation, inserts or timing
+transforms are explicitly refused rather than falling back to a different
+output law; the user may edit/save/restore. Audible-affecting marked edits
+pause the existing audition rather than playing stale faders, and the next
+Play applies the updated mix. This is a scoped whole-engine correctness
+improvement, not a new musical or listening-parity result.
+
+A final independent actual-source browser probe used the newly issued
+server GET contract and exact archived bank, with continuous source playback
+through five prelocked 100 ms controls including the maximum bank peak.
+At 44.1 kHz both ordinary Session (actual shared recovery path) and the new
+marked Studio protected that same right-channel source sample from
+−1.069641 to −0.911400, with the measured 233-frame output delay compensated.
+At all 44,100 measured stereo sample positions across the five marked
+Studio windows, both premaster and compensated post-limiter values were
+exact against the independent bank sum and shared offline limiter; the Session's maximum post-limiter error was
+2.72e−5. No direct bypass or page errors occurred. This is actual playback
+signal evidence from the hook bound to the actual saved GET, alongside the
+separate full server/worker lifecycle above, not a listening review or a
+claim for native-media-only startup, every device rate or every edit mode.

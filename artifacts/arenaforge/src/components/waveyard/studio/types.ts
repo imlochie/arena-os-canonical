@@ -210,6 +210,8 @@ export type Remix = {
   automation: RemixAutomationLane[];
   /** Generated timeline gain, independent of the user's editable faders. */
   instantMixContract?: import("@workspace/arena/lib/waveyard/studio/instant-mix-contract").InstantMixContract;
+  /** Server-owned protected Session handoff mix contract; never sent as an editable field. */
+  sessionPeakMixContract?: unknown;
   /** Read-only asset metadata used to keep browser arrangement previews bounded. */
   previewAssets?: ArrangementPreviewAssetMetadata[];
 };

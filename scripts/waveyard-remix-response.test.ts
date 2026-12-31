@@ -84,3 +84,21 @@ test("keeps empty automation lanes when hydrating a completed automatic remix", 
   assert.deepEqual(remix.automation, []);
   assert.doesNotThrow(() => remix.automation.find((lane) => lane.parameter === "volume"));
 });
+
+test("protected Session marker survives hydration and self edits, but is not an editable PUT field",()=>{
+  const response:PersistedRemixResponse={
+    remix:{id:"same-bank",name:"Session",masterVolume:1,loopStartMs:0,loopEndMs:null,tempoBpm:120,timeSignatureNumerator:4,timeSignatureDenominator:4,gridDivision:"beat",snapEnabled:true,targetKey:null},
+    tracks:[],automation:[],sessionPeakMixContract:{version:1,sourceFrames:44101},
+  };
+  const remix=remixFromResponse(response);
+  assert.deepEqual(remix.sessionPeakMixContract,response.sessionPeakMixContract);
+  const edited={...remix,masterVolume:.75,name:"Edited"};
+  assert.deepEqual(edited.sessionPeakMixContract,response.sessionPeakMixContract);
+  assert.equal("sessionPeakMixContract" in remixState(edited),false,"server-owned marker is not a user edit");
+  assert.equal(remixFromResponse({...response,sessionPeakMixContract:null}).sessionPeakMixContract,null,"invalid present marker must not degrade to legacy");
+  const {sessionPeakMixContract:_marker,...oldResponse}=response;
+  assert.equal("sessionPeakMixContract" in remixFromResponse(oldResponse),false,"historical response stays unmarked");
+  assert.equal(remixFromResponse(oldResponse,edited).sessionPeakMixContract,null,"known marked same-id GET may never downgrade");
+  assert.deepEqual(remixFromResponse(response,edited).sessionPeakMixContract,response.sessionPeakMixContract,"full protected reload retains law");
+  assert.equal("sessionPeakMixContract" in remixFromResponse({...oldResponse,remix:{...oldResponse.remix,id:"different-old-id"}},edited),false,"other historical remix stays unmarked");
+});

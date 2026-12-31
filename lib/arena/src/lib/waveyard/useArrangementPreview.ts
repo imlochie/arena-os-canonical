@@ -30,6 +30,10 @@ import { preparedRangeSourceBinding } from "./studio/prepared-range-binding";
 import { pitchShiftPreviewStereoPcm } from "./arrangement-preview-audio";
 import type { ArrangementPreviewClip, ArrangementPreviewTrack } from "./arrangement-preview-key-sync";
 import {instantMixGainAt,parseInstantMixContract,type InstantMixContract} from "./studio/instant-mix-contract";
+import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
+import {ensureArrangementPeakWorklet,createArrangementPeakOutput,arrangementPeakDelayMs,arrangementAudiblePositionMs} from "./arrangement-preview-peak";
+import {parseSessionPeakMixContract,sessionPeakMixSupport,sessionPeakInitialFrameExtent} from "./studio/session-peak-mix-contract";
+import type {InsertChain} from "./mixer/inserts";
 import type {RemixAutomationLane} from "./types";
 
 type PreviewClip = ArrangementPreviewClip;
@@ -40,10 +44,31 @@ type PreviewState = {
   loopEndMs: number | null;
   tracks: PreviewTrack[];
   instantMixContract?: InstantMixContract;
+  sessionPeakMixContract?: unknown;
+  masterInserts?: InsertChain;
   automation?: RemixAutomationLane[];
   previewAssets?: ArrangementPreviewAssetMetadata[];
   preparedPreviewExpectedVersion?: number;
 };
+
+/** The original whole-source clip has a frame-bound extent, not a rounded
+ * milliseconds estimate. Edited clips retain the normal Studio geometry. */
+function previewClipBounds(state: PreviewState, track: PreviewTrack, clip: PreviewClip) {
+  if (state.sessionPeakMixContract !== undefined) {
+    const contract = parseSessionPeakMixContract(state.sessionPeakMixContract);
+    const exact = contract && sessionPeakInitialFrameExtent(contract,track,clip);
+    if (exact) return {startMs: exact.timelineStartFrame/44.1,endMs:(exact.timelineStartFrame+exact.clipFrames)/44.1};
+    const start=Math.round(clip.timelineStartMs*44.1),count=Math.round(clip.durationMs*44.1);
+    return {startMs:start/44.1,endMs:(start+count)/44.1};
+  }
+  return arrangementPreviewClipBounds(clip);
+}
+function previewEndMs(state:PreviewState) {
+  return Math.max(0,...state.tracks.flatMap(track=>track.clips.map(clip=>previewClipBounds(state,track,clip).endMs)));
+}
+function previewLoopEndMs(state:PreviewState) {
+  return state.loopEndMs===null?null:state.sessionPeakMixContract!==undefined?Math.round(state.loopEndMs*44.1)/44.1:state.loopEndMs;
+}
 
 const EMPTY_PREVIEW_ASSETS: ArrangementPreviewAssetMetadata[] = [];
 const PREVIEW_SEGMENT_MS = 5_000;
@@ -71,6 +96,8 @@ type PlannedSegment = {
   durationMs: number;
   sourceOffsetMs: number;
   clipElapsedMs: number;
+  /** Exact 44.1k source geometry for the protected raw-range path. */
+  sourceFrames?: {start:number;count:number};
 };
 type ReadySegment = PlannedSegment & { buffer: AudioBuffer };
 
@@ -190,6 +217,8 @@ export function useArrangementPreview(
   const mediaAbort = useRef<AbortController | null>(null);
   const graphNodes = useRef(new Set<AudioNode>());
   const masterGain = useRef<GainNode | null>(null);
+  const peakDelayMs = useRef(0);
+  const peakEndMs = useRef(Infinity);
   const nextBufferKey = useRef(0);
   const scheduledUntilMs = useRef(0);
   const segmentedMode = useRef(false);
@@ -234,7 +263,34 @@ export function useArrangementPreview(
     clearArrangementPreviewGraph(graphNodes.current);
     scheduled.current = [];
     masterGain.current = null;
+    peakDelayMs.current = 0;
+    peakEndMs.current = Infinity;
   }, []);
+
+  const connectMaster = useCallback((state: PreviewState, audio: AudioContext, generation: number) => {
+    const master = audio.createGain();
+    master.gain.value = state.masterVolume;
+    if (state.sessionPeakMixContract !== undefined) {
+      const output = createArrangementPeakOutput(audio, master, () => {
+        if (generation !== playbackGeneration.current || masterGain.current !== master) return;
+        playbackGeneration.current += 1;
+        pendingStartMs.current = null;
+        currentState.current = null;
+        clear();
+        buffers.current.clear();
+        setPending(false);
+        setPlaying(false);
+        setError("Protected Studio output failed. Playback stopped; retry Preview arrangement.");
+      });
+      graphNodes.current.add(output);
+      peakDelayMs.current = arrangementPeakDelayMs(audio.sampleRate);
+      const naturalEndMs = previewEndMs(state),loopEnd=previewLoopEndMs(state);
+      peakEndMs.current = loopEnd !== null && loopEnd > state.loopStartMs ? Math.min(naturalEndMs,loopEnd) : naturalEndMs;
+    } else master.connect(audio.destination);
+    graphNodes.current.add(master);
+    masterGain.current = master;
+    return master;
+  }, [clear]);
 
   const ensureContext = useCallback(() => {
     if (!context.current) {
@@ -307,6 +363,13 @@ export function useArrangementPreview(
     }
     const header = await ensurePcmWavHeader(segment.assetId, generation);
     if (!header || generation !== playbackGeneration.current) return null;
+    if (currentState.current?.sessionPeakMixContract !== undefined) {
+      const contract = parseSessionPeakMixContract(currentState.current.sessionPeakMixContract)!;
+      const original = contract.initialRoles.find(role=>role.stemAssetId===segment.assetId);
+      if (header.channels!==2 || header.sampleRate!==44100 || (original && header.dataBytes!==original.sourceFrames*4)) {
+        throw new Error("Protected Session preview received inconsistent PCM source geometry.");
+      }
+    }
     if (keyShift && header.channels !== 2) {
       throw new Error("Studio pitch-shift preview requires a stereo PCM16 WAV stem. Re-separate this stem before previewing.");
     }
@@ -405,7 +468,17 @@ export function useArrangementPreview(
         ...(localMap.preparedRole?{timelineStartMs:(localMap.preparedRole.timelineStartFrame+window.outputStartFrame)/44.1}:{}),
         durationMs: frames * 1_000 / header.sampleRate };
     }
-    const range = pcm16WavSegmentRange(header, segment.sourceOffsetMs, segment.durationMs);
+    const exactRange=segment.sourceFrames;
+    if(exactRange && (exactRange.start<0||exactRange.count<=0||exactRange.start+exactRange.count>header.dataBytes/header.blockAlign)) {
+      throw new Error("Protected Session preview clip extends outside its exact source asset. Adjust the clip bounds and retry.");
+    }
+    const range = exactRange ? {
+      byteStart:header.dataOffsetBytes+exactRange.start*header.blockAlign,
+      byteEnd:header.dataOffsetBytes+(exactRange.start+exactRange.count)*header.blockAlign-1,
+      frameCount:exactRange.count,
+      sourceOffsetMs:exactRange.start*1000/header.sampleRate,
+      durationMs:exactRange.count*1000/header.sampleRate,
+    } : pcm16WavSegmentRange(header, segment.sourceOffsetMs, segment.durationMs);
     if (!range) return null;
     const response = await fetch(`/api/assets/${segment.assetId}`, {
       headers: { Range: `bytes=${range.byteStart}-${range.byteEnd}` },
@@ -455,6 +528,7 @@ export function useArrangementPreview(
   }, [ensurePcmWavHeader]);
 
   const planSegmentWindow = useCallback((
+    state: PreviewState,
     tracks: PreviewTrack[],
     windowStartMs: number,
     windowEndMs: number,
@@ -463,7 +537,18 @@ export function useArrangementPreview(
     const plans: PlannedSegment[] = [];
     for (const track of tracks) {
       for (const clip of track.clips) {
-        const extent=arrangementPreviewClipBounds(clip);
+        const extent=previewClipBounds(state,track,clip);
+        if(state.sessionPeakMixContract!==undefined){
+          const clipStart=Math.round(extent.startMs*44.1);
+          const start=Math.max(Math.round(windowStartMs*44.1),Math.round(scheduleFromMs*44.1),clipStart);
+          const end=Math.min(Math.round(windowEndMs*44.1),Math.round(extent.endMs*44.1));
+          if(end<=start)continue;
+          const sourceStart=Math.round(clip.sourceOffsetMs*44.1)+start-clipStart;
+          plans.push({key:`plan:${nextBufferKey.current++}`,assetId:clip.stemAssetId,clip,track,
+            timelineStartMs:start/44.1,durationMs:(end-start)/44.1,sourceOffsetMs:sourceStart/44.1,
+            clipElapsedMs:(start-clipStart)/44.1,sourceFrames:{start:sourceStart,count:end-start}});
+          continue;
+        }
         const timelineStartMs = Math.max(windowStartMs, scheduleFromMs, extent.startMs);
         const timelineEndMs = Math.min(windowEndMs, extent.endMs);
         if (timelineEndMs <= timelineStartMs) continue;
@@ -579,11 +664,7 @@ export function useArrangementPreview(
   ) => {
     let master = masterGain.current;
     if (!master) {
-      master = audio.createGain();
-      master.gain.value = state.masterVolume;
-      master.connect(audio.destination);
-      graphNodes.current.add(master);
-      masterGain.current = master;
+      master = connectMaster(state, audio, generation);
     }
     const nodes: Array<{segment:ReadySegment;source:AudioBufferSourceNode;gain:GainNode;panner:StereoPannerNode|null;release:()=>void}> = [];
     for(const segment of ready){
@@ -632,7 +713,7 @@ export function useArrangementPreview(
       if(initialPositionMs!==undefined)origin.current={contextTime,positionMs};
       return;
     }
-  }, []);
+  }, [connectMaster]);
   const prepareSegmentWindow = useCallback(async (
     state: PreviewState,
     windowStartMs: number,
@@ -644,7 +725,7 @@ export function useArrangementPreview(
   ) => {
     const { audibleTracks } = selectArrangementPreviewTracks(state.tracks, [...metadataById.values()], state.automation);
     if(scheduleFromMs>windowStartMs)throw new Error("Studio preview preparation missed its next window; playback stopped rather than skipping music.");
-    const plans = planSegmentWindow(audibleTracks, windowStartMs, windowEndMs, windowStartMs);
+    const plans = planSegmentWindow(state,audibleTracks, windowStartMs, windowEndMs, windowStartMs);
     checkSegmentMemory(plans, metadataById, audio);
     const ready = await loadSegmentPlans(plans, audio, generation);
     if (!ready || generation !== playbackGeneration.current) return false;
@@ -663,11 +744,7 @@ export function useArrangementPreview(
     mediaAbort.current = aborter;
     let master = masterGain.current;
     if (!master) {
-      master = audio.createGain();
-      master.gain.value = state.masterVolume;
-      master.connect(audio.destination);
-      graphNodes.current.add(master);
-      masterGain.current = master;
+      master = connectMaster(state, audio, generation);
     }
 
     const release = (item: ScheduledSource) => {
@@ -848,10 +925,11 @@ export function useArrangementPreview(
       }
       throw cause;
     }
-  }, [clear, supplementalAssets]);
+  }, [clear, connectMaster, supplementalAssets]);
 
   const schedule = useCallback(async (state: PreviewState, startMs: number, generation: number) => {
     if (generation !== playbackGeneration.current) return false;
+    if(state.sessionPeakMixContract!==undefined)startMs=Math.round(Math.max(0,startMs)*44.1)/44.1;
     pendingStartMs.current = startMs;
     setPending(true);
     segmentPreparationInFlight.current = false;
@@ -861,11 +939,29 @@ export function useArrangementPreview(
     clear();
     await decodeQueue.current;
     if (generation !== playbackGeneration.current) return false;
+    if (state.sessionPeakMixContract !== undefined) {
+      const contract = parseSessionPeakMixContract(state.sessionPeakMixContract);
+      if (!contract || state.instantMixContract !== undefined) throw new Error("The saved protected Session mix contract is invalid. Reopen Studio before playing.");
+      const support = sessionPeakMixSupport(contract,state);
+      if (!support.supported) throw new Error("Protected Session preview cannot play these edits: "+(support.reason??"unsupported arrangement")+". Undo the unsupported edit or keep editing.");
+      await ensureArrangementPeakWorklet(audio, outputPeakWorkletUrl);
+      if (generation !== playbackGeneration.current) return false;
+    }
 
     const metadataById = new Map(
       [...supplementalAssets, ...(state.previewAssets ?? [])].map((asset) => [asset.id, asset]),
     );
     const metadata = [...metadataById.values()];
+    if (state.sessionPeakMixContract !== undefined) {
+      const contract = parseSessionPeakMixContract(state.sessionPeakMixContract)!;
+      for (const assetId of assetIds) {
+        const asset = metadataById.get(assetId), original = contract.initialRoles.find(role => role.stemAssetId === assetId);
+        if (!asset || asset.channels !== 2 || asset.sampleRate !== 44100 || !asset.codec || !/^pcm_s16le$|^wav$/i.test(asset.codec)
+          || (original && (asset.checksumSha256 !== original.stemChecksumSha256 || asset.sourceAssetId !== contract.sourceAssetId || asset.separationJobId !== contract.separationJobId || asset.stemType !== original.role || asset.fileSizeBytes!==44+original.sourceFrames*4))) {
+          throw new Error("Protected Session preview requires the exact selected stereo PCM source assets. Reopen Studio and retry.");
+        }
+      }
+    }
     const pitchShiftClips = audibleTracks.flatMap((track) => track.clips)
       .filter((clip) => clip.pitchShiftSemitones !== undefined && clip.pitchShiftSemitones !== null || clip.keySyncEnabled);
     for (const clip of pitchShiftClips) {
@@ -907,15 +1003,13 @@ export function useArrangementPreview(
         const codec = metadataById.get(assetId)?.codec;
         return typeof codec === "string" && Boolean(previewMimeTypeForCodec(codec));
       });
-      if (!hasLocalTempoMap && !hasPreviewPitchShift && hasEncodedCodec && mediaCodecsKnown) {
-        const endMs = Math.max(0, ...state.tracks.flatMap((track) =>
-          track.clips.map((clip) => arrangementPreviewClipBounds(clip).endMs),
-        ));
+      if (state.sessionPeakMixContract === undefined && !hasLocalTempoMap && !hasPreviewPitchShift && hasEncodedCodec && mediaCodecsKnown) {
+        const endMs = previewEndMs(state);
         const streamEndMs = Math.min(
           endMs,
           state.loopEndMs !== null && state.loopEndMs > startMs ? state.loopEndMs : Infinity,
         );
-        const mediaPlans = planSegmentWindow(audibleTracks, startMs, streamEndMs, startMs);
+        const mediaPlans = planSegmentWindow(state,audibleTracks, startMs, streamEndMs, startMs);
         const streamEstimate = estimateArrangementPreviewStreamingMemory(
           mediaPlans.map((plan) => plan.assetId),
           metadata,
@@ -948,15 +1042,14 @@ export function useArrangementPreview(
 
     }
 
-    if (estimate.estimatedPeakBytes > ARRANGEMENT_PREVIEW_MEMORY_LIMIT_BYTES || hasLocalTempoMap || hasPreviewPitchShift) {
+    if (state.sessionPeakMixContract !== undefined || estimate.estimatedPeakBytes > ARRANGEMENT_PREVIEW_MEMORY_LIMIT_BYTES || hasLocalTempoMap || hasPreviewPitchShift) {
       segmentedMode.current = true;
       buffers.current.clear();
-      const endMs = Math.max(0, ...state.tracks.flatMap((track) =>
-        track.clips.map((clip) => arrangementPreviewClipBounds(clip).endMs),
-      ));
+      const endMs = previewEndMs(state);
+      const loopEnd=previewLoopEndMs(state);
       const segmentEndMs = Math.min(
         endMs,
-        state.loopEndMs !== null && state.loopEndMs > startMs ? state.loopEndMs : Infinity,
+        loopEnd !== null && loopEnd > startMs ? loopEnd : Infinity,
       );
       const initialEndMs = Math.min(
         segmentEndMs,
@@ -965,6 +1058,7 @@ export function useArrangementPreview(
       const plans: PlannedSegment[] = [];
       for (let windowStartMs = startMs; windowStartMs < initialEndMs; windowStartMs += PREVIEW_SEGMENT_MS) {
         plans.push(...planSegmentWindow(
+          state,
           audibleTracks,
           windowStartMs,
           Math.min(initialEndMs, windowStartMs + PREVIEW_SEGMENT_MS),
@@ -1002,16 +1096,15 @@ export function useArrangementPreview(
       }
     }
     if (generation !== playbackGeneration.current) return false;
-    const master = audio.createGain();
-    master.gain.value = state.masterVolume;
-    master.connect(audio.destination);
-    graphNodes.current.add(master);
-    masterGain.current = master;
+    const master = connectMaster(state, audio, generation);
     const readyStarts: Array<{source:AudioBufferSourceNode;delaySeconds:number;offsetSeconds:number;durationSeconds:number;scheduleGain:(at:number)=>void}> = [];
     for (const track of audibleTracks) {
       for (const clip of track.clips) {
+        const clipDurationMs = state.sessionPeakMixContract !== undefined
+          ? previewClipBounds(state,track,clip).endMs-clip.timelineStartMs
+          : clip.durationMs;
         const elapsedMs = Math.max(0, startMs - clip.timelineStartMs);
-        if (elapsedMs >= clip.durationMs) continue;
+        if (elapsedMs >= clipDurationMs) continue;
         const buffer = buffers.current.get(clip.stemAssetId);
         if (!buffer) continue;
         const source = audio.createBufferSource();
@@ -1026,7 +1119,10 @@ export function useArrangementPreview(
         else gain.connect(master);
         const baseGain = track.volume * clip.gain;
         const delaySeconds = Math.max(0, (clip.timelineStartMs - startMs) / 1000);
-        const remainingMs = clip.durationMs - elapsedMs;
+        const remainingMs = state.sessionPeakMixContract !== undefined
+          ? Math.min(clipDurationMs - elapsedMs, peakEndMs.current - Math.max(startMs,clip.timelineStartMs))
+          : clip.durationMs - elapsedMs;
+        if (remainingMs <= 0) { source.disconnect(); source.buffer=null; gain.disconnect(); panner?.disconnect(); graphNodes.current.delete(source); graphNodes.current.delete(gain); if(panner)graphNodes.current.delete(panner); continue; }
         const level = baseGain * clipLevelAt(clip, elapsedMs);
         const instantCurve=instantClipGainCurve(state,track,clip,elapsedMs,remainingMs);
         const scheduleGain=(startAt:number)=>{
@@ -1090,6 +1186,7 @@ export function useArrangementPreview(
   }, [
     checkSegmentMemory,
     clear,
+    connectMaster,
     ensureBuffer,
     ensureContext,
     loadSegmentPlans,
@@ -1101,6 +1198,9 @@ export function useArrangementPreview(
 
   const failPreview = useCallback((cause: unknown, generation: number) => {
     if (generation !== playbackGeneration.current) return;
+    // Any late bounded range from a failed marked graph must not open a new
+    // processor or continue playing after the fail-closed teardown.
+    if(currentState.current?.sessionPeakMixContract!==undefined)playbackGeneration.current+=1;
     pendingStartMs.current = null;
     currentState.current = null;
     clear();
@@ -1116,7 +1216,7 @@ export function useArrangementPreview(
   const pause = useCallback(() => {
     if (!context.current && pendingStartMs.current === null) return;
     const next = pendingStartMs.current ?? (
-      origin.current.positionMs + Math.max(0,(context.current?.currentTime ?? origin.current.contextTime) - origin.current.contextTime) * 1000
+      arrangementAudiblePositionMs(origin.current.positionMs, ((context.current?.currentTime ?? origin.current.contextTime) - origin.current.contextTime) * 1000, peakDelayMs.current, peakEndMs.current)
     );
     playbackGeneration.current += 1;
     pendingStartMs.current = null;
@@ -1132,6 +1232,11 @@ export function useArrangementPreview(
     setPlaying(false);
   }, [clear, onPosition]);
 
+  const pauseForProtectedEdit = useCallback(() => {
+    pause();
+    setError("Preview paused because the protected Session arrangement changed. Press Play to hear the updated mix.");
+  }, [pause]);
+
   const startClock = useCallback((generation: number) => {
     if (raf.current !== null) cancelAnimationFrame(raf.current);
     const tick = () => {
@@ -1139,20 +1244,21 @@ export function useArrangementPreview(
       const active = currentState.current;
       const audio = context.current;
       if (!active || !audio) return;
-      const positionMs = origin.current.positionMs + Math.max(0,audio.currentTime - origin.current.contextTime) * 1000;
-      if (active.loopEndMs !== null && active.loopEndMs > active.loopStartMs && positionMs >= active.loopEndMs) {
-        void schedule(active, active.loopStartMs, generation)
+      const rawPositionMs = origin.current.positionMs + Math.max(0,audio.currentTime - origin.current.contextTime) * 1000;
+      const positionMs = arrangementAudiblePositionMs(origin.current.positionMs,(audio.currentTime-origin.current.contextTime)*1000,peakDelayMs.current,peakEndMs.current);
+      const loopEnd=previewLoopEndMs(active);
+      if (loopEnd !== null && loopEnd > active.loopStartMs && positionMs >= loopEnd) {
+        const nextGeneration=active.sessionPeakMixContract!==undefined?++playbackGeneration.current:generation;
+        void schedule(active, active.loopStartMs, nextGeneration)
           .then((loopScheduled) => {
-            if (loopScheduled && generation === playbackGeneration.current) startClock(generation);
+            if (loopScheduled && nextGeneration === playbackGeneration.current) startClock(nextGeneration);
           })
-          .catch((cause) => failPreview(cause, generation));
+          .catch((cause) => failPreview(cause, nextGeneration));
         return;
       }
-      const naturalEndMs = Math.max(0, ...active.tracks.flatMap((track) =>
-        track.clips.map((clip) => arrangementPreviewClipBounds(clip).endMs),
-      ));
-      const endMs = active.loopEndMs !== null && active.loopEndMs > active.loopStartMs
-        ? Math.min(naturalEndMs, active.loopEndMs)
+      const naturalEndMs = previewEndMs(active);
+      const endMs = loopEnd !== null && loopEnd > active.loopStartMs
+        ? Math.min(naturalEndMs, loopEnd)
         : naturalEndMs;
       if (positionMs >= endMs) { pause(); return; }
       onPosition(positionMs);
@@ -1160,7 +1266,7 @@ export function useArrangementPreview(
         segmentedMode.current &&
         !segmentPreparationInFlight.current &&
         scheduledUntilMs.current < endMs &&
-        scheduledUntilMs.current - positionMs <= PREVIEW_SEGMENT_MS * 2
+        scheduledUntilMs.current - rawPositionMs <= PREVIEW_SEGMENT_MS * 2
       ) {
         const windowStartMs = scheduledUntilMs.current;
         const windowEndMs = Math.min(endMs, windowStartMs + PREVIEW_SEGMENT_MS);
@@ -1173,7 +1279,7 @@ export function useArrangementPreview(
           active,
           windowStartMs,
           windowEndMs,
-          positionMs,
+          rawPositionMs,
           generation,
           audio,
           metadataById,
@@ -1232,10 +1338,9 @@ export function useArrangementPreview(
       const audio = context.current;
       if (!active || !audio || (!returnedFromBackground && audio.state === "running")) return;
 
-      const generation = playbackGeneration.current;
+      const generation = active.sessionPeakMixContract!==undefined?++playbackGeneration.current:playbackGeneration.current;
       const resumeAt =
-        origin.current.positionMs +
-        Math.max(0,audio.currentTime - origin.current.contextTime) * 1000;
+        arrangementAudiblePositionMs(origin.current.positionMs,(audio.currentTime-origin.current.contextTime)*1000,peakDelayMs.current,peakEndMs.current);
       setPlaying(false);
       recoveryInFlight.current = true;
       void (async () => {
@@ -1294,5 +1399,5 @@ export function useArrangementPreview(
     clear();
     void context.current?.close();
   }, [clear]);
-  return { playing, pending, error, play, pause, seek, stop };
+  return { playing, pending, error, play, pause, pauseForProtectedEdit, seek, stop };
 }
