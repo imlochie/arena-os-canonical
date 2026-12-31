@@ -87,6 +87,7 @@ export type NativeRoleClockPlan={
  nativeDrumLeadIn?:import("./native-rhythm-intro-geometry").NativeRhythmIntroSupport;
  nativeSelectedInstrumentClock?:import("./native-selected-instrument-clock-geometry").NativeSelectedInstrumentClockProof;
  nativeStructuredRhythm?:import("./native-structured-rhythm-fit").NativeStructuredRhythmProof;
+ nativeStructuredBassPreparation?:import("./native-structured-bass-geometry").NativeStructuredBassPreparation;
  nativeSelectedVocalFrequency?:import("./native-selected-vocal-rate-geometry").SelectedVocalFrequencyWitness;
  nativeExtendedVocalEntry?:ExtendedVocalEntryEvidence;
  nativeVocalPlayOnce?:true;

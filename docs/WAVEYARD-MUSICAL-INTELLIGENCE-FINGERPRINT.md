@@ -2093,3 +2093,51 @@ metadata is not destructively invalidated by this change; the normal source,
 separation or vocal-analysis provision/refresh path rebuilds derived section
 rows and grid witness. This does not alter saved source audio, stems,
 projects or accepted arrangement geometry. No subjective parity is claimed.
+
+### Structured Bass preparation: preserve the accepted rhythm pair
+
+An independently measured preparation comparison on the existing Mollasseo
+native vocal/Instruments and People donor Drums/Bass arrangement preserved
+the accepted source rate (1.099693), pitch (-1 on Bass only), entry, complete
+source pass, native lead-in and all user-visible group faders. It did not
+replan the earlier accepted structured rhythm or alter the existing
+source-bound Drum attack restoration. The optional fused Bass preparation
+was independently compared with the actual legacy output, not selected
+from a reference recording.
+
+Across the complete prepared donor, paired attack matches increased from
+162/179 to 176/179; four-quarter paired p90 timing errors were
+5/20/20/10 ms before and 0/0/0/0 ms afterward. Active Bass level error p90
+changed from 0.479/0.723/0.706/0.738 dB to 0.322/0.286/0.300/0.322 dB.
+Source-relative paired phase remained within the existing 35 ms limit,
+with one quarter's absolute error increasing by 4.26 ms (inside the
+predeclared 5 ms nonregression bound). Actual pitch, protected quiet
+intervals, voice dissonance, and retained Instruments harmonic context
+were separately measured. The first retained chord membership was
+0.62727 versus 0.62355; the shorter measured reprise was unchanged at
+0.88033. The native Bass lead-in retained the exact 49.900-second cutoff
+and 333 ms fade, with final quiet RMS -50.46 dB. The independent unrelated
+Hate or Glory source preparation failed a final-quarter pitch-coverage
+gate (0.732 against 0.8), so apparent improved level was insufficient
+to select it.
+
+The actual ordinary automatic route accepted the new additive receipt and
+rendered 9,273,288 frames. The previous structured proof and all other role
+geometry remained identical; the separate final Bass receipt binds the
+actual prepared waveform and lead-in. Actual Keep, cold reopen, exact
+prepared ranges at start, lead-in cutoff and end, independently editable
+Bass pan, restore and full export all passed. Full export mean error
+against the exact preview was 0.349083 PCM16 sample levels, peak 0.948792.
+A saved version with the bound render mode removed refused restore rather
+than falling back to the legacy preparation. Old unmarked saved maps
+retain their prior behavior; original raw map identity is checked without
+resurrecting deliberately deleted clips.
+
+The explicit old preparation also reproduced the archived plan and full
+preview byte-for-byte. Actual old Keep, reopen and export passed with the
+same full frame extent and peak; the mean preview/export error was
+0.349527 versus historical 0.349530 PCM16 levels. Export WAV hashes differ
+between runs, and archival decoded PCM identity is not established; this
+is a separate determinism question, not a demonstrated musical regression.
+No subjective listening result, new matched comparison, or general
+Stem.fm parity is claimed by this Bass-only preparation change.

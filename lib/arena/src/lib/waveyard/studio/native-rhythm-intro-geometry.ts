@@ -50,5 +50,5 @@ export function validNativeDrumLeadIn(plan:NativeRoleClockPlan,proof=plan.native
   l.firstProtectedTransientMs===l.cutoffMs&&l.firstSustainedMs!==null&&l.firstSustainedMs<=l.cutoffMs+1000&&l.firstConfidentNoteMs===null;
 }
 export function nativeRhythmIntroLanes(plan:NativeRoleClockPlan):NativeRhythmIntroLane[]{
- return plan.nativeStructuredRhythm?.intro.lanes??plan.nativeDrumLeadIn?.lanes??[];
+ return plan.nativeStructuredBassPreparation?.intro.lanes??plan.nativeStructuredRhythm?.intro.lanes??plan.nativeDrumLeadIn?.lanes??[];
 }

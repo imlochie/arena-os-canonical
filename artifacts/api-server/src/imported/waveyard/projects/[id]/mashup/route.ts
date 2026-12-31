@@ -1,3 +1,4 @@
+import {fitStructuredFusedBass} from "@workspace/arena/lib/waveyard/studio/native-structured-bass-fit";
 import {inspectNativeDrumRoleContrast,drumRoleContrastNotice,inspectMappedDrumSourceActivity,mappedDrumSourceActivityNotice} from "@workspace/arena/lib/waveyard/studio/native-drum-role-contrast";
 import {fitNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-fit";
 import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
@@ -2779,6 +2780,24 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             ()=>fitNativeDeepVocalBalance(plan,selected,deepReference,deepSource),value=>value.status!=="unverified");
           plan={...plan,deepVocalBalance:balance};
         }
+        if(body.nativeBassRenderMode===undefined&&plan.nativeStructuredRhythm?.attackGain&&structuredNativeBass){
+          const base=plan;
+          try{
+            const key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",
+              ["structured-fused-bass-v1",base,selected.map(verifiedRoleMetadata),verifiedRoleMetadata(structuredNativeBass),balanceMode,originals.map(verifiedRoleMetadata)]);
+            const candidate=nativeFusedBassCache.remember(key,()=>({plan:fitStructuredFusedBass(base,selected,structuredNativeBass!)}),value=>value.plan!==null).plan;
+            if(candidate){
+              // Do not silently change the accepted user-visible faders. The
+              // new preparation must retain the previous group gain decision.
+              const current=base.groupBalance;
+              if(balanceMode==="none"&&!current)plan=candidate;
+              else if(current&&originals.length===anchorRoles.length){
+                const measured=balanceMode==="vocal-space"?fitNativeVocalSpace(candidate,selected,originals):fitNativeRoleGroupBalance(candidate,selected,originals);
+                if(current.status===measured.status&&NATIVE_ROLES.every(role=>current.volume[role]===measured.volume[role]))plan={...candidate,groupBalance:measured};
+              }
+            }
+          }catch{/* Preserve the existing admitted arrangement on missing evidence. */}
+        }
         if(body.nativeBassRenderMode!=="legacy"&&!plan.nativeStructuredRhythm){
           const {groupBalance:legacyBalance,...transformPlan}=plan;
           const eligible=harmony.status==="measured"&&harmony.pitchSemitones!==0&&fusedNativeBassPlan(transformPlan);
@@ -3067,6 +3086,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           if(!source||source.sourceId!==l.nativeSourceId||source.stemChecksumSha256!==l.nativeStemChecksumSha256||source.sourceChecksumSha256!==l.nativeSourceChecksumSha256||source.pcm.length!==2*l.sourceFrames)throw Error("The verified native rhythm intro source is unavailable.");
           return source;
         });
+        if(plan.nativeStructuredBassPreparation)subdivisionWarnings.push("Verified fused Bass preparation preserves the existing selected rhythm timing, exact native lead-in and source pitch decision; independently measured level and paired attack preservation improved. Audition the complete arrangement.");
         if(plan.nativeStructuredRhythm?.attackGain)subdivisionWarnings.push("Source attack gain: recovered some weakened incoming drum transients within the verified original timing and paired Bass pocket. Audition the tonal difference; no stem was moved.");
         if(introLanes.length&&plan.nativeStructuredRhythm)subdivisionWarnings.push("The incoming rhythm pair uses independently verified original and isolated pulse families. A separate native lead-in keeps the original rhythm audible until the incoming role has measured audible activity. Listen to the entire transition before keeping.");
         const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
@@ -3182,6 +3202,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 preparedRole:{sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,
                   timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:supportRoles.includes(r)||!r.native||r.passes.length>1,
                   ...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativePlanFingerprint}:{}),
+                  ...(plan.nativeStructuredBassPreparation&&r.role==="bass"&&!r.native?{structuredBassPreparationSha256:nativePlanFingerprint}:{}),
                   ...(r.nativeRepeatStartFrame!==undefined&&pass.sourceOffsetFrame>0?{nativeRepeatStartFrame:pass.sourceOffsetFrame}:{}),
                   ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{}),...(r.quietPhraseRotation?{quietPhraseRotation:r.quietPhraseRotation}:{})}},
                 clip:{id:randomUUID(),remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs,durationMs,sourceOffsetMs:0,
@@ -3217,7 +3238,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             if(automation.length)await tx.insert(remixAutomationPoints).values(automation.flatMap(lane=>lane.points.map(point=>({
               remixSessionId:remix.id,remixTrackId:lane.remixTrackId,parameter:lane.parameter,timelineMs:point.timelineMs,value:point.value,
             }))));
-            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativePlanFingerprint,requiredStructuralVocalOutroClipIds:clipTimingMaps.map(m=>m.clipId)}:{}),...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),
+            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativePlanFingerprint,requiredStructuralVocalOutroClipIds:clipTimingMaps.map(m=>m.clipId)}:{}),...(plan.nativeStructuredBassPreparation?{structuredBassPreparationSha256:nativePlanFingerprint,structuredBassPreparationClipId:clipTimingMaps.find(m=>m.preparedRole?.structuredBassPreparationSha256)?.clipId}:{}),...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),
               bedTempoStemIds:tracks.map(t=>t.stemAssetId),donorTempoStemIds:[],instantMixContract},
               tracks:tracks.map(track=>({...track,clips:clips.filter(c=>c.remixTrackId===track.id)})),automation};
             const [version]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:user.id,

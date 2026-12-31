@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {validateStructuralVocalOutro} from "./native-structural-vocal-outro-geometry";
 import {verifyStructuralVocalOutroAudio,verifyStructuralVocalOutroBacking} from "./native-structural-vocal-outro";
 import {automaticVocalOutroProofMatches} from "./native-automatic-vocal-outro-geometry";
@@ -185,7 +186,7 @@ function verifiedPhysicalRoles(plan:NativeRoleClockPlan){
  if((plan.nativeFusedVocal||plan.roles.some(r=>r.renderMode===FUSED_VOCAL_RENDER_MODE))&&!validateFusedVocalPlan(plan))throw Error("Invalid verified fused vocal preparation.");
  if((plan.nativeMelodicGroupClock?.spectralClockRender||plan.roles.some(r=>r.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE))&&(!validateNativeProtectedSpectralPlan(plan)||!fusedBassLevelsAccepted(plan.nativeMelodicGroupClock!.bassLevels)||!pairedAttackQuartersAccepted(plan.nativeMelodicGroupClock!.actualPairedAttacks)))throw Error("Invalid verified protected spectral group preparation.");
  const modes=plan.roles.filter(r=>r.renderMode!==undefined&&r.renderMode!==TRIPLET_DRUM_LEVEL_MODE&&!isDrumAttackRenderMode(r.renderMode)&&r.renderMode!==DRUM_SOURCE_ATTACK_GAIN_MODE&&r.renderMode!==VARIABLE_DRUM_RENDER_MODE&&r.renderMode!==FUSED_VOCAL_RENDER_MODE&&r.renderMode!==FUSED_INSTRUMENT_SPECTRAL_MODE&&r.renderMode!==PROTECTED_SPECTRAL_CLOCK_MODE&&r.renderMode!==VOCAL_INTENSITY_CLOCK_MODE);
- if(modes.some(r=>r.renderMode==="fused-bass-v1")&&!fusedNativeBassPlan(plan))throw Error("Fused bass requires a coherent selected rhythm pair.");
+ if(modes.some(r=>r.renderMode==="fused-bass-v1")&&!(plan.nativeStructuredBassPreparation?validateNativeStructuredRhythm(plan):fusedNativeBassPlan(plan)))throw Error("Fused bass requires a coherent selected rhythm pair.");
  if(modes.some(r=>r.renderMode==="bass-source-envelope-v1"||r.renderMode==="bass-source-envelope-v2")||plan.nativeMelodicGroupClock?.bassRenderMode){
   const b=modes[0],o=plan.roles.find(r=>r.role==="other"),v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),proof=plan.nativeMelodicGroupClock;
   if(modes.length!==1||!b||b.role!=="bass"||b.native||!o||o.native||!v?.native||!d?.native||v.sourceId!==plan.leadSourceId||d.sourceId!==plan.leadSourceId||b.sourceId!==o.sourceId||b.sourceId===plan.leadSourceId||b.sourceChecksumSha256!==o.sourceChecksumSha256||b.durationRatio!==o.durationRatio||b.entryFrame!==o.entryFrame||b.pitchSemitones!==o.pitchSemitones||JSON.stringify(b.passes)!==JSON.stringify(o.passes)||!bassSourceEnvelopeEligible(b.durationRatio,b.pitchSemitones)||!proof||proof.bassRenderMode!==b.renderMode||!fusedBassLevelsAccepted(proof.bassLevels)||!pairedAttackQuartersAccepted(proof.actualPairedAttacks)||!proof.pitchChecks.bass.verified||!proof.pitchChecks.other.verified)
@@ -287,6 +288,10 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
       structuralPrior={startFrame:last.timelineStartFrame+start,prior,current};
     }
     onPrepared?.(r,prepared);});
+   if(role==="bass"&&plan.nativeStructuredBassPreparation){
+     const actual=pcm,sha=createHash("sha256").update(new Uint8Array(actual.buffer,actual.byteOffset,actual.byteLength)).digest("hex");
+     if(sha!==plan.nativeStructuredBassPreparation.preparedPcmSha256)throw Error("The final structured Bass preparation no longer matches its measured waveform.");
+   }
    const support=intro.find(l=>l.role===role);
    if(support){
      const native=stems.filter(s=>s.role===support.role&&s.sourceId===support.nativeSourceId);

@@ -4,13 +4,14 @@ import {nativeRhythmTextureAccepted} from "./native-rhythm-texture-geometry";
 import {DRUM_SOURCE_ATTACK_GAIN_MODE} from "./native-drum-source-attack-gain";
 import {structuredDrumGainAccepted} from "./native-structured-drum-gain-geometry";
 import {validNativeRhythmIntroSupport} from "./native-rhythm-intro-geometry";
+import {validateStructuredBassPreparation} from "./native-structured-bass-geometry";
 const sha=(x:string)=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
 const finite=(x:number)=>Number.isFinite(x);
 const unit=(x:number)=>finite(x)&&x>=0&&x<=1+1e-8;
 /** Serialized proof binds the exact two selected role sources and their first
  * complete performance. It is not permitted to override a stronger existing
  * accepted clock or to claim a bass pitch through an unmeasured silent gap. */
-export function validateNativeStructuredRhythm(plan:NativeRoleClockPlan&{nativeStructuredRhythm?:NativeStructuredRhythmProof}):boolean{
+function validateLegacyNativeStructuredRhythm(plan:NativeRoleClockPlan&{nativeStructuredRhythm?:NativeStructuredRhythmProof}):boolean{
  const e=plan.nativeStructuredRhythm;if(!e)return !plan.roles.some(r=>r.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE);
  const v=plan.roles.find(r=>r.role==="vocals"),o=plan.roles.find(r=>r.role==="other"),d=plan.roles.find(r=>r.role==="drums"),b=plan.roles.find(r=>r.role==="bass");
  if(e.version!=="structured-rhythm-v1"||plan.roles.length!==4||!v||!o||!d||!b||!v.native||!o.native||d.native||b.native||
@@ -54,4 +55,19 @@ export function validateNativeStructuredRhythm(plan:NativeRoleClockPlan&{nativeS
   else{supported++;if(w.actualDissonance>w.nativeDissonance+.07||w.actualDissonance>w.unshiftedDissonance-.12)return false;}
  }
  return supported>=3;
+}
+
+/** Preserve the original structured-rhythm verifier and evidence exactly.
+ * A separate receipt validates a later Bass-only preparation, then checks
+ * the unchanged original geometry as it was originally accepted. */
+export function validateNativeStructuredRhythm(plan:NativeRoleClockPlan):boolean{
+ if(plan.nativeStructuredBassPreparation===undefined)return validateLegacyNativeStructuredRhythm(plan);
+ try{
+  if(!validateStructuredBassPreparation(plan))return false;
+  const {nativeStructuredBassPreparation:_,...legacy}=plan;
+  return validateLegacyNativeStructuredRhythm({...legacy,roles:plan.roles.map(r=>{
+   if(r.role!=="bass")return r;
+   const {renderMode:__,...original}=r;return original;
+  })});
+ }catch{return false;}
 }

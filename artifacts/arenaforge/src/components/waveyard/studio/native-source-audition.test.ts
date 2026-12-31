@@ -188,6 +188,7 @@ test("automatic and original bass preparation choices preserve role intent and r
  const body:any={nativePlanFingerprint:"d".repeat(64),nativeRolePlan:{leadSourceId:"A",roles,nativeFusedBass:{version:"fused-bass-v1"}}};
  assert.equal(verifyNativeAuditionPlan(body,auto),body);assert.throws(()=>verifyNativeAuditionPlan(body,legacy),/unexpected bass preparation/);
  assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,nativeFusedBass:undefined}},auto),/unverified/);
+ assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,nativeFusedBass:undefined,nativeStructuredBassPreparation:{version:"structured-fused-bass-v1"}}},auto),/unverified structured rhythm/);
  assert.throws(()=>verifyNativeAuditionPlan({...body,nativeRolePlan:{...body.nativeRolePlan,roles:roles.map(r=>r.role==="drums"?{...r,renderMode:"fused-bass-v1"}:r)}},auto),/unverified/);
 });
 

@@ -71,3 +71,81 @@ test("source attack gain is accepted only for an already verified selected rhyth
  ];
  for(const mutate of mutations){const q=structuredClone(p);mutate(q);assert.equal(validateNativeStructuredRhythm(q),false);}
 });
+
+import {nativeRhythmIntroLanes} from "./native-rhythm-intro-geometry";
+import type {NativeStructuredBassPreparation,StructuredBassPreparationRow} from "./native-structured-bass-geometry";
+function fusedFixture(){
+ const plan=gainFixture(),e=plan.nativeStructuredRhythm!,b=plan.roles[2]!,d=plan.roles[1]!;
+ const row:StructuredBassPreparationRow={
+  levels:Array.from({length:4},()=>({active:100,activeMedianDb:.1,activeP90AbsDb:.9,quiet:20,quietSourceP90Db:-60,quietPreparedP90Db:-61})),
+  pitch:e.pitchQuarters.map(q=>({...q})),pair:Array.from({length:4},()=>({active:20,matched:18,coverage:.9,medianRelativeMs:5,p90RelativeMs:20,p90BassMs:20,p90DrumsMs:10})),
+  phase:[...e.pairedErrorMs],phaseStrength:[.1,.1,.1,.1],sourcePhaseStrength:[.1,.1,.1,.1],
+  voiceQuarters:structuredClone(e.voiceQuarters),chord:[{noteOverlapMs:10000,namedChordMs:20000,member:.8},{noteOverlapMs:4000,namedChordMs:5000,member:.8}],
+  truePeakDb:-6,peak:.5,first:0,last:0,intro:structuredClone(e.intro.lanes[0]!)
+ };
+ const final=structuredClone(row);for(const q of final.levels)q.activeP90AbsDb=.4;
+ final.intro!.maxQuietRmsDb=-51;
+ const proof:NativeStructuredBassPreparation={version:"structured-fused-bass-v1",sourceId:b.sourceId,sourceChecksumSha256:b.sourceChecksumSha256,bassChecksumSha256:b.stemChecksumSha256,drumChecksumSha256:d.stemChecksumSha256,nativeBassChecksumSha256:e.nativeBassChecksum,sourceFrames:b.preparedSourceFrames,preparedFrames:b.preparedOutputFrames,timelineFrames:plan.durationFrames,entryFrame:b.entryFrame,ratio:b.durationRatio,pitch:b.pitchSemitones,baseline:row,final,intro:{version:"native-rhythm-intro-v1",lanes:[final.intro!]},preparedPcmSha256:h("8")};
+ b.renderMode="fused-bass-v1";plan.nativeStructuredBassPreparation=proof;return plan;
+}
+test("additive structured Bass preserves old proof and only uses the exactly measured final intro",()=>{
+ const legacy=gainFixture(),p=fusedFixture();assert(validateNativeStructuredRhythm(p));
+ assert.deepEqual(p.nativeStructuredRhythm,legacy.nativeStructuredRhythm);
+ assert.deepEqual(nativeRhythmIntroLanes(p),p.nativeStructuredBassPreparation!.intro.lanes);
+ assert.deepEqual(nativeRhythmIntroLanes(legacy),legacy.nativeStructuredRhythm!.intro.lanes);
+ const mutated=structuredClone(p);delete mutated.nativeStructuredBassPreparation;
+ assert.equal(validateNativeStructuredRhythm(mutated),false);
+ const mutations:Array<(q:NativeRoleClockPlan)=>void>=[
+  q=>{delete q.roles[2]!.renderMode;},
+  q=>{delete q.nativeStructuredRhythm;},
+  q=>{delete q.nativeStructuredRhythm!.attackGain;},
+  q=>q.nativeStructuredBassPreparation!.bassChecksumSha256=h("9"),
+  q=>q.nativeStructuredBassPreparation!.preparedPcmSha256="x",
+  q=>q.nativeStructuredBassPreparation!.entryFrame++,
+  q=>q.nativeStructuredBassPreparation!.final.levels[1]!.activeP90AbsDb=1.15,
+  q=>q.nativeStructuredBassPreparation!.final.pitch[3]!.coverage=.71,
+  q=>q.nativeStructuredBassPreparation!.final.phase[2]=30,
+  q=>q.nativeStructuredBassPreparation!.baseline.phase[2]=5,
+  q=>q.nativeStructuredBassPreparation!.final.voiceQuarters[3]!.actualDissonance=.5,
+  q=>q.nativeStructuredBassPreparation!.final.chord[1]!.member=.79,
+  q=>q.nativeStructuredBassPreparation!.final.intro!.cutoffFrames++,
+  q=>q.nativeStructuredBassPreparation!.final.truePeakDb=-5,
+  q=>q.nativeStructuredBassPreparation!.final.last=.1,
+ ];
+ for(const mutate of mutations){const q=structuredClone(p);mutate(q);assert.equal(validateNativeStructuredRhythm(q),false);}
+ for(const invalid of [null,{}, {version:"structured-fused-bass-v1"}]){const q={...p,nativeStructuredBassPreparation:invalid};assert.equal(validateNativeStructuredRhythm(q as NativeRoleClockPlan),false);}
+});
+
+import {createPersistedClipTempoMap,parseSavedClipTimingMaps} from "./local-tempo-map";
+import {preparedRangeSourceBinding} from "./prepared-range-binding";
+test("saved structured fused Bass map binds its exact original receipt and cannot silently use legacy preparation",()=>{
+ const plan=fusedFixture(),b=plan.roles.find(r=>r.role==="bass")!,pass=b.passes[0]!,id="bass-clip",digest=h("a");
+ const map=createPersistedClipTempoMap({
+  clipId:id,remixTrackId:"bass-track",stemAssetId:"bass-asset",sourceAssetId:b.sourceId,sourceChecksumSha256:b.sourceChecksumSha256,stemChecksumSha256:b.stemChecksumSha256,
+  timelineStartMs:Math.round(pass.timelineStartFrame/44.1),durationMs:Math.round((pass.timelineStartFrame+pass.durationFrames)/44.1)-Math.round(pass.timelineStartFrame/44.1),
+  sourceOffsetMs:0,sessionTempoBpm:plan.masterBpm,baseStretchRatio:b.durationRatio,map:{...pass.tempoMap!,uniformStretchRatio:b.durationRatio,
+   preparedRole:{sourceFrames:b.preparedSourceFrames,preparedFrames:b.preparedOutputFrames,timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:b.pitchSemitones,taper:true,renderMode:"fused-bass-v1",structuredBassPreparationSha256:digest}}});
+ assert.ok(map);
+ const context={plan,sha256:undefined,ids:undefined,bassSha256:digest,bassClipId:id},live=new Set([id]);
+ const parse=(raw:unknown,ctx=context,ids=live)=>parseSavedClipTimingMaps(raw,ids,undefined,undefined,undefined,ctx);
+ assert.ok(parse([map]));assert.ok(parse([map],context,new Set()),"explicit deletion does not resurrect a clip");
+ assert.match(preparedRangeSourceBinding(map)!,/structured-bass-preparation/);
+ assert.equal(parse([],context,new Set()),null,"missing raw receipt map must still fail closed");
+ assert.equal(parse([map],{...context,bassSha256:h("b")}),null);
+ assert.equal(parseSavedClipTimingMaps([map],live),null);
+ assert.equal(parse([map,map]),null);
+ for(const mutation of [
+  (m:typeof map)=>{delete m.preparedRole!.renderMode;},
+  (m:typeof map)=>{delete m.preparedRole!.structuredBassPreparationSha256;},
+  (m:typeof map)=>m.sourceChecksumSha256=h("9"),
+  (m:typeof map)=>m.stemChecksumSha256=h("9"),
+  (m:typeof map)=>m.preparedRole!.timelineStartFrame++,
+  (m:typeof map)=>m.preparedRole!.pitchSemitones=0,
+ ]){const m=structuredClone(map);mutation(m);assert.equal(parse([m]),null);}
+ // Existing unmarked generic fused maps and old structured legacy maps
+ // continue to replay without any newly required receipt.
+ const generic=structuredClone(map);delete generic.preparedRole!.structuredBassPreparationSha256;
+ assert.ok(parseSavedClipTimingMaps([generic],live));
+ const legacy=structuredClone(generic);delete legacy.preparedRole!.renderMode;
+ assert.ok(parseSavedClipTimingMaps([legacy],live,undefined,undefined,undefined,{plan:gainFixture(),sha256:undefined,ids:undefined}));
+});

@@ -46,7 +46,8 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
   try {
     const plan=JSON.parse(version?.snapshot??"{}").mashupPlan;
     if(plan?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(plan.nativeRolePlan??null)).digest("hex")!==plan.structuralVocalOutroSha256)throw Error("Invalid structural outro fingerprint.");
-    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds,plan?.requiredSelectedVocalQuietClipIds,{receipt:plan?.selectedVocalQuietReplay,receiptSha256:plan?.selectedVocalQuietReplaySha256},{plan:plan?.nativeRolePlan,sha256:plan?.structuralVocalOutroSha256,ids:plan?.requiredStructuralVocalOutroClipIds})?.get(clipId);
+    if(plan?.structuredBassPreparationSha256!==undefined&&createHash("sha256").update(JSON.stringify(plan.nativeRolePlan??null)).digest("hex")!==plan.structuredBassPreparationSha256)throw Error("Invalid structured Bass preparation fingerprint.");
+    map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds,plan?.requiredSelectedVocalQuietClipIds,{receipt:plan?.selectedVocalQuietReplay,receiptSha256:plan?.selectedVocalQuietReplaySha256},{plan:plan?.nativeRolePlan,sha256:plan?.structuralVocalOutroSha256,ids:plan?.requiredStructuralVocalOutroClipIds,bassSha256:plan?.structuredBassPreparationSha256,bassClipId:plan?.structuredBassPreparationClipId})?.get(clipId);
   }catch{}
   if(!map?.preparedRole||!original||original.projectId!==stem.projectId||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||
     !row.clip.tempoSyncEnabled||row.clip.sourceRate!==null||row.clip.pitchShiftSemitones!==map.preparedRole.pitchSemitones||

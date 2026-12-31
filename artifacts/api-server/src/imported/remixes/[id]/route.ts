@@ -168,7 +168,9 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     const structural=mashupPlan as Record<string,unknown>;
     if(structural.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
       throw Response.json({error:"The saved structural vocal outro fingerprint is invalid."},{status:422});
-    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)),(mashupPlan as Record<string,unknown>).requiredKeptLeadClipIds,(mashupPlan as Record<string,unknown>).requiredSelectedVocalQuietClipIds,{receipt:(mashupPlan as Record<string,unknown>).selectedVocalQuietReplay,receiptSha256:(mashupPlan as Record<string,unknown>).selectedVocalQuietReplaySha256},{plan:structural.nativeRolePlan,sha256:structural.structuralVocalOutroSha256,ids:structural.requiredStructuralVocalOutroClipIds});
+    if(structural.structuredBassPreparationSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuredBassPreparationSha256)
+      throw Response.json({error:"The saved structured Bass preparation fingerprint is invalid."},{status:422});
+    const maps=parseSavedClipTimingMaps(bindings,new Set(clips.map(c=>c.id)),(mashupPlan as Record<string,unknown>).requiredKeptLeadClipIds,(mashupPlan as Record<string,unknown>).requiredSelectedVocalQuietClipIds,{receipt:(mashupPlan as Record<string,unknown>).selectedVocalQuietReplay,receiptSha256:(mashupPlan as Record<string,unknown>).selectedVocalQuietReplaySha256},{plan:structural.nativeRolePlan,sha256:structural.structuralVocalOutroSha256,ids:structural.requiredStructuralVocalOutroClipIds,bassSha256:structural.structuredBassPreparationSha256,bassClipId:structural.structuredBassPreparationClipId});
     if(!maps)throw Response.json({error:"Saved prepared clip timing bindings are invalid or duplicated. Regenerate the fit."},{status:422});
     for(const [id,map] of maps)mapByClipId.set(id,map);
   }

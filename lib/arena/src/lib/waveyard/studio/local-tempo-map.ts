@@ -1,3 +1,4 @@
+import {validateNativeStructuredRhythm} from "./native-structured-rhythm-geometry";
 import {structuralOutroSavedMapsMatch} from "./native-structural-vocal-outro-geometry";
 import type {NativeRoleClockPlan} from "./native-lead-role-clock";
 import {FUSED_INSTRUMENT_SPECTRAL_MODE,fusedInstrumentSpectralEligible} from "./native-instrument-spectral-geometry";
@@ -51,6 +52,8 @@ export type PreparedRoleExtent = {
   nativeRepeatStartFrame?:number;
   /** Source-bound structural vocal outro initial-plan fingerprint. */
   structuralVocalOutroSha256?:string;
+  /** Exact accepted structured Bass preparation plan, not historical generic fused Bass. */
+  structuredBassPreparationSha256?:string;
 };
 
 export type LocalTempoMap = {
@@ -383,7 +386,9 @@ export function parseLocalTempoMap(raw: unknown, baseStretchRatio: number): Loca
     if(p.renderMode!==undefined&&p.renderMode!==VARIABLE_DRUM_RENDER_MODE&&(!p.taper||!(p.renderMode==="fused-bass-v1"?fusedBassTransformEligible(uniformStretchRatio,pitchSemitones):(p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2")?bassSourceEnvelopeEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_INSTRUMENT_SPECTRAL_MODE?fusedInstrumentSpectralEligible(uniformStretchRatio,pitchSemitones):p.renderMode===FUSED_VOCAL_RENDER_MODE?fusedVocalTransformEligible(uniformStretchRatio,pitchSemitones):p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?vocalIntensityClockEligible(uniformStretchRatio,pitchSemitones)&&sourceFrames>=44100*45&&sourceFrames<=44100*300:p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE?protectedSpectralClockEligible(uniformStretchRatio,pitchSemitones):(p.renderMode===TRIPLET_DRUM_LEVEL_MODE&&tripletDrumLevelEligible(uniformStretchRatio,pitchSemitones)||isDrumAttackRenderMode(p.renderMode)&&drumAttackTransformEligible(uniformStretchRatio,pitchSemitones)&&(p.renderMode!==DRUM_SELECTIVE_HIGH_ATTACK_MODE||sourceFrames>=44100*45&&sourceFrames<=44100*360)||p.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE&&drumSourceAttackGainEligible(uniformStretchRatio,pitchSemitones)&&sourceFrames>=44100*45&&sourceFrames<=44100*360))))return null;
     const structural=p.structuralVocalOutroSha256;
     if(structural!==undefined&&(typeof structural!=="string"||!/^[a-f0-9]{64}$/.test(structural)||p.renderMode!==undefined||p.warpPoints!==undefined||p.quietPhraseRotation!==undefined||p.draftSlice!==undefined||p.nativeRepeatStartFrame!==undefined||pitchSemitones!==0))return null;
-    preparedRole={sourceFrames,preparedFrames,timelineStartFrame,clipFrames,pitchSemitones,taper:p.taper,...(typeof structural==="string"?{structuralVocalOutroSha256:structural}:{}),
+    const structuredBass=p.structuredBassPreparationSha256;
+    if(structuredBass!==undefined&&(typeof structuredBass!=="string"||!/^[a-f0-9]{64}$/.test(structuredBass)||p.renderMode!=="fused-bass-v1"||structural!==undefined||p.draftSlice!==undefined||p.nativeRepeatStartFrame!==undefined||p.warpPoints!==undefined||p.quietPhraseRotation!==undefined||sourceFrames<44100*45||sourceFrames>44100*300))return null;
+    preparedRole={sourceFrames,preparedFrames,timelineStartFrame,clipFrames,pitchSemitones,taper:p.taper,...(typeof structural==="string"?{structuralVocalOutroSha256:structural}:{}),...(typeof structuredBass==="string"?{structuredBassPreparationSha256:structuredBass}:{}),
       ...(typeof repeatStart==="number"?{nativeRepeatStartFrame:repeatStart}:{}),...(draftSlice?{draftSlice}:{}),...(quietPhraseRotation?{quietPhraseRotation}:{}),
       ...(p.renderMode==="fused-bass-v1"||p.renderMode==="bass-source-envelope-v1"||p.renderMode==="bass-source-envelope-v2"||p.renderMode===FUSED_INSTRUMENT_SPECTRAL_MODE||p.renderMode===FUSED_VOCAL_RENDER_MODE||p.renderMode===TRIPLET_DRUM_LEVEL_MODE||isDrumAttackRenderMode(p.renderMode)||p.renderMode===DRUM_SOURCE_ATTACK_GAIN_MODE||p.renderMode===VARIABLE_DRUM_RENDER_MODE||p.renderMode===PROTECTED_SPECTRAL_CLOCK_MODE||p.renderMode===VOCAL_INTENSITY_CLOCK_MODE?{renderMode:p.renderMode}:{}),...(warpPoints?{warpPoints:warpPoints.map(x=>({inputFrame:x.inputFrame,outputFrame:x.outputFrame}))}:{})};
   }
@@ -456,7 +461,7 @@ export function parsePersistedClipTempoMap(raw: unknown): PersistedClipTempoMap 
  * invalid or competing prepared binding must not disappear during parsing
  * and expose a different raw/constant-tempo clip. Old non-prepared maps keep
  * their historic permissive parsing; explicit deletions are not resurrected. */
-export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<string>,requiredKeptLeadClipIds?:unknown,requiredSelectedVocalQuietClipIds?:unknown,quietSnapshot?:{receipt:unknown;receiptSha256:unknown},structuralSnapshot?:{plan:unknown;sha256:unknown;ids:unknown}):Map<string,PersistedClipTempoMap>|null {
+export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<string>,requiredKeptLeadClipIds?:unknown,requiredSelectedVocalQuietClipIds?:unknown,quietSnapshot?:{receipt:unknown;receiptSha256:unknown},structuralSnapshot?:{plan:unknown;sha256:unknown;ids:unknown;bassSha256?:unknown;bassClipId?:unknown}):Map<string,PersistedClipTempoMap>|null {
   const maps=new Map<string,PersistedClipTempoMap>();
   if(requiredKeptLeadClipIds!==undefined&&(!Array.isArray(requiredKeptLeadClipIds)||requiredKeptLeadClipIds.length>12||
     requiredKeptLeadClipIds.some(id=>typeof id!=="string"||!id)||new Set(requiredKeptLeadClipIds).size!==requiredKeptLeadClipIds.length))return null;
@@ -470,7 +475,8 @@ export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<str
     JSON.stringify(snapshotQuiet.clips.map(c=>c.clipId))!==JSON.stringify(requiredSelectedVocalQuietClipIds)))return null;
   const structuralPlan=record(structuralSnapshot?.plan),claimsStructural=structuralPlan?.nativeStructuralVocalOutro!==undefined||structuralSnapshot?.sha256!==undefined||structuralSnapshot?.ids!==undefined;
   if(claimsStructural&&(!structuralPlan||typeof structuralSnapshot?.sha256!=="string"||!Array.isArray(structuralSnapshot?.ids)))return null;
-  if(raw===undefined)return required.length||requiredQuiet.length||claimsStructural?null:maps;
+  const claimsStructuredBass=structuralPlan?.nativeStructuredBassPreparation!==undefined||structuralSnapshot?.bassSha256!==undefined||structuralSnapshot?.bassClipId!==undefined;
+  if(raw===undefined)return required.length||requiredQuiet.length||claimsStructural||claimsStructuredBass?null:maps;
   if(!Array.isArray(raw))return null;
   const seen=new Set<string>(),prepared=new Set<string>();
   for(const candidate of raw){
@@ -516,6 +522,22 @@ export function parseSavedClipTimingMaps(raw:unknown,liveClipIds:ReadonlySet<str
       }
       if(raw.some(x=>record(record(x)?.preparedRole)?.structuralVocalOutroSha256!==undefined&&!ids.includes(record(x)?.clipId as string)))return null;
       if(!structuralOutroSavedMapsMatch(structuralPlan as unknown as NativeRoleClockPlan,structuralSnapshot!.sha256 as string,ids,all,new Set(ids)))return null;
+    }catch{return null;}
+  }
+  const bassMarkers=raw.filter(x=>record(record(x)?.preparedRole)?.structuredBassPreparationSha256!==undefined);
+  if(claimsStructuredBass||bassMarkers.length){
+    try{
+      if(!claimsStructuredBass||!structuralPlan||!structuralPlan.nativeStructuredBassPreparation||typeof structuralSnapshot?.bassSha256!=="string"||
+        !/^[a-f0-9]{64}$/.test(structuralSnapshot.bassSha256)||typeof structuralSnapshot.bassClipId!=="string"||
+        bassMarkers.length!==1||record(bassMarkers[0])?.clipId!==structuralSnapshot.bassClipId||
+        raw.filter(x=>record(x)?.clipId===structuralSnapshot.bassClipId).length!==1)return null;
+      const plan=structuralPlan as unknown as NativeRoleClockPlan;
+      const map=parsePersistedClipTempoMap(bassMarkers[0]),r=plan.roles.find(x=>x.role==="bass"),p=map?.preparedRole,pass=r?.passes[0];
+      if(!validateNativeStructuredRhythm(plan)||!map||!p||!r||!pass||p.structuredBassPreparationSha256!==structuralSnapshot.bassSha256||
+        r.native||r.renderMode!=="fused-bass-v1"||p.renderMode!==r.renderMode||map.sourceAssetId!==r.sourceId||
+        map.sourceChecksumSha256!==r.sourceChecksumSha256||map.stemChecksumSha256!==r.stemChecksumSha256||
+        map.uniformStretchRatio!==r.durationRatio||p.sourceFrames!==r.preparedSourceFrames||p.preparedFrames!==r.preparedOutputFrames||
+        p.timelineStartFrame!==pass.timelineStartFrame||p.clipFrames!==pass.durationFrames||p.pitchSemitones!==r.pitchSemitones||!p.taper||map.sourceOffsetMs!==0)return null;
     }catch{return null;}
   }
   return maps;
