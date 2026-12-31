@@ -2,7 +2,7 @@ import test from "node:test";import assert from "node:assert/strict";
 import {createPersistedClipTempoMap,cropPreparedRole,parsePersistedClipTempoMap,preparedRoleSourceRange,taperPreparedRoleRange,makeLocalTempoMapWindow} from "./local-tempo-map";
 import {translateVerifiedClipTempoMap} from "./draft-tempo-map-translation";
 import {projectDraftSourceClock} from "./draft-source-clock-projection";
-import {splitVerifiedPreparedVocalMap,findQuietPreparedVocalCut,measurePreparedCutQuietness} from "./draft-prepared-vocal-split";
+import {splitVerifiedPreparedVocalMap,findQuietPreparedVocalCut,measurePreparedCutQuietness,DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES,measureDraftExposedEdgeActivity,measureExposedPreparedVocalBoundary,draftSupportsAutomaticAffineSourceContext} from "./draft-prepared-vocal-split";
 const ratio=1.13,sourceFrames=176440,preparedFrames=Math.round(sourceFrames*ratio),timelineStartFrame=4990,clipFrames=preparedFrames;
 const timelineStartMs=Math.round(timelineStartFrame/44.1),durationMs=Math.round((timelineStartFrame+clipFrames)/44.1)-timelineStartMs;
 const before={clipId:"left",remixTrackId:"track",stemAssetId:"stem",sourceAssetId:"source",sourceChecksumSha256:"a".repeat(64),stemChecksumSha256:"b".repeat(64),sourceOffsetMs:0,timelineStartMs,durationMs,sessionTempoBpm:121.9283996571683,stemDurationMs:sourceFrames/44.1};
@@ -78,4 +78,37 @@ test("fused prepared vocal split retains exact mode and parent output range",()=
  const a=r.left.preparedRole!,b=r.right.preparedRole!;assert.equal(a.renderMode,"fused-vocal-v1");assert.equal(b.renderMode,"fused-vocal-v1");
  const joined=new Float32Array(original.length);joined.set(cropPreparedRole(prepared,a,0,a.clipFrames)!);joined.set(cropPreparedRole(prepared,b,0,b.clipFrames)!,a.clipFrames*2);
  assert.deepEqual(joined,original);
+});
+
+// Original non-musical diagnostic: an isolated upcoming onset and a
+// completed release are not a two-sided activity observation.
+test("exposed draft cut keeps one-sided quick pauses, reports two-sided activity",()=>{
+ const n=DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES,context=new Float32Array(n*4);
+ const pulse=(fromMs:number,toMs:number)=>{
+  for(let f=n+Math.round(44.1*fromMs);f<n+Math.round(44.1*toMs);f++){
+   const x=.2*Math.sin(2*Math.PI*181*f/44100);context[f*2]=context[f*2+1]=x;
+  }
+ };
+ pulse(35,102);
+ assert(measurePreparedCutQuietness(context,n)?.quiet);
+ assert(measureExposedPreparedVocalBoundary(context)?.quiet);
+ context.fill(0);pulse(-102,-35);
+ assert(measureExposedPreparedVocalBoundary(context)?.quiet);
+ pulse(35,102);
+ assert(measurePreparedCutQuietness(context,n)?.quiet);
+ assert.equal(measureExposedPreparedVocalBoundary(context)?.quiet,false);
+ assert.equal(measureDraftExposedEdgeActivity(context)?.clear,false);
+ const quiet=new Float32Array(n*4);
+ assert(measureExposedPreparedVocalBoundary(quiet)?.quiet);
+ assert.equal(measureExposedPreparedVocalBoundary(quiet.subarray(2)),null);
+ quiet[n*2+5]=Number.NaN;
+ assert.equal(measureExposedPreparedVocalBoundary(quiet),null);
+});
+
+test("automatic source context cannot infer affine coordinates from a transformed prepared map",()=>{
+ assert(draftSupportsAutomaticAffineSourceContext({pitchSemitones:0}));
+ assert.equal(draftSupportsAutomaticAffineSourceContext({pitchSemitones:1}),false);
+ assert.equal(draftSupportsAutomaticAffineSourceContext({pitchSemitones:0,renderMode:"fused-vocal-v1"}),false);
+ assert.equal(draftSupportsAutomaticAffineSourceContext({pitchSemitones:0,warpPoints:[{inputFrame:0,outputFrame:0},{inputFrame:100,outputFrame:102}]}),false);
+ assert.equal(draftSupportsAutomaticAffineSourceContext({pitchSemitones:0,quietPhraseRotation:{startFrame:22050,endFrame:88200,deltaFrames:441,changedStartFrame:22050,changedEndFrame:88641}}),false);
 });

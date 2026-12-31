@@ -7,7 +7,7 @@ type SplitProposal={fingerprint:string;expectedVersion:number;clipId:string;spli
 type Proposal=CheckedOffsetProposal;
 function validProposal(x:Partial<Proposal>,clipId:string,version:number,delta:number):x is Proposal{
  return typeof x.fingerprint==="string"&&/^[a-f0-9]{64}$/.test(x.fingerprint)&&x.clipId===clipId&&x.expectedVersion===version&&x.timelineDeltaMs===delta&&
-  typeof x.oldStartMs==="number"&&typeof x.newStartMs==="number"&&x.newStartMs===x.oldStartMs+delta&&typeof x.durationMs==="number";
+  (x.edgeContextWarning===undefined||x.edgeContextWarning==="nearby-vocal-activity"||x.edgeContextWarning==="context-unverified")&&typeof x.oldStartMs==="number"&&typeof x.newStartMs==="number"&&x.newStartMs===x.oldStartMs+delta&&typeof x.durationMs==="number";
 }
 /** A checked, explicitly approved edit; never silently discard measured
  * timing. This is a manual draft timing control, not an automatic recommendation. */
@@ -105,7 +105,8 @@ export function FittedVocalRefinement({remixId,version,clipId,disabled,onApplied
   <button type="button" className="button secondary" disabled={disabled||busy||!validDelta} onClick={()=>void request("refine-preview")}>Check offset</button>
   {proposal&&validProposal(proposal,clipId,version,delta)&&<span role="status">{(proposal.oldStartMs/1000).toFixed(3)}s → {(proposal.newStartMs/1000).toFixed(3)}s. Other clips remain unchanged. A reversible version will be saved.{suggestionReceipt?" Your approval of this suggestion will be saved in the version.":""}</span>}
   {proposal&&proposal.previewLocalTempoMap&&onAudition&&<div className="clip-edit-row"><button type="button" className="button secondary" disabled={disabled||busy} onClick={()=>audition("original")}>Hear original</button><button type="button" className="button secondary" disabled={disabled||busy} onClick={()=>audition("offset")}>Hear checked offset</button>{auditionMode&&<><button type="button" className="button secondary" onClick={stopComparison}>Stop comparison</button><span role="status">{auditionMode==="offset"?"Unsaved offset preview":"Original arrangement preview"}. Both start at the same playhead; nothing is saved.</span></>}</div>}
-  {proposal&&<button type="button" className="button" disabled={disabled||busy||!validProposal(proposal,clipId,version,delta)} onClick={()=>void request("refine-apply")}>Apply offset</button>}
+  {proposal?.edgeContextWarning&&<span role="alert">{proposal.edgeContextWarning==="nearby-vocal-activity"?"Nearby vocal activity occurs on both sides of this cut. It may split a syllable. Listen to the checked offset before deliberately applying it.":"The wider vocal context could not be verified. Listen to the checked offset before deliberately applying it."}</span>}
+  {proposal&&<button type="button" className="button" disabled={disabled||busy||!validProposal(proposal,clipId,version,delta)} onClick={()=>void request("refine-apply")}>{proposal.edgeContextWarning?"Apply offset anyway":"Apply offset"}</button>}
   {proposal&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{stopComparison();setProposal(null);setSuggestionReceipt(null);}}>Cancel</button>}
   {allowSplit&&<div className="clip-edit-row">
    <label>Cut position within clip (ms) <input aria-label="Fitted vocal cut in milliseconds" type="number" min="100" max={Math.max(100,(durationMs??0)-100)} step="1" value={cutValue} disabled={disabled||busy} onChange={e=>{setCutValue(e.target.value);setCutProposal(null);setMessage(null);}}/></label>

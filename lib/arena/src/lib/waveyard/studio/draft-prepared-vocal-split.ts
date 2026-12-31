@@ -1,4 +1,35 @@
 import {clipTempoMapMatches,parsePersistedClipTempoMap,type ClipTempoMapIdentity,type PersistedClipTempoMap} from "./local-tempo-map";
+import {downsampleToAnalysisPcm} from "./mashup";
+import {detectSpectralAttacks,detectVocalPitchFrames} from "../worker-local/analysis-engine";
+
+export const DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES=22050;
+/** Automatic cleanup projects source coordinates through an exact affine
+ * prepared clock only. A manual exact translation is separate. */
+export function draftSupportsAutomaticAffineSourceContext(p:Pick<NonNullable<PersistedClipTempoMap["preparedRole"]>,"warpPoints"|"quietPhraseRotation"|"renderMode"|"pitchSemitones">){
+ return p.warpPoints===undefined&&p.quietPhraseRotation===undefined&&p.renderMode===undefined&&p.pitchSemitones===0;
+}
+/** A quiet 12ms cut can still bisect a sustained or unvoiced release. This
+ * source-bound acoustic veto is for exposing a moved slice, not for splitting
+ * and rejoining unchanged audio. Require real +/-500ms PCM, never padding. */
+export function measureDraftExposedEdgeActivity(samples:Float32Array){
+ const n=DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES;
+ if(samples.length!==n*4||!samples.every(Number.isFinite))return null;
+ const mono=downsampleToAnalysisPcm(samples);
+ const voiced=detectVocalPitchFrames(mono).filter(f=>f.voiced&&f.confidence>=.75&&Math.abs(f.timestampMs-500)<=120).map(f=>f.timestampMs-500);
+ const attacks=detectSpectralAttacks(mono).filter(f=>f.confidence>=.5&&f.strength>=.15&&Math.abs(f.timestampMs-500)<=120).map(f=>f.timestampMs-500);
+ // An isolated onset on the right or completed release on the left
+ // is not evidence of speech crossing this boundary. A two-sided
+ // acoustic observation is conservative context, not a word label.
+ const events=[...voiced,...attacks],before=events.some(t=>t<=-10),after=events.some(t=>t>=10);
+ return {voiced:voiced.length,attacks:attacks.length,before,after,clear:!(before&&after)};
+}
+export function measureExposedPreparedVocalBoundary(samples:Float32Array){
+ const activity=measureDraftExposedEdgeActivity(samples);
+ if(!activity)return null;
+ const local=measurePreparedCutQuietness(samples,DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES);
+ return local?{local,activity,quiet:local.quiet&&activity.clear}:null;
+}
+
 /** Split the exact prepared waveform, not the source or the WSOLA search.
  * The parent taper stays relative to the original complete placement.
  * Both new clips retain their full preparation identity and exact frame

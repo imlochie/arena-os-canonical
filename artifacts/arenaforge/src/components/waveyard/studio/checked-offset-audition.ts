@@ -3,7 +3,7 @@ import {translateVerifiedClipTempoMap} from "@workspace/arena/lib/waveyard/studi
 import {parseInstantMixContract} from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
 import type {Remix} from "./types";
 
-export type CheckedOffsetProposal={fingerprint:string;expectedVersion:number;clipId:string;oldStartMs:number;newStartMs:number;durationMs:number;timelineDeltaMs:number;previewLocalTempoMap?:PersistedClipTempoMap};
+export type CheckedOffsetProposal={fingerprint:string;expectedVersion:number;clipId:string;oldStartMs:number;newStartMs:number;durationMs:number;timelineDeltaMs:number;previewLocalTempoMap?:PersistedClipTempoMap;edgeContextWarning?:"nearby-vocal-activity"|"context-unverified"};
 
 /** Build only a transient preview state. The server's checked move is compared
  * to a fresh local translation of the exact saved map. Never update the

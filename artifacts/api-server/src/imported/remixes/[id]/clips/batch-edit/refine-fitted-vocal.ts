@@ -4,7 +4,7 @@ import {db} from "@workspace/db";
 import {remixSessions,remixTracks,remixClips,remixVersions,remixAutomationPoints,sourceAssets,stemAssets,processingJobs} from "@workspace/db/waveyardSchema";
 import {buildVersionSnapshot} from "@workspace/arena/lib/waveyard/remix-versioning";
 import {parsePersistedClipTempoMap,clipTempoMapMatches,prepareWholeRoleSource,type ClipTempoMapIdentity,type PersistedClipTempoMap} from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
-import {splitVerifiedPreparedVocalMap,findQuietPreparedVocalCut,measurePreparedCutQuietness} from "@workspace/arena/lib/waveyard/studio/draft-prepared-vocal-split";
+import {splitVerifiedPreparedVocalMap,findQuietPreparedVocalCut,measurePreparedCutQuietness,DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES,measureDraftExposedEdgeActivity,draftSupportsAutomaticAffineSourceContext} from "@workspace/arena/lib/waveyard/studio/draft-prepared-vocal-split";
 import {MAX_CLIPS_PER_TRACK} from "@workspace/arena/lib/waveyard/types";
 import {getStorage} from "@workspace/arena/lib/waveyard/storage";
 import {decodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -62,18 +62,45 @@ async function readFittedVocalRange(map:PersistedClipTempoMap,stem:typeof stemAs
  return range.status===200&&range.samples.length===(to-from)*2?range.samples:null;
  }catch{return null;}
 }
-/** A translated internal cut exposes both sides of a previously joined
- * waveform. Only move it if the original prepared audio is genuinely quiet. */
-async function quietPreparedSliceEdges(map:PersistedClipTempoMap,stem:typeof stemAssets.$inferSelect){
- const p=map.preparedRole,slice=p?.draftSlice;
- if(!p||!slice)return false;
- const edges=[slice.startFrame,slice.startFrame+p.clipFrames].filter(f=>f>0&&f<slice.parentClipFrames),n=529;
- for(const edge of edges){
-  if(edge-n<0||edge+n>slice.parentClipFrames)return false;
-  const samples=await readFittedVocalRange(map,stem,edge-n,edge+n);
-  if(!samples||!measurePreparedCutQuietness(samples,n)?.quiet)return false;
- }
- return true;
+type DraftEdgeContextWarning="nearby-vocal-activity"|"context-unverified";
+/** Manual moves keep the original quiet-cut requirement and explicit approval.
+ * Automatic/signed cleanup additionally needs independent exact context.
+ * Never infer a word boundary from local acoustic evidence. */
+async function checkPreparedSliceEdges(map:PersistedClipTempoMap,stem:typeof stemAssets.$inferSelect,requireOriginalContext=false):Promise<{warning:DraftEdgeContextWarning|null}|null>{
+ const p=map.preparedRole,slice=p?.draftSlice,ratio=map.uniformStretchRatio;
+ if(!p||!slice||!ratio||stem.id!==map.stemAssetId||stem.sourceAssetId!==map.sourceAssetId||stem.stemType!=="vocals"||stem.checksumSha256!==map.stemChecksumSha256||!sha(stem.checksumSha256)||
+  stem.sampleRate!==44100||stem.channels!==2||stem.format?.toLowerCase()!=="wav"||p.sourceFrames*8>PREPARED_MAX_BYTES||p.preparedFrames*8>PREPARED_MAX_BYTES)return null;
+ const edges=[slice.startFrame,slice.startFrame+p.clipFrames].filter(f=>f>0&&f<slice.parentClipFrames),n=DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES,local=529;
+ if(requireOriginalContext&&!draftSupportsAutomaticAffineSourceContext(p))return null;
+ if(!edges.length)return {warning:null};
+ let warning:DraftEdgeContextWarning|null=null;
+ const warn=(next:DraftEdgeContextWarning)=>{if(warning!=="nearby-vocal-activity")warning=next;};
+ try{
+  const bytes=await getStorage().getBuffer(stem.storageKey,Math.max(PREPARED_RAM_BYTES,p.sourceFrames*4+1024*1024));
+  if(createHash("sha256").update(bytes).digest("hex")!==stem.checksumSha256)return null;
+  const source=decodeWav16(bytes);
+  if(!source||source.sampleRate!==44100||source.channels!==2||source.frames!==p.sourceFrames)return null;
+  for(const edge of edges){
+   if(edge-local<0||edge+local>slice.parentClipFrames)return null;
+   const fullContext=edge-n>=0&&edge+n<=p.preparedFrames;
+   const radius=fullContext?n:local;
+   const samples=await readFittedVocalRange(map,stem,edge-radius,edge+radius);
+   if(!samples||!measurePreparedCutQuietness(samples,radius)?.quiet)return null;
+   if(fullContext){
+    const activity=measureDraftExposedEdgeActivity(samples);
+    if(!activity)warn("context-unverified");
+    else if(!activity.clear)warn("nearby-vocal-activity");
+   }else warn("context-unverified");
+   const affineContext=draftSupportsAutomaticAffineSourceContext(p);
+   const original=affineContext?Math.round(edge/ratio):null;
+   if(original!==null&&original-n>=0&&original+n<=p.sourceFrames){
+    const activity=measureDraftExposedEdgeActivity(source.samples.subarray((original-n)*2,(original+n)*2));
+    if(!activity)warn("context-unverified");
+    else if(!activity.clear)warn("nearby-vocal-activity");
+   }else warn("context-unverified");
+  }
+  return requireOriginalContext&&warning?null:{warning};
+ }catch{return null;}
 }
 async function suggestQuietCut(map:PersistedClipTempoMap,stem:typeof stemAssets.$inferSelect,requestedOffsetMs:number){
  const p=map.preparedRole;if(!p||!p.taper||requestedOffsetMs<100||requestedOffsetMs>map.durationMs-100)return null;
@@ -192,7 +219,7 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  const receiptScope=draftBankReceiptScope(baseReceiptScope,witnessJobs,witnessStems);
  if(body.operation==="refine-suggest"){
   const p=map.preparedRole,r=translated.preparedRole,vocal=stemById.get(selected.stemAssetId)!;
-  if(!p?.draftSlice||p.quietPhraseRotation!==undefined||!p.taper||!r||p.pitchSemitones!==0||p.renderMode!==undefined||!map.uniformStretchRatio||!(await quietPreparedSliceEdges(map,vocal)))return refusal("A verified quiet, untransposed fitted slice is required for suggestions. You can still check a manual draft offset.");
+  if(!p?.draftSlice||!draftSupportsAutomaticAffineSourceContext(p)||!p.taper||!r||!map.uniformStretchRatio||!(await checkPreparedSliceEdges(map,vocal,true)))return refusal("A verified quiet, untransposed fitted slice is required for suggestions. You can still check a manual draft offset.");
   const touching=clips.filter(c=>c.id!==selected.id&&stemById.get(c.stemAssetId)?.stemType!=="vocals"&&overlap(afterExtent,extent(c,mapById.get(c.id)))>0);
   if(!touching.length||touching.filter(c=>stemById.get(c.stemAssetId)?.stemType==="drums").length!==1)return refusal("The draft must be on one complete, independently verified backing pass.");
   const drumClip=touching.find(c=>stemById.get(c.stemAssetId)?.stemType==="drums")!,drumStem=stemById.get(drumClip.stemAssetId)!,drumMap=mapById.get(drumClip.id),bp=drumMap?.preparedRole,leadSource=sourceById.get(drumStem.sourceAssetId),donorSource=sourceById.get(vocal.sourceAssetId);
@@ -229,11 +256,13 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
   if(!neutral||neutral.contract.duckDepth!==0||neutral.contract.sampleRate!==44100||Math.abs(neutral.contract.durationFrames-duration)>1)
    return refusal("The generated mix envelope needs recalculation before moving this vocal.");
  }
- if(map.preparedRole?.draftSlice&&!(await quietPreparedSliceEdges(map,stemById.get(selected.stemAssetId)!)))return refusal("This fitted cut has audible audio at an exposed boundary. Move the cut into a quiet pause first.");
+ const edgeCheck=map.preparedRole?.draftSlice?await checkPreparedSliceEdges(map,stemById.get(selected.stemAssetId)!,body.suggestionReceipt!==undefined):{warning:null};
+ if(!edgeCheck)return refusal("The fitted cut has audible audio or unverified required context at an exposed boundary. Move the cut into a confirmed quiet pause first.");
+ const edgeContextWarning=edgeCheck.warning;
  const maps=Array.from(mapById.values()).map(x=>x.clipId===selected.id?translated:x);
  const acceptedSuggestion=body.suggestionReceipt===undefined?null:checkDraftSuggestionReceipt(body.suggestionReceipt,receiptScope,delta);
  if(body.suggestionReceipt!==undefined&&!acceptedSuggestion)return refusal("This cleanup suggestion expired or changed. Check the offset again manually.",409,"REFINEMENT_SUGGESTION_STALE");
- const derived:Record<string,unknown>={clipTimingMaps:maps,draftRefinement:{kind:"user-approved-vocal-offset",priorVersionId:latest.id,clipId:selected.id,timelineDeltaMs:delta,...(acceptedSuggestion?{acceptedSuggestion}:{})}};
+ const derived:Record<string,unknown>={clipTimingMaps:maps,draftRefinement:{kind:"user-approved-vocal-offset",priorVersionId:latest.id,clipId:selected.id,timelineDeltaMs:delta,...(edgeContextWarning?{edgeContextWarning}:{}),...(acceptedSuggestion?{acceptedSuggestion}:{})}};
  for(const k of ["bedTempoStemIds","donorTempoStemIds"] as const){
   if(plan[k]!==undefined){
    if(!Array.isArray(plan[k])||!plan[k].every(id=>typeof id==="string"&&stemById.has(id)))return refusal("Saved stem timing identities are invalid.");
@@ -244,8 +273,8 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  const after=buildVersionSnapshot({remix,tracks,clips:clips.map(c=>c.id===selected.id?moved:c),automation});
  const normalized=normaliseRemixState(after);
  if(!normalized||normalized.tracks.some(t=>crossfadeError(t)))return refusal("This offset conflicts with the arrangement.");
- const fingerprint=createHash("sha256").update(JSON.stringify({remix,latest:{id:latest.id,snapshot:latest.snapshot},tracks:byId(tracks),clips:byId(clips),stems:byId(stems),sources:byId(sources),delta,clipId:selected.id,...(acceptedSuggestion?{suggestionReceipt:body.suggestionReceipt}:{})})).digest("hex");
- if(body.operation==="refine-preview")return Response.json({fingerprint,expectedVersion:remix.version,clipId:selected.id,oldStartMs:selected.timelineStartMs,newStartMs:moved.timelineStartMs,durationMs:selected.durationMs,timelineDeltaMs:delta,previewLocalTempoMap:translated});
+ const fingerprint=createHash("sha256").update(JSON.stringify({remix,latest:{id:latest.id,snapshot:latest.snapshot},tracks:byId(tracks),clips:byId(clips),stems:byId(stems),sources:byId(sources),delta,clipId:selected.id,...(edgeContextWarning?{edgeContextWarning}:{}),...(acceptedSuggestion?{suggestionReceipt:body.suggestionReceipt}:{})})).digest("hex");
+ if(body.operation==="refine-preview")return Response.json({fingerprint,expectedVersion:remix.version,clipId:selected.id,oldStartMs:selected.timelineStartMs,newStartMs:moved.timelineStartMs,durationMs:selected.durationMs,timelineDeltaMs:delta,previewLocalTempoMap:translated,...(edgeContextWarning?{edgeContextWarning}:{})});
  if(body.approved!==true||body.fingerprint!==fingerprint)return refusal("This refinement preview is stale or was not approved.",409,"REFINEMENT_PREVIEW_STALE");
  const stamp=Math.max(Date.now(),latest.createdAt.getTime()+1);
  const [undo]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:userId,name:"Before vocal refinement",snapshot:JSON.stringify({...before,mashupPlan:plan}),createdAt:new Date(stamp)}).returning({id:remixVersions.id});
