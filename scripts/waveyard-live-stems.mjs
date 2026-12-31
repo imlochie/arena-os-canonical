@@ -3218,8 +3218,13 @@ try {
       assert.match(await queued.innerText(),/89% of active original/);
       assert.match(await library.innerText(),/9% of active original/);
       const focus=wheel.getByRole("combobox",{name:"Discovery audition focus"});
-      assert.equal(await queued.getAttribute("data-discovery-drum-texture"),null,"normal ranking has no texture scoring");
+      assert.equal(await queued.getAttribute("data-discovery-drum-texture"),null,"default contextual hint is not the explicit drum compatibility descriptor");
+      assert.match(await wheel.getByTestId("discovery-context-texture").innerText(),/same key and tempo tier.*Test a.*not a musical fit or quality score/);
+      assert.equal(await queued.getByTestId("discovery-contextual-texture-label").count(),0);
+      assert.match(await library.getByTestId("discovery-contextual-texture-label").innerText(),/selected drum character.*source-time texture only/);
       await focus.selectOption("drums");
+      assert.equal(await wheel.getByTestId("discovery-context-texture").count(),0);
+      assert.equal(await library.getByTestId("discovery-contextual-texture-label").count(),0);
       assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Test a selected source.*closer textures first/);
       assert.equal(await queued.getAttribute("data-discovery-drum-texture"),"contrasting");
       assert.match(await queued.innerText(),/0.4 \/ 1.2 \/ 1.4.*Contrasting measured texture/);
@@ -3302,6 +3307,8 @@ try {
       assert.match(await rhythmRef.innerText(),/129.2 BPM · Test b · selected drum analysis/);
       assert.match(await keyRef.innerText(),/Whole backing key unverified/);
       assert.match(await modeRef.innerText(),/Suggestions for current mix/);
+      assert.match(await wheel.getByTestId("discovery-context-texture").innerText(),/Test b.*not a musical fit or quality score/);
+      assert.equal(await library.getByTestId("discovery-contextual-texture-label").count(),0,"changed actual drum source cannot retain the old closer-texture hint");
       await focus.selectOption("drums");
       assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Test b selected source/);
       assert.deepEqual(session.swaps.map(s=>s.stemType),["drums"]);
@@ -3317,6 +3324,7 @@ try {
       assert.match(await rhythmRef.innerText(),/Kept lead clock.*tempo unverified/);
       assert.doesNotMatch(await rhythmRef.innerText(),/129.2 BPM/);
       assert.match(await keyRef.innerText(),/Kept blend key unverified/);
+      assert.equal(await wheel.getByTestId("discovery-context-texture").count(),0);
       await focus.selectOption("drums");
       assert.match(await wheel.getByTestId("discovery-drum-reference").innerText(),/Current drum texture unverified/);
       assert.equal(await wheel.getByRole("button",{name:"Analyze drum character"}).count(),0,"kept clock is not an explicit source measurement target");
@@ -3341,6 +3349,7 @@ try {
       await page.getByRole("button",{name:"Close source picker",exact:true}).click();
       assert.match(await rhythmRef.innerText(),/124 BPM · Test b \(manually set, not measured\)/);
       assert.doesNotMatch(await rhythmRef.innerText(),/selected drum analysis/);
+      assert.equal(await wheel.getByTestId("discovery-context-texture").count(),0);
       // Explicit current selected-bank measurement, not a library-wide scan.
       session.tracks[1].analysis.drumTextureProfile=null;
       const measurementRequests=[];

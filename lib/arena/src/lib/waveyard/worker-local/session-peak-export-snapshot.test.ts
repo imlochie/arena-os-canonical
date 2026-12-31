@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {test} from "node:test";
-import {parseExportSnapshot} from "./export";
 import {parseSessionPeakMixContract,sessionPeakInitialFrameExtent} from "../studio/session-peak-mix-contract";
+// The worker module imports the lazy database pool, but these parser-only
+// tests never query it. A deliberately unreachable test URL is enough.
+process.env.DATABASE_URL ||= "postgres://unit@127.0.0.1:1/unit";
+const {parseExportSnapshot}=await import("./export");
 const id=(n:number)=>`00000000-0000-4000-8000-${n.toString(16).padStart(12,"0")}`;
 function fixture(){
  const sourceFrames=44113,durationMs=Math.round(sourceFrames/44.1);

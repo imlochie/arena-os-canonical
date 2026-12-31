@@ -22,6 +22,7 @@ export default function CamelotWheel({
   currentTrackId,
   currentEvidence,
   currentContext,
+  contextualDrumTexture=false,
   onMeasureDrumTexture,
   onMeasureCandidateDrumTexture,
   drumTextureBusyStemId,
@@ -41,6 +42,7 @@ export default function CamelotWheel({
   currentTrackId: string;
   currentEvidence: DiscoveryEvidence;
   currentContext: { leadLabel: string; tempoLabel: string; keyLabel: string; drumTextureTitle: string|null };
+  contextualDrumTexture?:boolean;
   onMeasureDrumTexture?:()=>Promise<void>;
   onMeasureCandidateDrumTexture?:(target:DiscoveryDrumTextureTarget)=>Promise<void>;
   drumTextureBusyStemId?:string|null;
@@ -73,10 +75,10 @@ export default function CamelotWheel({
   const projectKey = useMemo(() => keyCorrectionAvailable && (keyMode === "camelot" || keyMode === "match")
     ? (sourceKey:string) => resolveSessionKeyMatch(keyMode,currentEvidence.key,sourceKey) : undefined,
     [keyCorrectionAvailable,keyMode,currentEvidence.key]);
-  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus}),
-    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus]);
-  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode,projectKey,roleFocus}),
-    [currentEvidence,libraryTracks,chosenCode,projectKey,roleFocus]);
+  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus,contextualDrumTexture}),
+    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus,contextualDrumTexture]);
+  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode,projectKey,roleFocus,contextualDrumTexture}),
+    [currentEvidence,libraryTracks,chosenCode,projectKey,roleFocus,contextualDrumTexture]);
   useEffect(() => setChosenCode(null), [currentTrackId]);
   const chooseKey=(code:CamelotCellCode|null)=>{
     setChosenCode(code);setSessionLimit(24);setLibraryLimit(24);
@@ -175,6 +177,8 @@ export default function CamelotWheel({
             : "Current key is unconfirmed: tempo-first discovery. Tap any key to narrow results."}
       </p>
       {chosenCode !== null && <button type="button" className="wy-camelot-next" onClick={() => chooseKey(null)}>Back to current mix</button>}
+      {roleFocus==="any"&&chosenCode===null&&contextualDrumTexture&&!currentEvidence.manualTempo&&discoveryDrumTextureComparable(currentEvidence.drumTexture)&&
+        <p className="wy-camelot-hint" data-testid="discovery-context-texture">Within the same key and tempo tier, closer measured drum character comes first. This is source-time texture of {currentContext.drumTextureTitle}, not a musical fit or quality score.</p>}
       <p className="wy-camelot-hint">Source estimates guide auditioning, not confirmed phrase, chord, or rhythmic alignment.</p>
       {matches.length > 0 && (
         <>
@@ -185,7 +189,7 @@ export default function CamelotWheel({
             const alreadyNext = track.id === nextTrackId;
             return (
               <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic} data-discovery-drum-texture={track.drumTextureRelation}>
-                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}</span>
+                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}{track.contextualTextureLabel&&<small data-testid="discovery-contextual-texture-label">{track.contextualTextureLabel}</small>}</span>
                 {measureCandidate(track)}
                 <button
                   type="button"
@@ -219,7 +223,7 @@ export default function CamelotWheel({
               const pendingKey = `library:${track.id}`;
               return (
                 <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic} data-discovery-drum-texture={track.drumTextureRelation}>
-                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}</span>
+                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}{track.contextualTextureLabel&&<small data-testid="discovery-contextual-texture-label">{track.contextualTextureLabel}</small>}</span>
                   {measureCandidate(track)}
                   <button
                     type="button"

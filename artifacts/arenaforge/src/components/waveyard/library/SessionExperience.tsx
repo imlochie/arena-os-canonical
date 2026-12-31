@@ -5766,6 +5766,7 @@ export default function SessionExperience({
       const target:DiscoveryDrumTextureTarget|undefined=eligible&&!measured&&drum&&["mdx","demucs"].includes(drum.engine)&&!!identity.sourceId&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined
         ?{trackId:item.track.id,stemId:drum.id,identity}:undefined;
       return {id:item.id,title:item.track.title,artist:item.track.artist,drumTextureTarget:target,
+      contextualDrumTextureEligible:!!measured&&!!identity.sourceId&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined,
       ...discoverySourceEvidence(item.analysis,{
         manualBpm:manualTempoCorrections[item.track.id],
         backingChanged:backingChanges.has(item.id),drumsChanged:drumChanges.has(item.id),
@@ -5786,6 +5787,7 @@ export default function SessionExperience({
       const measured=boundDiscoveryDrumTexture(track.analysis?.drumTextureProfile,targetId);
       const target:DiscoveryDrumTextureTarget|undefined=targetId&&!measured?{trackId:track.id,stemId:targetId,identity:{},requireCurrentBank:true}:undefined;
       return {id:track.id,title:track.title,artist:track.artist,drumTextureTarget:target,
+      contextualDrumTextureEligible:!!measured&&!!targetId,
       // Library summaries carry only the current canonical bank's
       // checksum-bound drum analysis (the service enforces that identity).
       ...discoverySourceEvidence(track.analysis,{manualBpm:manualTempoCorrections[track.id],
@@ -7796,6 +7798,7 @@ export default function SessionExperience({
                 key={currentItem.id}
                 currentTrackId={currentItem.id}
                 currentEvidence={currentDiscoveryEvidence}
+                contextualDrumTexture={!!currentDrumTextureReference?.profile&&!!currentDrumTextureReference.identity.sourceId&&!!currentDrumTextureReference.identity.stemChecksumSha256&&!!currentDrumTextureReference.identity.separationJobId&&currentDrumTextureReference.identity.frames!==undefined}
                 currentContext={{ leadLabel: discoveryLeadLabel, tempoLabel: tempoReferenceLabel, keyLabel: keyReferenceLabel, drumTextureTitle:currentDrumTextureReference?.profile?currentDrumTextureReference.title:null }}
                 onMeasureDrumTexture={currentDrumTextureReference?.canMeasure&&!currentDrumTextureReference.profile?()=>measureDrumTexture(currentDrumTextureReference):undefined}
                 onMeasureCandidateDrumTexture={measureDrumTexture}
