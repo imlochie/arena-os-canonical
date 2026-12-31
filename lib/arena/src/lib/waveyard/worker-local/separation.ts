@@ -25,6 +25,7 @@
  */
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -38,7 +39,7 @@ import type { drizzle } from "drizzle-orm/node-postgres";
 import { processingJobs, sourceAnalyses, sourceAssets, stemAssets, waveformJobs } from "@workspace/db/waveyardSchema";
 import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
 import {measureNativeVocalRoleCoverageWav,type NativeVocalRoleCoverage} from "../studio/native-vocal-role-coverage";
-import {measureSelectedDrumTextureProfileWav,type SelectedDrumTextureProfile} from "../studio/selected-drum-texture-profile";
+import {measureSelectedDrumTextureProfileWavCooperative,type SelectedDrumTextureProfile} from "../studio/selected-drum-texture-profile";
 import { encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import { getStorage, privateObjectKey } from "@workspace/arena/lib/waveyard/storage";
 import { enqueueWaveform } from "@workspace/arena/lib/waveyard/queue";
@@ -866,9 +867,9 @@ export async function handleSeparationJob(payloadInput: Record<string, unknown>,
         try{
           const wav=existingDrumWav??await readFile(stemPath);
           if(wav.byteLength===fileSizeBytes&&createHash("sha256").update(wav).digest("hex")===checksum){
-            drumTextureProfile=measureSelectedDrumTextureProfileWav({role:"drums",sourceId:source.id,sourceChecksumSha256:source.checksumSha256!,
+            drumTextureProfile=await measureSelectedDrumTextureProfileWavCooperative({role:"drums",sourceId:source.id,sourceChecksumSha256:source.checksumSha256!,
               stemChecksumSha256:checksum,separationJobId:job.id,engine:engineKind,bankModel:drumBankModel,
-              model:stem.model,modelVersion:stem.modelVersion,sampleRate:44100,channels:2,frames},wav);
+              model:stem.model,modelVersion:stem.modelVersion,sampleRate:44100,channels:2,frames},wav,{yieldControl:()=>yieldImmediate(),signal:deps.signal});
           }
         }catch{/* Unknown, not an invented texture. */}
         await assertSeparationNotCancelled(database,job.id,deps.signal);

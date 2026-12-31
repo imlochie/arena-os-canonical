@@ -29,16 +29,40 @@ type Band={rmsDb:number;peakDb:number;eventsPerBeat:number;activeFraction:number
 export type DrumRoleQuarter={low:Band;body:Band;high:Band};
 export type DrumRoleProfile={bpm:number;frames:number;quarters:DrumRoleQuarter[];full:DrumRoleQuarter};
 type SOS=typeof LOW|typeof BODY|typeof HIGH;
-function bandEnvelope(pcm:Float32Array|Int16Array,sections:SOS){
+// Keep the exact filter state and arithmetic shared by synchronous
+// callers and cooperative server jobs. Only scheduling may differ.
+function bandEnvelopeAccumulator(pcm:Float32Array|Int16Array,sections:SOS){
  const n=Math.floor(pcm.length/2/HOP),out=new Float64Array(n);
  const states=[new Float64Array(8),new Float64Array(8)];
  const sampleScale=pcm instanceof Int16Array?1/32768:1;
- for(let i=0;i<n;i++){let power=0;for(let j=i*HOP;j<(i+1)*HOP;j++)for(let c=0;c<2;c++){
-  let x=pcm[j*2+c]!*sampleScale, z=states[c]!;
-  for(let s=0;s<4;s++){const b=sections[s]!,at=2*s,y=b[0]*x+z[at]!;z[at]=b[1]*x-b[3]*y+z[at+1]!;z[at+1]=b[2]*x-b[4]*y;x=y;}
-  power+=x*x;
- }out[i]=Math.sqrt(power/(HOP*2));}
- return out;
+ const processHops=(start:number,end:number)=>{
+  for(let i=start;i<end;i++){let power=0;for(let j=i*HOP;j<(i+1)*HOP;j++)for(let c=0;c<2;c++){
+   let x=pcm[j*2+c]!*sampleScale, z=states[c]!;
+   for(let s=0;s<4;s++){const b=sections[s]!,at=2*s,y=b[0]*x+z[at]!;z[at]=b[1]*x-b[3]*y+z[at+1]!;z[at+1]=b[2]*x-b[4]*y;x=y;}
+   power+=x*x;
+  }out[i]=Math.sqrt(power/(HOP*2));}
+ };
+ return {n,out,processHops};
+}
+function bandEnvelope(pcm:Float32Array|Int16Array,sections:SOS){
+ const e=bandEnvelopeAccumulator(pcm,sections);e.processHops(0,e.n);return e.out;
+}
+export type DrumProfileCooperativeControl={yieldControl:()=>Promise<void>;signal?:AbortSignal};
+const SOURCE_DRUM_HOPS_PER_YIELD=128;
+function checkSourceDrumCancellation(control:DrumProfileCooperativeControl){
+ control.signal?.throwIfAborted();
+}
+async function sourceDrumYield(control:DrumProfileCooperativeControl){
+ checkSourceDrumCancellation(control);await control.yieldControl();checkSourceDrumCancellation(control);
+}
+async function bandEnvelopeCooperative(pcm:Int16Array,sections:SOS,control:DrumProfileCooperativeControl){
+ const e=bandEnvelopeAccumulator(pcm,sections);
+ for(let start=0;start<e.n;start+=SOURCE_DRUM_HOPS_PER_YIELD){
+  checkSourceDrumCancellation(control);
+  e.processHops(start,Math.min(e.n,start+SOURCE_DRUM_HOPS_PER_YIELD));
+  await sourceDrumYield(control);
+ }
+ return e.out;
 }
 /** Relative density is independent of common fader/master gain. Absolute band
  * levels are retained separately; tonal differences are measured as ratios
@@ -67,16 +91,34 @@ export function measureDrumRoleProfile(pcm:Float32Array,bpm:number):DrumRoleProf
  * Read canonical PCM16 directly to avoid another full Float32 allocation. */
 export type SourceDrumBand={rmsDb:number;peakDb:number;eventsPerSecond:number;activeFraction:number;gapP90Seconds?:number|null};
 export type SourceDrumQuarter={low:SourceDrumBand;body:SourceDrumBand;high:SourceDrumBand};
-export function measureSourceDrumRoleProfile(pcm:Int16Array):{full:SourceDrumQuarter;quarters:SourceDrumQuarter[]}|null{
- const frames=pcm.length/2;
- if(!Number.isSafeInteger(frames)||frames<SR*45||frames>SR*360)return null;
+type SourceDrumProfile={full:SourceDrumQuarter;quarters:SourceDrumQuarter[]};
+function validSourceDrumFrames(pcm:Int16Array){
+ const frames=pcm.length/2;return Number.isSafeInteger(frames)&&frames>=SR*45&&frames<=SR*360;
+}
+function sourceDrumBand(v:Float64Array,lo:number,hi:number):SourceDrumBand{
+ const {rmsDb,peakDb,eventsPerBeat,activeFraction,gapP90Beats}=bandProfile(v,60,lo,hi);
+ return {rmsDb,peakDb,eventsPerSecond:eventsPerBeat,activeFraction,gapP90Seconds:gapP90Beats};
+}
+export function measureSourceDrumRoleProfile(pcm:Int16Array):SourceDrumProfile|null{
+ if(!validSourceDrumFrames(pcm))return null;
  const env=[bandEnvelope(pcm,LOW),bandEnvelope(pcm,BODY),bandEnvelope(pcm,HIGH)] as const;
- const n=env[0].length,band=(v:Float64Array,lo:number,hi:number):SourceDrumBand=>{
-  const {rmsDb,peakDb,eventsPerBeat,activeFraction,gapP90Beats}=bandProfile(v,60,lo,hi);
-  return {rmsDb,peakDb,eventsPerSecond:eventsPerBeat,activeFraction,gapP90Seconds:gapP90Beats};
- };
- const profile=(lo:number,hi:number):SourceDrumQuarter=>({low:band(env[0],lo,hi),body:band(env[1],lo,hi),high:band(env[2],lo,hi)});
+ const n=env[0].length,profile=(lo:number,hi:number):SourceDrumQuarter=>({low:sourceDrumBand(env[0],lo,hi),body:sourceDrumBand(env[1],lo,hi),high:sourceDrumBand(env[2],lo,hi)});
  return {full:profile(0,n),quarters:Array.from({length:4},(_,q)=>profile(Math.floor(n*q/4),Math.floor(n*(q+1)/4)))};
+}
+/** Server caller supplies a real event-loop yield; computation and exact
+ * profile remain identical to the synchronous helper. No audio alteration. */
+export async function measureSourceDrumRoleProfileCooperative(pcm:Int16Array,control:DrumProfileCooperativeControl):Promise<SourceDrumProfile|null>{
+ if(!validSourceDrumFrames(pcm))return null;
+ checkSourceDrumCancellation(control);
+ const env=[await bandEnvelopeCooperative(pcm,LOW,control),await bandEnvelopeCooperative(pcm,BODY,control),await bandEnvelopeCooperative(pcm,HIGH,control)] as const;
+ const n=env[0].length,band=async(v:Float64Array,lo:number,hi:number)=>{
+  checkSourceDrumCancellation(control);
+  const result=sourceDrumBand(v,lo,hi);await sourceDrumYield(control);return result;
+ };
+ const profile=async(lo:number,hi:number):Promise<SourceDrumQuarter>=>({low:await band(env[0],lo,hi),body:await band(env[1],lo,hi),high:await band(env[2],lo,hi)});
+ const full=await profile(0,n),quarters:SourceDrumQuarter[]=[];
+ for(let q=0;q<4;q++)quarters.push(await profile(Math.floor(n*q/4),Math.floor(n*(q+1)/4)));
+ checkSourceDrumCancellation(control);return {full,quarters};
 }
 export type DrumRoleContrast={version:"native-drum-source-contrast-v1";native:DrumRoleProfile;donor:DrumRoleProfile;status:"sparse-low-impact"|"dense-low-impact"|"different-drum-body"|"different-drum-high"|"no-strong-contrast";lowImpactRatio:number;bodyRelativeDeltaDb:number;highRelativeDeltaDb:number;supportingQuarters:number;bodyContrastQuarters?:number;highContrastQuarters?:number};
 export function describeDrumRoleContrast(native:DrumRoleProfile,donor:DrumRoleProfile):DrumRoleContrast{

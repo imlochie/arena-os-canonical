@@ -1,5 +1,5 @@
 import {canonicalStemPcmGeometry} from "../library/pcm-stem-geometry";
-import {measureSourceDrumRoleProfile,type SourceDrumBand,type SourceDrumQuarter} from "./native-drum-role-contrast";
+import {measureSourceDrumRoleProfile,measureSourceDrumRoleProfileCooperative,type DrumProfileCooperativeControl,type SourceDrumBand,type SourceDrumQuarter} from "./native-drum-role-contrast";
 export type {SourceDrumBand,SourceDrumQuarter};
 export type SelectedDrumTextureBinding={role:"drums";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;separationJobId:string;engine:"mdx"|"demucs";bankModel:"stems_4"|"deep_4s";model:string;modelVersion:string;sampleRate:44100;channels:2;frames:number};
 export type SelectedDrumTextureProfile=SelectedDrumTextureBinding & {version:"selected-drums-texture-v1";full:SourceDrumQuarter;quarters:SourceDrumQuarter[]};
@@ -36,12 +36,22 @@ export function boundSelectedDrumTextureProfile(e:unknown,binding:SelectedDrumTe
  * stem SHA before publishing this advisory. No re-separation, tempo or
  * inferred semantic drum labels; never modify audio. Zero-copy PCM16 read
  * on the supported little-endian hosts, and unknown otherwise. */
-export function measureSelectedDrumTextureProfileWav(binding:SelectedDrumTextureBinding,wav:Uint8Array):SelectedDrumTextureProfile|null{
+function selectedDrumPcm(binding:SelectedDrumTextureBinding,wav:Uint8Array):Int16Array|null{
  if(!identity(binding)||wav.byteLength!==44+binding.frames*4||wav.byteOffset%2!==0||
  new Uint8Array(new Uint16Array([1]).buffer)[0]!==1)return null;
  const g=canonicalStemPcmGeometry(wav.subarray(0,44),wav.byteLength);
  if(!g||g.frames!==binding.frames)return null;
- const pcm=new Int16Array(wav.buffer,wav.byteOffset+44,binding.frames*2);
+ return new Int16Array(wav.buffer,wav.byteOffset+44,binding.frames*2);
+}
+export function measureSelectedDrumTextureProfileWav(binding:SelectedDrumTextureBinding,wav:Uint8Array):SelectedDrumTextureProfile|null{
+ const pcm=selectedDrumPcm(binding,wav);if(!pcm)return null;
  const profile=measureSourceDrumRoleProfile(pcm);
+ return profile?boundSelectedDrumTextureProfile({...binding,version:"selected-drums-texture-v1",...profile},binding):null;
+}
+
+/** Cooperative server-only scheduling over identical bound source PCM. */
+export async function measureSelectedDrumTextureProfileWavCooperative(binding:SelectedDrumTextureBinding,wav:Uint8Array,control:DrumProfileCooperativeControl):Promise<SelectedDrumTextureProfile|null>{
+ const pcm=selectedDrumPcm(binding,wav);if(!pcm)return null;
+ const profile=await measureSourceDrumRoleProfileCooperative(pcm,control);
  return profile?boundSelectedDrumTextureProfile({...binding,version:"selected-drums-texture-v1",...profile},binding):null;
 }

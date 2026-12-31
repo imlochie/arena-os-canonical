@@ -178,6 +178,18 @@ test("authenticated selected drum texture backfill is exact, bounded and never r
     assert.equal(changed.status,"stale");
     const [stale]=await db.select().from(schema.processingJobs).where(eq(schema.processingJobs.id,current.job.id));assert.equal(JSON.parse(stale.metadata).drumTextureProfile,undefined);
     await db.update(schema.sourceAssets).set({checksumSha256:source.checksumSha256}).where(eq(schema.sourceAssets.id,source.id));
+    // Mutation during the actual cooperative measurement (not just storage
+    // verification) must fail the same exact-bank publication transaction.
+    let cooperativeYields=0;
+    const staleDuringProfile=await backfillSelectedDrumTexture(LOCAL_OWNER_ID,track.id,current.drum.id,{storage,yieldControl:async()=>{
+     if(++cooperativeYields===1)await db.update(schema.sourceAssets).set({checksumSha256:"d".repeat(64)}).where(eq(schema.sourceAssets.id,source.id));
+     await new Promise<void>(resolve=>setImmediate(resolve));
+    }});
+    assert(cooperativeYields>1,"actual full selected-role profile yielded before stale check");
+    assert.equal(staleDuringProfile.status,"stale");
+    const [afterYieldStale]=await db.select().from(schema.processingJobs).where(eq(schema.processingJobs.id,current.job.id));
+    assert.equal(JSON.parse(afterYieldStale.metadata).drumTextureProfile,undefined);
+    await db.update(schema.sourceAssets).set({checksumSha256:source.checksumSha256}).where(eq(schema.sourceAssets.id,source.id));
     // Stale source-bank provenance cannot be repaired by borrowing another bank.
     const wrong="b".repeat(64);await db.update(schema.sourceAssets).set({checksumSha256:wrong}).where(eq(schema.sourceAssets.id,source.id));
     assert.equal((await (await request(current.drum.id)).json()).status,"unknown");

@@ -1,10 +1,11 @@
 import {createHash} from "node:crypto";
+import {setImmediate as yieldImmediate} from "node:timers/promises";
 import {and,eq} from "drizzle-orm";
 import {processingJobs,projects,sourceAssets,stemAssets,tracks} from "@workspace/db/waveyardSchema";
 import {getStorage,type StorageProvider} from "../storage";
 import type {SeparationHandlerDeps} from "../worker-local/separation";
 import {readExactStemGeometryFromStorage} from "./pcm-stem-geometry";
-import {boundSelectedDrumTextureProfile,measureSelectedDrumTextureProfileWav,type SelectedDrumTextureBinding,type SelectedDrumTextureProfile} from "../studio/selected-drum-texture-profile";
+import {boundSelectedDrumTextureProfile,measureSelectedDrumTextureProfileWavCooperative,type SelectedDrumTextureBinding,type SelectedDrumTextureProfile} from "../studio/selected-drum-texture-profile";
 
 type Database=NonNullable<SeparationHandlerDeps["db"]>;
 type Reader=Pick<Database,"select">;
@@ -68,7 +69,7 @@ async function readExactDrum(storage:StorageProvider,key:string,size:number,sha:
  * stem replacement, default election, or library-wide scan. Reading the
  * original is streaming SHA only; selected Drum PCM is bounded and verified.
  * Update only advisory metadata, preserving all other committed fields. */
-export async function backfillSelectedDrumTexture(ownerId:string,trackId:string,stemAssetId:string,deps:{db?:Database;storage?:StorageProvider}={}):Promise<Result>{
+export async function backfillSelectedDrumTexture(ownerId:string,trackId:string,stemAssetId:string,deps:{db?:Database;storage?:StorageProvider;yieldControl?:()=>Promise<void>}={}):Promise<Result>{
  if(measuring)return {status:"busy",reason:"Another drum texture analysis is in progress."};
  measuring=true;
  try{
@@ -80,7 +81,7 @@ export async function backfillSelectedDrumTexture(ownerId:string,trackId:string,
    await storage.verifyObject(bank.source.storageKey,{sha256:bank.source.checksumSha256,byteLength:bank.source.fileSizeBytes});
    const wav=await readExactDrum(storage,bank.drum.storageKey,bank.drum.fileSizeBytes,bank.drum.checksumSha256);
    if(!wav)return unknown("The selected drum bytes no longer match their source-bound checksum.");
-   profile=boundSelectedDrumTextureProfile(bank.metadata.drumTextureProfile,bank.binding)??measureSelectedDrumTextureProfileWav(bank.binding,wav);
+   profile=boundSelectedDrumTextureProfile(bank.metadata.drumTextureProfile,bank.binding)??await measureSelectedDrumTextureProfileWavCooperative(bank.binding,wav,{yieldControl:deps.yieldControl??(()=>yieldImmediate())});
   }catch{return unknown("The exact original or selected drum bytes could not be verified.");}
   if(!profile)return unknown("The selected drum source has insufficient measured acoustic activity.");
   return await database.transaction(async tx=>{

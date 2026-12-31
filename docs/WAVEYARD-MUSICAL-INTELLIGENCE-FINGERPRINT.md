@@ -2141,3 +2141,92 @@ between runs, and archival decoded PCM identity is not established; this
 is a separate determinism question, not a demonstrated musical regression.
 No subjective listening result, new matched comparison, or general
 Stem.fm parity is claimed by this Bass-only preparation change.
+
+### EXP-048 — distinguish stronger drum texture from cross-model allocation
+
+For a previously rejected drum-only arrangement, compare two independently
+preserved estimates of the **same complete original source**. The original
+stereo PCM is exactly identical after removing its different WAV wrappers;
+three older Standard role estimates (Drums/Bass/Instruments) are checksum
+verified against their archived representations. This is not a complete
+alternate Standard production bank, because the original Standard vocal
+estimate is unavailable. No new separation or music retrieval was performed.
+
+In the earlier 53–73-second arrangement interval, the Standard drum estimate
+contains roughly 19–22 dB more 180–800 Hz body than Deep, with 36/160
+raw-correlated body events versus zero. Neither estimate provides convincing
+mid/high drum attack recovery in that interval, and only one of nine raw low
+frequency events is represented. Outside that interval, Deep carries more
+raw-correlated activity across the complete source. A stronger isolated band
+alone therefore does not justify choosing Standard or boosting that region.
+
+A separate, prelocked source-coordinate test of those 36 body events then
+compared signed waveform projection onto the exact other role estimates.
+The Standard drum body projected strictly onto Deep Bass at 32/36 events
+(12/16 training, 20/20 held out), with zero strict Deep Drum or Instruments
+matches. Held-out signed correlation median was 0.908, versus a displaced
+control of 0.038 (the fit coefficient median was 1.149). Twenty-four of 36
+also had independent strict source projection. A separate active-source
+control instead projected Standard Drums onto Deep Drums at 16/16 events,
+including all seven held-out events, and zero onto Deep Bass.
+
+This is evidence of **different model allocation of the same source
+material**, not semantic percussion ground truth or a listening judgment.
+The stronger Standard body could bring material that the other model assigns
+to Bass into a drum-only exchange over the retained native Bass. Do not
+replace the selected drum estimate, fill the silence, or blend source banks
+on this evidence. A future non-destructive comparison may expose this
+tradeoff only for complete, exact source-bound banks with independent
+held-out controls. No default change and no new musical-success count.
+
+### EXP-049 — protect exposed vocal draft edges without removing creative control
+
+The previous 12 ms local quiet-boundary predicate accepted ten of eighteen
+cuts inside generated word-final consonant examples even though acoustic
+activity existed on both sides. These are generated speech diagnostics,
+not a claim to identify sung words or reconstruct lyric timing. The
+source-bound candidate measures exact wider prepared and original affine
+context; automatic and signed cleanup refuse a two-sided or unverified
+exposed boundary. An explicit manual move can still use the original quiet
+cut rule with a visible warning, a checkable comparison, and a versioned
+approval fingerprint that includes the warning. An ordinary split/rejoin
+remains byte-exact, and no other lane is translated.
+
+The generated six-role bank transaction verified original positive controls,
+unsafe automatic/signed refusal, warning-bound preview, stale and unapproved
+apply refusal, exact deliberate save and unchanged five backing roles.
+Thirteen focused tests and the strengthened fingerprint transaction passed;
+web and API type checks passed. This protects the user's rough vocal placement
+workflow without claiming the app understands words or has learned a personal
+preference yet. The previous approved whole-song vocal control retained its
+exact explicit plan, preview, editable ranges, cold reopen and export on the
+same product revision. This remains a retrospective preservation result, not
+new ordinary automatic musical parity.
+
+### EXP-050 — keep playback responsive while measuring selected drum texture
+
+Hosted full-source Standard separation produced all four valid role estimates
+and all four complete Instruments route tests succeeded, but two sources
+failed the existing one-second playback-timer limit. The longest gaps were
+1,083 and 1,195 ms, with matching monotonic time and over one second of
+process CPU during finalization after the fourth model's last chunk. This
+was not an inference timeout or a failed separation bank.
+
+An isolated length-matched 219.04-second generated numeric stereo input on
+the same CPU family reproduced a 1,892.16 ms heartbeat gap in the exact
+selected-drum texture function. Vocal coverage and encoding were separately
+well below the limit; mix-correction headroom was close to it and is not
+changed by this experiment. The new cooperative filter preserves the exact
+per-channel SOS state and full hop arithmetic, yielding every 128 hops and
+between profile reductions. The same immutable PCM, selected-role identity
+and complete-source metadata are used; there is no analysis or audio
+threshold adjustment.
+
+On the identical generated input, the new synchronous result remained exact
+but still had a 1,343.90 ms heartbeat gap. Cooperative processing reduced the
+maximum heartbeat gap to 36.55 ms with 531 yields and identical complete
+profile JSON, for 1.412 seconds total versus the new synchronous 1.338 seconds.
+This is an isolated processing-responsiveness measurement, not a claim that
+all complete production separation timing has passed. The full hosted gate
+must remain strict; cancellation and stale-bank publication behavior remain
+independent acceptance requirements.

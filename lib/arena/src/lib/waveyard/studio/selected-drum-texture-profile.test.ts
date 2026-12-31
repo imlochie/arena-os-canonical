@@ -1,8 +1,9 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {setImmediate as yieldImmediate} from "node:timers/promises";
 import {encodeWav16,decodeWav16} from "../mixer/synth";
 import {measureDrumRoleProfile} from "./native-drum-role-contrast";
-import {boundSelectedDrumTextureProfile,measureSelectedDrumTextureProfileWav,type SelectedDrumTextureBinding} from "./selected-drum-texture-profile";
+import {boundSelectedDrumTextureProfile,measureSelectedDrumTextureProfileWav,measureSelectedDrumTextureProfileWavCooperative,type SelectedDrumTextureBinding} from "./selected-drum-texture-profile";
 const frames=45*44100,sr=44100;
 const sha=(v:Uint8Array)=>createHash("sha256").update(v).digest("hex");
 /** Deterministic generated acoustic diagnostics, not music or drum names. */
@@ -44,4 +45,32 @@ test("silent/brief/long and insufficiently measured whole sources stay unknown",
  assert.equal(boundSelectedDrumTextureProfile({...p,quarters:[p.quarters[0],{low:quiet,body:quiet,high:quiet},{low:quiet,body:quiet,high:quiet},p.quarters[3]]},b),null);
  assert.equal(boundSelectedDrumTextureProfile({...p,frames:44*44100},{...b,frames:44*44100}),null);
  assert.equal(boundSelectedDrumTextureProfile({...p,frames:361*44100},{...b,frames:361*44100}),null);
+});
+
+
+test("cooperative exact stereo source profile equals sync for anti-phase and partial final hop",async()=>{
+ const wav=generated(),binding=bind(wav),sync=measureSelectedDrumTextureProfileWav(binding,wav);assert(sync);
+ let yields=0;
+ const control={yieldControl:async()=>{yields++;await yieldImmediate();}};
+ assert.deepEqual(await measureSelectedDrumTextureProfileWavCooperative(binding,wav,control),sync);
+ assert.ok(yields>3*20,"full-length filter must yield within each band");
+ // Preserve the original complete-hop policy even when canonical source has a
+ // nonzero final fragment shorter than a 10ms analysis hop.
+ const original=decodeWav16(wav)!.samples,partial=new Float32Array(original.length+123*2);partial.set(original);
+ for(let i=original.length;i<partial.length;i+=2){partial[i]=.25;partial[i+1]=-.15;}
+ const ext=encodeWav16(partial,sr),eb={...bind(ext),frames:frames+123};
+ assert.deepEqual(await measureSelectedDrumTextureProfileWavCooperative(eb,ext,control),measureSelectedDrumTextureProfileWav(eb,ext));
+});
+test("cooperative malformed geometry never starts measurement and cancellation interrupts active filter",async()=>{
+ const wav=generated(),binding=bind(wav);let yields=0;
+ assert.equal(await measureSelectedDrumTextureProfileWavCooperative({...binding,frames:frames-1},wav,{yieldControl:async()=>{yields++;}}),null);
+ assert.equal(yields,0);
+ const pre=new AbortController();pre.abort();
+ await assert.rejects(measureSelectedDrumTextureProfileWavCooperative(binding,wav,{signal:pre.signal,yieldControl:async()=>{yields++;}}),{name:"AbortError"});
+ assert.equal(yields,0);
+ const active=new AbortController();
+ await assert.rejects(measureSelectedDrumTextureProfileWavCooperative(binding,wav,{signal:active.signal,yieldControl:async()=>{
+  if(++yields===2)active.abort();await yieldImmediate();
+ }}),{name:"AbortError"});
+ assert.equal(yields,2,"cancel before additional filter chunks or publication");
 });
