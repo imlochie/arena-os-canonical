@@ -1,3 +1,4 @@
+import {validSavedInitialProtectedVocalTiming} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-snapshot";
 import { createHash } from "node:crypto";
 import {readSessionPeakMixContract,sessionPeakInitialBankBindingsMatch,type SessionPeakMixContract} from "@workspace/arena/lib/waveyard/studio/session-peak-mix-contract";
 import { isUuid } from "@workspace/arena/lib/api/ids";
@@ -173,6 +174,7 @@ async function stateFor(remix: typeof remixSessions.$inferSelect) {
     }
     const bindings = (mashupPlan as Record<string, unknown>).clipTimingMaps;
     const structural=mashupPlan as Record<string,unknown>;
+    if(!validSavedInitialProtectedVocalTiming(mashupPlan))throw Response.json({error:"Saved local vocal timing provenance is invalid."},{status:422});
     if(structural.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
       throw Response.json({error:"The saved structural vocal outro fingerprint is invalid."},{status:422});
     if(structural.structuredBassPreparationSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuredBassPreparationSha256)

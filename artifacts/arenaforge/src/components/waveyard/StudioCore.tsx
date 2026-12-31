@@ -1496,6 +1496,7 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
       <MashupStudio
         projectId={projectId}
         sources={sources}
+        stems={stems}
         canEdit
         onOpenManualVocalSections={(sourceAssetId) => {
           const vocalStem = stems.filter((stem) =>

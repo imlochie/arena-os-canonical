@@ -30,7 +30,7 @@ export function verifyVocalEndingAudio(placement:NativeRolePlacement,frames:numb
 /** End a final partial repeat before a measured quiet boundary, only when
  * both exact source and actual prepared vocal independently verify that
  * cut (longer gaps require a sustained phrase rest). The complete first performance, backing and timeline stay put. */
-export function fitNativeVocalEnding(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]):NativeRoleClockPlan{
+export function fitNativeVocalEnding(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[],allowsCut?:(sourceCutFrame:number)=>boolean):NativeRoleClockPlan{
  const v=plan.roles.find(r=>r.role==="vocals"&&!r.native),last=v?.passes.at(-1),source=selected.find(s=>s.role==="vocals"&&s.sourceId===v?.sourceId);
  if(!v||!last||!source||plan.roles.length!==4||plan.nativeVocalEnding||plan.nativeDeepBacking||plan.nativeVocalPitchProof||plan.nativeFusedVocal||plan.vocalRestartTiming||plan.nativeExtendedVocalEntry||!compatibleVocalEndingBalance(plan)||
   v.pitchSemitones!==0||v.renderMode||v.warpPoints||v.restartGapFrames||v.passes.length!==2||
@@ -38,6 +38,7 @@ export function fitNativeVocalEnding(plan:NativeRoleClockPlan,selected:readonly 
  const choices:{duration:number;sourceCut:number;gap:number;level:{rms:number;peak:number}}[]=[];
  for(let ms=40;Math.round(ms*44.1)<=PHRASE_VOCAL_ENDING_MAX_FRAMES;ms+=5){
   const gap=Math.round(ms*44.1),duration=last.durationFrames-gap,sourceCut=Math.ceil(duration/v.durationRatio);
+  if(allowsCut&&!allowsCut(sourceCut))continue;
   const level=safeBoundary(source.pcm,sourceCut,gap>SHORT_VOCAL_ENDING_MAX_FRAMES);if(level)choices.push({duration,sourceCut,gap,level});
  }
  if(!choices.length)return plan;

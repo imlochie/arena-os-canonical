@@ -1,3 +1,4 @@
+import {validSavedInitialProtectedVocalTiming} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-snapshot";
 import {createHash,randomUUID} from "node:crypto";
 import {asc,desc,eq,inArray} from "drizzle-orm";
 import {db} from "@workspace/db";
@@ -20,7 +21,7 @@ type Tx=Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Session=typeof remixSessions.$inferSelect;
 type Clip=typeof remixClips.$inferSelect;
 const refusal=(error:string,status=422,code="FITTED_CLIP_REFINEMENT_UNAVAILABLE")=>Response.json({error,code},{status});
-const allowed=new Set(["clipTimingMaps","bedTempoStemIds","donorTempoStemIds","instantMixContract","nativeRolePlan","nativeRoleHarmony","draftRefinement"]);
+const allowed=new Set(["clipTimingMaps","bedTempoStemIds","donorTempoStemIds","instantMixContract","nativeRolePlan","nativeRoleHarmony","draftRefinement","protectedVocalTimingReceipt","protectedVocalTimingReceiptSha256"]);
 const byId=<T extends {id:string}>(rows:T[])=>[...rows].sort((a,b)=>a.id.localeCompare(b.id));
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const sha=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/i.test(x);
@@ -120,7 +121,7 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
   return refusal(splitting?"Select one fitted vocal and a cut at least 100ms inside it.":"Select one fitted vocal and an offset between 10 and 5000ms.",400);
  const [latest]=await tx.select().from(remixVersions).where(eq(remixVersions.remixSessionId,remix.id)).orderBy(desc(remixVersions.createdAt)).limit(1);
  const saved=latest&&parse(latest.snapshot),plan=saved?.mashupPlan;
- if(!latest||!object(plan)||Object.keys(plan).some(k=>!allowed.has(k))||!Array.isArray(plan.clipTimingMaps))
+ if(!latest||!object(plan)||!validSavedInitialProtectedVocalTiming(plan)||Object.keys(plan).some(k=>!allowed.has(k))||!Array.isArray(plan.clipTimingMaps))
   return refusal("This generated arrangement needs its full timing and automation recalculated before moving a fitted vocal.");
  const tracks=await tx.select().from(remixTracks).where(eq(remixTracks.remixSessionId,remix.id)).orderBy(asc(remixTracks.sortOrder));
  const clips=tracks.length?await tx.select().from(remixClips).where(inArray(remixClips.remixTrackId,tracks.map(t=>t.id))):[];
@@ -185,6 +186,8 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
   const nextClips=clips.flatMap(c=>c.id===selected.id?[left,right]:[c]);
   const normalized=normaliseRemixState(buildVersionSnapshot({remix,tracks,clips:nextClips,automation}));
   if(!normalized||normalized.tracks.some(t=>crossfadeError(t)))return refusal("This cut conflicts with the arrangement.");
+  // This is a deliberate new draft, not the original protected ending.
+  // Keep its historical receipt in the undo snapshot only, with its original plan.
   const derived:Record<string,unknown>={clipTimingMaps:Array.from(mapById.values()).flatMap(x=>x.clipId===selected.id?[result.left,result.right]:[x]),draftRefinement:{kind:"user-approved-fitted-vocal-split",priorVersionId:latest.id,clipId:selected.id,rightClipId,splitOffsetMs:actualSplitOffsetMs,requestedSplitOffsetMs:splitOffsetMs,preferQuietCut}};
   for(const k of ["bedTempoStemIds","donorTempoStemIds"] as const)if(plan[k]!==undefined){
    if(!Array.isArray(plan[k])||!plan[k].every(id=>typeof id==="string"&&stemById.has(id)))return refusal("Saved stem timing identities are invalid.");
@@ -262,6 +265,8 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  const maps=Array.from(mapById.values()).map(x=>x.clipId===selected.id?translated:x);
  const acceptedSuggestion=body.suggestionReceipt===undefined?null:checkDraftSuggestionReceipt(body.suggestionReceipt,receiptScope,delta);
  if(body.suggestionReceipt!==undefined&&!acceptedSuggestion)return refusal("This cleanup suggestion expired or changed. Check the offset again manually.",409,"REFINEMENT_SUGGESTION_STALE");
+ // Manual refinement starts a separate draft; the historical protected
+ // ending and its exact original plan remain available in the undo snapshot.
  const derived:Record<string,unknown>={clipTimingMaps:maps,draftRefinement:{kind:"user-approved-vocal-offset",priorVersionId:latest.id,clipId:selected.id,timelineDeltaMs:delta,...(edgeContextWarning?{edgeContextWarning}:{}),...(acceptedSuggestion?{acceptedSuggestion}:{})}};
  for(const k of ["bedTempoStemIds","donorTempoStemIds"] as const){
   if(plan[k]!==undefined){

@@ -15,6 +15,11 @@ test("structural partial outro validates actual quiet boundary, active bed, inta
  assert.equal(structuralVocalOutroGeometry({...plan,durationFrames:301*SR}),null);
  const x=chooseStructuralVocalOutro(plan,selected);assert(x);const p=x.proof,v=x.plan.roles[0]!;
  assert.equal(p.version,"structural-vocal-outro-v1");assert.equal(p.backingGain,undefined);
+ // The source-relative local veto can reject an otherwise exact quiet
+ // candidate; allowing it is NOT a new acoustic witness.
+ let vetoed=0;
+ assert.equal(chooseStructuralVocalOutro(plan,selected,()=>{vetoed++;return false;}),null);
+ assert.ok(vetoed>0);
  assert(validateStructuralVocalOutro(x.plan));assert(p.tailFrames>=8*SR&&p.tailFrames<=60*SR);assert.equal(p.oldPreparedCutFrame,cut);
  assert.deepEqual(v.passes[0],voice.passes[0]);assert.deepEqual(x.plan.roles.slice(1),bed);
  assert(verifyStructuralVocalOutroBacking(x.plan,selected));

@@ -3164,6 +3164,108 @@ try {
     await context.close();
     await browser.close();
     process.exit(0);
+  } else if (process.argv.includes("--protected-vocal-timing-only")) {
+    // Separate generated-only Studio panel test, not a native Session playback
+    // or real music/ASR inference acceptance. Never start the Session audio.
+    await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`);
+    await page.getByTestId("session-handoff").click();
+    const link=page.getByRole("link",{name:"Open in Studio"});
+    await link.waitFor();assert.ok(studioProjectData.sources.length>=2);
+    const [vocalSource,bedSource]=studioProjectData.sources;
+    const voice=studioProjectData.stems.find(s=>s.sourceAssetId===vocalSource.id&&s.stemType==="vocals");
+    const backing=studioProjectData.stems.filter(s=>s.sourceAssetId===bedSource.id);
+    assert.ok(voice&&backing.length===4);
+    const frames=4*44100;
+    const sha=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
+    const exactWav=frequency=>{const bytes=wav(8,frequency,.08,false,2);bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(44100*4,28);return bytes;};
+    // Real generated exact PCM geometry and hashes; ranking and musical
+    // analysis responses are deterministic fixtures, not learned evidence.
+    for(const [i,row] of [vocalSource,bedSource,voice,...backing].entries()){
+      const bytes=exactWav(220+i*19);assets.set(row.id,bytes);
+      Object.assign(row,{durationSeconds:4,sampleRate:44100,channels:2,fileSizeBytes:bytes.length,
+        checksumSha256:createHash("sha256").update(bytes).digest("hex")});
+    }
+    vocalSource.sections=[];
+    const vocalJob="33333333-3333-4333-8333-333333333333",bedJob="11111111-1111-4111-8111-111111111111",bankFingerprint="d".repeat(64);
+    Object.assign(voice,{separationJobId:vocalJob,vocalAnalysis:{status:"complete",sourceAssetId:vocalSource.id,stemAssetId:voice.id,
+      sourceChecksumSha256:vocalSource.checksumSha256,stemChecksumSha256:voice.checksumSha256},vocalPhrases:[]});
+    const identity={sourceId:vocalSource.id,stemAssetId:voice.id,separationJobId:vocalJob,sourceChecksumSha256:vocalSource.checksumSha256,
+      stemChecksumSha256:voice.checksumSha256,sampleRate:44100,sourceFrames:frames};
+    const contextKey=`waveyard:local-vocal-transcript:v1:browser-whisper@2.0.0:${identity.sourceChecksumSha256}:${identity.stemChecksumSha256}`;
+    const bank=(sourceId,jobId)=>({sourceId,jobId,kind:"four",roles:["bass","drums","other","vocals"],fingerprint:(sourceId===vocalSource.id?"a":"b").repeat(64),model:"stems_4"});
+    const pass=voice=>({timelineStartFrame:0,durationFrames:frames,sourceOffsetFrame:0,sourceDurationFrames:frames,
+      tempoMap:voice?{points:[{sourceMs:0,outputMs:0},{sourceMs:frames/44.1,outputMs:frames/44.1}]}:null});
+    const nativeRolePlan={leadSourceId:bedSource.id,durationFrames:frames,masterBpm:120,roles:[
+      {role:"vocals",sourceId:vocalSource.id,sourceChecksumSha256:identity.sourceChecksumSha256,stemChecksumSha256:identity.stemChecksumSha256,
+        native:false,preparedSourceFrames:frames,preparedOutputFrames:frames,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(true)]},
+      ...["drums","bass","other"].map(role=>({role,sourceId:bedSource.id,sourceChecksumSha256:bedSource.checksumSha256,
+        stemChecksumSha256:backing.find(s=>s.stemType===role).checksumSha256,native:true,preparedSourceFrames:frames,preparedOutputFrames:frames,
+        durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(false)]}))]};
+    const requests=[],preview=exactWav(330);let protectedReceipt=null;
+    await page.route(`**/api/waveyard/projects/${studioProjectId}/mashup`,async route=>{
+      const b=route.request().postDataJSON();
+      if(b.action==="native-banks")return route.fulfill({json:{vocal:bank(b.vocalsSourceId,vocalJob),bed:bank(b.instrumentalSourceId,bedJob),nativeBankFingerprint:bankFingerprint}});
+      requests.push(b);
+      assert.equal(b.vocalsSourceId,vocalSource.id);assert.equal(b.instrumentalSourceId,bedSource.id);
+      assert.equal(b.nativeAutoVocalEnding,true);
+      const timing=b.nativeProtectedVocalTiming;
+      let receipt=null;
+      if(timing){
+        assert.deepEqual(Object.keys(timing).sort(),["version","sourceId","stemAssetId","separationJobId","sourceChecksumSha256","stemChecksumSha256","sampleRate","sourceFrames","origin","protectedRanges"].sort());
+        for(const [k,v] of Object.entries(identity))assert.equal(timing[k],v);
+        assert.equal(timing.origin,"local-asr-context");
+        assert.deepEqual(timing.protectedRanges.map(x=>Object.keys(x).sort()),timing.protectedRanges.map(()=>["endFrame","startFrame"]));
+        assert.ok(timing.protectedRanges.every(x=>Number.isSafeInteger(x.startFrame)&&Number.isSafeInteger(x.endFrame)&&x.endFrame>x.startFrame));
+        assert.ok(!JSON.stringify(b).includes("private-test-token"));
+        receipt={version:"initial-protected-vocal-timing-v1",scope:"initial-arrangement",identity,
+          contextSha256:sha(timing),plainPlanSha256:sha(nativeRolePlan),origin:timing.origin,completePasses:1,partialSourceCutFrames:[]};
+        protectedReceipt=receipt;
+      }
+      const fingerprint=receipt?sha(receipt):sha(nativeRolePlan);
+      if(b.action==="plan")return route.fulfill({json:{nativeRolePlan,nativeBankFingerprint:bankFingerprint,nativePlanFingerprint:fingerprint,
+        nativeProtectedVocalTimingBinding:identity,...(receipt?{nativeProtectedVocalTimingReceipt:receipt}:{})}});
+      assert.equal(b.nativePlanFingerprint,fingerprint);
+      if(b.action==="render")return route.fulfill({contentType:"audio/wav",body:preview,headers:{"x-waveyard-native-plan":fingerprint,"x-waveyard-native-lead":bedSource.id,"x-waveyard-native-frames":String(frames)}});
+      if(b.action==="save")return route.fulfill({status:201,json:{ok:true,nativePlanFingerprint:fingerprint,...(receipt?{nativeProtectedVocalTimingReceipt:receipt}:{})}});
+      throw Error("Unexpected timing panel action "+b.action);
+    });
+    await link.click();await page.getByRole("heading",{name:"Mixer console"}).waitFor();
+    const openPlan=async()=>{
+      await page.getByRole("tab",{name:"Analyze",exact:true}).click();
+      const mashup=page.getByTestId("mashup-studio");await mashup.waitFor();
+      await mashup.getByLabel("Vocal track").selectOption(vocalSource.id);
+      await mashup.getByLabel("Instrumental track").selectOption(bedSource.id);
+      const native=mashup.getByTestId("native-source-audition");
+      await native.locator("summary").click();
+      await native.getByLabel("Native audition roles").selectOption("bed-vocal");
+      await native.getByLabel("Native vocal arrangement").selectOption("auto");
+      await native.getByRole("button",{name:"Plan this blend",exact:true}).click();
+      await native.getByTestId("native-protected-vocal-timing").waitFor();return native;
+    };
+    let native=await openPlan();
+    const protect=()=>native.getByRole("button",{name:"Use local vocal timing to protect the ending"});
+    assert.deepEqual(requests.map(b=>b.action),["plan"]);assert.equal(requests[0].nativeProtectedVocalTiming,undefined);
+    await protect().click();await native.getByText("No current local timing evidence for this selected vocal stem.",{exact:false}).waitFor();
+    assert.equal(requests.length,1,"unavailable local evidence must not send a request");
+    voice.vocalPhrases=[{startMs:1000,endMs:2000,confidence:.9}];
+    await page.evaluate(({key,identity})=>localStorage.setItem(key,JSON.stringify({version:1,engineVersion:"browser-whisper@2.0.0",model:"whisper-tiny_timestamped",
+      sourceChecksumSha256:identity.sourceChecksumSha256,stemChecksumSha256:identity.stemChecksumSha256,
+      segments:[{start:1,end:2,text:"private-test-token",words:[{start:1,end:2,text:"private-test-token"}]}]})),{key:contextKey,identity});
+    await page.reload({waitUntil:"domcontentloaded"});await page.getByRole("heading",{name:"Mixer console"}).waitFor();
+    native=await openPlan();assert.equal(requests[1].nativeProtectedVocalTiming,undefined,"cached context does not silently change normal planning");
+    await protect().click();await native.getByTestId("audio-native-source").waitFor();
+    await native.getByText("Initial arrangement protected using locally estimated transcript context.",{exact:false}).waitFor();
+    assert.deepEqual(requests.slice(2).map(b=>b.action),["plan","render"]);assert.deepEqual(requests[2].nativeProtectedVocalTiming,requests[3].nativeProtectedVocalTiming);
+    await native.getByRole("button",{name:"Keep in Studio",exact:true}).click();
+    await native.getByRole("button",{name:"Saved editable remix",exact:true}).waitFor();
+    assert.equal(requests[4].action,"save");assert.deepEqual(requests[4].nativeProtectedVocalTiming,requests[2].nativeProtectedVocalTiming);
+    assert.equal(requests[4].nativePlanFingerprint,sha(protectedReceipt));
+    await native.getByRole("button",{name:"Plan this blend",exact:true}).click();
+    await native.getByTestId("native-protected-vocal-timing").waitFor();
+    assert.equal(requests[5].action,"plan");assert.equal(requests[5].nativeProtectedVocalTiming,undefined);
+    assert.equal(await native.getByText("Initial arrangement protected using",{exact:false}).count(),0);
+    console.log("PASS: local timing protection is explicit, content-free and source bound; unavailable context sends nothing; verified receipt survives audition and Keep; ordinary planning remains opt-out.");
+    await context.close();await browser.close();process.exit(0);
   } else if (sessionControlsOnly) {
     session.tracks = (localVerifiedLifecycle?pitchAcceptanceTrackSnapshot:tracks.slice(0,2)).map((item, index) => ({
       ...item,

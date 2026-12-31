@@ -1747,6 +1747,53 @@ test(
           const media=await (await import("../../../../exports/[id]/media/route")).GET(new Request(`http://localhost/api/exports/${job.id}/media`),{params:Promise.resolve({id:job.id})});assert.equal(media.status,200);const audio=decodeWav16(new Uint8Array(await media.arrayBuffer()));assert.ok(audio);assert.equal(audio.frames,autoPreview.frames);
           let err=0;for(let i=0;i<audio.samples.length;i++)err+=Math.abs(audio.samples[i]!-autoPreview.samples[i]!);const delta=err/audio.samples.length*32768;assert.ok(delta<=2);
           report.automaticVocalOutro={status:200,selected:true,proof,differenceRmsDb,previewFrames:autoPreview.frames,exportFrames:audio.frames,meanSampleLevelDelta:delta,lifecycleAccepted:true};await checkpoint();
+          // Full-source once is valid even when the exact local context
+          // conservatively protects the entire vocalist. This generated
+          // source has no claimed words. The original unopted preview and
+          // actual native geometry must be identical after opt-in.
+          if(automatic.nativeProtectedVocalTimingBinding){
+            const identity=automatic.nativeProtectedVocalTimingBinding;
+            assert.equal(identity.sourceId,v.sourceId);assert.equal(identity.stemChecksumSha256,v.stemChecksumSha256);
+            assert.equal(identity.sourceFrames,v.preparedSourceFrames);
+            const context={version:"protected-vocal-timing-v1",...identity,origin:"acoustic-continuity-context",protectedRanges:[{startFrame:0,endFrame:identity.sourceFrames}]};
+            const request={...autoPayload,nativeProtectedVocalTiming:context};
+            assert.equal((await call({action:"plan",...request,nativeProtectedVocalTiming:{...context,stemChecksumSha256:"0".repeat(64)}})).status,409);
+            assert.equal((await call({action:"plan",...request,nativeProtectedVocalTiming:{...context,words:"should never be submitted"}})).status,409);
+            const protectedReply=await call({action:"plan",...request}),protectedPlan=await protectedReply.json();
+            assert.equal(protectedReply.status,200,JSON.stringify(protectedPlan));assert.deepEqual(protectedPlan.nativeRolePlan,p);
+            assert.notEqual(protectedPlan.nativePlanFingerprint,automatic.nativePlanFingerprint);
+            assert.deepEqual(protectedPlan.nativeProtectedVocalTimingReceipt.partialSourceCutFrames,[]);
+            assert.equal(protectedPlan.nativeProtectedVocalTimingReceipt.completePasses,1);
+            assert.equal((await call({action:"render",...autoPayload,nativePlanFingerprint:protectedPlan.nativePlanFingerprint})).status,409);
+            const protectedRequest={...request,nativePlanFingerprint:protectedPlan.nativePlanFingerprint};
+            const protectedRender=await call({action:"render",...protectedRequest});assert.equal(protectedRender.status,200);
+            const protectedAudio=decodeWav16(new Uint8Array(await protectedRender.arrayBuffer()));assert.ok(protectedAudio);
+            assert.equal(protectedAudio.frames,autoPreview.frames);assert.deepEqual(protectedAudio.samples,autoPreview.samples);
+            const protectedSaveReply=await call({action:"save",...protectedRequest}),protectedSave=await protectedSaveReply.json();
+            assert.equal(protectedSaveReply.status,201,JSON.stringify(protectedSave));assert.deepEqual(protectedSave.nativeProtectedVocalTimingReceipt,protectedPlan.nativeProtectedVocalTimingReceipt);
+            const [savedRow]=await dbModule.db.select().from(schema.remixVersions).where(eq(schema.remixVersions.id,protectedSave.version.id));
+            const savedPlan=JSON.parse(savedRow.snapshot).mashupPlan;
+            assert.deepEqual(savedPlan.protectedVocalTimingReceipt,protectedPlan.nativeProtectedVocalTimingReceipt);
+            assert.equal(savedPlan.protectedVocalTimingReceiptSha256,protectedPlan.nativePlanFingerprint);
+            assert.equal(JSON.stringify(savedPlan).includes("protectedRanges"),false);
+            const protectedReopen=await studio.GET(new Request(`http://localhost/api/remixes/${protectedSave.remix.id}`),{params:Promise.resolve({id:protectedSave.remix.id})});
+            assert.equal(protectedReopen.status,200);
+            const restoreProtected=await (await import("../../../../remixes/[id]/versions/[versionId]/restore/route")).POST(
+              new Request(`http://localhost/api/remixes/${protectedSave.remix.id}/versions/${protectedSave.version.id}/restore`,{method:"POST"}),
+              {params:Promise.resolve({id:protectedSave.remix.id,versionId:protectedSave.version.id})});
+            assert.equal(restoreProtected.status,200);
+            const [protectedJob]=await dbModule.db.insert(schema.exportJobs).values({projectId:project.id,
+              remixSessionId:protectedSave.remix.id,remixVersionId:protectedSave.version.id,requestedById:state.remix.ownerId??LOCAL_OWNER_ID,
+              status:"queued",stage:"queued",idempotencyKey:`cc0-protected-vocal-${randomUUID()}`,format:"wav",sampleRate:RATE,channels:2}).returning();
+            await worker.handleExportJob({exportJobId:protectedJob.id,projectId:project.id,remixSessionId:protectedSave.remix.id,remixVersionId:protectedSave.version.id,format:"wav"});
+            const protectedMedia=await(await import("../../../../exports/[id]/media/route")).GET(
+              new Request(`http://localhost/api/exports/${protectedJob.id}/media`),{params:Promise.resolve({id:protectedJob.id})});
+            assert.equal(protectedMedia.status,200);const exportedProtected=decodeWav16(new Uint8Array(await protectedMedia.arrayBuffer()));assert.ok(exportedProtected);
+            assert.equal(exportedProtected.frames,protectedAudio.frames);
+            let measuredDelta=0;for(let i=0;i<exportedProtected.samples.length;i++)measuredDelta+=Math.abs(exportedProtected.samples[i]!-protectedAudio.samples[i]!);
+            assert.ok(measuredDelta/exportedProtected.samples.length*32768<=2);
+            report.protectedVocalTiming={status:200,exactPreview:true,contextPrivate:true,lifecycleAccepted:true};await checkpoint();
+          }
           const breakdownPayload={...autoPayload,nativeVocalBreakdownOpening:true};
           const breakdownReply=await call({action:"plan",...breakdownPayload}),breakdown=await breakdownReply.json();
           if(!automatic.recommendedBreakdownOpening){

@@ -792,3 +792,45 @@ test("upper-waveform alternate is read-only until an explicit exact two-job sele
  await assert.rejects(getNativeRhythmBankAudit("/test","B",b,alt,fetcher(forged),new AbortController().signal));
  assert.equal(nativeRhythmAuditSelection(current,target,"vocal-drums",forged),null);
 });
+
+import {verifyProtectedVocalTimingReply} from "./native-source-audition";
+import {makeInitialProtectedVocalTimingReceipt} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-plan";
+test("explicit local timing protection binds plan digest and cannot reuse stale context or comparison",async()=>{
+ const fp="a".repeat(64),n=441000,sha=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
+ const id={sourceId:"A",stemAssetId:"v1",separationJobId:"job",sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),sampleRate:44100 as const,sourceFrames:n};
+ const context={version:"protected-vocal-timing-v1" as const,...id,origin:"acoustic-continuity-context" as const,protectedRanges:[{startFrame:100,endFrame:200}]};
+ const payload=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true,false,false,false,false,false,context);
+ const normal=nativeSourceAuditionPayload("A","B","bed-vocal","unity",fp,"auto",{},false,false,null,null,true);
+ assert.equal(normal.nativeProtectedVocalTiming,undefined);assert.equal(nativeVocalComparisonScope(payload),null);
+ assert.deepEqual(payload.nativeProtectedVocalTiming,context);
+ const pass=(at:number,voice:boolean)=>({timelineStartFrame:at,durationFrames:n,sourceOffsetFrame:0,sourceDurationFrames:n,tempoMap:voice?{points:[{sourceMs:0,outputMs:0},{sourceMs:n/44.1,outputMs:n/44.1}]}:null});
+ const roles=[{role:"vocals",sourceId:"A",sourceChecksumSha256:id.sourceChecksumSha256,stemChecksumSha256:id.stemChecksumSha256,native:false,preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,true)]},...["drums","bass","other"].map((role,i)=>({role,sourceId:"B",native:true,sourceChecksumSha256:"3".repeat(64),stemChecksumSha256:String(4+i).repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,passes:[pass(0,false)]}))];
+ const nativeRolePlan={leadSourceId:"B",durationFrames:n,masterBpm:120,roles};
+ const receipt=makeInitialProtectedVocalTimingReceipt(nativeRolePlan,id,context,sha(context),sha(nativeRolePlan))!;
+ assert.ok(receipt);
+ const reply={nativeRolePlan,nativeBankFingerprint:fp,nativePlanFingerprint:sha(receipt),nativeProtectedVocalTimingBinding:id,nativeProtectedVocalTimingReceipt:receipt} as any;
+ assert.equal(await verifyProtectedVocalTimingReply(verifyNativeAuditionPlan(reply,payload),payload),reply);
+ assert.throws(()=>verifyNativeAuditionPlan(reply,normal),/context changed/);
+ assert.throws(()=>verifyNativeAuditionPlan({...reply,nativeProtectedVocalTimingReceipt:undefined},payload),/context changed/);
+ await assert.rejects(()=>verifyProtectedVocalTimingReply({...reply,nativePlanFingerprint:fp},payload),/did not preserve/);
+ await assert.rejects(()=>verifyProtectedVocalTimingReply(reply,{...payload,nativeProtectedVocalTiming:{...context,protectedRanges:[{startFrame:100,endFrame:201}]} }),/did not preserve/);
+});
+
+import {localProtectedVocalContext} from "./LocalVocalTranscript";
+test("explicit current local transcript cache produces only protected ranges; stale source falls back only to bound acoustic continuity",()=>{
+ const id={sourceId:"A",stemAssetId:"v1",separationJobId:"job",sourceChecksumSha256:"1".repeat(64),stemChecksumSha256:"2".repeat(64),sampleRate:44100 as const,sourceFrames:441000};
+ const source={id:"A",checksumSha256:id.sourceChecksumSha256,durationSeconds:10,sections:[]} as any;
+ const stem={id:"v1",sourceAssetId:"A",stemType:"vocals",checksumSha256:id.stemChecksumSha256,
+  vocalAnalysis:{status:"complete",sourceAssetId:"A",stemAssetId:"v1",sourceChecksumSha256:id.sourceChecksumSha256,stemChecksumSha256:id.stemChecksumSha256},
+  vocalPhrases:[{startMs:1000,endMs:2000,confidence:.9}]} as any;
+ const cache={version:1,engineVersion:"browser-whisper@2.0.0",model:"whisper-tiny_timestamped",
+  sourceChecksumSha256:id.sourceChecksumSha256,stemChecksumSha256:id.stemChecksumSha256,
+  segments:[{start:1,end:2,text:"example private words",words:[{start:1,end:1.5,text:"private"},{start:1.5,end:2,text:"words"}]}]};
+ const key="waveyard:local-vocal-transcript:v1:browser-whisper@2.0.0:"+id.sourceChecksumSha256+":"+id.stemChecksumSha256;
+ const read=(k:string)=>k===key?JSON.stringify(cache):null;
+ const result=localProtectedVocalContext(source,stem,id,read)!;assert.ok(result);assert.equal(result.origin,"local-asr-context");
+ assert.ok(!JSON.stringify(result).includes("private"));assert.ok(result.protectedRanges.length);
+ const fallback=localProtectedVocalContext(source,stem,id,k=>k===key?JSON.stringify({...cache,stemChecksumSha256:"0".repeat(64)}):null);
+ assert.equal(fallback?.origin,"acoustic-continuity-context");
+ assert.equal(localProtectedVocalContext(source,{...stem,vocalAnalysis:{...stem.vocalAnalysis,stemChecksumSha256:"0".repeat(64)}},id,read),null);
+});

@@ -15,7 +15,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { MashupArrangement } from "@workspace/arena/lib/waveyard/studio/mashup";
-import type { Source } from "./types";
+import type { Source, Stem } from "./types";
 import { NativeSourceAudition } from "./NativeSourceAudition";
 import { resolveArrangementIntent } from "./arrangement-intent";
 import { compactMusicAnalysisLabel } from "@workspace/arena/lib/waveyard/types";
@@ -169,11 +169,13 @@ function formatPassageTime(milliseconds: number): string {
 export function MashupStudio({
   projectId,
   sources,
+  stems = [],
   canEdit,
   onOpenManualVocalSections,
 }: {
   projectId: string;
   sources: Source[];
+  stems?: Stem[];
   canEdit: boolean;
   onOpenManualVocalSections?: (sourceId: string) => void;
 }) {
@@ -827,6 +829,7 @@ export function MashupStudio({
         <NativeSourceAudition key={`${projectId}:${vocalsId}:${bedId}`} projectId={projectId} vocalsId={vocalsId} bedId={bedId}
           vocalName={sources.find(source=>source.id===vocalsId)?.originalFilename??"Vocal source"}
           bedName={sources.find(source=>source.id===bedId)?.originalFilename??"Backing source"}
+          localVocalSource={sources.find(source=>source.id===vocalsId)} localVocalStems={stems.filter(stem=>stem.sourceAssetId===vocalsId&&stem.stemType==="vocals")}
           stemDecisions={stemDecisions} disabled={planning||candidateRendering!==null||rendering!==null||savingRemix} onBusyChange={setNativeBusy}/>
       )}
       {directionComparisons.length > 0 && (

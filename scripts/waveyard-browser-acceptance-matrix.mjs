@@ -5,6 +5,7 @@ export const SESSION_CONTROLS_CASES=Object.freeze([
   ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--inject-intermittent-spread"],["webkit","--transition-clock-only"],
   ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
   ["chromium","--discovery-bank-only"],
+  ["webkit","--protected-vocal-timing-only"],
 ].map(Object.freeze));
 export const LIVE_STEM_TIMING_CASES=Object.freeze([["chromium",null],["webkit",null],["firefox",null]].map(Object.freeze));
 

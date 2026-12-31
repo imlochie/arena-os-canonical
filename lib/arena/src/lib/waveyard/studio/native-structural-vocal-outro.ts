@@ -43,7 +43,7 @@ export function verifyStructuralVocalOutroBacking(plan:NativeRoleClockPlan,selec
  * endings. Fixed 5ms search, bounded 8–60s and 30% of the complete native
  * timeline. Earliest qualifying trim only; the source RMS gate precedes the
  * actual prepared and spectral gates. */
-export function chooseStructuralVocalOutro(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[]){
+export function chooseStructuralVocalOutro(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[],allowsCut?:(sourceCutFrame:number)=>boolean){
  const g=structuralVocalOutroGeometry(plan);if(!g||plan.nativeStructuralVocalOutro||g.v.vocalStructuralOutroGapFrames!==undefined||g.last.durationFrames!==g.oldCut)return null;
  const {v,last,oldCut,oldSourceCut}=g,source=bound(v,selected);if(!source||!active(source.pcm,oldSourceCut)||g.backing.some(r=>!bound(r,selected)))return null;
  const limit=Math.min(60*SR,Math.floor(plan.durationFrames*.30),oldCut-8*SR);
@@ -57,6 +57,7 @@ export function chooseStructuralVocalOutro(plan:NativeRoleClockPlan,selected:rea
  let prepared:Float32Array|null=null, expensiveCandidates=0;
  for(let ms=8000;Math.round(ms*44.1)<=limit;ms+=5){
   const gap=Math.round(ms*44.1),end=oldCut-gap,sc=Math.ceil(end/v.durationRatio),a=sc-4410-lo,b=sc+4410-lo;
+  if(allowsCut&&!allowsCut(sc))continue;
   if(a<0||b>=prefix.length||10*Math.log10(Math.max(1e-20,(prefix[b]!-prefix[a]!)/17640))>-38)continue;
   const gate=levels(source.pcm,sc-4410,sc+4410);if(!gate||gate.peakDb>-25)continue;
   // Bound spectral/voicing and backing scans even on pathological long silence.

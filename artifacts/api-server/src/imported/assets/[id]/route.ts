@@ -1,3 +1,4 @@
+import {validSavedInitialProtectedVocalTiming} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-snapshot";
 import {readVerifiedNativeRecoveryRange} from "../recovery-range";
 import {recoveryStemBinding} from "@workspace/arena/lib/waveyard/native-poisoned-bank-recovery";
 import { isUuid } from "@workspace/arena/lib/api/ids";
@@ -45,6 +46,7 @@ async function preparedRoleRange(userId:string,stem:typeof stemAssets.$inferSele
   let map:PersistedClipTempoMap|undefined;
   try {
     const plan=JSON.parse(version?.snapshot??"{}").mashupPlan;
+    if(!validSavedInitialProtectedVocalTiming(plan))throw Error("Invalid saved local vocal timing provenance.");
     if(plan?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(plan.nativeRolePlan??null)).digest("hex")!==plan.structuralVocalOutroSha256)throw Error("Invalid structural outro fingerprint.");
     if(plan?.structuredBassPreparationSha256!==undefined&&createHash("sha256").update(JSON.stringify(plan.nativeRolePlan??null)).digest("hex")!==plan.structuredBassPreparationSha256)throw Error("Invalid structured Bass preparation fingerprint.");
     map=parseSavedClipTimingMaps(plan?.clipTimingMaps,new Set([clipId]),plan?.requiredKeptLeadClipIds,plan?.requiredSelectedVocalQuietClipIds,{receipt:plan?.selectedVocalQuietReplay,receiptSha256:plan?.selectedVocalQuietReplaySha256},{plan:plan?.nativeRolePlan,sha256:plan?.structuralVocalOutroSha256,ids:plan?.requiredStructuralVocalOutroClipIds,bassSha256:plan?.structuredBassPreparationSha256,bassClipId:plan?.structuredBassPreparationClipId})?.get(clipId);

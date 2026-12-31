@@ -1,3 +1,4 @@
+import {validSavedInitialProtectedVocalTiming} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-snapshot";
 import { createHash } from "node:crypto";
 import {readSessionPeakMixContract,sessionPeakInitialBankBindingsMatch} from "@workspace/arena/lib/waveyard/studio/session-peak-mix-contract";
 import { isUuid } from "@workspace/arena/lib/api/ids";
@@ -82,6 +83,7 @@ export async function POST(
     const requiredKept=rawSnapshot?.mashupPlan?.requiredKeptLeadClipIds;
     const requiredQuiet=rawSnapshot?.mashupPlan?.requiredSelectedVocalQuietClipIds;
     const structural=rawSnapshot?.mashupPlan;
+    if(!validSavedInitialProtectedVocalTiming(structural))return Response.json({error:"Saved local vocal timing provenance is invalid."},{status:422});
     const peak=readSessionPeakMixContract(structural);
     if(peak.status==="invalid"||peak.status==="valid"&&createHash("sha256").update(peak.canonical).digest("hex")!==peak.sha256)
       return Response.json({error:"Stored protected Session mix contract is invalid."},{status:422});

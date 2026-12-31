@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildSrt, buildVtt } from "@workspace/arena/lib/creative/captions";
+import {makeProtectedVocalTiming,makeAcousticContinuityProtection,type ProtectedVocalIdentity} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing";
 import { buildVocalFormContext } from "@workspace/arena/lib/waveyard/studio/vocal-form-context";
 import { parseLocalSubtitleContext } from "@workspace/arena/lib/waveyard/studio/local-subtitle-context";
 import {
@@ -73,6 +74,30 @@ function safeCachedTranscript(raw: string | null, source: Source, stem: Stem): {
   }
 }
 
+/** Only invoked by an explicit local-protection choice. Text never leaves
+ * this browser; the returned payload contains only anonymous ranges. */
+export function localProtectedVocalContext(source:Source,stem:Stem,identity:ProtectedVocalIdentity,read:(key:string)=>string|null){
+ const a=stem.vocalAnalysis;
+ if(source.id!==identity.sourceId||stem.id!==identity.stemAssetId||stem.sourceAssetId!==source.id||stem.stemType!=="vocals"||
+   source.checksumSha256!==identity.sourceChecksumSha256||stem.checksumSha256!==identity.stemChecksumSha256||
+   a?.status!=="complete"||a.sourceAssetId!==source.id||a.stemAssetId!==stem.id||a.sourceChecksumSha256!==source.checksumSha256||a.stemChecksumSha256!==stem.checksumSha256)return null;
+ const phrases=stem.vocalPhrases??[];
+ const key=cacheKey(source,stem);
+ try{
+  const local=safeCachedTranscript(read(key),source,stem);
+  const transcript=local.segments.length?local:safeCachedTranscript(read(key+":subtitle"),source,stem);
+  if(transcript.segments.length){
+   const sha={sourceChecksumSha256:identity.sourceChecksumSha256,stemChecksumSha256:identity.stemChecksumSha256};
+   const form=buildVocalFormContext({identity:sha,durationMs:identity.sourceFrames/44.1,acoustic:{...sha,phrases},
+    transcript:{...sha,segments:transcript.segments,origin:transcript.origin},sections:source.sections??[]});
+   const protectedTiming=makeProtectedVocalTiming(identity,form);
+   if(protectedTiming)return protectedTiming;
+  }
+ }catch{/* No transcript inference from unavailable local storage. */}
+ // The current completed stem's pitch-continuity phrases are separate
+ // acoustic evidence; this never claims local words were found.
+ return makeAcousticContinuityProtection(identity,phrases);
+}
 function downloadText(filename: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const anchor = document.createElement("a");

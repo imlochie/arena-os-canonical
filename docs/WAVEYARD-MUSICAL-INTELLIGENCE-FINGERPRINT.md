@@ -2634,3 +2634,64 @@ Standard-versus-Deep job on another existing recording has been
 preregistered with identical original and fixed source attack coordinates
 to extend the evidence without conflating older individually inferred
 roles and current complete production banks.
+
+### EXP-060 — complementary drum evidence versus foreground perception
+
+A new exact same-original complete Standard and Deep4 production pair
+was independently measured over 10,429,440 stereo frames. The Standard
+primary-bank sum had raw residual SNR 5.24 dB (6.09 dB against the known
+common-headroom-scaled source); Deep4 was 17.93 dB. The separate Standard
+residual reconstructs at 82.68 dB against its gain-scaled target, but that
+is not an isolated-role quality certificate. A historical independently
+inferred drum estimate and the current complete Standard drum estimate
+match across all four quarters after the documented 0.828323 common gain
+(signed correlation greater than 0.99999999, residual under 0.38 PCM16
+levels RMS). Same-clock fixed source-event diagnostics show complementary
+low-band support and greater high-band source support in Deep4; the
+percussion ownership and desirability of those features remain uncertain.
+
+The existing explicit corroborated-percussion route was exercised with both
+complete banks in an isolated authenticated project. The Standard-base,
+Deep4-witness direction transferred six sparse source-supported high-band
+hits from Other to Drums (0.36 seconds total, 30,762 changed samples),
+maintaining exact signed PCM16 Drums+Other sum, untouched Bass and Vocals,
+and both original banks. This verifies the existing route, not a broad
+model fusion or a musical win.
+
+In a private, level-matched isolated drum audition on the same source, one
+listener found the equal blend of the two estimates more human but distant.
+A fixed low/high complementary crossover kept identical integrated loudness
+and source timing but raised the median measured high-band event peak by
+only 0.83 dB; the listener found no meaningful difference. Do not treat that
+crossover as an improvement or adopt it automatically. The next hypothesis
+is transient-to-sustain contrast, with exact source clock and matched
+whole-role loudness; it must be independently supported, with negative
+controls and listening verification. A source-sum diagnostic or sparse
+repair is not a substitute for this perceptual comparison. No third-party
+recording or isolated stem was retrieved for this experiment.
+
+### EXP-061 — local timing context can protect a natural vocal ending
+
+An opt-in original-source-bound, timing-only context may veto an otherwise
+quiet repeated-prefix cut. This is not transcription, semantic lyric
+understanding or a default arrangement change. Exact selected source, stem,
+separation job, sample count and checksums must agree before the request can
+use local evidence. Only anonymous protected intervals and origin provenance
+are used for planning, never lyric strings. The ordinary no-context route
+and existing source geometry remain unchanged. The renderer must still
+independently establish quiet natural source and rendered boundaries; it
+cannot invent a silence or assume a word is complete from a timestamp alone.
+
+In an actual previously authorized full-song source pair, an artificial
+protected interval intentionally covered the earlier accepted source cut.
+The ordinary planner chose an earlier independently quiet boundary, with
+unchanged native backing, entry, ratio, gain and complete first singer pass;
+source cut moved from 948,596 to 795,758 frames. Both measured source/rendered
+boundary energy and absence of voiced/attack activity supported that choice.
+A nonintersecting artificial interval left the exact earlier full-length
+preview bytes unchanged. The bound receipt survived Keep, cold reopen,
+independent Bass pan edit/restore and full 10,614,575-frame export, with
+mean PCM16 preview/export difference 0.347 levels. Stale and stripped
+compound requests refused; the complete-vocal-once option retained every
+source singer frame. These artificial timing contexts establish the guarded
+mechanism, not accurate automatic real-word segmentation or listening parity.

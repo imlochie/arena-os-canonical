@@ -122,6 +122,8 @@ import { measureNativeVocalEndingRisk,recommendNativeVocalOutro } from "@workspa
 import {chooseStructuralVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-structural-vocal-outro";
 import {chooseAutomaticVocalOutro,type AutomaticVocalOutroProof} from "@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro";
 import {fitNativeDrumQuietTail} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail";
+import {bindProtectedVocalTiming,bindProtectedVocalCutPredicate,type ProtectedVocalIdentity} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing";
+import {makeInitialProtectedVocalTimingReceipt,protectedVocalPlanGeometry,protectedVocalInitialQuietProof} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-plan";
 import { fitNativeVocalEnding } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-fit";
 import { fitNativeVocalLoopTiming } from "@workspace/arena/lib/waveyard/studio/native-vocal-loop-timing";
 import { preparedRoleRanges, preparedRoleKey, PREPARED_MAX_BYTES } from "../../../../assets/prepared-role-range-cache";
@@ -310,6 +312,8 @@ type MashupBody = {
   nativeDrumLeadIn?: unknown;
   nativeVocalPlayOnce?: unknown;
   nativeAutoVocalEnding?: unknown;
+  /** Explicit local timing-only veto of automatic partial vocal cuts. */
+  nativeProtectedVocalTiming?: unknown;
   nativeVocalBreakdownOpening?: unknown;
   nativeManualVocalEntryMs?: unknown;
   /** Explicit frequency-only vocal preview. No phase claim or save. */
@@ -1822,6 +1826,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
     const body = (await request.json().catch(() => ({}))) as MashupBody;
     const action = typeof body.action === "string" ? body.action : "plan";
+    if(body.nativeProtectedVocalTiming!==undefined&&(
+      !["plan","render","save"].includes(action)||body.alignmentStrategy!=="full-length"||body.nativeAutoVocalEnding!==true||
+      typeof body.nativeLeadSourceId!=="string"||body.nativeLeadSourceId!==body.instrumentalSourceId||typeof body.nativeBankFingerprint!=="string"||
+      [body.nativeDeepBacking,body.nativeVocalPlayOnce,body.nativeVocalBreakdownOpening,body.nativeManualVocalEntryMs,body.nativeBackingRepeatStartMs,body.nativeVocalGrooveOpening,
+       body.nativeSelectedVocalFrequencyAudition,body.nativeSelectedVocalQuietArrangementAudition,body.nativeSelectedVocalOutroAudition,body.nativeDrumLeadIn].some(v=>v!==undefined)||
+      action!=="plan"&&typeof body.nativePlanFingerprint!=="string"))
+      return Response.json({error:"Local vocal timing protection is an explicit automatic-ending choice for a complete four-stem native backing."},{status:422});
     if(body.expectedOrdinaryPreviewFingerprint!==undefined &&
       (typeof body.expectedOrdinaryPreviewFingerprint!=="string"||
         !/^[a-f0-9]{64}$/.test(body.expectedOrdinaryPreviewFingerprint)||
@@ -2384,6 +2395,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         selectedInstrumentTargetInput=null;
         const nativeClock=clocks.find(c=>c.sourceId===nativeLeadId)!;
         const donorClock=clocks.find(c=>c.sourceId!==nativeLeadId)!;
+        // The actual selected vocal row and its decoded PCM determine this
+        // identity, never rounded UI duration or a historical/alternate bank.
+        let protectedTimingIdentity:ProtectedVocalIdentity|null=null;
+        const timingVoice=selected.find(r=>r.role==="vocals"&&r.sourceId===vocalsId);
+        const timingAsset=resolvedVocalSource.allStems.find(r=>r.stemType==="vocals");
+        if(localVocalRequested&&nativeLeadId===bedId&&body.nativeAutoVocalEnding===true&&body.nativeVocalBreakdownOpening!==true&&timingVoice&&timingAsset&&
+          timingAsset.sourceAssetId===vocalsId&&timingAsset.separationJobId&&timingAsset.separationJobId===resolvedVocalSource.info.separationJobId&&
+          timingAsset.checksumSha256===timingVoice.stemChecksumSha256&&timingVoice.pcm.length/2===donorClock.frames)
+          protectedTimingIdentity={sourceId:vocalsId,stemAssetId:timingAsset.id,separationJobId:timingAsset.separationJobId,
+            sourceChecksumSha256:timingVoice.sourceChecksumSha256,stemChecksumSha256:timingVoice.stemChecksumSha256,sampleRate:44100,sourceFrames:donorClock.frames};
+        const protectedTiming=body.nativeProtectedVocalTiming!==undefined&&protectedTimingIdentity?bindProtectedVocalTiming(body.nativeProtectedVocalTiming,protectedTimingIdentity):null;
+        if(body.nativeProtectedVocalTiming!==undefined&&!protectedTiming)
+          return Response.json({error:"Local vocal timing protection no longer matches the actual selected vocal bank. Refresh its source evidence."},{status:409});
+        const protectedTimingSha=protectedTiming?createHash("sha256").update(JSON.stringify(protectedTiming)).digest("hex"):null;
+        const protectsCut=protectedTiming&&protectedTimingIdentity?bindProtectedVocalCutPredicate(protectedTiming,protectedTimingIdentity)??undefined:undefined;
         const ordinary=warpRatioForTempoCandidates(donorClock.bpmCandidates,nativeClock.bpmCandidates,donorClock.bpm,nativeClock.bpm);
         const selectedInstrumentWitnesses=selectedInstrumentClock&&selectedInstrumentTarget?(()=>{
           const s=selectedInstrumentClock,t=selectedInstrumentTarget,p=s.value.proof;
@@ -2886,8 +2912,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           }catch{plan=base;}
         }
         if(body.nativeManualVocalEntryMs===undefined&&measureNativeVocalEndingRisk(plan,selected.find(s=>s.role==="vocals"))){
-          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v3-phrase-rest",base,selected.map(verifiedRoleMetadata)]);
-          try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected),()=>true);}catch{plan=base;}
+          const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-quiet-ending-v3-phrase-rest",base,selected.map(verifiedRoleMetadata),...(protectedTimingSha?["protected-vocal-timing-v1",protectedTimingSha]:[])]);
+          try{plan=nativeVocalEndingCache.remember(key,()=>fitNativeVocalEnding(base,selected,protectsCut),()=>true);}catch{plan=base;}
         }
         if(body.nativeManualVocalEntryMs===undefined&&!plan.nativeVocalPlayOnce&&!plan.nativeFusedVocal&&!plan.nativeVocalIntensity&&plan.roles.some(r=>r.role==="vocals"&&!r.native&&r.pitchSemitones===0)){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["vocal-intensity-clock-v1",base,selected.map(verifiedRoleMetadata)]);
@@ -2907,8 +2933,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["automatic-vocal-outro-v2",base,selected.map(verifiedRoleMetadata)]);
           try{const measured=automaticVocalOutroCache.remember(key,()=>chooseAutomaticVocalOutro(base,selected),()=>true);if(measured){plan=measured.plan;automaticVocalOutro=measured.proof;}}catch{ /* Keep the existing arrangement on unavailable evidence. */ }
           if(!automaticVocalOutro&&!plan.nativeVocalEnding&&body.nativeVocalBreakdownOpening!==true){
-            const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structural-partial-vocal-outro-v2-gain-bound",base,selected.map(verifiedRoleMetadata)]);
-            try{const measured=structuralVocalOutroCache.remember(key,()=>chooseStructuralVocalOutro(base,selected),()=>true);
+            const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structural-partial-vocal-outro-v2-gain-bound",base,selected.map(verifiedRoleMetadata),...(protectedTimingSha?["protected-vocal-timing-v1",protectedTimingSha]:[])]);
+            try{const measured=structuralVocalOutroCache.remember(key,()=>chooseStructuralVocalOutro(base,selected,protectsCut),()=>true);
               if(measured){plan=measured.plan;wholeVocalPocket=null;harmony={status:"unavailable",pitchSemitones:0,reason:"Harmony and pocket for the shortened repeated prefix remain unverified; no automatic pitch or phase change."};}
             }catch{/* Existing ordinary paths remain unchanged on missing structural proof. */}
           }
@@ -3092,7 +3118,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(plan.nativeStructuredBassPreparation)subdivisionWarnings.push("Verified fused Bass preparation preserves the existing selected rhythm timing, exact native lead-in and source pitch decision; independently measured level and paired attack preservation improved. Audition the complete arrangement.");
         if(plan.nativeStructuredRhythm?.attackGain)subdivisionWarnings.push("Source attack gain: recovered some weakened incoming drum transients within the verified original timing and paired Bass pocket. Audition the tonal difference; no stem was moved.");
         if(introLanes.length&&plan.nativeStructuredRhythm)subdivisionWarnings.push("The incoming rhythm pair uses independently verified original and isolated pulse families. A separate native lead-in keeps the original rhythm audible until the incoming role has measured audible activity. Listen to the entire transition before keeping.");
-        const nativePlanFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+        const nativeGeometryFingerprint=createHash("sha256").update(JSON.stringify(plan)).digest("hex");
+        const protectedReceipt=protectedTiming&&protectedTimingIdentity&&protectedTimingSha?makeInitialProtectedVocalTimingReceipt(plan,protectedTimingIdentity,protectedTiming,protectedTimingSha,nativeGeometryFingerprint):null;
+        if(protectedTiming&&(!protectedReceipt||!protectedVocalInitialQuietProof(plan,protectedReceipt)))
+          return Response.json({error:"No independently quiet partial ending remains outside the protected local vocal timing, or its source coordinates are unsupported. Try Complete vocal once or a separate audition without this protection."},{status:422});
+        const nativePlanFingerprint=protectedReceipt?createHash("sha256").update(JSON.stringify(protectedReceipt)).digest("hex"):nativeGeometryFingerprint;
+        if(protectedReceipt)subdivisionWarnings.push("Local timing context protected the initial automatic vocal cuts. It does not verify lyrics, word timing, rhythm, harmony or later Studio edits.");
         if(body.nativePlanFingerprint!==undefined&&body.nativePlanFingerprint!==nativePlanFingerprint)
           return Response.json({error:"The source audio or fit changed. Re-plan and audition this version before saving."},{status:409});
         if(action==="plan"){
@@ -3136,6 +3167,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             }catch{ /* Missing or invalid original evidence cannot change the requested plan. */ }
           }
           return Response.json({nativeRolePlan:plan,nativePlanFingerprint,nativeBankFingerprint:nativeBanks?.nativeBankFingerprint,mode:"native-source-clock-preview",
+            ...(protectedTimingIdentity&&protectedVocalPlanGeometry(plan,protectedTimingIdentity)?{nativeProtectedVocalTimingBinding:protectedTimingIdentity}:{}),
+            ...(protectedReceipt?{nativeProtectedVocalTimingReceipt:protectedReceipt}:{}),
           ...(recommendedInstrumentAlternative?{recommendedInstrumentAlternative:{...recommendedInstrumentAlternative,nativePlanFingerprint}}:{}),
           durationSeconds:plan.durationFrames/44100,roleSourceIds:Object.fromEntries(physicalRoles.map(r=>[r,selectedRoleSource(r)])),harmony,
           ...(tripleAliasClock?{selectedVocalSourceAlias:tripleAliasClock}:{}),
@@ -3204,8 +3237,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               return {r,pass,stem,track,map:{...map,uniformStretchRatio:r.durationRatio,
                 preparedRole:{sourceFrames:r.preparedSourceFrames,preparedFrames:r.preparedOutputFrames,
                   timelineStartFrame:pass.timelineStartFrame,clipFrames:pass.durationFrames,pitchSemitones:r.pitchSemitones,taper:supportRoles.includes(r)||!r.native||r.passes.length>1,
-                  ...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativePlanFingerprint}:{}),
-                  ...(plan.nativeStructuredBassPreparation&&r.role==="bass"&&!r.native?{structuredBassPreparationSha256:nativePlanFingerprint}:{}),
+                  ...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativeGeometryFingerprint}:{}),
+                  ...(plan.nativeStructuredBassPreparation&&r.role==="bass"&&!r.native?{structuredBassPreparationSha256:nativeGeometryFingerprint}:{}),
                   ...(r.nativeRepeatStartFrame!==undefined&&pass.sourceOffsetFrame>0?{nativeRepeatStartFrame:pass.sourceOffsetFrame}:{}),
                   ...(r.renderMode?{renderMode:r.renderMode}:{}),...(r.warpPoints?{warpPoints:r.warpPoints}:{}),...(r.quietPhraseRotation?{quietPhraseRotation:r.quietPhraseRotation}:{})}},
                 clip:{id:randomUUID(),remixTrackId:track.id,stemAssetId:stem.id,timelineStartMs,durationMs,sourceOffsetMs:0,
@@ -3241,14 +3274,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             if(automation.length)await tx.insert(remixAutomationPoints).values(automation.flatMap(lane=>lane.points.map(point=>({
               remixSessionId:remix.id,remixTrackId:lane.remixTrackId,parameter:lane.parameter,timelineMs:point.timelineMs,value:point.value,
             }))));
-            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativePlanFingerprint,requiredStructuralVocalOutroClipIds:clipTimingMaps.map(m=>m.clipId)}:{}),...(plan.nativeStructuredBassPreparation?{structuredBassPreparationSha256:nativePlanFingerprint,structuredBassPreparationClipId:clipTimingMaps.find(m=>m.preparedRole?.structuredBassPreparationSha256)?.clipId}:{}),...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),
+            const snapshot={...remix,mashupPlan:{nativeRolePlan:plan,nativeRoleHarmony:harmony,clipTimingMaps,...(protectedReceipt?{protectedVocalTimingReceipt:protectedReceipt,protectedVocalTimingReceiptSha256:nativePlanFingerprint}:{}),...(plan.nativeStructuralVocalOutro?{structuralVocalOutroSha256:nativeGeometryFingerprint,requiredStructuralVocalOutroClipIds:clipTimingMaps.map(m=>m.clipId)}:{}),...(plan.nativeStructuredBassPreparation?{structuredBassPreparationSha256:nativeGeometryFingerprint,structuredBassPreparationClipId:clipTimingMaps.find(m=>m.preparedRole?.structuredBassPreparationSha256)?.clipId}:{}),...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),
               bedTempoStemIds:tracks.map(t=>t.stemAssetId),donorTempoStemIds:[],instantMixContract},
               tracks:tracks.map(track=>({...track,clips:clips.filter(c=>c.remixTrackId===track.id)})),automation};
             const [version]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:user.id,
               name:"Initial native role arrangement",snapshot:JSON.stringify(snapshot)}).returning();
             return {remix,version};
           });
-          return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),warnings:[...(tripleAliasWarning?[tripleAliasWarning]:[]),...(structuralOutroWarning?[structuralOutroWarning]:[]),"Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
+          return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,...(protectedReceipt?{nativeProtectedVocalTimingReceipt:protectedReceipt}:{}),...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),warnings:[...(tripleAliasWarning?[tripleAliasWarning]:[]),...(structuralOutroWarning?[structuralOutroWarning]:[]),"Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
         }
         return new Response(encodeWav16(rendered!.pcm,44100) as unknown as BodyInit,{headers:{"content-type":"audio/wav",
           "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint,...(restReview?{"x-waveyard-vocal-rest-review":JSON.stringify(restReview)}:{})}});

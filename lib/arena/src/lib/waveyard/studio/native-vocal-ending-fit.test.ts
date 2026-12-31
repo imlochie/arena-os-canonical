@@ -11,7 +11,8 @@ const roles=[v,...["drums","bass","other"].map(role=>({role,native:true,sourceId
 const plan={durationFrames:lead,masterBpm:90,leadSourceId:"lead",roles} as unknown as NativeRoleClockPlan;
 function bank(quiet:boolean):NativeRolePcm{const pcm=new Float32Array(frames*2);for(let i=0;i<frames;i++){const t=i/sr,x=quiet&&t>=2.45&&t<2.76?0:.4*Math.sin(2*Math.PI*220*t);pcm[i*2]=x;pcm[i*2+1]=x;}return {sourceId:"v",sourceChecksumSha256:"s",stemChecksumSha256:"h",role:"vocals",sampleRate:44100,pcm};}
 test("only shorten the partial repeat at a corroborated quiet boundary, preserving first pass and lead length",()=>{
- const s=bank(true),next=fitNativeVocalEnding(plan,[s]);assert.ok(next.nativeVocalEnding);assert.equal(next.durationFrames,lead);assert.ok(validateNativeVocalEndingGeometry(next));
+ const s=bank(true),next=fitNativeVocalEnding(plan,[s]);assert.ok(next.nativeVocalEnding);
+ let vetoed=0;assert.equal(fitNativeVocalEnding(plan,[s],()=>{vetoed++;return false;}),plan);assert.ok(vetoed>0);assert.equal(next.durationFrames,lead);assert.ok(validateNativeVocalEndingGeometry(next));
  const voice=next.roles[0]!,old=renderNativeRoleTrack(plan.roles[0]!,s,lead),after=renderNativeRoleTrack(voice,s,lead);
  assert.deepEqual(after.slice(0,frames*2),old.slice(0,frames*2));assert.ok(after.slice((lead-voice.vocalEndingGapFrames!)*2).every(x=>x===0));
  assert.equal(next.roles[1],plan.roles[1]);assert.equal(validateNativeVocalEndingGeometry({...next,nativeVocalEnding:{...next.nativeVocalEnding!,gapFrames:99999}}),false);

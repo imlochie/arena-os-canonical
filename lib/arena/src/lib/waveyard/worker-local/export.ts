@@ -1,3 +1,4 @@
+import {validSavedInitialProtectedVocalTiming} from "../studio/protected-vocal-timing-snapshot";
 import {verifyStructuralVocalOutroAudio,verifyStructuralVocalOutroBacking} from "../studio/native-structural-vocal-outro";
 import type {NativeRoleClockPlan} from "../studio/native-lead-role-clock";
 import type {NativeRolePcm} from "../studio/native-lead-role-render";
@@ -197,6 +198,7 @@ export function parseExportSnapshot(raw: string): ExportSnapshot {
       support.reason ?? "This Session peak mix edit is not supported by exact export.");
   }
   const structural=rawMashupPlan as Record<string,unknown>|undefined;
+  if(!validSavedInitialProtectedVocalTiming(structural))throw Error("Saved local vocal timing provenance is invalid.");
   if(structural?.structuralVocalOutroSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuralVocalOutroSha256)
     throw new ExportFailure("invalid_snapshot","Saved structural vocal outro fingerprint is invalid.");
   if(structural?.structuredBassPreparationSha256!==undefined&&createHash("sha256").update(JSON.stringify(structural.nativeRolePlan??null)).digest("hex")!==structural.structuredBassPreparationSha256)

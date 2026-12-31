@@ -1,3 +1,5 @@
+import {bindProtectedVocalTiming,parseProtectedVocalIdentity,type ProtectedVocalIdentity,type ProtectedVocalTiming} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing";
+import {makeInitialProtectedVocalTimingReceipt,protectedVocalPlanGeometry,protectedVocalInitialQuietProof,type InitialProtectedVocalTimingReceipt} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-plan";
 import {validNativeHighBankFidelity} from "@workspace/arena/lib/waveyard/studio/native-high-bank-fidelity-geometry";
 import {validNativeDrumLeadIn,type NativeRhythmIntroSupport} from "@workspace/arena/lib/waveyard/studio/native-rhythm-intro-geometry";
 import {validateNativeSelectedInstrumentClockPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-instrument-clock-geometry";
@@ -114,8 +116,9 @@ export function nativeChoiceFromStemDecisions(decisions:Readonly<Record<string,"
  // default unless the caller explicitly selects the lead; don't infer it.
  return (preferredLead?possibilities.find(p=>p.lead===preferredLead):possibilities[0])?.id??null;
 }
-export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false,breakdownOpening=false,selectedVocalFrequencyAudition=false,selectedVocalQuietArrangementAudition=false,selectedVocalOutroAudition=false,drumLeadIn=false){
+export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalSourceId:string, choice:NativeRoleChoice, balance:NativeBalanceChoice, nativeBankFingerprint?:string,bassPreparation:NativeBassPreparationChoice="auto",selection:NativeBankSelection={},vocalPlayOnce=false,grooveOpening=false,manualVocalEntryMs:number|null=null,backingRepeatStartMs:number|null=null,autoVocalEnding=false,breakdownOpening=false,selectedVocalFrequencyAudition=false,selectedVocalQuietArrangementAudition=false,selectedVocalOutroAudition=false,drumLeadIn=false,protectedTiming?:ProtectedVocalTiming){
  if(!vocalsSourceId||!instrumentalSourceId||vocalsSourceId===instrumentalSourceId)throw Error("Choose two different sources.");
+ if(protectedTiming!==undefined&&(choice!=="bed-vocal"||!autoVocalEnding||breakdownOpening||manualVocalEntryMs!==null||backingRepeatStartMs!==null||selectedVocalFrequencyAudition||selectedVocalQuietArrangementAudition||selectedVocalOutroAudition||drumLeadIn||protectedTiming.sourceId!==vocalsSourceId||!bindProtectedVocalTiming(protectedTiming,protectedTiming)))throw Error("Local timing protection requires the current automatic vocal ending.");
  if((selection.nativeVocalBankJobId||selection.nativeBedBankJobId)&&!hash(nativeBankFingerprint))throw Error("Verify the selected separation banks before planning.");
  const preset=NATIVE_CHOICES.find(p=>p.id===choice);
  if(!preset)throw Error("Choose a supported role preset.");
@@ -132,6 +135,7 @@ export function nativeSourceAuditionPayload(vocalsSourceId:string, instrumentalS
   alignmentStrategy:"full-length" as const,
   ...(nativeBankFingerprint?{nativeBankFingerprint}:{}),
   ...selection,
+  ...(protectedTiming?{nativeProtectedVocalTiming:protectedTiming}:{}),
   ...(selectedVocalFrequencyAudition?{nativeSelectedVocalFrequencyAudition:true as const}:{}),
   ...(selectedVocalQuietArrangementAudition?{nativeSelectedVocalQuietArrangementAudition:true as const}:{}),
   ...(selectedVocalOutroAudition?{nativeSelectedVocalOutroAudition:true as const}:{}),
@@ -156,6 +160,7 @@ export const NATIVE_VOCAL_ARRANGEMENTS:Readonly<Record<NativeVocalArrangementCho
  * choices on the same verified backing, source banks, levels and role routing.
  * No generic cache: changing a bank or mix invalidates the old audio. */
 export function nativeVocalComparisonScope(payload:ReturnType<typeof nativeSourceAuditionPayload>):string|null{
+ if(payload.nativeProtectedVocalTiming)return null;
  if(payload.nativeSelectedVocalFrequencyAudition)return null;
  if(!hash(payload.nativeBankFingerprint)||payload.nativeLeadSourceId!==payload.instrumentalSourceId||
   payload.nativeBassRenderMode||payload.nativeDeepVocalBalance||Object.keys(payload.stemDecisions).length!==(payload.nativeDeepBacking?5:3)||
@@ -181,7 +186,7 @@ export function nativeAuditionPlanMatchesChoices(plan:{leadSourceId:string;roles
 }
 
 export type NativeHarmonyEvidence={kind?:string;renderChecks?:{bass:{verified:boolean};other:{verified:boolean}};status:string;reason?:string;pitchSemitones?:number;scores?:readonly {pitchSemitones:number;contradictionShare?:number;judgedMs?:number;bass?:{first:number;second:number;firstMs:number;secondMs:number;mean:number};vocal?:{first:number;second:number}}[]};
-export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativeSelectedVocalQuietArrangement?:QuietArrangementWitness;nativeSelectedVocalOutro?:SelectedVocalOutroWitness;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedDrumLeadIn?:NativeRhythmIntroSupport;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
+export type NativeAuditionPlanReply={nativeRolePlan:NativeRoleClockPlan;nativeProtectedVocalTimingBinding?:ProtectedVocalIdentity;nativeProtectedVocalTimingReceipt?:InitialProtectedVocalTimingReceipt;nativeSelectedVocalQuietArrangement?:QuietArrangementWitness;nativeSelectedVocalOutro?:SelectedVocalOutroWitness;nativePlanFingerprint:string;nativeBankFingerprint?:string|null;warnings?:string[];vocalRoleCoverage?:NativeVocalRoleCoverage;harmony?:NativeHarmonyEvidence;recommendedInstrumentAlternative?:NativeInstrumentAlternative&{nativePlanFingerprint:string};automaticVocalOutro?:AutomaticVocalOutroProof;recommendedBreakdownOpening?:NativeVocalBreakdownOpeningProof;recommendedDrumLeadIn?:NativeRhythmIntroSupport;recommendedVocalOutro?:NativeVocalOutroRecommendation;recommendedBackingRepeatCue?:NativeBackingRepeatCueRecommendation;backingRepeatActivity?:NativeBackingRepeatActivity;vocalRestReview?:NativeVocalRestReview};
 /** Do not propose a shorter, unavailable or stale alternative on the client.
  * The recommendation is only an invitation to compare an exact new render. */
 export function verifiedInstrumentAlternative(body:NativeAuditionPlanReply|null){
@@ -286,8 +291,27 @@ export function verifyNativeAuditionPlan(body:NativeAuditionPlanReply,payload:Re
   throw Error("The paired Bass and Instruments clock was not independently verified.");
  if(!nativeAuditionPlanMatchesChoices(body.nativeRolePlan,payload))
   throw Error("The plan returned different stem choices. Re-plan before auditioning.");
+ const binding=body.nativeProtectedVocalTimingBinding===undefined?null:parseProtectedVocalIdentity(body.nativeProtectedVocalTimingBinding);
+ if(body.nativeProtectedVocalTimingBinding!==undefined&&(!binding||binding.sourceId!==payload.vocalsSourceId||
+  payload.nativeVocalBankJobId!==undefined&&binding.separationJobId!==payload.nativeVocalBankJobId||!protectedVocalPlanGeometry(body.nativeRolePlan,binding)))throw Error("Local timing binding does not match the selected vocalist.");
+ if(Boolean(payload.nativeProtectedVocalTiming)!==Boolean(body.nativeProtectedVocalTimingReceipt)||
+  payload.nativeProtectedVocalTiming&&(!binding||!bindProtectedVocalTiming(payload.nativeProtectedVocalTiming,binding)))throw Error("The local vocal timing context changed. Re-plan first.");
  const {vocalRestReview:_onlyFromVerifiedRender,...verified}=body;
  return _onlyFromVerifiedRender!==undefined?verified:body;
+}
+/** Exact content-free opt-in digest check. The normal legacy response
+ * path does not require browser WebCrypto. */
+export async function verifyProtectedVocalTimingReply(plan:NativeAuditionPlanReply,payload:ReturnType<typeof nativeSourceAuditionPayload>){
+ const context=payload.nativeProtectedVocalTiming;
+ if(!context)return plan;
+ const binding=plan.nativeProtectedVocalTimingBinding,receipt=plan.nativeProtectedVocalTimingReceipt;
+ if(!binding||!receipt||!globalThis.crypto?.subtle)throw Error("Cannot verify local timing protection in this browser.");
+ const sha=async(v:unknown)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,"0")).join("");
+ const canonical=bindProtectedVocalTiming(context,binding);if(!canonical)throw Error("Local timing context does not match the selected bank.");
+ const expected=makeInitialProtectedVocalTimingReceipt(plan.nativeRolePlan,binding,canonical,await sha(canonical),await sha(plan.nativeRolePlan));
+ if(!expected||!protectedVocalInitialQuietProof(plan.nativeRolePlan,expected)||JSON.stringify(expected)!==JSON.stringify(receipt)||await sha(expected)!==plan.nativePlanFingerprint)
+  throw Error("The returned arrangement did not preserve the protected local timing context.");
+ return plan;
 }
 /** Validate the exact native API's canonical stereo PCM16 response before
  * enabling playback or save. Only read its 44-byte header; do not duplicate
@@ -340,7 +364,7 @@ export async function planAndRenderNativeAudition(input:{
  signal.throwIfAborted();
  const proposed=await post({action:"plan",...payload});
  await requireAuditionReply(proposed,"That native-clock candidate is unavailable.");
- const plan=verifyNativeAuditionPlan(await proposed.json(),payload);
+ const plan=await verifyProtectedVocalTimingReply(verifyNativeAuditionPlan(await proposed.json(),payload),payload);
  signal.throwIfAborted();onPlan?.(plan);
  signal.throwIfAborted();
  const rendered=await post({action:"render",...payload,nativePlanFingerprint:plan.nativePlanFingerprint});
