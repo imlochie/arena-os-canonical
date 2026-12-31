@@ -16,6 +16,7 @@ import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mj
 import { SESSION_CONTROLS_CASES,LIVE_STEM_TIMING_CASES,runBrowserAcceptanceMatrix } from "./waveyard-browser-acceptance-matrix.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
+const libraryFitCheckOnly = process.argv.includes("--library-fit-check-only");
 const pausedNextCueOnly=process.argv.includes("--paused-next-cue-only");
 const localVerifiedLifecycle=pausedNextCueOnly||process.argv.includes("--native-local-lifecycle")||process.argv.includes("--native-local-lifecycle-six");
 const localLifecycleDonor=process.argv.find(x=>x.startsWith("--native-local-donor="))?.split("=")[1]??"b";
@@ -175,6 +176,47 @@ let donorSwapSequence = 0;
 let failNextDonorRestore = false;
 const donorRestoreRequests = [];
 const types = ["vocals", "drums", "bass", "other",...(process.argv.includes("--poisoned-six-role")||exactInitialSix?["guitar","piano"]:[])];
+function liveFitAnalysis(startBeat, checksumLetter, assetPrefix) {
+  const beatGridMs = Array.from({ length: 45 }, (_, index) => index * 500);
+  const sourceChecksumSha256 = checksumLetter.repeat(64);
+  const stemActivity = types.map((stemType) => ({
+    stemType,
+    stemAssetId: `${assetPrefix}-${stemType}`,
+    separationJobId: `${assetPrefix}-job`,
+    stemChecksumSha256: "b".repeat(64),
+    sectionRmsDb: -20,
+    boundaryChanges: [],
+    beatTones: beatGridMs.slice(0, -1).map((_, index) => {
+      const phraseBeat = index - startBeat;
+      if (phraseBeat < 0 || phraseBeat >= 16) return null;
+      const note = ([0, 5, 9, 7][phraseBeat >> 2] + (stemType === "vocals" ? 4 : 0)) % 12;
+      return [-20, ...Array.from({ length: 12 }, (_, pitch) => pitch === note ? 255 : 0)];
+    }),
+  }));
+  const section = {
+    id: `${assetPrefix}-section-0`, sectionIndex: 0, startMs: 0, endMs: 22_000,
+    startBeatIndex: 0, endBeatIndex: 44, startBar: 1, endBar: 12,
+    label: "section", labelConfidence: 0.95, structuralConfidence: 0.95,
+    analysisEngine: "synthetic-fixture", analysisEngineVersion: "1",
+    sourceChecksumSha256,
+    passageFingerprint: {
+      startBeatIndex: 0, endBeatIndex: 44, sourceChecksumSha256,
+      stemActivity: { status: "measured", value: stemActivity },
+    },
+  };
+  const phraseStartMs = beatGridMs[startBeat] ?? 0;
+  return {
+    bpm: 120, bpmConfidence: 0.9, beatConfidence: 0.9, downbeatConfidence: 0.9,
+    keyConfidence: 0.9, musicalKey: "A minor", beatGridMs,
+    downbeatGridMs: beatGridMs.filter((_, index) => index % 4 === 0),
+    sectionOrdinalClock: { beatsMs: beatGridMs, confidence: 0.9, durationMs: 60_000, sourceChecksumSha256 },
+    vocalActivityStartsMs: [{ startMs: phraseStartMs, confidence: 0.95 }],
+    vocalActivityIntervals: [{ startMs: phraseStartMs, endMs: phraseStartMs + 7_500, confidence: 0.95 }],
+    voicedPhraseStartsMs: [{ startMs: phraseStartMs, confidence: 0.95 }],
+    voicedPhraseIntervals: [{ startMs: phraseStartMs, endMs: phraseStartMs + 7_500, confidence: 0.95 }],
+    sections: [section],
+  };
+}
 let parallelDonorResponses = null;
 const parallelDonorRequestOrder = [];
 const parallelDonorResponseOrder = [];
@@ -412,8 +454,8 @@ if (mashupEvaluationOnly) {
 const sourceOnlyTrack = { ...tracks[0], stems: [], playback: { kind: "source", assetIds: ["a-source"] } };
 const externalStemKeys = types.map(stem => {
   const key = `d-${stem}`;
-  assets.set(key, wav(4, 530 + types.indexOf(stem) * 40));
-  return { id: key, stemType: stem, engine: "synthetic-test", ...(timingOnly ? { durationSeconds: 4 } : {}) };
+  assets.set(key, wav(libraryFitCheckOnly ? 18 : 4, 530 + types.indexOf(stem) * 40));
+  return { id: key, stemType: stem, engine: "synthetic-test", ...((timingOnly || libraryFitCheckOnly) ? { durationSeconds: 18 } : {}) };
 });
 const webkitAudioFixtures = !exactInitialMode && engineName === "webkit" && mobileBrowserEmulation
   ? Object.fromEntries([...assets.entries()].map(([id, data]) => [
@@ -1384,14 +1426,21 @@ try {
           ? { status: "processing", reason: "Stem separation retry is running.", stage: "separating", progress: { percent: 8, phase: "1/4" } }
           : retryDonorRow.stemAvailability,
       },
-      { ...libraryRows[0], id: "d", title: "Test D", stemAvailability: { status: "separated", stemCount: 4, stemTypes: types }, studioProjectId: "fixture-project-d" },
+      { ...libraryRows[0], id: "d", title: "Test D", durationSeconds: 18,
+        ...(libraryFitCheckOnly ? { analysis: { bpm: 120, bpmConfidence: 0.9, beatConfidence: 0.9, musicalKey: "A minor", keyConfidence: 0.9 } } : {}),
+        stemAvailability: { status: "separated", stemCount: 4, stemTypes: types }, studioProjectId: "fixture-project-d" },
     ] } });
   });
   await context.route(/\/api\/library\/tracks\/d(?:\?.*)?$/, route => route.fulfill({ json: { track: {
     id: "d",
+    title: "Test D",
+    artist: "Synthetic fixture",
+    durationSeconds: 18,
     stems: externalStemKeys,
     analysis: null,
-  }, ...(timingOnly ? { sessionAnalysis: {
+  }, ...((timingOnly || libraryFitCheckOnly) ? { sessionAnalysis: libraryFitCheckOnly
+    ? liveFitAnalysis(16, "d", "d")
+    : {
     bpm: 120, bpmConfidence: 0.9, beatConfidence: null,
     vocalActivityStartsMs: [], vocalActivityIntervals: [], voicedPhraseStartsMs: [], voicedPhraseIntervals: [], sections: [],
   } } : {}) } }));
@@ -3286,6 +3335,7 @@ try {
     session.swaps = [];
     session.currentSessionTrackId = "a";
     session.positionSeconds = 0;
+    if (libraryFitCheckOnly) session.tracks[0].analysis = liveFitAnalysis(8, "a", "a");
     if(discoveryBankOnly){
       const measured=(id)=>({bpm:129.199,bpmConfidence:.677,beatConfidence:1,
         beatGridMs:Array.from({length:16},(_,i)=>Math.round(i*60000/129.199)),
@@ -3555,6 +3605,97 @@ try {
       );
     }, {required:types.length,exact:!!exactInitialMode&&!["unverified","optout","rate","key","fault"].includes(exactInitialMode)}, { timeout: 15_000 });
     const currentDeck = page.locator('[data-role="current"]');
+    if (libraryFitCheckOnly) {
+      const picker = page.getByTestId("open-live-swap-vocals");
+      await picker.click();
+      const fit = page.getByTestId("fit-passage-vocals-d");
+      await fit.waitFor();
+      assert.equal(await fit.isEnabled(), true, "a separated library donor with measured tempo must offer a contextual fit check");
+      const fitRequests = [];
+      const swapResponsePromise = page.waitForResponse(r =>
+        r.url().endsWith(`/api/library/sessions/${sessionId}/swaps`) && r.request().method() === "POST",
+        { timeout: 15_000 },
+      ).catch(() => null);
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname === "/api/library/tracks/d" || url.pathname.endsWith(`/api/library/sessions/${sessionId}/swaps`))
+          fitRequests.push({ method: request.method(), path: url.pathname, search: url.search, body: request.postDataJSON() });
+      });
+      await fit.click();
+      await page.waitForFunction(() => document.querySelector('[data-testid="fit-passage-vocals-d"]')?.getAttribute("aria-busy") !== "true", null, { timeout: 15_000 });
+      await page.waitForTimeout(200);
+      const fitUiState = await page.evaluate(() => ({
+        status: document.querySelector('[data-testid="session-status"]')?.textContent ?? null,
+        fitButton: document.querySelector('[data-testid="fit-passage-vocals-d"]')?.textContent ?? null,
+        pickerOpen: !!document.querySelector('[data-testid="live-swap-picker-vocals"]'),
+      }));
+      assert.ok(fitRequests.some(request => request.path === "/api/library/tracks/d" && request.method === "GET"
+        && request.search.includes("includeSessionAnalysis=true")), `library fit must fetch source analysis: ${JSON.stringify({ fitRequests, fitUiState })}`);
+      const swapRequest = fitRequests.find(request => request.path.endsWith(`/api/library/sessions/${sessionId}/swaps`) && request.method === "POST");
+      assert.ok(swapRequest, `verified library fit must save only after user acceptance: ${JSON.stringify({ fitRequests, fitUiState })}`);
+      const response = await swapResponsePromise;
+      assert.ok(response?.ok(), "the accepted contextual fit save must succeed");
+      const payload = swapRequest.body;
+      assert.equal(payload.stemType, "vocals");
+      assert.equal(payload.toTrackId, "d");
+      assert.equal(payload.toStemAssetId, "d-vocals");
+      assert.ok(Number.isFinite(payload.donorEntryOffsetMs) && payload.donorEntryOffsetMs > 0 && payload.donorEntryOffsetMs < 18_000);
+      assert.equal(payload.fittedStretchRatio, 1);
+      assert.ok(Number.isFinite(payload.passageShift));
+      assert.ok(Number.isFinite(payload.fittedGain) && payload.fittedGain > 0);
+      assert.ok(Number.isFinite(payload.atSeconds) && payload.atSeconds >= 0);
+      const drumPicker = page.getByTestId("open-live-swap-drums");
+      await drumPicker.click();
+      const drumFit = page.getByTestId("fit-passage-drums-d");
+      await drumFit.waitFor();
+      assert.equal(await drumFit.isEnabled(), true, "a separated library donor with measured drum evidence must offer a contextual fit check");
+      const drumRequests = [];
+      const drumListener = request => {
+        const url = new URL(request.url());
+        if (url.pathname === "/api/library/tracks/d" || url.pathname.endsWith(`/api/library/sessions/${sessionId}/swaps`))
+          drumRequests.push({ method: request.method(), path: url.pathname, search: url.search, body: request.postDataJSON() });
+      };
+      page.on("request", drumListener);
+      const drumResponsePromise = page.waitForResponse(r =>
+        r.url().endsWith(`/api/library/sessions/${sessionId}/swaps`) && r.request().method() === "POST",
+        { timeout: 15_000 },
+      ).catch(() => null);
+      await drumFit.click();
+      await page.waitForFunction(() => document.querySelector('[data-testid="fit-passage-drums-d"]')?.getAttribute("aria-busy") !== "true", null, { timeout: 15_000 });
+      const drumState = await page.evaluate(() => ({
+        status: document.querySelector('[data-testid="session-status"]')?.textContent ?? null,
+        fitButton: document.querySelector('[data-testid="fit-passage-drums-d"]')?.textContent ?? null,
+      }));
+      assert.ok(drumRequests.some(request => request.path === "/api/library/tracks/d" && request.method === "GET"
+        && request.search.includes("includeSessionAnalysis=true")), `drum fit must fetch source analysis: ${JSON.stringify({ drumRequests, drumState })}`);
+      const drumSwapRequest = drumRequests.find(request => request.path.endsWith(`/api/library/sessions/${sessionId}/swaps`) && request.method === "POST");
+      assert.ok(drumSwapRequest, `verified library drum fit must save only after user acceptance: ${JSON.stringify({ drumRequests, drumState })}`);
+      const drumResponse = await drumResponsePromise;
+      assert.ok(drumResponse?.ok(), "the accepted library drum fit save must succeed");
+      page.off("request", drumListener);
+      const drumPayload = drumSwapRequest.body;
+      assert.equal(drumPayload.stemType, "drums");
+      assert.equal(drumPayload.toTrackId, "d");
+      assert.equal(drumPayload.toStemAssetId, "d-drums");
+      assert.ok(Number.isFinite(drumPayload.donorEntryOffsetMs) && drumPayload.donorEntryOffsetMs > 0 && drumPayload.donorEntryOffsetMs < 18_000);
+      assert.equal(drumPayload.fittedStretchRatio, 1);
+      assert.ok(Number.isFinite(drumPayload.passageShift));
+      assert.ok(Number.isFinite(drumPayload.fittedGain) && drumPayload.fittedGain > 0);
+      assert.ok(Number.isFinite(drumPayload.atSeconds) && drumPayload.atSeconds >= 0);
+      assert.deepEqual(session.tracks.map(item => item.track.id), ["a", "b"], "checking a library donor must not add or reorder tracks");
+      assert.deepEqual(session.swaps.map(item => item.stemType).sort(), ["drums", "vocals"], "only the explicitly fitted roles are saved");
+      assert.ok(session.swaps.every(item => item.toTrackId === "d"));
+      assert.equal(session.positionSeconds, 0, "source fitting must not move the player");
+      assert.equal(await page.getByTestId("session-play").getAttribute("aria-pressed"), "false", "source fitting must not start playback");
+      console.log("LIBRARY_DONOR_CONTEXTUAL_FIT_PASS", JSON.stringify({
+        donorId: payload.toTrackId,
+        vocals: { sourceEntryMs: payload.donorEntryOffsetMs, leadCueSeconds: payload.atSeconds, stretchRatio: payload.fittedStretchRatio, pitchShift: payload.passageShift, gain: payload.fittedGain },
+        drums: { sourceEntryMs: drumPayload.donorEntryOffsetMs, leadCueSeconds: drumPayload.atSeconds, stretchRatio: drumPayload.fittedStretchRatio, pitchShift: drumPayload.passageShift, gain: drumPayload.fittedGain },
+      }));
+      await context.close();
+      await browser.close();
+      process.exit(0);
+    }
     if(transitionClockOnly){
       // Both source decks have measured beats, but only one has actual
       // downbeats. The production session must not invent incoming bar zero.
@@ -3730,7 +3871,7 @@ try {
       await context.close(); await browser.close(); process.exit(0);
     }else if(faultRecoveryMode){
       const {runNativeFaultRecovery}=await import("./waveyard-native-fault-acceptance.mjs");
-      const continueToEdit=await runNativeFaultRecovery({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},armRecoveryDelay:()=>{preflightReopenDelayArmed=true;},delayDonor:()=>{timedAssetId="b-vocals";timedAssetDelayMs=1200;},mode:faultRecoveryMode,session,sessionId});
+      const continueToEdit=await runNativeFaultRecovery({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},armRecoveryDelay:()=>{preflightReopenDelayArmed=true;},delayDonor:()=>{timedAssetId="b-vocals";timedAssetDelayMs=1200;},mode:faultRecoveryMode,session,sessionId,engineName});
       if(!continueToEdit){await context.close();await browser.close();process.exit(0);}
     }else if(exactInitialMode){
       const continueToEdit=await runExactInitialAcceptance({page,currentDeck,play,types,session,sessionId,assetRequestTrace,traceStart:exactTraceStart,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange:value=>{rejectRecoveryRange=value;},setSessionRateInPage,mode:exactInitialMode,mobileBrowserEmulation});

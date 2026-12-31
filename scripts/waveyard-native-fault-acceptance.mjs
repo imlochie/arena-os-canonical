@@ -4,9 +4,14 @@ import {synchronousExactWitness} from './waveyard-exact-initial-acceptance.mjs';
 // A diagnostic native clock report fault is not proof of decoded PCM fault.
 // The real generated waveforms play first; only the existing authority guard
 // may initiate the bounded local exact recovery. Never set the preference.
-export async function runNativeFaultRecovery({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange,armRecoveryDelay,delayDonor,mode,session,sessionId}){
+export async function runNativeFaultRecovery({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,setRejectRecoveryRange,armRecoveryDelay,delayDonor,mode,session,sessionId,engineName}){
  const pref=page.getByTestId('verified-original-clock'),prefValue=await page.evaluate(()=>localStorage.getItem('waveyard-exact-original-clock-v1'));
- assert.notEqual(prefValue,'1');if(mode!=='unverified'){await pref.waitFor();assert.equal(await pref.getAttribute('aria-pressed'),'false');}
+  const prefVisible=await pref.count()===1;
+  assert.notEqual(prefValue,'1');
+  // This explicit source-clock control is WebKit-only. Firefox still proves
+  // that ordinary native playback stays default-Off and recovers without it.
+  if(engineName==='webkit'){assert.ok(prefVisible);assert.equal(await pref.getAttribute('aria-pressed'),'false');}
+  else assert.equal(prefVisible,false);
  await play.click();await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute('aria-pressed')==='true'&&[...document.querySelectorAll('[data-role="current"] audio')].every(a=>!a.paused),null,{timeout:10000});
  const native=await capture();const audible=native.rows.filter(row=>row.every(x=>!x.paused&&x.rms>=.003&&x.gate===1&&x.t!==null));
  console.log('FAULT_RECOVERY_NATIVE_BASELINE',JSON.stringify({rows:native.rows}));
@@ -47,7 +52,8 @@ export async function runNativeFaultRecovery({page,currentDeck,play,types,assetR
  }
  if(mode==='refusal'||mode==='cancel'){
   if(mode==='refusal')assert.ok(assetRequestTrace.some(x=>x.nativeExactRange&&x.id==='a-other'&&x.responseStatus===422),'exact bound source refusal required');
-  const proof=await capture();assert.ok(proof.rows.every(row=>row.every(x=>x.paused&&x.rms<.001)),'cancelled/refused automatic retry must remain silent');assert.equal(await pref.getAttribute('aria-pressed'),'false');
+  const proof=await capture();assert.ok(proof.rows.every(row=>row.every(x=>x.paused&&x.rms<.001)),'cancelled/refused automatic retry must remain silent');
+  if(prefVisible)assert.equal(await pref.getAttribute('aria-pressed'),'false');
   setRejectRecoveryRange(false);const bufferBase=await page.evaluate(()=>window.audioProbe.buffers.length);await play.click();await shared();await verifySharedRecovery(Math.min(...start.initial)-.25,Math.max(...start.initial)+.25,undefined,bufferBase);console.log(`NATIVE_FAULT_${mode.toUpperCase()}_EXPLICIT_RETRY_PASS`);return false;
  }
  const cue=await verifySharedRecovery(Math.min(...start.initial)-.25,Math.max(...start.initial)+.25,undefined,start.bufferBase);
@@ -59,9 +65,9 @@ export async function runNativeFaultRecovery({page,currentDeck,play,types,assetR
   await page.waitForFunction(base=>window.audioProbe.buffers.slice(base).some(n=>n.buffer?.numberOfChannels<=2&&n.buffer?.duration>=7&&n.buffer?.duration<=9.5&&n.inputNode?.gain?.value>.03&&!(n.stopCount??0)),start.bufferBase,{timeout:15000});
   const donor=await page.evaluate(async(base)=>{
    const n=window.audioProbe.buffers.slice(base).find(n=>n.buffer?.numberOfChannels<=2&&n.buffer?.duration>=7&&n.buffer?.duration<=9.5&&n.inputNode?.gain?.value>.03&&!(n.stopCount??0));if(!n)throw Error('Missing live donor graph');const c=n.context,m=c.createAnalyser(),sink=c.createGain();m.fftSize=2048;sink.gain.value=0;n.inputNode.connect(m);m.connect(sink);sink.connect(c.destination);const rows=[];try{for(let i=0;i<8;i++){await new Promise(r=>setTimeout(r,40));const x=new Float32Array(2048);m.getFloatTimeDomainData(x);const rms=Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length),z=[];for(let j=1;j<x.length;j++)if(x[j-1]<=0&&x[j]>0)z.push(j-1-x[j-1]/(x[j]-x[j-1]));rows.push({rms,hz:(z.length-1)*c.sampleRate/(z.at(-1)-z[0]),gain:n.inputNode.gain.value});}return rows;}finally{n.inputNode.disconnect(m);m.disconnect();sink.disconnect();}
-  },start.bufferBase);console.log('NATIVE_FAULT_PENDING_DONOR_AUDIO',JSON.stringify(donor));assert.ok(donor.filter(r=>r.rms>=.003&&r.gain>.03&&r.hz>=210&&r.hz<=250).length>=6,'saved native-tempo fixture donor must be audibly present in its graph');assert.equal(session.swaps.find(x=>x.stemType==='vocals')?.toTrackId,'b');assert.equal(await pref.getAttribute('aria-pressed'),'false');console.log('NATIVE_FAULT_PENDING_DONOR_PASS');return false;
+  },start.bufferBase);console.log('NATIVE_FAULT_PENDING_DONOR_AUDIO',JSON.stringify(donor));assert.ok(donor.filter(r=>r.rms>=.003&&r.gain>.03&&r.hz>=210&&r.hz<=250).length>=6,'saved native-tempo fixture donor must be audibly present in its graph');assert.equal(session.swaps.find(x=>x.stemType==='vocals')?.toTrackId,'b');if(prefVisible)assert.equal(await pref.getAttribute('aria-pressed'),'false');console.log('NATIVE_FAULT_PENDING_DONOR_PASS');return false;
  }
- assert.equal(await pref.getAttribute('aria-pressed'),'false');assert.equal(await page.evaluate(()=>localStorage.getItem('waveyard-exact-original-clock-v1')),prefValue);
+ if(prefVisible)assert.equal(await pref.getAttribute('aria-pressed'),'false');assert.equal(await page.evaluate(()=>localStorage.getItem('waveyard-exact-original-clock-v1')),prefValue);
  assert.match(await currentDeck.getByTestId('native-pcm-status').innerText(),/Recovered from native stem clock disagreement/);
  const local=assetRequestTrace.filter(r=>r.nativeExactRange);assert.ok(local.length>types.length&&local.every(r=>r.range&&Number(r.range.split('-')[1])-Number(r.range.split('=')[1].split('-')[0])+1<=352800));
  const pausedSave=page.waitForResponse(response=>response.url().endsWith(`/api/library/sessions/${sessionId}/state`)&&response.request().method()==='PUT');await play.click();await pausedSave;await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute('aria-pressed')==='false');

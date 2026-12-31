@@ -211,6 +211,45 @@ test("passes AbortSignal and rejects cancellation without returning partial samp
   assert.equal(observedSignal, controller.signal);
 });
 
+test("canceled range cleanup handles a rejected stream cancellation", async () => {
+  const fixture = wavFixture(1, [1]);
+  const controller = new AbortController();
+  let cancelCalled = false;
+  let markReadStarted!: () => void;
+  const readStarted = new Promise<void>((resolve) => { markReadStarted = resolve; });
+  const reader = await openPcm16WavRangeReader("/audio.wav", {
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("Range") ?? "";
+      if (range === "bytes=0-43") return response(fixture.bytes.slice(0, 44), 0, 43, fixture.total);
+      const pending = response(new Uint8Array(), 44, 45, fixture.total);
+      Object.defineProperty(pending, "body", {
+        configurable: true,
+        value: {
+          getReader: () => ({
+            read: () => {
+              markReadStarted();
+              return new Promise<ReadableStreamReadResult<Uint8Array>>(() => {});
+            },
+            cancel: () => {
+              cancelCalled = true;
+              return Promise.reject(new DOMException("stream cleanup rejected", "AbortError"));
+            },
+            releaseLock: () => {},
+          }),
+        },
+      });
+      return pending;
+    }) as typeof fetch,
+  });
+
+  const pending = reader.readFrames({ startFrame: 0, frameCount: 1 }, { signal: controller.signal });
+  await readStarted;
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(cancelCalled, true);
+});
+
 test("rejects oversized bodies and never performs a whole-file/unbounded read", async () => {
   const fixture = wavFixture(1, [1, 2, 3, 4]);
   const requests: string[] = [];

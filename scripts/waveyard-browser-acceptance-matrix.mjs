@@ -7,6 +7,7 @@ export const SESSION_CONTROLS_CASES=Object.freeze([
   ["webkit","--transition-clock-only"],
   ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
   ["chromium","--discovery-bank-only"],
+  ["chromium","--library-fit-check-only"],
   ["webkit","--protected-vocal-timing-only"],
   ["webkit","--paused-next-cue-only"],
 ].map(Object.freeze));

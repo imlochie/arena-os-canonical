@@ -224,6 +224,8 @@ type DonorEntryAnalysisEvidence = {
   vocalStemDurationMs: number | null;
 };
 
+type FitPassageDonor = Pick<SessionTrackItem, "track" | "stems" | "analysis">;
+
 function measuredVocalStemDurationMs(
   stems: readonly { stemType: string; durationSeconds: number }[] | undefined,
 ): number | null {
@@ -2495,8 +2497,12 @@ export default function SessionExperience({
   const studioHandoffInFlight = useRef(false);
   const liveSwapWarmupsRef = useRef(new Map<string, Promise<void>>());
   const donorAnalysisRequestsRef = useRef(new Map<string, Promise<DonorEntryAnalysisEvidence>>());
+  const donorFitDetailsRef = useRef(new Map<string, Promise<FitPassageDonor>>());
+  const fitPassageRequestRef = useRef(0);
   useEffect(() => {
     donorAnalysisRequestsRef.current.clear();
+    donorFitDetailsRef.current.clear();
+    fitPassageRequestRef.current++;
   }, [sessionId]);
   const [warmingLiveSwap, setWarmingLiveSwap] = useState<{
     key: string;
@@ -6389,7 +6395,7 @@ export default function SessionExperience({
       && canLayerAtCue
       && currentSwapSetup.tempoMasterRate === 1
       && playbackRate === 1 && currentKeyShift === 0 && !recipientTempo.corrected;
-    const passageTempo = (donor: SessionTrackItem) => {
+    const passageTempo = (donor: FitPassageDonor) => {
       const tempo = tempoForTrack(donor.track.id, donor.analysis, manualTempoCorrections);
       const ratio = liveStemTempoStretchRatio(recipientTempo.bpm, tempo.bpm, {
         vocalPulseGrids: vocalPulseGrids(stemType, recipientTempo, tempo),
@@ -6397,6 +6403,62 @@ export default function SessionExperience({
         recipientBeatConfidence: recipientTempo.beatConfidence, donorBeatConfidence: tempo.beatConfidence,
       });
       return { tempo, ratio: tempo.corrected ? null : ratio };
+    };
+    const loadFitPassageDonor = async (donorId: string): Promise<FitPassageDonor> => {
+      const sessionDonor = donors.find((item) => item.track.id === donorId);
+      if (sessionDonor) return sessionDonor;
+      const savedSwap = session.swaps.find((item) => item.toTrackId === donorId && item.stemType === stemType);
+      const savedDonor = savedSwap?.donorTrack;
+
+      let request = donorFitDetailsRef.current.get(donorId);
+      if (!request) {
+        request = fetch(`/api/library/tracks/${encodeURIComponent(donorId)}?includeSessionAnalysis=true`, {
+          cache: "no-store",
+        }).then(async (response): Promise<FitPassageDonor> => {
+          if (!response.ok) throw new Error(`Could not load this donor's source-verified fit data (${response.status}).`);
+          const body = await response.json() as {
+            track?: {
+              id: string;
+              title: string;
+              artist: string;
+              durationSeconds: number;
+              stems?: SessionTrackItem["stems"];
+            };
+            sessionAnalysis?: unknown;
+          };
+          const track = body.track;
+          if (!track || track.id !== donorId || !Array.isArray(track.stems)
+            || !Number.isFinite(track.durationSeconds) || track.durationSeconds <= 0
+            || !track.stems.some((stem) => stem.stemType === stemType)) {
+            throw new Error("This library track has no current selected stem for this role.");
+          }
+          return {
+            track: { id: track.id, title: track.title, artist: track.artist, durationSeconds: track.durationSeconds },
+            stems: track.stems,
+            analysis: body.sessionAnalysis && typeof body.sessionAnalysis === "object"
+              ? body.sessionAnalysis as SessionTrackAnalysis
+              : null,
+          };
+        });
+        donorFitDetailsRef.current.set(donorId, request);
+      }
+      try {
+        const detail = await request;
+        if (savedDonor) {
+          const savedStem = savedDonor.stems.find((stem) => stem.stemType === stemType);
+          const currentStem = detail.stems.find((stem) => stem.stemType === stemType);
+          if (!savedStem || !currentStem || savedSwap?.toStemAssetId !== savedStem.id || currentStem.id !== savedStem.id) {
+            throw new Error("The saved donor stem no longer matches the current selected asset. Your blend is unchanged.");
+          }
+          return {
+            ...detail,
+            stems: savedDonor.stems.map((stem) => ({ ...stem, engine: stem.engine ?? "unknown" })),
+          };
+        }
+        return detail;
+      } finally {
+        if (donorFitDetailsRef.current.get(donorId) === request) donorFitDetailsRef.current.delete(donorId);
+      }
     };
     const instrumentalWarmupDonor = ["drums", "bass", "other"].includes(stemType) && openSwapStem === stemType
       && fitAvailable && currentItem.analysis?.sections?.length
@@ -6408,7 +6470,7 @@ export default function SessionExperience({
           && passageTempo(donor).ratio !== null;
       })
       : undefined;
-    const drumFitAt = (donor: SessionTrackItem, nowMs: number, priorOffsetMs?: number) => {
+    const drumFitAt = (donor: FitPassageDonor, nowMs: number, priorOffsetMs?: number) => {
       const host = strictSectionAnalysis(currentItem.analysis);
       const guest = strictSectionAnalysis(donor.analysis);
       const donorDrums = donor.stems.find((stem) => stem.stemType === "drums");
@@ -6470,14 +6532,34 @@ export default function SessionExperience({
     ) => {
       setLaterInstrumentFit(null);
       const clickedAt = performance.now();
-      const donor = donors.find((item) => item.track.id === donorId);
+      const fitRequest = ++fitPassageRequestRef.current;
+      let donor: FitPassageDonor;
+      try {
+        donor = await loadFitPassageDonor(donorId);
+      } catch (error) {
+        if (fitRequest === fitPassageRequestRef.current) {
+          setStatus(error instanceof Error ? error.message : "Could not load current donor fit evidence.");
+        }
+        return false;
+      }
+      if (fitRequest !== fitPassageRequestRef.current
+        || activeDeckRef.current !== activeDeck
+        || sessionRef.current?.id !== session.id
+        || decksRef.current[activeDeck]?.itemId !== currentItem.id) return false;
       const deck = decksRef.current[activeDeck];
       const host = strictSectionAnalysis(currentItem.analysis);
-      const guest = strictSectionAnalysis(donor?.analysis);
-      const incoming = donor?.stems.find((s) => s.stemType === stemType);
+      const guest = strictSectionAnalysis(donor.analysis);
+      const incoming = donor.stems.find((s) => s.stemType === stemType);
       const source = currentItem.stems.find((s) => s.stemType === stemType);
-      if (!donor || !host || !guest || deck?.itemId !== currentItem.id || !deck.hasStemChannels
-        || !source || !incoming || !fitAvailable
+      if (!host) {
+        setStatus("The current lead has no source-verified passage evidence for this fit. Your blend is unchanged.");
+        return false;
+      }
+      if (!guest) {
+        setStatus("This donor has no current source-verified passage evidence. Your blend is unchanged.");
+        return false;
+      }
+      if (deck?.itemId !== currentItem.id || !deck.hasStemChannels || !source || !incoming || !fitAvailable
         || (searchLater && (stemType !== "vocals" || deck.transport.playing))) return false;
       const { tempo: donorTempo, ratio } = passageTempo(donor);
       if (ratio === null) return false;
@@ -6786,6 +6868,7 @@ export default function SessionExperience({
         pending={pendingSwap !== undefined}
         busy={savingSwapKeys.has(`${currentItem.id}:${stemType}`)}
         onToggle={() => {
+          fitPassageRequestRef.current++;
           setLaterInstrumentFit(null);
           vocalChoiceRef.current++;
           if (openSwapStem !== stemType && stemType === "vocals") {
@@ -6823,6 +6906,7 @@ export default function SessionExperience({
         }}
         onClose={() => {
           vocalChoiceRef.current++;
+          fitPassageRequestRef.current++;
           setOpenSwapStem(null);
         }}
         onWarm={(donorId) => {
@@ -6864,7 +6948,7 @@ export default function SessionExperience({
         instrumentalFitWarmup={instrumentalWarmupDonor
           ? { donorId: instrumentalWarmupDonor.track.id, prepare: prepareInstrumentalFit }
           : undefined}
-        passageDonors={donors.filter((d) => d.analysis?.sections?.length).map((d) => d.track.id)}
+        passageDonors={candidates.map((candidate) => candidate.id)}
         onPrefetch={(donorId) => prefetchLiveSwapAsset(stemType, donorId)}
         onGetEntryCandidates={getEntryCandidates}
         onResolvePreviewAsset={resolveLiveSwapPreviewAsset}

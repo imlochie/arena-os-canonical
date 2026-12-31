@@ -49,6 +49,11 @@ function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw abortError();
 }
 
+function discardResponseBody(response: Response) {
+  const cancellation = response.body?.cancel();
+  if (cancellation) void cancellation.catch(() => {});
+}
+
 function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   throwIfAborted(signal);
   if (!signal) return promise;
@@ -97,7 +102,7 @@ async function readExactBody(
       offset += chunk.byteLength;
     }
   } catch (error) {
-    void reader.cancel(error);
+    void reader.cancel(error).catch(() => {});
     throw error;
   } finally {
     reader.releaseLock();
@@ -124,10 +129,10 @@ async function fetchRange(
   );
   throwIfAborted(signal);
   if (response.status !== 206) {
-    void response.body?.cancel();
+    discardResponseBody(response);
     throw new Error(`PCM16 WAV range request expected HTTP 206, received ${response.status}.`);
   }
-  if(nativeRecoveryBinding!==undefined&&response.headers.get("X-Waveyard-Native-Recovery")!==nativeRecoveryBinding){void response.body?.cancel();throw new Error("Native recovery source identity changed.");}
+  if(nativeRecoveryBinding!==undefined&&response.headers.get("X-Waveyard-Native-Recovery")!==nativeRecoveryBinding){discardResponseBody(response);throw new Error("Native recovery source identity changed.");}
   const contentRange = parseHttpContentRange(response.headers.get("Content-Range"));
   if (
     !contentRange ||
@@ -135,7 +140,7 @@ async function fetchRange(
     contentRange.end !== end ||
     (totalExpected !== null && contentRange.total !== totalExpected)
   ) {
-    void response.body?.cancel();
+    discardResponseBody(response);
     throw new Error("PCM16 WAV range response has inconsistent Content-Range metadata.");
   }
   return {

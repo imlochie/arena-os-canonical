@@ -402,6 +402,7 @@ export default function LiveStemSwapPicker({
   const [entryVocalTimingNote, setEntryVocalTimingNote] = useState<string | null>(null);
   const [entrySections, setEntrySections] = useState<LiveStemEntryReviewEvidence["sections"]>(null);
   const [entryCandidatesLoading, setEntryCandidatesLoading] = useState(false);
+  const [fittingPassageDonorId, setFittingPassageDonorId] = useState<string | null>(null);
   const [entryCandidatesError, setEntryCandidatesError] = useState<string | null>(null);
   const [selectedEntryIndex, setSelectedEntryIndex] = useState(0);
   const [manualEntryMs, setManualEntryMs] = useState(0);
@@ -828,6 +829,16 @@ export default function LiveStemSwapPicker({
     onClose();
     focusSwapTrigger();
   };
+  const checkAndFitPassage = async (donorId: string, alternative: boolean, searchLater = false) => {
+    if (!onFitPassage || fittingPassageDonorId !== null) return;
+    stopEntryPreview();
+    setFittingPassageDonorId(donorId);
+    try {
+      if (await onFitPassage(donorId, alternative, searchLater)) closeAndReturnFocus();
+    } finally {
+      setFittingPassageDonorId(null);
+    }
+  };
   const snapStagedDonorEntry = (
     points: readonly { startMs: number }[] | null | undefined,
     description: string,
@@ -951,13 +962,11 @@ export default function LiveStemSwapPicker({
         </button>
         {onFitPassage && passageDonors?.includes(candidate.id) && (
           <button type="button" className="wy-vocal-entry-compare"
-            disabled={tempoMatchUnavailable || busy || pending}
+            disabled={tempoMatchUnavailable || busy || pending || fittingPassageDonorId !== null}
+            aria-busy={fittingPassageDonorId === candidate.id}
             data-testid={`fit-passage-${stemType}-${candidate.id}`}
-            onClick={async () => {
-              stopEntryPreview();
-              if (await onFitPassage(candidate.id, selected)) closeAndReturnFocus();
-            }}>
-            {selected ? "Try another passage" : !currentPlaying ? "Fit at this cue" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
+            onClick={() => void checkAndFitPassage(candidate.id, selected)}>
+            {fittingPassageDonorId === candidate.id ? "Checking source fit…" : selected ? "Try another passage" : !currentPlaying ? "Fit at this cue" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
           </button>
         )}
         {suggestedFitCue?.donorId === candidate.id && !currentPlaying && (
@@ -969,12 +978,9 @@ export default function LiveStemSwapPicker({
         )}
         {stemType === "vocals" && !currentPlaying && onFitPassage && passageDonors?.includes(candidate.id) && (
           <button type="button" className="wy-vocal-entry-compare"
-            disabled={tempoMatchUnavailable || busy || pending}
+            disabled={tempoMatchUnavailable || busy || pending || fittingPassageDonorId !== null}
             data-testid={`fit-next-vocal-${candidate.id}`}
-            onClick={async () => {
-              stopEntryPreview();
-              if (await onFitPassage(candidate.id, selected, true)) closeAndReturnFocus();
-            }}>
+            onClick={() => void checkAndFitPassage(candidate.id, selected, true)}>
             Fit vocal within next minute
           </button>
         )}
