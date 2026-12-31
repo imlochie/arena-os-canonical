@@ -2730,3 +2730,33 @@ predeclared ±150 ms neighborhoods; outside those neighborhoods all
 source change can survive ordinary arrangement and export without changing
 the rest of the accepted musical performance. It is optional, not a new
 automatic selection or a listener-rated improvement.
+
+### EXP-063 — rank measured drum texture continuously for audition
+
+The existing drum tie-break used broad “closer/contrasting” thresholds; an
+evaluation note reported no “closer” winners across six exact profiles and
+15 cross-song pairs. The existing ranker now uses a normalized source-time
+distance from the currently selected drum role, combining event-rate,
+active-fraction, relative-band-level and inter-event-gap differences over the
+full track and four quarters. It remains a tie-break inside existing
+key/tempo tiers. The UI allows closer, more contrasting or unsorted
+audition order; unknown and stale profiles remain visible and do not supply
+measurements. This does not infer pocket, percussion complement, bass or
+harmonic fit, vocal phrasing, song compatibility or quality.
+
+The same synthetic frozen candidate fixtures re-ranked when the active drum
+profile changed, while vocal/backing focus and existing compatibility tiers
+remained unchanged. Exact-profile UI verification in Chromium used generated
+receipts and did not start playback or alter the queue. Nineteen focused tests
+and the ArenaForge typecheck passed. In a fixed generated two-candidate pool,
+the prior broad classifier called both candidates “contrasting” and kept
+their input order; the continuous distance moved the nearer of those two
+ahead without changing either key/tempo tier. This demonstrates the order
+change in the algorithm, not a better musical choice. The current development database had no
+exact selected-drum profile jobs. An offline measurement of the locally
+supplied 355.65-second Radiohead and 556.94-second Tame Impala Stem.fm drum
+exports produced a descriptive distance of 0.259 (0 means closer, 1 more
+different); both still fall in the previous broad “contrasting” class. Those
+exports are not Waveyard-bound receipts and did not enter the app ranker or
+any arrangement. This is numerical feature evidence, not an independent
+musical judgment, production playback, a 15-pair rerun or parity evidence.

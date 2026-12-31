@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {boundDiscoveryDrumTexture,completeDiscoveryDrumBank,describeDiscoveryDrumTexture,discoveryDrumTextureFromMetadata,type DiscoveryDrumTextureEvidence} from "./discovery-drum-texture";
+import {boundDiscoveryDrumTexture,completeDiscoveryDrumBank,describeDiscoveryDrumTexture,discoveryDrumTextureDistance,discoveryDrumTextureFromMetadata,type DiscoveryDrumTextureEvidence} from "./discovery-drum-texture";
 import {discoverySourceEvidence,rankCamelotDiscovery} from "./camelot-wheel";
 const band=(rate:number,rmsDb:number,activeFraction=.15)=>({eventsPerSecond:rate,rmsDb,peakDb:rmsDb+12,activeFraction});
 const profile=(id:string,low=1.5,body=1.2,high=1.4,delta=0):DiscoveryDrumTextureEvidence=>{
@@ -25,14 +25,43 @@ test("drum texture receipt binds canonical selected source, exact job, engine, m
  assert(!completeDiscoveryDrumBank([...roles,{stemType:"guitar",engine:"demucs"}]));
 });
 test("texture contrast is relative and ignores silent low-evidence bands",()=>{
- const near=profile("near",1.4,1.2,1.5,5),contrast=profile("contrast",.4,1.2,1.4);
+ const near=profile("near",1.4,1.2,1.5,5),gainOnly=profile("gain-only",1.5,1.2,1.4,5),contrast=profile("contrast",.4,1.2,1.4);
  assert.equal(describeDiscoveryDrumTexture(e,near).relation,"closer","uniform gain is not a texture improvement");
+ assert.equal(discoveryDrumTextureDistance(e,gainOnly),0,"uniform gain leaves relative texture unchanged");
+  assert.ok(discoveryDrumTextureDistance(e,contrast)!>0);
  assert.equal(describeDiscoveryDrumTexture(e,contrast).relation,"contrasting");
  const sparse=profile("sparse");sparse.full.low={...sparse.full.low,peakDb:-60,rmsDb:-80};
  assert.equal(describeDiscoveryDrumTexture(e,sparse).relation,"unknown");
  const uncertain=profile("unstable");uncertain.quarters[1]!.body={...uncertain.quarters[1]!.body,peakDb:-65};uncertain.quarters[2]!.body={...uncertain.quarters[2]!.body,peakDb:-65};
  assert.equal(describeDiscoveryDrumTexture(e,uncertain).relation,"unknown");
  assert.equal(describeDiscoveryDrumTexture(null,near).relation,"unknown");
+});
+test("continuous distance distinguishes quarter texture even when whole-track averages match",()=>{
+ const lead=profile("lead"),sameAverage=profile("same-average"),changedQuarter=profile("changed-quarter");
+ const vary=(target:DiscoveryDrumTextureEvidence,quarter:number,rate:number)=>{
+  target.quarters[quarter]!.low={...target.quarters[quarter]!.low,eventsPerSecond:rate};
+ };
+ vary(lead,0,2.4);vary(lead,1,.6);
+ vary(sameAverage,0,2.4);vary(sameAverage,1,.6);
+ vary(changedQuarter,0,.6);vary(changedQuarter,1,2.4);
+ assert.deepEqual(sameAverage.full,changedQuarter.full);
+ assert.notEqual(discoveryDrumTextureDistance(lead,sameAverage),discoveryDrumTextureDistance(lead,changedQuarter));
+ assert.equal(discoveryDrumTextureDistance(null,sameAverage),null);
+});
+test("continuous distance breaks old broad-category ties without changing musical tiers",()=>{
+ const nearer=profile("nearer-but-contrasting",.95,1.2,1.4),farther=profile("farther",.4,1.2,1.4);
+ assert.equal(describeDiscoveryDrumTexture(e,nearer).relation,"contrasting");
+ assert.equal(describeDiscoveryDrumTexture(e,farther).relation,"contrasting");
+ const rows=[farther,nearer].map((drumTexture,id)=>({id:String(id),title:String(id),artist:"",key:"A minor",keyConfidence:.9,bpm:120,bpmConfidence:.9,drumTexture}));
+ const legacyOrder=[...rows].sort((a,b)=>{
+  const x=describeDiscoveryDrumTexture(e,a.drumTexture).relation,y=describeDiscoveryDrumTexture(e,b.drumTexture).relation;
+  return x===y?0:x==="closer"?-1:1;
+ }).map(x=>x.drumTexture.stemAssetId);
+ const current=rankCamelotDiscovery({lead:{key:"A minor",keyConfidence:.9,bpm:120,bpmConfidence:.9,drumTexture:e},tracks:rows,chosenCode:null,roleFocus:"drums"});
+ assert.deepEqual(legacyOrder,["farther","nearer-but-contrasting"]);
+ assert.deepEqual(current.map(x=>x.drumTexture.stemAssetId),["nearer-but-contrasting","farther"]);
+ assert.deepEqual(current.map(x=>x.tempo),["close","close"]);
+ assert.deepEqual(current.map(x=>x.harmonic),["supported","supported"]);
 });
 test("explicit drum focus ranks closer measured source texture inside existing musical tier; unknown active bank leaves order unchanged",()=>{
  const raw={musicalKey:"A minor",keyConfidence:.9,bpm:120,bpmConfidence:.9,drumTextureProfile:e};
@@ -44,10 +73,14 @@ test("explicit drum focus ranks closer measured source texture inside existing m
  const rows=[candidate("contrast",120,profile("contrast",.4,1.2,1.4)),candidate("unknown"),candidate("near",120,profile("near",1.4,1.2,1.5)),candidate("faster",142,profile("fast")),candidate("outside",120,e,"C# major")];
  assert.deepEqual(rankCamelotDiscovery({lead,tracks:rows,chosenCode:null}).map(r=>r.id),["contrast","unknown","near","faster"]);
  const focused=rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"drums"});
- assert.deepEqual(focused.map(r=>r.id),["near","contrast","unknown","faster"]);
+  assert.deepEqual(focused.map(r=>r.id),["near","contrast","unknown","faster"]);
  assert.deepEqual(focused.slice(0,3).map(r=>r.drumTextureRelation),["closer","contrasting","unknown"]);
  assert.match(focused[0]!.drumTextureLabel??"",/events\/s.*relative to strongest band/);
  assert.deepEqual(rankCamelotDiscovery({lead:{...lead,drumTexture:null},tracks:rows,chosenCode:null,roleFocus:"drums"}).map(r=>r.id),["contrast","unknown","near","faster"]);
+  const contrast=rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"drums",drumTextureDirection:"contrast"});
+  assert.deepEqual(contrast.map(r=>r.id),["contrast","near","unknown","faster"]);
+  const none=rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"drums",drumTextureDirection:"none"});
+  assert.deepEqual(none.map(r=>r.id),["contrast","unknown","near","faster"]);
 });
 
 test("default contextual ordering changes with exact selected drum source, never changes compatibility tiers",()=>{
@@ -64,14 +97,14 @@ test("default contextual ordering changes with exact selected drum source, never
  const base=rankCamelotDiscovery({lead,tracks:rows,chosenCode:null});
  const fixedOrder=base.map(r=>r.id);
  const rankedA=rank(),rankedB=rank({...args,lead:{...lead,drumTexture:b}});
- assert.deepEqual(rankedA.map(r=>r.id),["a","unknown","b","invalid","stale","wrong-source","partial-identity","unconfirmed-identity","different-tier"]);
- assert.deepEqual(rankedB.map(r=>r.id),["b","unknown","invalid","stale","wrong-source","partial-identity","unconfirmed-identity","a","different-tier"]);
+  assert.deepEqual(rankedA.map(r=>r.id),["a","b","unknown","invalid","stale","wrong-source","partial-identity","unconfirmed-identity","different-tier"]);
+  assert.deepEqual(rankedB.map(r=>r.id),["b","a","unknown","invalid","stale","wrong-source","partial-identity","unconfirmed-identity","different-tier"]);
  for(const result of [rankedA,rankedB]){
   assert.deepEqual([...result.map(r=>r.id)].sort(),[...fixedOrder].sort());
   for(const row of result){const original=base.find(r=>r.id===row.id)!;assert.equal(row.tempo,original.tempo);assert.equal(row.harmonic,original.harmonic);assert.equal(row.keyLabel,original.keyLabel);assert.equal(row.tempoLabel,original.tempoLabel);}
  }
- assert.match(rankedA[0]!.contextualTextureLabel??"",/selected drum character.*source-time texture only/);
- assert.equal(rankedA.find(r=>r.id==="b")!.contextualTextureLabel,undefined);
+  assert.match(rankedA[0]!.contextualTextureLabel??"",/distance .*lower is closer/);
+  assert.ok(rankedA.find(r=>r.id==="b")!.contextualTextureDistance!>rankedA[0]!.contextualTextureDistance!);
  assert.equal(rankedA.find(r=>r.id==="unknown")!.contextualTextureLabel,undefined);
  assert.equal(rankedA.find(r=>r.id==="invalid")!.contextualTextureLabel,undefined);
  assert.equal(rankedA.find(r=>r.id==="partial-identity")!.contextualTextureLabel,undefined);

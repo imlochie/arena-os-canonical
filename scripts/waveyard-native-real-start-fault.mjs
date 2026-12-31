@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { summarizeGeneratedNativeStartup } from "./waveyard-native-startup-trace-summary.mjs";
 import {synchronousExactWitness} from "./waveyard-exact-initial-acceptance.mjs";
+import {classifyNativeStartupFault} from "./waveyard-native-startup-fault-classification.mjs";
 
 let diagnosticSequence = 0;
 
@@ -127,15 +128,16 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
   const bad=[...new Set([...fullBad,...partialBad])].sort((a,b)=>a.at-b.at).reduce((a,r)=>!a.length||r.marks.every((m,i)=>m.context-a.at(-1).marks[i].context>=1024/m.rate)?[...a,r]:a,[]);
   const good=full.filter(r=>phaseSpread(r)<=.075&&r.marks.every(m=>Math.abs(lead(m))<=.075));
   console.log("ACTUAL_NATIVE_START_CLASSIFICATION",JSON.stringify({nativeRows:initialNative.length,fullRows:full.length,badRows:bad.length,goodRows:good.length,firstStop:firstStop?.at??null,firstFetch:Number.isFinite(firstFetch)?firstFetch:null}));
-  // The native origin guard may stop before two full PCM windows. Independent
-  // prior generated baseline evidence showed the actual PCM ahead ~1s in 157
-  // disjoint bad windows (same fixture, browser and ordinary path). This
-  // corrected run must still observe a real impossible DOM origin (native
-  // descriptor, no alteration) before the first pause. Elapsed since user
-  // dispatch is deliberately *larger* than elapsed since actual native Play.
+  // A startup fault can be either an impossible source origin or a measured
+  // cross-lane PCM split. Requiring the former alone mislabeled the latter as
+  // noncoverage even when the bank had already produced repeated bad windows.
+  // Elapsed since user dispatch is deliberately larger than elapsed since
+  // actual native Play when checking an impossible origin.
   const firstPause=trace.calls.find(c=>c.name==="pause"&&c.at>firstNativeDispatch);
   const reportedImpossible=firstPause?initialNative.filter(r=>r.at<=firstPause.at&&r.marks.every(m=>m.ready>=2&&!m.seeking&&!m.ended&&Number.isFinite(m.dom)
     &&m.dom>requestedCue+Math.max((r.at-trace.click)/1000,m.context-m.play.context)+.15)):[];
+  const startupFault=classifyNativeStartupFault({reportedImpossibleCount:reportedImpossible.length,badRows:bad,firstPauseAt:firstPause?.at});
+  const firstFaultAt=startupFault==="impossible-source-origin"?reportedImpossible[0]?.at:bad.find(r=>r.at<=firstPause?.at)?.at;
   // The hosted runner clips each raw trace line. Persist a separate bounded,
   // generated-only summary BEFORE the unchanged strict coverage assertions,
   // including the missing/partial pre-stop cases that need diagnosis most.
@@ -171,17 +173,22 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
     return {kind:"healthyNative",cue:requestedCue,faultCoverage:false};
   }
   assert.ok(firstPause,"actual native startup fault never stopped the bank");
-  assert.ok(reportedImpossible.length>0,"NONCOVERAGE: no independently observed impossible native origin before pause; do not claim generated baseline reproduced");
-  assert.ok(!good.some(r=>r.at<reportedImpossible[0].at),"NONCOVERAGE: previously corroborated opening; not a cue-zero startup fault");
+  assert.ok(startupFault,"NONCOVERAGE: no impossible source origin or repeated independent PCM clock-split evidence before pause");
+  assert.ok(!good.some(r=>r.at<firstFaultAt),"NONCOVERAGE: a previously corroborated opening makes this a later clock fault, not a startup fault");
   assert.ok(trace.calls.filter(c=>c.at>firstNativeDispatch).every(c=>c.name==="pause"),"native origin failure must not seek, load or restart native decoders");
-  console.log("ACTUAL_NATIVE_START_IMPOSSIBLE_REPORT",JSON.stringify({first:reportedImpossible[0],firstPause,pcmBadWindows:bad.length}));
+  console.log("ACTUAL_NATIVE_START_FAULT_CLASSIFIED",JSON.stringify({cause:startupFault,firstImpossible:reportedImpossible[0]??null,firstMeasuredBad:bad.find(r=>r.at<=firstPause.at)??null,firstPause,pcmBadWindows:bad.length}));
   // This intentionally fails if the DOM guard does not recognize a physical
   // source skip. We must never treat unanimous wrong DOM as safe progress.
   assert.ok(firstStop||trace.requests[0]?.row.marks.every(m=>m.paused&&m.gate===0),"physical fault must trigger existing strict stop, not continue silently");
   if(mode==="unverified"){
     assert.equal(trace.requests.length,0);assert.equal(assetRequestTrace.filter(r=>r.nativeExactRange).length,0);
-    assert.ok(firstStop,"unknown local capability must show the strict refusal");
     const quiet=await capture();assert.ok(quiet.rows.every(row=>row.every(m=>m.paused&&m.rms<.001)));
+    const refusal=await page.evaluate(()=>({button:document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")??null,
+      pcm:document.querySelector('[data-testid="native-pcm-status"]')?.dataset.clock??null,
+      text:[...document.querySelectorAll('[role="alert"]')].map(n=>n.textContent??"").concat(document.querySelector('[data-testid="session-status"]')?.textContent??"")}));
+    assert.ok(refusal.button==="false"&&refusal.pcm===null,
+      "without verified local PCM, the player must remain stopped instead of inventing a source clock");
+    assert.ok(refusal.text.some(s=>/clock|stem/i.test(s)),"fail-closed refusal must be visible to the user");
     console.log("ACTUAL_NATIVE_START_UNVERIFIED_FAIL_CLOSED_PASS");return;
   }
   assert.ok(trace.requests.length>0,"strict real startup fault did not start automatic exact recovery");

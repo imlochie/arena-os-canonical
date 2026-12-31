@@ -1,4 +1,4 @@
-import {boundSelectedDrumTextureProfile,type SelectedDrumTextureProfile} from "../studio/selected-drum-texture-profile";
+import {boundSelectedDrumTextureProfile,type SelectedDrumTextureProfile,type SourceDrumQuarter} from "../studio/selected-drum-texture-profile";
 
 /** A compact, source-clock measurement of exactly one selected separated
  * drum lane. It is not a metrical analysis or a claim of drum quality. */
@@ -52,6 +52,30 @@ const informative=(p:DiscoveryDrumTextureEvidence,b:typeof bands[number])=>{
  return useful(p.full[b])&&p.quarters.filter(q=>useful(q[b])).length>=3;
 };
 export const discoveryDrumTextureComparable=(p:DiscoveryDrumTextureEvidence|null|undefined)=>!!p&&bands.every(b=>informative(p,b));
+const usefulQuarterBand=(v:SourceDrumQuarter[keyof SourceDrumQuarter])=>v.peakDb>=-35&&v.eventsPerSecond>=.15&&v.activeFraction>=.02;
+const bounded=(value:number)=>Math.max(0,Math.min(1,value));
+const relativeBandDb=(q:SourceDrumQuarter,b:typeof bands[number])=>Math.max(-40,q[b].rmsDb-Math.max(...bands.map(k=>q[k].rmsDb)));
+const logRatioDistance=(a:number,b:number,offset:number)=>bounded(Math.abs(Math.log((a+offset)/(b+offset)))/Math.log(4));
+/**
+ * Compare validated source-time drum texture over the whole song and four
+ * quarters. This is an auditable distance for browsing, not a groove,
+ * compatibility, or quality score. Missing/inactive quarter bands are not
+ * guessed; the profiles must still pass the existing full-bank evidence gate.
+ */
+export function discoveryDrumTextureDistance(a:DiscoveryDrumTextureEvidence|null|undefined,b:DiscoveryDrumTextureEvidence|null|undefined):number|null{
+ if(!a||!b||!discoveryDrumTextureComparable(a)||!discoveryDrumTextureComparable(b))return null;
+ const left=[a.full,...a.quarters],right=[b.full,...b.quarters],differences:number[]=[];
+ for(let window=0;window<left.length;window++)for(const name of bands){
+  const x=left[window]![name],y=right[window]![name];
+  if(!usefulQuarterBand(x)||!usefulQuarterBand(y))continue;
+  differences.push(logRatioDistance(x.eventsPerSecond,y.eventsPerSecond,.15));
+  differences.push(Math.abs(x.activeFraction-y.activeFraction));
+  differences.push(bounded(Math.abs(relativeBandDb(left[window]!,name)-relativeBandDb(right[window]!,name))/24));
+  if(typeof x.gapP90Seconds==="number"&&typeof y.gapP90Seconds==="number")
+   differences.push(logRatioDistance(x.gapP90Seconds,y.gapP90Seconds,.05));
+ }
+ return differences.length?differences.reduce((sum,value)=>sum+value,0)/differences.length:null;
+}
 /** Compare source-time event rates and active fractions, and relative band
  * energy rather than rewarding louder files. These deliberately broad
  * thresholds are audition descriptors, not a groove or phase verdict. */

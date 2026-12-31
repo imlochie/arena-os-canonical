@@ -5,6 +5,28 @@
 Track pass/fail/unverified release evidence in the [Waveyard parity checklist](WAVEYARD-PARITY-CHECKLIST.md).
 See the [branch reuse notes](WAVEYARD-BRANCH-LESSONS.md) before changing the Studio bridge or rebuilding a benchmark.
 
+### Local Replit checkpoint — 2027-01-01
+
+On `replit/waveyard-experience-20270101` at base
+`ce8361bc32a0f4d9f5fb810b58c4babf8992d61d`, drum discovery now offers a
+continuous source-texture distance and an explicit close/contrast/unsorted
+view within existing musical tiers. This is a browse aid, not measured
+musical compatibility. Synthetic exact-profile UI verification passed, but
+there are no exact Waveyard drum-profile receipts in the current development
+database for a real frozen six-profile/15-pair rerun. The locally supplied
+Stem.fm drum WAVs produced a descriptive distance only and were not admitted
+to product ranking.
+
+The WebKit native-start regression now recognizes repeated PCM-observed
+cross-lane splits as well as impossible source origins, without relaxing its
+stop or exact-recovery checks. CI's generated fixture showed 200 ms of
+cross-lane spread; first exact-range requests began at 3.348 s / 3.883 s, but
+the old assertion halted before validating recovered PCM. These requests are
+not recovery proof. Local WebKit cannot start because system libraries are
+missing; the browser session-control regression remains unverified there.
+Do not claim the 11 CI cases are resolved until a real WebKit rerun verifies
+the complete control and recovery path.
+
 ## Historical starting instructions (superseded by current notice above)
 
 Fetch **`origin/waveyard/shared-handoff`**. Bring it into a clean task branch or a fresh Replit import; if an existing workspace has uncommitted work, leave that workspace alone. Read [the repo agent instructions](../AGENTS.md). The old donor-integrity ref is for compatibility only, and the old Replit memory-ownership branch stays separate. Do not merge or rebase either into a fresh task. Commit or propose only the specific new work back to the shared branch and update this page with the exact test result.

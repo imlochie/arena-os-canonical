@@ -2,6 +2,59 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2027-01-01 AEST: continuous selected-drum discovery and WebKit startup evidence
+
+Local task branch `replit/waveyard-experience-20270101` starts at
+`ce8361bc32a0f4d9f5fb810b58c4babf8992d61d`. The existing Camelot discovery
+now compares exact, bank-bound selected drum profiles over the complete
+source and four quarters. It orders candidates by normalized event-rate,
+activity, relative-band-level and event-gap distance only inside the existing
+key/tempo tier. The UI offers closer, more-contrast, or unsorted drum-texture
+views; missing or stale evidence remains unknown. This is not a musical-fit
+or quality score, and no matcher, player, lead clock, cue persistence, or
+automatic mix selection changed.
+
+Verification: 19 focused discovery tests pass; ArenaForge typecheck passes;
+the real Chromium discovery UI test passes with generated exact profile
+receipts. It confirmed that changing the selected active drum profile changes
+the same candidate's displayed distance without starting playback or
+changing the queue. Two locally supplied Stem.fm drum exports were measured
+offline as an example: the old broad relation was `contrasting`; the new
+source-time distance was `0.259` on the normalized 0–1 scale. These are
+not Waveyard-bound separation receipts, do not change product ranking, and
+do not establish compatibility or listening quality. The development
+database had zero exact selected-drum profile jobs, so the prior six-profile,
+15-pair pool and the 18 locked unseen pairs were not rerun or changed.
+
+Exact commands:
+
+```sh
+pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/discovery-drum-texture.test.ts ../lib/arena/src/lib/waveyard/library/camelot-wheel.test.ts
+pnpm --filter @workspace/arenaforge run typecheck
+node --test scripts/waveyard-native-startup-fault-classification.test.mjs
+WAVEYARD_APP_BASE_URL=http://127.0.0.1:5190 CHROMIUM_PATH=/repl/tools/bin/chromium node scripts/waveyard-live-stems.mjs --session-controls-only --discovery-bank-only --engine=chromium
+WAVEYARD_APP_BASE_URL=http://127.0.0.1:5190 node scripts/waveyard-live-stems.mjs --session-controls-only --native-real-start-fault --engine=webkit
+```
+
+The first three commands passed (19/19, typecheck, 3/3). The Chromium
+discovery browser command passed. The WebKit command is incomplete (exit 3)
+because the host lacks its runtime libraries.
+
+For CI run `52937809854`, WebKit's generated exact-source startup fixture
+showed a relative audio-clock split: separate role markers spread by 200 ms
+across repeated bad PCM windows, while the DOM did not show the impossible
+all-role source jump the native-start test required. The existing app stopped
+rather than continuing out of sync. Four-role and six-role diagnostics saw
+the first exact-range fetch at 3.348 s and 3.883 s, respectively, but the old
+assertion stopped before exact recovered PCM was verified; these fetches are
+not recovery proof. The test now classifies either repeated PCM split or an
+impossible source origin, then retains strict stop, exact-range, cue, and
+recovery checks. The test correction does not fix WebKit's native startup or
+make the 11 session-control cases pass. Local
+WebKit could not launch because the Free Mode host lacks GStreamer, GTK 4,
+Pango/Cairo, HarfBuzz, Vulkan, GLib/GIO, ICU 74, and related libraries; the
+native-recovery path must be rerun in a browser host with those dependencies.
+
 ## 2026-12-30 AEST: separate verified repeated drum pocket
 
 A short-prepared incoming drum can now refine its physical rate, first entry

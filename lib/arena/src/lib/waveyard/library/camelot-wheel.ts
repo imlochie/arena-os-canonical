@@ -1,5 +1,5 @@
 import {boundDiscoveryVocalRole,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
-import {boundDiscoveryDrumTexture,describeDiscoveryDrumTexture,type DiscoveryDrumTextureEvidence,type DrumTextureRelation} from "./discovery-drum-texture";
+import {boundDiscoveryDrumTexture,describeDiscoveryDrumTexture,discoveryDrumTextureDistance,type DiscoveryDrumTextureEvidence,type DrumTextureRelation} from "./discovery-drum-texture";
 export {boundDiscoveryDrumTexture,discoveryDrumTextureComparable} from "./discovery-drum-texture";
 import { normaliseMusicalKey, type MusicalKey } from "../types/musical-key";
 import { bindIsolatedDrumTempoToStem, isHalfDoubleTempoPair, liveStemTempoStretchRatio, selectLiveTempoAnalysis, tempoCompatibility, type LiveTempoAnalysisInput } from "./session-logic";
@@ -66,6 +66,7 @@ export type DiscoveryDrumTextureTarget={trackId:string;stemId:string;identity:{s
 export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string; drumTextureTarget?:DiscoveryDrumTextureTarget; contextualDrumTextureEligible?:boolean };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
 export type DiscoveryRoleFocus = "any" | "vocal" | "backing" | "drums";
+export type DiscoveryDrumTextureDirection="closer"|"contrast"|"none";
 export type DiscoveryKey = "supported" | "adaptable" | "tentative" | "unknown";
 export type DiscoveryKeyProjection = { semitones: number | null; targetKey: MusicalKey | null };
 export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
@@ -78,6 +79,8 @@ export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
   drumTextureRelation?: DrumTextureRelation;
   /** A descriptive source-role tie-break, separate from key/tempo fit. */
   contextualTextureLabel?: string;
+  /** Normalized, source-time texture distance; not a musical quality score. */
+  contextualTextureDistance?: number;
   projectedKey?: MusicalKey;
   projectedSemitones?: number;
 };
@@ -117,6 +120,7 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   roleFocus?: DiscoveryRoleFocus;
   /** Caller has the complete identity of the currently selected audible drum role. */
   contextualDrumTexture?: boolean;
+  drumTextureDirection?:DiscoveryDrumTextureDirection;
   /** Actual active player key resolver, supplied only when correction is enabled and available. */
   projectKey?: (sourceKey: string) => DiscoveryKeyProjection;
 }): DiscoveryCandidate<T>[] {
@@ -124,8 +128,9 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   const supportedLead = currentCode !== null && hasDiscoveryConfidence(input.lead.keyConfidence);
   const focus = input.chosenCode ?? (supportedLead ? currentCode : null);
   const neighbors = new Set(camelotCompatibleCodes(focus));
-  const contextualReference=input.contextualDrumTexture===true&&input.chosenCode===null
-    &&(input.roleFocus===undefined||input.roleFocus==="any")&&!input.lead.manualTempo
+  const wantsTexture=input.roleFocus==="drums"||input.contextualDrumTexture===true&&(input.roleFocus===undefined||input.roleFocus==="any");
+  const contextualReference=wantsTexture&&input.chosenCode===null
+    &&(input.roleFocus==="drums"||!input.lead.manualTempo)
     ? boundDiscoveryDrumTexture(input.lead.drumTexture,input.lead.drumTexture?.stemAssetId):null;
   type Ranked = { row: DiscoveryCandidate<T>; tier: number; keyOrder: number; roleOrder: number; contextOrder:number; index: number };
   const result: Ranked[] = [];
@@ -178,16 +183,18 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
     // A role preference is an audition hint within the same key/tempo tier;
     // it never widens the wheel, hides sparse/unknown sources or changes playback.
     const drumTexture=input.roleFocus==="drums"?describeDiscoveryDrumTexture(input.lead.drumTexture,track.drumTexture):null;
-    const roleOrder=input.roleFocus==="drums"?(input.lead.drumTexture?(drumTexture?.relation==="closer"?0:drumTexture?.relation==="contrasting"?1:2):0):input.roleFocus==="vocal"?(role?.status==="substantial"?0:role?.status==="sparse"?2:1):input.roleFocus==="backing"?(role?.status==="sparse"?0:role?.status==="substantial"?2:1):0;
-    const contextualCandidate=contextualReference&&track.contextualDrumTextureEligible===true
+    const roleOrder=input.roleFocus==="drums"?0:input.roleFocus==="vocal"?(role?.status==="substantial"?0:role?.status==="sparse"?2:1):input.roleFocus==="backing"?(role?.status==="sparse"?0:role?.status==="substantial"?2:1):0;
+    const contextualCandidate=contextualReference&&(input.roleFocus==="drums"||track.contextualDrumTextureEligible===true)
       ?boundDiscoveryDrumTexture(track.drumTexture,track.drumTexture?.stemAssetId):null;
-    const contextualCloser=!!contextualReference&&!!contextualCandidate
-      &&describeDiscoveryDrumTexture(contextualReference,contextualCandidate).relation==="closer";
-    const contextualTextureLabel=contextualCloser?"Closer to selected drum character · source-time texture only":undefined;
+    const contextualTextureDistance=contextualCandidate?discoveryDrumTextureDistance(contextualReference,contextualCandidate):null;
+    const contextualTextureLabel=contextualTextureDistance===null?undefined:
+      `Measured source-texture distance ${contextualTextureDistance.toFixed(2)} / 1.00 · lower is closer`;
+    const textureDirection=input.drumTextureDirection??"closer";
+    const contextOrder=textureDirection==="none"?0:contextualTextureDistance===null?2:textureDirection==="contrast"?1-contextualTextureDistance:contextualTextureDistance;
     const vocalRoleLabel=role?`${role.status==="sparse"?"Sparse":role.status==="substantial"?"Substantial":"Mixed"} vocal-role signal (${Math.round(role.fraction*100)}% of active original windows)`:undefined;
-    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,...(vocalRoleLabel?{vocalRoleLabel}:{}),...(drumTexture?{drumTextureLabel:drumTexture.label,drumTextureRelation:drumTexture.relation}:{}),...(contextualTextureLabel?{contextualTextureLabel}:{}),
+    result.push({ row: { ...track, tempo, harmonic, tempoLabel, keyLabel,...(vocalRoleLabel?{vocalRoleLabel}:{}),...(drumTexture?{drumTextureLabel:drumTexture.label,drumTextureRelation:drumTexture.relation}:{}),...(contextualTextureLabel?{contextualTextureLabel,contextualTextureDistance:contextualTextureDistance!}:{}),
       ...(validProjection ? {projectedKey:projection!.targetKey!,projectedSemitones:projectedShift!}: {}) }, tier,
-      keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, roleOrder, contextOrder:contextualCloser?0:1,index });
+      keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, roleOrder, contextOrder,index });
   }
   return result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.roleOrder - b.roleOrder || a.contextOrder - b.contextOrder || a.index - b.index).map(x => x.row);
 }
