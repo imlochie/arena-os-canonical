@@ -60,6 +60,7 @@ import LiveStemSwapPicker, {
   type LiveStemPreparationOption,
 } from "./LiveStemSwapPicker";
 import LocalSessionPairing from "./LocalSessionPairing";
+import { resolveSessionPersistenceCue, type BoundSessionCue } from "./session-persistence-cue";
 import type { LocalRemoteCommand } from "./local-session-crypto";
 import {
   automaticCueTiming,
@@ -1010,6 +1011,7 @@ export interface HostCommand {
 
 type DeckApi = {
   itemId: string | null;
+  readPersistenceCue: () => number | null;
   transport: ReturnType<typeof useStemTransport>;
   tempoMasterRate: number;
   hasStemChannels: boolean;
@@ -1694,9 +1696,14 @@ function SessionDeck({
     void finishHandoff();
   }, [finishHandoff, stagingTarget]);
 
+  const loadedItemId = useRef<string | null>(null);
   useEffect(() => {
     onApi(deckIndex, {
       itemId: item?.id ?? null,
+      // The item prop can change one render before the transport has accepted
+      // that item's opening seek. Never expose the previous item's cue.
+      readPersistenceCue: () => item !== null && loadedItemId.current === item.id
+        ? transport.currentPosition() : null,
       transport,
       tempoMasterRate,
       applyStemVolumes,
@@ -1740,7 +1747,6 @@ function SessionDeck({
   const onAutoPlayedRef = useRef(onAutoPlayed);
   onAutoPlayedRef.current = onAutoPlayed;
 
-  const loadedItemId = useRef<string | null>(null);
   const loadKey = item?.id ?? null;
   useEffect(() => {
     if (item === null) {
@@ -1748,10 +1754,11 @@ function SessionDeck({
       return;
     }
     if (loadedItemId.current === loadKey) return;
-    loadedItemId.current = loadKey;
+    loadedItemId.current = null;
     transport.pause();
     transport.setMasterVolume(masterRef.current);
     transport.seek(Math.max(0, Math.min(startAtRef.current, item.track.durationSeconds)));
+    loadedItemId.current = loadKey;
     if (autoPlayRef.current) {
       onAutoPlayedRef.current();
       void transport.play();
@@ -2691,6 +2698,9 @@ export default function SessionExperience({
   const currentTransition = currentItem ? transitions[currentItem.id] ?? currentItem.transition : null;
 
   // ------------------------------------------------------------ persistence
+  // Last accepted local cue, bound to the session AND the queue item. This
+  // covers a deliberate opening/seek while a new deck is still being bound.
+  const persistedCueRef = useRef<BoundSessionCue | null>(null);
   const persistState = useCallback(async (override?: {
     id?: string | null;
     position?: number;
@@ -2699,16 +2709,29 @@ export default function SessionExperience({
   }) => {
     const s = sessionRef.current;
     if (s === null) return;
-    const id = override?.id !== undefined ? override.id : currentIdRef.current;
-    const raw = override?.position ?? decksRef.current[activeDeckRef.current]?.transport.position ?? 0;
+    const id = currentIdRef.current;
+    const deck = decksRef.current[activeDeckRef.current];
+    const cue = resolveSessionPersistenceCue({
+      sessionId: s.id,
+      currentItemId: id,
+      explicit: override?.position === undefined ? undefined : {
+        itemId: override.id,
+        position: override.position,
+      },
+      deck,
+      previous: persistedCueRef.current,
+      saved: { sessionId: s.id, itemId: s.currentSessionTrackId, position: s.positionSeconds },
+    });
+    if (cue === null) return;
+    persistedCueRef.current = cue;
     setSaveState("saving");
     try {
       const response = await fetch(`/api/library/sessions/${s.id}/state`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          currentSessionTrackId: id,
-          positionSeconds: Math.max(0, Number.isFinite(raw) ? raw : 0),
+          currentSessionTrackId: cue.itemId,
+          positionSeconds: cue.position,
           keyMatchMode: override?.keyMatchMode ?? keyMode,
           keyShifts: keyShiftsForTracks(override?.keyShifts ?? keyShiftByTrack, s.tracks),
         }),
@@ -2771,6 +2794,7 @@ export default function SessionExperience({
             nextTransitions[item.id] = normalizeTransitionConfig(patch?.transition) ?? item.transition;
           }
           currentIdRef.current = restoredCurrent;
+          persistedCueRef.current = null;
           sessionRef.current = detail;
           setMixes(nextMixes);
           setStemsReady(Object.fromEntries(detail.tracks.flatMap((item) => {
@@ -2897,8 +2921,6 @@ export default function SessionExperience({
     };
     setKeyShiftByTrack(shifts);
     void persistState({
-      id: currentIdRef.current,
-      position: decksRef.current[activeDeckRef.current]?.transport.position ?? session?.positionSeconds ?? 0,
       keyShifts: shifts,
     });
   }, [validKeyShifts, nextItem, nextKeyMatch.semitones, nextNativeDeckKeyAvailable, persistState, session]);
@@ -3818,7 +3840,9 @@ export default function SessionExperience({
     if (api.transport.playing) {
       clearRemoteTransport();
       api.transport.pause();
-      void persistState({position:api.transport.currentPosition()});
+      const position = api.readPersistenceCue();
+      if (position !== null) void persistState({ id: api.itemId, position });
+      else void persistState();
     } else {
       clearRemoteTransport();
       if (leadProblem) { setStatus(leadProblem); return; }

@@ -6,6 +6,7 @@ export const SESSION_CONTROLS_CASES=Object.freeze([
   ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
   ["chromium","--discovery-bank-only"],
   ["webkit","--protected-vocal-timing-only"],
+  ["webkit","--paused-next-cue-only"],
 ].map(Object.freeze));
 export const LIVE_STEM_TIMING_CASES=Object.freeze([["chromium",null],["webkit",null],["firefox",null]].map(Object.freeze));
 

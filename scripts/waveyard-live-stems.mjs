@@ -16,9 +16,11 @@ import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mj
 import { SESSION_CONTROLS_CASES,LIVE_STEM_TIMING_CASES,runBrowserAcceptanceMatrix } from "./waveyard-browser-acceptance-matrix.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
-const localVerifiedLifecycle=process.argv.includes("--native-local-lifecycle")||process.argv.includes("--native-local-lifecycle-six");
+const pausedNextCueOnly=process.argv.includes("--paused-next-cue-only");
+const localVerifiedLifecycle=pausedNextCueOnly||process.argv.includes("--native-local-lifecycle")||process.argv.includes("--native-local-lifecycle-six");
 const localLifecycleDonor=process.argv.find(x=>x.startsWith("--native-local-donor="))?.split("=")[1]??"b";
 const localLifecycleDelayMs=Number(process.argv.find(x=>x.startsWith("--native-local-delay="))?.split("=")[1]??0);
+if(pausedNextCueOnly&&(!sessionControlsOnly||!process.argv.includes("--engine=webkit")||process.argv.includes("--native-local-lifecycle-six")||localLifecycleDonor!=="b"||localLifecycleDelayMs!==0))throw Error("Paused Next cue control requires explicit generated four-role WebKit session controls.");
 if(localVerifiedLifecycle&&(!sessionControlsOnly||!["b","c"].includes(localLifecycleDonor)||![0,450].includes(localLifecycleDelayMs)))
   throw Error("Verified local lifecycle needs --session-controls-only, donor b/c and optional delay 450.");
 
@@ -381,19 +383,19 @@ if (mashupEvaluationOnly) {
     ?canonicalFixtureWav(recipientDuration,frame=>types.reduce((sum,_role,i)=>sum+markerSample(frame,i),0))
     :wav(recipientDuration,130));
   assets.set("b-source",(discoveryBankOnly||localVerifiedLifecycle)
-    ?canonicalFixtureWav(discoveryBankOnly?45:8,frame=>types.reduce((sum,_role,i)=>sum+fixtureTone(frame,230+i*40),0))
+    ?canonicalFixtureWav(pausedNextCueOnly?30:discoveryBankOnly?45:8,frame=>types.reduce((sum,_role,i)=>sum+(pausedNextCueOnly?markerSample(frame,i+6):fixtureTone(frame,230+i*40)),0))
     :wav(8,230));
   if(discoveryBankOnly)assets.set("c-source",canonicalFixtureWav(45,frame=>types.reduce((sum,_role,i)=>sum+fixtureTone(frame,330+i*40),0)));
   tracks = ["a", "b", "c"].map((id, index) => {
-    const duration = [recipientDuration, discoveryBankOnly?45:8, discoveryBankOnly?45:12][index];
+    const duration = [recipientDuration, pausedNextCueOnly?30:discoveryBankOnly?45:8, discoveryBankOnly?45:12][index];
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
-      assets.set(key,index===0&&sessionControlsOnly?markerWav(duration,i):(discoveryBankOnly||localVerifiedLifecycle)
+      assets.set(key,pausedNextCueOnly&&index===1?markerWav(duration,i+6):index===0&&sessionControlsOnly?markerWav(duration,i):(discoveryBankOnly||localVerifiedLifecycle)
         ?canonicalFixtureWav(duration,frame=>fixtureTone(frame,130+index*100+i*40))
         :wav(duration,130+index*100+i*40));
-      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(pausedNextCueOnly&&index===1?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"b-job",localExactPcmRange:true,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
-    return { id, position: index, sourceAssetId: id === "a"||discoveryBankOnly ? `${id}-source` : null,
+    return { id, position: index, sourceAssetId: id === "a"||discoveryBankOnly||pausedNextCueOnly&&id==="b" ? `${id}-source` : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
       stems, playback: { kind: "stems", assetIds: stems.map(s => s.id) }, stemMix: {},
       transition: { mode: "manual", crossfadeSeconds: 2, keepStems: [] },
@@ -1294,7 +1296,7 @@ try {
     }
     const recoveryKey=new URL(route.request().url()).searchParams.get("nativeRecovery");
     if(recoveryKey&&rejectRecoveryRange&&id==="a-other"){requestTrace.responseStatus=422;return route.fulfill({status:422,body:"test verified source unavailable"});}
-    if(recoveryKey){const b=JSON.parse(recoveryKey);assert.equal(b.id,id);assert.equal(b.sourceAssetId,"a-source");assert.equal(b.separationJobId,"a-job");assert.equal(b.role,id.slice(2));assert.equal(b.frames,60*44100);assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));}
+    if(recoveryKey){const b=JSON.parse(recoveryKey);const p=pausedNextCueOnly&&id.startsWith("b-")?"b":"a";assert.equal(b.id,id);assert.equal(b.sourceAssetId,p+"-source");assert.equal(b.separationJobId,p+"-job");assert.equal(b.role,id.slice(2));assert.equal(b.frames,(p==="b"?30:60)*44100);assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));}
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     if(localVerifiedLifecycle&&recoveryKey){
       const binding=JSON.parse(recoveryKey),selected=session.tracks.find(t=>t.id===session.currentSessionTrackId);
@@ -1302,7 +1304,7 @@ try {
       // Simulated route authorization: the original selected bank belongs
       // to this fixture session/page. Real API owner authentication is
       // covered by the database-backed recovery route tests separately.
-      assert.equal(isMainTestPage,true);assert.equal(session.currentSessionTrackId,"a");assert.ok(stem&&selected.playback.assetIds.includes(id));
+      assert.equal(isMainTestPage,true);assert.equal(session.currentSessionTrackId,pausedNextCueOnly?id.slice(0,1):"a");assert.ok(stem&&selected.playback.assetIds.includes(id));
       assert.equal(binding.sourceAssetId,selected.sourceAssetId);assert.equal(binding.separationJobId,stem.separationJobId);
       assert.equal(binding.role,stem.stemType);assert.equal(binding.checksumSha256,stem.checksumSha256);assert.equal(binding.frames,stem.pcmGeometry.frames);
       assert.ok(range&&range[2]&&Number(range[2])>=Number(range[1])&&Number(range[2])-Number(range[1])+1<=352800);
@@ -3657,13 +3659,39 @@ try {
       const donor=session.tracks.find(t=>t.id===localLifecycleDonor),donorFrames=donor.track.durationSeconds*44100;
       assert.ok(donor.stems.every(stem=>canonical(assets.get(stem.id),donorFrames)));
       for(const [i,stem] of donor.stems.entries())for(const offset of [0,16,1024,44100,donorFrames-1])for(let channel=0;channel<2;channel++)
-        assert.equal(assets.get(stem.id).readInt16LE(44+offset*4+channel*2),fixtureTone(offset,(localLifecycleDonor==="b"?230:330)+i*40));
+        assert.equal(assets.get(stem.id).readInt16LE(44+offset*4+channel*2),pausedNextCueOnly?(markerSample(offset,i+6)+0):fixtureTone(offset,(localLifecycleDonor==="b"?230:330)+i*40));
+      if(pausedNextCueOnly){
+        assert.equal(donor.id,"b");assert.ok(canonical(assets.get("b-source"),donorFrames));
+        for(const stem of donor.stems){assert.equal(stem.localExactPcmRange,true);assert.equal(stem.separationJobId,"b-job");assert.equal(stem.checksumSha256,createHash("sha256").update(assets.get(stem.id)).digest("hex"));}
+        for(const offset of [0,16,1024,44100,donorFrames-1])for(let ch=0;ch<2;ch++)assert.equal(assets.get("b-source").readInt16LE(44+offset*4+ch*2),donor.stems.reduce((acc,stem)=>acc+assets.get(stem.id).readInt16LE(44+offset*4+ch*2),0));
+        assert.notEqual(createHash("sha256").update(assets.get("b-source")).digest("hex"),createHash("sha256").update(master).digest("hex"));
+      }
       console.log("VERIFIED_LOCAL_FIXTURE",JSON.stringify({roles:types,sourceAssetId:a.sourceAssetId,masterSha:createHash("sha256").update(master).digest("hex"),frames,cohort:"a-job",stems:a.stems,donor:localLifecycleDonor,donorFrames}));
       localStartupProof=await runActualNativeStartup({page,currentDeck,play,types,assetRequestTrace,capture,verifySharedRecovery,markerSample,mode:"lifecycle",session,allowHealthy:true});
+      const crossBankStateTrace=[];
+      if(pausedNextCueOnly){
+        const relevant=r=>r.url().endsWith("/state")&&r.method()==="PUT";
+        page.on("request",r=>{
+          if(!relevant(r))return;
+          const b=r.postDataJSON();
+          crossBankStateTrace.push({request:r,requestAt:Date.now(),trackId:b.currentSessionTrackId,position:b.positionSeconds,keyMatchMode:b.keyMatchMode});
+        });
+        page.on("response",r=>{
+          if(!relevant(r.request()))return;
+          const x=crossBankStateTrace.find(x=>x.request===r.request());
+          if(x){x.responseAt=Date.now();x.status=r.status();}
+        });
+      }
       const pausedSave=page.waitForResponse(r=>r.url().endsWith("/state")&&r.request().method()==="PUT");
       await play.click();const saved=await pausedSave;assert.ok(saved.ok());
       const requestedCue=saved.request().postDataJSON().positionSeconds;
       assert.ok(Number.isFinite(requestedCue)&&requestedCue>0);
+      if(pausedNextCueOnly){
+        assert.equal(localStartupProof.kind,"recovered","NONCOVERAGE: A must have actual verified native origin recovery before new bank test");
+        const {runPausedNextCueControl}=await import("./waveyard-paused-next-cue-control.mjs");
+        await runPausedNextCueControl({page,session,capture,crossBankStateTrace});
+        await context.close();await browser.close();process.exit(0);
+      }
       await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="false");
       await page.waitForTimeout(150);const quiet=await capture();assert.ok(quiet.rows.every(row=>row.every(x=>x.paused&&x.rms<.001)),"explicit pause silences all actual buses");
       if(localStartupProof.kind==="recovered"){

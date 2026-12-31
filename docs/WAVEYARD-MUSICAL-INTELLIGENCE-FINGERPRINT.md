@@ -2695,3 +2695,38 @@ mean PCM16 preview/export difference 0.347 levels. Stale and stripped
 compound requests refused; the complete-vocal-once option retained every
 source singer frame. These artificial timing contexts establish the guarded
 mechanism, not accurate automatic real-word segmentation or listening parity.
+
+### EXP-062 — evaluate percussion ownership within a complete arrangement
+
+Isolated drum auditions can mislead when asking whether a drum layer sits
+in front of or behind the backing. A same-original-source control held the
+complete exact Deep4 vocal, Bass and Other PCM constant and compared the
+stock drum estimate with the previously listened equal blend of the two
+independent drum estimates. The two selected drum roles were within 0.01 LU
+before a common linear master gain; both full 236.495-second phone files
+measured −10.47 LUFS. The blend had similar low-band level, but about 2 dB
+less body and 1–3 dB less high-band level across matched active windows.
+This can motivate a listening test about foreground presence, not a claim
+that a higher spectral value or the blend is musically superior. Two
+transient-emphasis experiments were rejected before audition because level
+matching attenuated the rest of the part beyond the predeclared limit.
+
+An independent test of the existing explicit corroborated-percussion bank
+repair on a previously accepted full-song arrangement transferred nine
+sparse source-supported events (0.54 seconds) into Drums, maintaining the
+exact Drums+Other signed PCM16 sum and original Bass/Vocal bytes. The two
+complete historical source decodes differed by at most one PCM16 level;
+common compressed identity and exact role bytes were checked. The existing
+source, witness and displaced-event evidence supported the transfers, but
+there were no mutually Other-dominant protection windows, so the result is
+not a general estimate of separation quality. The ordinary explicit derived
+bank plan preserved the previous automatic geometry, faders, prepared Bass
+PCM and drum attack-restoration mode. Both complete ordinary lifecycles
+passed, with exact original accepted preview bytes, 9,273,288 frames, six
+editable clips, independent Bass pan edit and restore, and full export.
+The derived preview differed in 50,854 stereo samples, all within the nine
+predeclared ±150 ms neighborhoods; outside those neighborhoods all
+18,308,436 stereo samples were byte-identical. This proves a small local
+source change can survive ordinary arrangement and export without changing
+the rest of the accepted musical performance. It is optional, not a new
+automatic selection or a listener-rated improvement.
