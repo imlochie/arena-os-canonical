@@ -1,4 +1,4 @@
-import {inspectNativeDrumRoleContrast,drumRoleContrastNotice} from "@workspace/arena/lib/waveyard/studio/native-drum-role-contrast";
+import {inspectNativeDrumRoleContrast,drumRoleContrastNotice,inspectMappedDrumSourceActivity,mappedDrumSourceActivityNotice} from "@workspace/arena/lib/waveyard/studio/native-drum-role-contrast";
 import {fitNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-fit";
 import {validateNativeStructuredRhythm} from "@workspace/arena/lib/waveyard/studio/native-structured-rhythm-geometry";
 import {proposeNativeDrumLeadIn} from "@workspace/arena/lib/waveyard/studio/native-drum-lead-in";
@@ -1730,6 +1730,7 @@ const automaticVocalOutroHarmonyCache=new NativeAnalysisCache<ReturnType<typeof 
 const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof inspectVocalGrooveOpening>>(4);
 const nativeDrumQuietTailCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumQuietTail>>(4);
 const nativeVocalLoopCache=new NativeAnalysisCache<{plan:ReturnType<typeof fitNativeVocalLoopTiming>;harmony:ReturnType<typeof fitNativeRoleHarmony>["harmony"]|null}>(4);
+const mappedDrumSourceActivityCache=new NativeAnalysisCache<ReturnType<typeof inspectMappedDrumSourceActivity>>(6);
 const nativeDrumRoleContrastCache=new NativeAnalysisCache<ReturnType<typeof inspectNativeDrumRoleContrast>>(6);
 const nativeDrumLeadInCache=new NativeAnalysisCache<ReturnType<typeof proposeNativeDrumLeadIn>>(4);
 const nativeHighBankFidelityCache=new NativeAnalysisCache<ReturnType<typeof measureNativeHighBankFidelity>>(4);
@@ -3070,6 +3071,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             try{const contrast=nativeDrumRoleContrastCache.remember(key,()=>inspectNativeDrumRoleContrast(plan,nativeOriginalDrums!,donorDrums!),()=>true);
               const notice=contrast&&drumRoleContrastNotice(contrast);if(notice)subdivisionWarnings.push(notice);
             }catch{/* Missing measurement is not evidence of compatible drum texture. */}
+            const expectedNativeDrumChecksum=resolvedVocalSource.allStems.find(s=>s.stemType==="drums")?.checksumSha256;
+            if(expectedNativeDrumChecksum)try{
+              const localKey=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["mapped-drum-source-activity-v1",nativePlanFingerprint,expectedNativeDrumChecksum,verifiedRoleMetadata(nativeOriginalDrums),verifiedRoleMetadata(donorDrums)]);
+              const activity=mappedDrumSourceActivityCache.remember(localKey,()=>inspectMappedDrumSourceActivity(plan,nativeOriginalDrums!,donorDrums!,expectedNativeDrumChecksum),()=>true);
+              const notice=activity&&mappedDrumSourceActivityNotice(activity);if(notice)subdivisionWarnings.push(notice);
+            }catch{/* No advisory without verified local source geometry. */}
           }
           const vocalSource=selected.find(s=>s.role==="vocals");
           const recommendedOutro=recommendNativeVocalOutro(plan,vocalSource);

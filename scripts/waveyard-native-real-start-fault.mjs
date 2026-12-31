@@ -1,6 +1,11 @@
 
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { summarizeGeneratedNativeStartup } from "./waveyard-native-startup-trace-summary.mjs";
 import {synchronousExactWitness} from "./waveyard-exact-initial-acceptance.mjs";
+
+let diagnosticSequence = 0;
 
 // Generated diagnostic only. The existing source graph is tapped, never
 // reopened or forced to resume. Native properties and calls retain semantics.
@@ -129,6 +134,24 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
   // descriptor, no alteration) before the first pause. Elapsed since user
   // dispatch is deliberately *larger* than elapsed since actual native Play.
   const firstPause=trace.calls.find(c=>c.name==="pause"&&c.at>firstNativeDispatch);
+  const reportedImpossible=firstPause?initialNative.filter(r=>r.at<=firstPause.at&&r.marks.every(m=>m.ready>=2&&!m.seeking&&!m.ended&&Number.isFinite(m.dom)
+    &&m.dom>requestedCue+Math.max((r.at-trace.click)/1000,m.context-m.play.context)+.15)):[];
+  // The hosted runner clips each raw trace line. Persist a separate bounded,
+  // generated-only summary BEFORE the unchanged strict coverage assertions,
+  // including the missing/partial pre-stop cases that need diagnosis most.
+  const diagnosticDirectory=process.env.WAVEYARD_NATIVE_STARTUP_DIAGNOSTIC_DIR;
+  if(diagnosticDirectory){
+    try{
+      const summary=summarizeGeneratedNativeStartup({trace,requestedCue,types,firstNativeDispatch,firstPause,firstStop,firstFetch,initialNative,full,fullBad,partialBad,bad,good,reportedImpossible});
+      mkdirSync(diagnosticDirectory,{recursive:true});
+      const name=`native-${types.length}-${++diagnosticSequence}-${requestedCue===0?"cue-zero":"resume"}.json`;
+      writeFileSync(join(diagnosticDirectory,name),`${JSON.stringify(summary,null,2)}\n`);
+      console.log("GENERATED_NATIVE_STARTUP_DIAGNOSTIC",JSON.stringify({file:name,counts:summary.counts,rows:summary.rows.length}));
+    }catch(error){
+      // Diagnostic writing is not an acceptance gate or a reason to skip it.
+      console.warn("GENERATED_NATIVE_STARTUP_DIAGNOSTIC_UNAVAILABLE",error?.code??"write-failed");
+    }
+  }
   // A separate lifecycle mode may genuinely open on native source PCM.
   // It does not count as a native fault pass. Prove the *actual* opening near
   // requested source origin, full native phase and continued advancement.
@@ -148,8 +171,6 @@ export async function runActualNativeStartup({page,currentDeck,play,types,assetR
     return {kind:"healthyNative",cue:requestedCue,faultCoverage:false};
   }
   assert.ok(firstPause,"actual native startup fault never stopped the bank");
-  const reportedImpossible=initialNative.filter(r=>r.at<=firstPause.at&&r.marks.every(m=>m.ready>=2&&!m.seeking&&!m.ended&&Number.isFinite(m.dom)
-    &&m.dom>requestedCue+Math.max((r.at-trace.click)/1000,m.context-m.play.context)+.15));
   assert.ok(reportedImpossible.length>0,"NONCOVERAGE: no independently observed impossible native origin before pause; do not claim generated baseline reproduced");
   assert.ok(!good.some(r=>r.at<reportedImpossible[0].at),"NONCOVERAGE: previously corroborated opening; not a cue-zero startup fault");
   assert.ok(trace.calls.filter(c=>c.at>firstNativeDispatch).every(c=>c.name==="pause"),"native origin failure must not seek, load or restart native decoders");

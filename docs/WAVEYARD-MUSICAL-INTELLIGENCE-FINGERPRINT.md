@@ -1474,3 +1474,152 @@ implement → compare → listen → refine → regress. Maintain one advancing
 authoritative branch and protect all previously verified audio-engine and
 Studio guarantees. Prefer whole-song audible improvement over more diagnostics,
 and preserve every listening response including disagreements with metrics.
+
+## EXP-045 — stable source rate does not certify the reprise
+
+Two distinct prospective role configurations were prelocked on `c46db1d` using complete, exact authorized Deep4 source banks. Neither reached an ordinary route request; neither changes the attempt count, held-out cohort or listening verdict.
+
+**SUP81:** Major Lazer *Lean On* native Drums/Bass/Instruments × Empire of the Sun *We Are The People* incoming vocals (BAAA). Independent donor active-vocal double-pulse frequency agrees across three spectral observations (~245.95–245.98 BPM); the fundamental is not semantic beat-phase evidence. Existing ordinary non-unity refinement already corrects ~1.939 s nominal drift: native 98.00597 BPM, donor 122.97618 BPM, ratio 1.254782516 (17.2 ms entire-source difference from independent physical rate). Complete vocal once, 12,005,376→15,064,136 frames; native full source plus its exact prefix. Fixed projected first-pass double-pulse pocket 28/28 qualified, median/P90 7.72/24.61 ms; reprise 13/13, 58.33/72.13 ms, max 93.85 ms. Existing quiet-loop guard cannot qualify active native Bass/Instruments source-zero heads. No automatic adjustment.
+
+One separately preregistered hypothesis appends 2,892 frames (65.578 ms) of silence after the entire native cycle, keeping its original source-zero active head, and the singer's entire placement/rate/pitch unchanged. Each native role's entire terminal 300 ms is genuinely quiet in 10 ms windows. Projected reprise median improves 58.33→9.14 ms, P90 72.13→46.96 ms; six cells worsen >10 ms. No new protected source vocal attack at the seam, but sustained voice is active.
+
+Actual prepared vocal evidence **refuses** this hypothesis. Matched ordinal voiced attack coverage is 80/140 first pass and 29/46 reprise, below existing .70 coverage; candidate actual source-relative acoustic reprise median 46.16→19.08 ms but P90 63.53→58.24 ms and eight qualified spectral cells worsen >10 ms. Actual mapped event reprise P90 97.78→92.60 ms fails the existing 75 ms limit. Nine reliable sustained prepared pitch frames remain uncut at the seam. Independent retained Bass and Instruments do not identify one unique shared pitch collection, before or after. No product change, threshold relaxation, combined render or audible claim. Source-only projected improvement is insufficient for actual performance preservation and harmonic fit.
+
+**SUP82:** Reverse orientation, Empire native vocals/Bass/Instruments × Lean On incoming Drums (ABAA). Existing refined rate .796950856 preserves the complete incoming source and repeat prefix. First projected source pocket 22/22 qualified, median/P90 6.08/20.56 ms; reprise 10/10, 48.20/63.92 ms, four windows >60 ms, also observed relative to retained Bass/Instruments. Incoming drum source edges are quiet, but the existing further-rate correction threshold is not met (~9 ms versus required 60 ms). Source-bound low-band attack density is 2.773/s versus 1.001/s (~.45× after prospective rate); drum body-relative-low is 9.49 dB thinner. These are advisory texture contrasts, not independent quality or suitability criteria; similar tonal concerns were previously listener-reported, not a listening result for this pair. No forced fit or ordinary attempt.
+
+## EXP-046 — complete same-pair vocal replay and quiet-cycle hypothesis remain distinct
+
+The exact authorized LAB05 pairing (*We Are The People* native Drums/Bass/Instruments × Joji *PIXELATED KISSES* vocals) was replayed through ordinary `5ad3fcb` using a newly verified independent Deep4 native bank, not replacing the earlier listener-preferred approved arrangement. Ordinary plan/render, Keep, cold reopen, independent Bass pan edit/restore and full export passed; native 12,005,376 frames retained, complete incoming vocal ratio 1.008263545, two complete performances and verified removal of the active final partial prefix, leaving ~49.4 s native outro. Export mean .353141 PCM16 delta, peak .93164. This is technical lifecycle evidence, not repeat pocket, harmonic or listening equivalence; ordinary replay residual was ~103.3 ms, and independent harmony remained unavailable. Withheld.
+
+A separate exact research-only compact-repeat candidate was preregistered. The broad attack gate initially refused. A source-and-prepared quiet re-examination distinguishes 206/316 low-amplitude generic detections from protected voice; 110 nonquiet/voiced events and all 34 frozen articulations remain protected. Exact terminal 300 ms quiet in both prepared and source. Removing 4,659 frames from the verified 11,320-frame quiet interval (leaving 6,661 frames) preserves all other prepared samples; first entry unchanged. Independent physical replay residual improves ~103.3→2.38 ms; same frozen actual second-pass articulation event quarter means improve from approximately .214/.214/.231 to .035/.018/.015 beats (last quarter has no events). This is exact timing evidence, not independently verified harmonic or overall musical quality.
+
+Full experimental reconstruction with the same gain failed the strict true-peak ceiling .950001 before any output was written. No new audio was delivered; no gain-gate relaxation, product change, acceptance result or new distinct route count. The prior approved 4:36 control remains unchanged. A later level-matched research comparison would require separate explicit gain handling, full actual retained-role/harmonic and lifecycle evidence; ordinary auto gain cannot be silently altered.
+
+All 16 named exact archived source masters currently discoverable as authorized source originals were already represented in the previously verified bank pool, plus the older Tame Impala and Radiohead banks. No additional eligible unbanked master was found in the source-title metadata. Bank availability in a fresh execution environment must be reverified. Do not substitute externally acquired recordings or repeated attempts for new musical evidence.
+
+
+## EXP-047 — drum category resemblance and uninterrupted attack coverage are not musical acceptance gates
+
+Five exact archived Waveyard arrangements were examined using source-conditioned
+held-out retained-role event queries. The three fresh development mixes (SUP33,
+SUP34, SUP41) had been rejected by the listener. Two previously revised mixes
+(LAB08/#3 and LAB06/#4) had been approved individually, with unresolved comparative
+tone/bass caveats; neither is a strict full-source/settings matched parity win.
+
+Protocol: original native source and independently isolated roles fixed by exact
+asset identity; source events locked before prepared donor outcome. In fixed
+disjoint held-out eight-second windows, query native Bass/Drum or Other/Drum
+shared attacks, same-band raw temporal corroboration within 70 ms, and an
+unchanged target half-beat tolerance. Dominant normalized spectral band is an
+acoustic category, not an instrument label. The donor original events were locked
+before actual production source preparation; source-transfer and target placement
+are separate measurements. Native original vs displaced geometry is a limited
+sanity control, not a density-adjusted null. Nearest-event queries can reuse a
+donor response, so exact uniqueness is separately reported where available.
+
+| Case and retained role scope | Raw-supported expected events | Same category/band within 70 ms | Same category displaced | Contrasting category/band | No corroborated nearby attack |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SUP33 rejected, ABAA Bass+Other | 121 | 8 | 35 | 61 | 17 |
+| SUP34 rejected, ABAA Bass+Other | 167 | 9 | 44 | 43 | 71 |
+| SUP41 rejected, ABAA Bass+Other post-intro | 95 | 16 | 23 | 41 | 15 |
+| LAB08 revised approved, ABBA retained Other only | 30 | 9 | 0 | 21 | 0 |
+| LAB06 revised approved, BBAA retained Bass only | 137 | 40 | 39 | 40 | 18 |
+
+The LAB08 approved arrangement's exact shared donor drum/bass source geometry
+and eight original role hashes were verified; Bass ownership changes, so native
+Bass cannot be counted. The native Other witness is unchanged. For LAB06, the
+actual approved corrected plan and exact original/source-role geometry were
+verified. Only unchanged native Bass was assessed, using the original native
+Drum witness with the 25 derived percussion repair regions conservatively
+excluded before any donor outcome. No claim about the unavailable derived Other
+or corrected Drum outside this partial evaluation. Native unsupported counts
+were 5/1/7/10/5, respectively. The scopes and durations differ and must not be
+pooled into a universal classifier.
+
+Category mismatch alone is decisively falsified: 70% of the approved LAB08
+corroborated Other anchor responses are different categories. A complementary
+drum interpretation need not mimic original drums. Category-independent nearby
+coverage also cannot be an acceptance gate. For comparable retained Other
+queries, approved LAB08 has 26/30 within 70 ms and 30/30 within half-beat;
+rejected SUP33 12/39 and 30/39, SUP34 7/30 and 17/30, SUP41 45/56 and 47/56.
+The latter's seemingly strong median hides eight expected events at roughly
+57–62 s with nearest corroborated replacement impacts 11–16 s away. Moreover
+approved LAB06 native Bass had only 75/137 within 70 ms, 119/137 within half-beat,
+and a worst observed nearest distance around 8.87 s. Absence can be musical;
+neither global coverage nor the longest hole distinguishes the listener-approved
+arrangements in this small mixed-scope cohort.
+
+SUP41 independent fixed-window actual source check: isolated donor drum energy
+around 53–73 s stays roughly −39 to −44 dB RMS after preparation, native drums
+roughly −21 to −24 dB, and raw full donor mix remains active. The isolated
+original and prepared roles have no qualifying band attacks at 53–69 s;
+the rejected corrected version has none through 73 s. The incoming drum
+returns at 73–77 s around −13 dB. This corroborates sustained relative sparsity,
+not a true silent rest or stem ownership. Protected transient peaks
+approximately −16 to −19 dB preclude simply filling or stretching the region.
+The existing 53 s native drum lead-in cannot change later coverage. No
+automatic additional intro, truncation, native role insertion, or alteration
+was performed.
+
+Actual held-out source-to-prepared nearest same-band/category query coverage
+and worst per-band P90 absolute lag, respectively: SUP33 440/524 and 22.78 ms;
+SUP34 745/840 and 36.42 ms; SUP41 1454/1550 and 21.59 ms;
+LAB08 476/524 and 15.17 ms; LAB06 2159/2376 and 8.28 ms.
+The two approved partial scopes have tighter long-tail source-transfer timing,
+but SUP41's overall coverage is higher than both, and neither causality nor a
+universal numerical threshold follows from five cases. This is an actionable
+hypothesis for performance preservation, not a listening score or guarantee.
+
+Preregistered conditional next work: independently verified source-transfer
+timing, exact role/context-dependent local availability, contrast and
+complementarity as separate evidence. Test on locked previously unseen
+compatible/incompatible configurations with density-adjusted temporal control,
+unique group identity and complete observation coverage. Keep the ordinary
+arrangement intact when evidence is unknown or says only that the alternative
+pattern differs. Prior listener feedback and all failed comparisons remain
+recorded. No new arrangement, matched reference, source bank claim, route count,
+or listening success resulted from this experiment.
+
+Independent full first-native-pass activity check: exact prior selected Drum
+source roles were recovered losslessly and checksum verified. Fixed four-second
+non-overlapping windows, original native estimate at least −42 dBFS RMS and
+original donor estimate (mapped at the archived placement/rate) at least 12 dB
+quieter; runs require three or more contiguous windows. The actual prepared donor
+comparison has 46 eligible complete windows, 18 qualifying, with one long run
+from 8–72 seconds (16 windows). The prepared isolated estimate is 18.69–40.50 dB
+quieter than the native role in that run, while actual preparation differs from
+the mapped donor original by only −1.179 to +.029 dB. Seventy-three protected
+100 ms subblocks are present, so the run is not an authorized quiet trim or fill.
+The two additional qualifying windows at 112–120 seconds do not form a sustained
+run; 72–112 seconds the prepared donor is instead roughly 7–10.5 dB louder than
+the original native isolated role. This fresh source and actual-prepared check
+supports a descriptive time-local source-role activity contrast, not universal
+compatibility, stem ownership, a timing correction, or any automatic filling.
+
+The ordinary plan-only source-activity advisory implements the same fixed
+window rule on an exact, complete, uniform first incoming Drum pass against the
+complete native unchanged first pass. It excludes unsupported geometry,
+lead-in/structured/variable or transformed arrangements, rejects identity
+aliases, and does not flag a uniformly quieter entire measured overlap as a
+local contrast. It surfaces the longest sustained measured interval and
+source RMS range, explicitly before preparation and faders. User selections,
+gain, playback, ranking, acceptance, and render geometry are not modified. A
+linked rhythm-pair audition is offered only where that choice already exists.
+The independent exact restored role PCM test with reconstructed archived
+SUP41 affine geometry reproduced the 8–72 s interval, source delta
+17.51–40.48 dB and 74 protected source short blocks. This is not an ordinary
+request replay or actual resulting mix verification. Research-only unique
+assignment, bounded observation and ambiguity helpers remain separate from
+production ranking and acceptance; supported scopes are ABAA and partial
+ABBA Other only, not the LAB06 partial BBAA scope.
+
+Release verification remains independent from musical assessment. On the
+preceding revision the hosted CC0 production route/lifecycle comparisons all
+completed (10/10) and actual separated-file integrity passed. Four runs failed
+the existing strict one-second playback responsiveness limit. Other runners or
+revisions passed identical inputs; precise blocking stage is unknown. The
+browser matrix retains legacy failures and one hosted six-role startup
+noncoverage, even though four-role exact local recovery passed. Test-only
+bounded timer and generated-fixture trace summaries preserve these failures
+and record timing evidence, without changing acceptance, exits or production
+audio. No hosted re-run or overall release readiness claimed here.

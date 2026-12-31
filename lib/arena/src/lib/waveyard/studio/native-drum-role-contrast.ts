@@ -116,3 +116,85 @@ export function drumRoleContrastNotice(c:DrumRoleContrast){
  }
  return null;
 }
+
+/** Descriptive source-only first-pass activity. No rendered waveform claim,
+ * compatibility score, timing correction, ownership classification or fill. */
+type MappedDrumActivityRun={startFrame:number;endFrame:number;windows:number;nativeRmsDb:[number,number];donorRmsDb:[number,number];contrastDb:[number,number];protectedSourceBlocks:number};
+export type MappedDrumActivityContrast={version:"mapped-drum-source-activity-v1";runs:MappedDrumActivityRun[];windows:number};
+const WINDOW=SR*4,SHORT=SR/10;
+const sha256=(s:string)=>/^[0-9a-f]{64}$/i.test(s);
+function mappedSourceWindow(pcm:Float32Array,lo:number,hi:number){
+ let sum=0,blocks=0,blockSum=0,blockPeak=0,blockFrames=0;
+ for(let f=lo;f<hi;f++){
+  const a=pcm[f*2]!,b=pcm[f*2+1]!;
+  if(!Number.isFinite(a)||!Number.isFinite(b))return null;
+  const power=a*a+b*b;sum+=power;blockSum+=power;blockPeak=Math.max(blockPeak,Math.abs(a),Math.abs(b));blockFrames++;
+  if(blockFrames===SHORT){
+   if(db(Math.sqrt(blockSum/(blockFrames*2)))>-45||db(blockPeak)>-33)blocks++;
+   blockFrames=0;blockSum=0;blockPeak=0;
+  }
+ }
+ return {rmsDb:db(Math.sqrt(sum/((hi-lo)*2))),protectedSourceBlocks:blocks};
+}
+export function inspectMappedDrumSourceActivity(plan:NativeRoleClockPlan,nativeDrums:NativeRolePcm,donorDrums:NativeRolePcm,expectedNativeDrumChecksum:string):MappedDrumActivityContrast|null{
+ const d=plan.roles.find(r=>r.role==="drums"),v=plan.roles.find(r=>r.role==="vocals");
+ const n=nativeDrums.pcm.length/2,m=donorDrums.pcm.length/2;
+ const bounded=(x:number)=>Number.isSafeInteger(x)&&x>=SR*45&&x<=SR*360;
+ const untransformed=(r:NativeRoleClockPlan["roles"][number])=>r.renderMode===undefined&&r.warpPoints===undefined&&r.quietPhraseRotation===undefined&&r.pitchSemitones===0;
+ if(!d||!v||d.native||d.sourceId===plan.leadSourceId||plan.roles.length!==4||new Set(plan.roles.map(r=>r.role)).size!==4||
+  !["bass","other"].every(role=>plan.roles.some(r=>r.role===role))||
+  plan.nativeDeepBacking||plan.nativeDrumLeadIn||plan.nativeStructuredRhythm||plan.nativeVariableDrumProof||
+  !untransformed(d)||!bounded(n)||!bounded(m)||!sha256(expectedNativeDrumChecksum)||
+  nativeDrums.role!=="drums"||donorDrums.role!=="drums"||nativeDrums.sampleRate!==SR||donorDrums.sampleRate!==SR||
+  nativeDrums.sourceId!==plan.leadSourceId||nativeDrums.sourceChecksumSha256!==v.sourceChecksumSha256||nativeDrums.stemChecksumSha256!==expectedNativeDrumChecksum||
+  donorDrums.sourceId!==d.sourceId||donorDrums.sourceChecksumSha256!==d.sourceChecksumSha256||donorDrums.stemChecksumSha256!==d.stemChecksumSha256||
+  donorDrums.sourceChecksumSha256===nativeDrums.sourceChecksumSha256||donorDrums.stemChecksumSha256===nativeDrums.stemChecksumSha256||
+  ![nativeDrums,donorDrums].every(x=>sha256(x.stemChecksumSha256)&&sha256(x.sourceChecksumSha256))||
+  !plan.roles.filter(r=>r!==d).every(r=>{
+   const p=r.passes[0];return r.native&&r.sourceId===plan.leadSourceId&&r.sourceChecksumSha256===v.sourceChecksumSha256&&sha256(r.stemChecksumSha256)&&
+    untransformed(r)&&r.entryFrame===0&&r.durationRatio===1&&r.preparedSourceFrames===n&&r.preparedOutputFrames===n&&
+    p?.timelineStartFrame===0&&p.sourceOffsetFrame===0&&p.durationFrames===n&&p.sourceDurationFrames===n&&p.tempoMap===null;
+  }))return null;
+ const p=d.passes[0],out=d.preparedOutputFrames,entry=d.entryFrame,ratio=d.durationRatio;
+ if(!Number.isSafeInteger(entry)||entry<0||!Number.isFinite(ratio)||ratio<.75||ratio>1.33||!Number.isSafeInteger(out)||out<=0||out!==Math.round(m*ratio)||
+  d.preparedSourceFrames!==m||!p||p.timelineStartFrame!==entry||p.sourceOffsetFrame!==0||p.sourceDurationFrames!==m||p.durationFrames!==out||
+  !Number.isSafeInteger(plan.durationFrames)||plan.durationFrames<Math.max(n,entry+out))return null;
+ // Validate the declared affine map, with at most one frame of endpoint
+ // rounding. Source mapping uses the exact complete first-pass endpoints.
+ const map=p.tempoMap,pts=map?.points;
+ if(!map||!pts||pts.length<2||map.entryShiftMs!==0||map.maximumRateDeviationPercent!==0||map.rateMode!==undefined||
+  map.preparedRole!==undefined||map.uniformStretchRatio!==undefined||
+  pts[0]?.sourceMs!==0||pts[0]?.outputMs!==0||
+  Math.abs(pts.at(-1)!.sourceMs*44.1-m)>1||Math.abs(pts.at(-1)!.outputMs*44.1-out)>1||
+  pts.some((x,i)=>!Number.isFinite(x.sourceMs)||!Number.isFinite(x.outputMs)||
+   (i>0&&(x.sourceMs<=pts[i-1]!.sourceMs||x.outputMs<=pts[i-1]!.outputMs))||
+   Math.abs(x.outputMs*44.1-x.sourceMs*44.1*out/m)>1))return null;
+ const runs:MappedDrumActivityRun[]=[];let pending:MappedDrumActivityRun|null=null,windows=0;
+ const flush=()=>{if(pending&&pending.windows>=3)runs.push(pending);pending=null;};
+ const first=Math.ceil(entry/WINDOW)*WINDOW,end=Math.min(n,entry+out);
+ for(let start=first;start+WINDOW<=end;start+=WINDOW){
+  const lo=Math.round((start-entry)*m/out),hi=Math.round((start+WINDOW-entry)*m/out);
+  if(lo<0||hi>m||hi<=lo)return null;
+  const a=mappedSourceWindow(nativeDrums.pcm,start,start+WINDOW),b=mappedSourceWindow(donorDrums.pcm,lo,hi);
+  if(!a||!b)return null;windows++;
+  const delta=a.rmsDb-b.rmsDb;
+  if(a.rmsDb< -42||delta<12){flush();continue;}
+  if(!pending)pending={startFrame:start,endFrame:start+WINDOW,windows:1,nativeRmsDb:[a.rmsDb,a.rmsDb],donorRmsDb:[b.rmsDb,b.rmsDb],contrastDb:[delta,delta],protectedSourceBlocks:b.protectedSourceBlocks};
+  else{
+   pending.endFrame=start+WINDOW;pending.windows++;pending.protectedSourceBlocks+=b.protectedSourceBlocks;
+   for(const [arr,x] of [[pending.nativeRmsDb,a.rmsDb],[pending.donorRmsDb,b.rmsDb],[pending.contrastDb,delta]] as const){arr[0]=Math.min(arr[0],x);arr[1]=Math.max(arr[1],x);}
+  }
+ }
+ flush();
+ // A uniform level difference throughout the overlap is not local activity
+ // contrast (it may be source normalization). Keep the aggregate texture
+ // advisory separate; require at least one measured nonqualifying window.
+ if(runs.reduce((count,r)=>count+r.windows,0)===windows)runs.length=0;
+ return {version:"mapped-drum-source-activity-v1",runs,windows};
+}
+export function mappedDrumSourceActivityNotice(c:MappedDrumActivityContrast){
+ const r=[...c.runs].sort((a,b)=>b.windows-a.windows||a.startFrame-b.startFrame)[0];if(!r)return null;
+ const range=(v:[number,number])=>v[0].toFixed(1)+" to "+v[1].toFixed(1);
+ return "Drum activity contrast: in the planned first-pass "+(r.startFrame/SR).toFixed(0)+"–"+(r.endFrame/SR).toFixed(0)+"s passage, the isolated incoming drum source is "+range(r.contrastDb)+" dB quieter than the original drum source (incoming "+range(r.donorRmsDb)+" dBFS RMS, original "+range(r.nativeRmsDb)+" dBFS RMS)."+
+  (r.protectedSourceBlocks?" Some incoming short-block activity remains.":"")+" Audition this passage or, where available, the donor's paired Drums + Bass. These are mapped source estimates before preparation and faders; source normalization can affect levels. This is not a listening, silence or compatibility verdict; the selected roles stay unchanged.";
+}

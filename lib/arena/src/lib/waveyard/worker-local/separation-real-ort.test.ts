@@ -38,6 +38,8 @@ import { existsSync } from "node:fs";
 import { cpus, release, tmpdir, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { performance } from "node:perf_hooks";
+import { createTimerGapDiagnostic } from "./separation-timer-gap.test-helper";
 
 import { count, eq } from "drizzle-orm";
 
@@ -1732,11 +1734,18 @@ if (realAudioInputPath) {
         inferenceStageTimings.push({ model, timings });
       });
       const progressPassSampler = createProgressPassSampler();
+      const timerSample = (wallMs: number) => {
+        const monotonicMs = performance.now();
+        const cpu = process.cpuUsage();
+        return { wallMs, monotonicMs, userUs: cpu.user, systemUs: cpu.system };
+      };
+      let timerGapDiagnostic: ReturnType<typeof createTimerGapDiagnostic>;
       let stopSamplingProgress = false;
       let progressSamplingError: string | null = null;
       const sampleProgress = (async () => {
         while (!stopSamplingProgress) {
           try {
+            const readStartedWallMs = Date.now();
             const [latestJob] = await f.database
               .select()
               .from(processingJobs)
@@ -1745,7 +1754,9 @@ if (realAudioInputPath) {
               ? JSON.parse(latestJob.metadata)
               : (latestJob?.metadata ?? {});
             const progress = metadata?.progress;
-            progressPassSampler.observe(progress ?? {}, Date.now());
+            const observedWallMs = Date.now();
+            progressPassSampler.observe(progress ?? {}, observedWallMs);
+            timerGapDiagnostic.observeProgress(readStartedWallMs, observedWallMs, latestJob?.stage, latestJob?.status, progress);
           } catch (error) {
             progressSamplingError = error instanceof Error ? error.message : String(error);
             return;
@@ -1754,6 +1765,10 @@ if (realAudioInputPath) {
         }
       })();
       const startedAt = Date.now();
+      const timerGapDiagnosticInitial = timerSample(startedAt);
+      timerGapDiagnostic = createTimerGapDiagnostic(
+        timerGapDiagnosticInitial, FOUR_STEM_MODELS.map(({ id }) => id),
+      );
       let playbackTicks = 0;
       let lastPlaybackTickAt = startedAt;
       let maxPlaybackGapMs = 0;
@@ -1762,8 +1777,10 @@ if (realAudioInputPath) {
         maxPlaybackGapMs = Math.max(maxPlaybackGapMs, now - lastPlaybackTickAt);
         lastPlaybackTickAt = now;
         playbackTicks += 1;
+        timerGapDiagnostic.tick(timerSample(now));
       }, 20);
       let retry: Awaited<ReturnType<typeof retrySeparationJob>> | undefined;
+      let drainFinished = timerGapDiagnosticInitial;
       try {
         retry = await retrySeparationJob(f.database, f.job.id);
         assert.equal(
@@ -1773,6 +1790,7 @@ if (realAudioInputPath) {
         );
       } finally {
         clearInterval(playbackTimer);
+        drainFinished = timerSample(Date.now());
         stopSamplingProgress = true;
         await sampleProgress;
       }
@@ -1956,6 +1974,7 @@ if (realAudioInputPath) {
           playbackTimerTicks: playbackTicks,
           maxPlaybackTimerGapMs: maxPlaybackGapMs,
           playbackResponsivenessPassed: playbackTicks >= 5 && maxPlaybackGapMs < 1_000,
+          playbackTimerGapDiagnostic: timerGapDiagnostic.finish(drainFinished),
           inferenceStageTotals: stageTotals,
           inferenceTimeSharePercent: Number((stageTotals.inferenceMs / Math.max(1, stageTotals.totalMs) * 100).toFixed(1)),
           modelInferenceStages: inferenceStageTimings,

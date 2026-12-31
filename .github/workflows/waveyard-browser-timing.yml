@@ -100,7 +100,7 @@ jobs:
 
       - name: Verify live-swap latency budgets and bounded channel recovery
         run: |
-          node --test scripts/waveyard-live-stem-timing-budget.test.mjs
+          node --test scripts/waveyard-live-stem-timing-budget.test.mjs scripts/waveyard-native-startup-trace-summary.test.mjs
           node --experimental-strip-types --test lib/arena/src/lib/waveyard/paused-channel-recovery.test.ts lib/arena/src/lib/waveyard/media-playback-settings.test.ts
           scripts/node_modules/.bin/tsx --test lib/arena/src/lib/waveyard/recovered-pcm-lane-clock.test.ts lib/arena/src/lib/waveyard/native-start-origin-guard.test.ts artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts
 
@@ -186,7 +186,7 @@ jobs:
             donor="${spec#*:}"
             log="$RUNNER_TEMP/waveyard-$control-$donor.log"
             echo "VERIFIED_LOCAL_LIFECYCLE_CONTROL $control donor=$donor"
-            if ! node scripts/waveyard-live-stems.mjs --session-controls-only --engine=webkit --"$control" --native-local-donor="$donor" > "$log" 2>&1; then
+            if ! WAVEYARD_NATIVE_STARTUP_DIAGNOSTIC_DIR="$RUNNER_TEMP/waveyard-native-startup-diagnostics" node scripts/waveyard-live-stems.mjs --session-controls-only --engine=webkit --"$control" --native-local-donor="$donor" > "$log" 2>&1; then
               echo "::error::Canonical verified local lifecycle failed: $control donor=$donor"
               tail -20 "$log" | cut -c1-1200 || true
               failed=1
@@ -229,3 +229,16 @@ jobs:
           fi
           echo "::endgroup::"
           exit "$failed"
+
+      # Only bounded JSON from the generated exact-bank lifecycle controls;
+      # no raw media, browser downloads, unrestricted logs, or user data.
+      # Keep the matrix's existing exit status even if evidence upload fails.
+      - name: Retain generated native-startup diagnostic summaries
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: waveyard-generated-native-startup-diagnostics
+          path: ${{ runner.temp }}/waveyard-native-startup-diagnostics/*.json
+          if-no-files-found: ignore
+          retention-days: 7

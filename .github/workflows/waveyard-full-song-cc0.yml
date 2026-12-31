@@ -8,6 +8,8 @@ on:
     paths:
       - '.github/workflows/waveyard-full-song-cc0.yml'
       - 'scripts/waveyard-full-song-cc0-acceptance.ts'
+      - 'lib/arena/src/lib/waveyard/worker-local/separation-timer-gap.test*.ts'
+      - 'lib/arena/src/lib/waveyard/worker-local/separation-real-ort.test.ts'
       - 'scripts/fixtures/waveyard-real-audio/genre-contrast-cc0.json'
       - 'scripts/waveyard-cc0-source-pulse-report.ts'
       - 'lib/arena/src/lib/waveyard/worker-local/stem-analysis.ts'
@@ -79,6 +81,8 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install pinned application dependencies
         run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/api-server..." --filter "@workspace/desktop..."
+      - name: Test bounded timer diagnostic (no inference)
+        run: scripts/node_modules/.bin/tsx --test lib/arena/src/lib/waveyard/worker-local/separation-timer-gap.test.ts
       - name: Require PostgreSQL and FFmpeg
         run: |
           set -euo pipefail
