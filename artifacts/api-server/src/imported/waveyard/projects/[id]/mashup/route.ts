@@ -2045,9 +2045,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         loadSourceProfile(projectId, vocalsId, "vocals", db, {
           separationJobId: resolvedVocalSource.info.separationJobId,
           selectedVocalStem,
+          selectedDrumAssetId:(resolvedVocalSource.allStems.find(s=>s.stemType==="drums") ?? resolvedVocalSource.allStems.find(s=>s.stemType==="percussion"))?.id ?? null,
         }),
         loadSourceProfile(projectId, bedId, "instrumental", db, {
           separationJobId: resolvedBedSource.info.separationJobId,
+          selectedDrumAssetId:(resolvedBedSource.allStems.find(s=>s.stemType==="drums") ?? resolvedBedSource.allStems.find(s=>s.stemType==="percussion"))?.id ?? null,
         }),
       ]);
       if (vocals === null || originalBed === null) {

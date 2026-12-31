@@ -74,3 +74,18 @@ test("returns no grid when neither source nor isolated drums has usable timing",
     durationMs: 3_000,
   }), null);
 });
+
+test("corrects a same-period clock only with independently repeated unique paired attacks", () => {
+  const drums = Array.from({length:193},(_,i)=>100+i*500);
+  const source = drums.map(t=>t+150);
+  const evidence = (v: number[])=>v.map(timestampMs=>({timestampMs,strength:.8,confidence:.9}));
+  const args={sourceBeatGrid:source,sourceBeatConfidence:.8,isolatedDrum:{bpm:120,bpmConfidence:.8,beatConfidence:.99,beatGrid:drums},durationMs:97_000};
+  const supported=selectSectionBeatGrid({...args,pairedAttacks:{source:evidence(drums.map(t=>t+4)),drums:evidence(drums)}});
+  assert.equal(supported?.source,"isolated-drums");
+  assert.deepEqual(supported?.beatGridMs,drums);
+  const rival = drums.flatMap(t=>[t,t+250]);
+  assert.equal(selectSectionBeatGrid({...args,pairedAttacks:{source:evidence(rival),drums:evidence(rival)}})?.source,"source");
+  const sparse=drums.filter(t=>Math.floor(t/16000)%2===0);
+  assert.equal(selectSectionBeatGrid({...args,pairedAttacks:{source:evidence(sparse),drums:evidence(sparse)}})?.source,"source");
+  assert.equal(selectSectionBeatGrid({...args,sourceBeatGrid:source.map((t,i)=>t+i*20),pairedAttacks:{source:evidence(drums),drums:evidence(drums)}})?.source,"source");
+});

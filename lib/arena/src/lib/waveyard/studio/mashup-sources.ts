@@ -69,6 +69,7 @@ export async function loadSourceProfile(
   role: "vocals" | "instrumental",
   database: any = db,
   options: { separationJobId?: string;
+    selectedDrumAssetId?: string|null;
     /** null is an ordinary route without a valid selected vocal; undefined is a legacy direct caller. */
     selectedVocalStem?: {id:string;checksumSha256:string;separationJobId:string}|null;
   } = {},
@@ -393,7 +394,7 @@ export async function loadSourceProfile(
     sectionOrdinalClock: sectionRows.length === sections.length && currentSections.status === "measured" && analysis && sectionAnalysis
       ? await loadVerifiedSectionGrid(database, {projectId, sourceAssetId, sourceChecksumSha256:asset.checksumSha256,
         sourceAnalysisId:analysis.id, sectionAnalysisId:sectionAnalysis.id, sections:currentCandidates,
-        durationMs:checkedDurationMs, source:{beatsMs:parsedGrid,confidence:currentBeatConfidence(analysis)}})
+        durationMs:checkedDurationMs, activeDrumAssetId:options.selectedDrumAssetId, source:{beatsMs:parsedGrid,confidence:currentBeatConfidence(analysis)}})
       : null,
     vocalPhrases: vocalEvidence?.phrases ?? [],
     ...(vocalEvidence ? { vocalActivityIntervals: vocalEvidence.activityIntervals } : {}),

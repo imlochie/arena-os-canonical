@@ -2046,3 +2046,50 @@ clock over the entire track. Retained bass/vocal harmonic evidence favored
 context favored +2; neither satisfied full independent coverage. No pitch or
 repetition compromise was admitted. A source-only recurring seam is not a
 verified target arrangement. No music output or new listening comparison.
+
+### Same-family source clock arbitration: independent real-source evidence
+
+The current source-structure worker previously preferred the full-mix source
+grid at combined confidence ≥ 0.5 even when the exact, current isolated Drum
+grid better explained independently detected source attacks. On the authorized
+A Bar Song (Tipsy) master, source 161.499 BPM / confidence 0.546 and current
+isolated Drum 161.97 BPM / confidence 0.993 share a physical pulse family,
+but the former has a substantial phase error. Mutual-nearest paired source
+and Drum attacks within 24 ms were selected before either grid was scored.
+Fixed alternate 16-second blocks separately confirm the correction: 116
+training pairs had both attacks within 30 ms of the same beat 19.8% → 76.7%;
+97 held-out pairs 22.7% → 73.2%. Median worst-pair residual 162 → 14 ms
+and 151 → 15 ms respectively. Half/third-phase rivals have ≤ 11.2% and 16.5%
+support; 90th-percentile residual improved in both folds. An independent,
+fixed spectral-flux feature measurement also corroborated the timing family
+and phase. No new grid, semantic meter/downbeat or audio was fabricated.
+
+The worker now permits the already-persisted checksum-current isolated
+Drum grid to author structural sections in this strict same-period,
+cross-validated circumstance; it does not change source/native transport
+or infer a downbeat. Actual worker-local database replay on the exact
+Lean On / Tipsy masters kept Lean's 377-beat raw witness and switched
+Tipsy's 462-beat witness from raw to the selected isolated Drum.
+An independently repeated same-database analysis/refresh and ordinary BAAA
+phrase-aware plan returned HTTP 200 both times, 4355 → 4680 evaluated rolling
+windows and a different selected passage. Vocal arrangement entry changed
+76.505 → 56.301 seconds; its 12.318–168.601 second source extent, 98.001 BPM
+master and 0.826369 stretch remained identical. A separate AAAB plan still
+had zero eligible compared windows (retained bed ordinal unavailable).
+These are changed actual structural/passage decisions, not a listening
+verdict or proof of improvement in the native full-length mode.
+
+Unrelated Lean and Hate or Glory paired-event folds did not corroborate a
+material correction; Tame Impala and Black Taffy lacked a verified equivalent
+regular grid. Existing conservative fallback remains. A phase-ambiguous,
+unsupported fold or different-tempo candidate cannot override a trusted raw
+grid. Generic route section provenance now also pins the exact request-selected
+Drum asset, as the session consumer already did. A real older Deep4 bank
+for the identical Tipsy master had distinct verified Drum bytes and a completed
+80.75 BPM physical analysis; selecting it correctly rejected the newer Standard
+ordinal witness while preserving all 33 absolute source sections. This ordinal
+restriction is not a rejection of the historical native source bank. Existing complete section
+metadata is not destructively invalidated by this change; the normal source,
+separation or vocal-analysis provision/refresh path rebuilds derived section
+rows and grid witness. This does not alter saved source audio, stems,
+projects or accepted arrangement geometry. No subjective parity is claimed.

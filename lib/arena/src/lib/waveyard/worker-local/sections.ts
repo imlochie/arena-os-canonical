@@ -25,7 +25,7 @@ import type { drizzle } from "drizzle-orm/node-postgres";
 import { db as defaultDb } from "@workspace/db";
 import {
   processingJobs, sourceAnalyses, sourceAssets, sourceSectionAnalyses, sourceSections, stemAssets,
-  drumAnalyses, vocalAnalyses, vocalActivityIntervals, vocalPhrases,
+  drumAnalyses, drumEvents, vocalAnalyses, vocalActivityIntervals, vocalPhrases,
 } from "@workspace/db/waveyardSchema";
 import { getStorage, type StorageProvider } from "@workspace/arena/lib/waveyard/storage";
 import { normalizeSourceSections, sourceSectionsAreValid } from "@workspace/arena/lib/waveyard/types/source-sections";
@@ -50,7 +50,7 @@ import {
   inferFormFromWindows,
   measureFormWindows,
 } from "./musical-form";
-import { ANALYSIS_PCM_RATE, decodeMonoPcm, onsetEnvelope } from "./analysis-engine";
+import { ANALYSIS_PCM_RATE, decodeMonoPcm, onsetEnvelope, detectSpectralAttacks } from "./analysis-engine";
 import { attachSectionGridWitness } from "../studio/section-clock-provenance";
 import type { SectionGridAuthority } from "../types/section-clock-witness";
 import { selectSectionBeatGrid } from "./section-beat-grid";
@@ -173,6 +173,7 @@ async function loadStemActivityProfiles(input: {
     beatConfidence: number | null;
   } | null = null;
   let drumAuthority: SectionGridAuthority | null = null;
+  let pairedAttacks: Parameters<typeof selectSectionBeatGrid>[0]["pairedAttacks"];
   const drumStem = selected.get("drums") ?? selected.get("percussion");
   if (drumStem) {
     const [drumAnalysis] = await input.database.select({
@@ -197,6 +198,22 @@ async function loadStemActivityProfiles(input: {
           ...drumAnalysis,
           beatGrid: JSON.parse(drumAnalysis.beatGrid),
         };
+        if (input.sourceBeatGridMs && (input.sourceBeatConfidence ?? 0)>=.5 && (drumAnalysis.beatConfidence ?? 0)>=.9 && drumStem.checksumSha256) {
+          // A trusted raw clock may only be overridden when the selected
+          // isolated analysis still names actual current stored bytes.
+          try {
+            await input.storage.verifyObject(drumStem.storageKey, {
+              sha256: drumStem.checksumSha256, byteLength:drumStem.fileSizeBytes,
+            });
+            const isolatedEvents = await input.database.select({timestampMs:drumEvents.timestampMs,
+              confidence:drumEvents.confidence,strength:drumEvents.strength}).from(drumEvents)
+              .where(eq(drumEvents.drumAnalysisId,drumAnalysis.id));
+            if(isolatedEvents.length>=64)pairedAttacks={source:detectSpectralAttacks(input.sourcePcm),drums:isolatedEvents};
+          } catch {
+            // Preserve the existing trusted raw fallback, not a stale override.
+            pairedAttacks=undefined;
+          }
+        }
         if (drumStem.checksumSha256) drumAuthority = {kind:"isolated-drums", drumAnalysisId:drumAnalysis.id, stemAssetId:drumStem.id, stemChecksumSha256:drumStem.checksumSha256, separationJobId:activeJob.id};
       } catch {
         isolatedDrumEvidence = null;
@@ -207,6 +224,7 @@ async function loadStemActivityProfiles(input: {
     sourceBeatGrid: input.sourceBeatGridMs,
     sourceBeatConfidence: input.sourceBeatConfidence,
     isolatedDrum: isolatedDrumEvidence,
+    pairedAttacks,
     durationMs: Math.floor((input.sourcePcm.length * 1000) / ANALYSIS_PCM_RATE),
   });
   if (!gridSelection) return {
@@ -218,7 +236,7 @@ async function loadStemActivityProfiles(input: {
     gridAuthority: {kind:"source"},
   };
   if (gridSelection.source === "isolated-drums") {
-    console.info("Waveyard used checksum-current isolated drum timing for low-confidence structure", {
+    console.info("Waveyard used checksum-current isolated drum timing for structure", {
       sourceAssetId: input.source.id,
       stemAssetId: drumStem?.id,
       beatConfidence: gridSelection.beatConfidence,
