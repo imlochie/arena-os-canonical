@@ -7,8 +7,9 @@ See the [branch reuse notes](WAVEYARD-BRANCH-LESSONS.md) before changing the Stu
 
 ### Local Replit checkpoint — 2027-01-01
 
-On `replit/waveyard-experience-20270101` at base
-`ce8361bc32a0f4d9f5fb810b58c4babf8992d61d`, drum discovery now offers a
+On `replit/waveyard-experience-20270101`, starting at
+`ce8361bc32a0f4d9f5fb810b58c4babf8992d61d` with implementation commit
+`fb10e47615b82121f16ba7f0a8641016c4141349` (local, unpublished), drum discovery now offers a
 continuous source-texture distance and an explicit close/contrast/unsorted
 view within existing musical tiers. This is a browse aid, not measured
 musical compatibility. Synthetic exact-profile UI verification passed, but

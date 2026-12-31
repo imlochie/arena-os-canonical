@@ -5,7 +5,8 @@
 ## 2027-01-01 AEST: continuous selected-drum discovery and WebKit startup evidence
 
 Local task branch `replit/waveyard-experience-20270101` starts at
-`ce8361bc32a0f4d9f5fb810b58c4babf8992d61d`. The existing Camelot discovery
+`ce8361bc32a0f4d9f5fb810b58c4babf8992d61d`; implementation commit
+`fb10e47615b82121f16ba7f0a8641016c4141349` is local and unpublished. The existing Camelot discovery
 now compares exact, bank-bound selected drum profiles over the complete
 source and four quarters. It orders candidates by normalized event-rate,
 activity, relative-band-level and event-gap distance only inside the existing
