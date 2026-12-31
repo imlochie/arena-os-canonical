@@ -66,6 +66,7 @@ import {
   type VocalPitchFrame,
 } from "../types/vocal-analysis";
 import { currentEvidenceValue, type MusicalEvidencePacket } from "./musical-evidence";
+import { currentSectionOrdinalClock, sectionOrdinalBoundaryMs, type SectionOrdinalClock } from "./section-ordinal-clock";
 import {
   finishMashupMix,
   measureMashupMixStage,
@@ -134,6 +135,8 @@ export type MashupSourceProfile = {
   downbeatConfidence?: number | null;
   durationMs: number;
   sections: MashupSection[];
+  /** Source section/window ordinal clock; null means explicitly unavailable. Never substitute the playback/fit beat grid. */
+  sectionOrdinalClock?: SectionOrdinalClock | null;
   /** Opening of retained rhythm foundation, measured on current stem PCM. */
   pocket?: PhrasePocket | null;
   grooveOpening?: { atMs: number; bassLiftDb: number; instrumentLiftDb: number } | null;
@@ -433,6 +436,8 @@ export type MashupPassageSearch = {
   }>;
   selectedDonorSectionId: string | null;
   selectedBedSectionId: string | null;
+  /** Independent structural-grid authority for the rolling-window search. */
+  rollingClock?: { donor: "verified" | "low-confidence" | "unavailable"; bed: "verified" | "low-confidence" | "unavailable"; comparedWindows: number };
 };
 
 export type MashupPlanResult =
@@ -1690,16 +1695,6 @@ function fingerprintForRollingWindow(
   };
 }
 
-function beatGridBoundaryMs(beatGrid: number[] | null | undefined, beatIndex: number): number | null {
-  if (!beatGrid || beatIndex < 0 || beatIndex > beatGrid.length || !Number.isInteger(beatIndex)) return null;
-  const exact = beatGrid[beatIndex];
-  if (exact !== undefined && Number.isFinite(exact)) return exact;
-  if (beatIndex !== beatGrid.length || beatGrid.length < 2) return null;
-  const intervals = beatGrid.slice(1).map((time, index) => time - beatGrid[index]!)
-    .filter((interval) => Number.isFinite(interval) && interval > 0)
-    .sort((left, right) => left - right);
-  return intervals.length ? beatGrid.at(-1)! + intervals[Math.floor(intervals.length / 2)]! : null;
-}
 
 function evenlySpaced<T>(values: readonly T[], maximum: number): T[] {
   if (values.length <= maximum) return [...values];
@@ -1741,6 +1736,13 @@ function rankedPassageEntry(
     .sort((left, right) => left.startMs - right.startMs);
   const vocalTiming = vocalTimingIntervals(vocals, body);
   const vocalIntervals = vocalTiming.intervals;
+  const donorStructure = currentSectionOrdinalClock(vocals);
+  const bedStructure = currentSectionOrdinalClock(bed);
+  const clockStatus = (clock: SectionOrdinalClock | null) =>
+    clock === null ? "unavailable" as const : (clock.confidence ?? 0) < 0.5 ? "low-confidence" as const : "verified" as const;
+  const donorClockStatus = clockStatus(donorStructure);
+  const bedClockStatus = clockStatus(bedStructure);
+  let comparedWindows = 0;
 
   const donorBpm = typeof vocals.bpm === "number" && Number.isFinite(vocals.bpm) && vocals.bpm > 0
     ? vocals.bpm : null;
@@ -1893,29 +1895,33 @@ function rankedPassageEntry(
       const bedRollingWindows = bedSection.passageFingerprint.rollingWindows?.status === "measured"
         ? bedSection.passageFingerprint.rollingWindows.value
         : [];
-      if (donorRollingWindows.length && bedRollingWindows.length && vocals.beatGridMs && bed.beatGridMs) {
+      if (donorRollingWindows.length && bedRollingWindows.length && donorStructure && bedStructure
+        && donorClockStatus === "verified" && bedClockStatus === "verified") {
         const localWindowCandidates: typeof candidates = [];
         let localPairCount = 0;
         const voicedDonorWindows = donorRollingWindows.filter((window) => {
-          const startMs = beatGridBoundaryMs(vocals.beatGridMs, window.startBeatIndex);
-          const endMs = beatGridBoundaryMs(vocals.beatGridMs, window.endBeatIndex);
+          const startMs = sectionOrdinalBoundaryMs(donorStructure, window.startBeatIndex);
+          const endMs = sectionOrdinalBoundaryMs(donorStructure, window.endBeatIndex);
           return startMs !== null && endMs !== null
+            && startMs >= donorSection.startMs && endMs <= donorSection.endMs && endMs > startMs
             && intervals.some((interval) => interval.startMs < endMs && interval.endMs > startMs);
         });
         const searchDonorWindows = evenlySpaced(voicedDonorWindows, 128);
         const searchBedWindows = evenlySpaced(bedRollingWindows, 128);
         for (const donorWindow of searchDonorWindows) {
-          const donorWindowStartMs = beatGridBoundaryMs(vocals.beatGridMs, donorWindow.startBeatIndex);
-          const donorWindowEndMs = beatGridBoundaryMs(vocals.beatGridMs, donorWindow.endBeatIndex);
-          if (donorWindowStartMs === null || donorWindowEndMs === null) continue;
+          const donorWindowStartMs = sectionOrdinalBoundaryMs(donorStructure, donorWindow.startBeatIndex);
+          const donorWindowEndMs = sectionOrdinalBoundaryMs(donorStructure, donorWindow.endBeatIndex);
+          if (donorWindowStartMs === null || donorWindowEndMs === null || donorWindowStartMs < donorSection.startMs
+            || donorWindowEndMs > donorSection.endMs || donorWindowEndMs <= donorWindowStartMs) continue;
           const localDonorFingerprint = fingerprintForRollingWindow(donorFingerprint, donorWindow);
           for (const bedWindow of searchBedWindows) {
             if (localPairCount >= 16_384) break;
-            const bedWindowStartMs = beatGridBoundaryMs(bed.beatGridMs, bedWindow.startBeatIndex);
-            const bedWindowEndMs = beatGridBoundaryMs(bed.beatGridMs, bedWindow.endBeatIndex);
+            const bedWindowStartMs = sectionOrdinalBoundaryMs(bedStructure, bedWindow.startBeatIndex);
+            const bedWindowEndMs = sectionOrdinalBoundaryMs(bedStructure, bedWindow.endBeatIndex);
             if (bedWindowStartMs === null || bedWindowEndMs === null
-              || bedWindowStartMs < bedSection.startMs || bedWindowEndMs > bedSection.endMs) continue;
+              || bedWindowStartMs < bedSection.startMs || bedWindowEndMs > bedSection.endMs || bedWindowEndMs <= bedWindowStartMs) continue;
             localPairCount += 1;
+            comparedWindows += 1;
             const localBedFingerprint = fingerprintForRollingWindow(bedSection.passageFingerprint, bedWindow);
             const comparison = comparePassageCompatibility({
               anchorSectionId: bedSection.id ?? `${bed.sourceAssetId ?? "bed"}:${bedWindow.startBeatIndex}`,
@@ -1924,8 +1930,8 @@ function rankedPassageEntry(
               donor: localDonorFingerprint,
               anchorBpm: comparisonBedBpm,
               donorBpm: comparisonDonorBpm,
-              anchorBeatConfidence: bed.beatConfidence ?? 0,
-              donorBeatConfidence: vocals.beatConfidence ?? 0,
+              anchorBeatConfidence: bedStructure.confidence ?? 0,
+              donorBeatConfidence: donorStructure.confidence ?? 0,
               anchorKeyTrusted: bedKey !== null,
               donorKeyTrusted: donorKey !== null,
               expectedKeyShift,
@@ -2132,6 +2138,7 @@ function rankedPassageEntry(
     evaluations,
     selectedDonorSectionId: best?.donorSectionId ?? null,
     selectedBedSectionId: best?.bedSectionId ?? null,
+    rollingClock: { donor: donorClockStatus, bed: bedClockStatus, comparedWindows },
   };
   const reason = !vocalIntervals.length
     ? "no confidence-qualified vocal activity or pitch runs are available for passage evaluation"
@@ -3107,7 +3114,7 @@ function grooveAwareBedEntry(
     : vocalTiming.kind === "pitch-continuity"
       ? "pitch-continuity run starts"
       : "combined vocal-activity and pitch-run starts";
-  const passageDecision = options.searchPassages
+  const passageDecision: ReturnType<typeof rankedPassageEntry> = options.searchPassages
     ? rankedPassageEntry(vocals, bed, body, base.at, masterBpm, stretchRatio, vocalPitchShiftSemitones)
     : {
         match: null,
@@ -3120,6 +3127,10 @@ function grooveAwareBedEntry(
           selectedBedSectionId: null,
         },
       };
+  const rollingClock = passageDecision.search.rollingClock;
+  const rollingClockWarning = rollingClock && (rollingClock.donor !== "verified" || rollingClock.bed !== "verified")
+    ? `Local rolling-window placement withheld: the original source-section beat clocks are donor ${rollingClock.donor} and bed ${rollingClock.bed}. The playback/fit grid does not prove these section ordinals. Any section comparison uses stored absolute section times only.`
+    : null;
   const passageEntry = passageDecision.match;
   if (passageEntry) {
     const selectedSection = vocals.sections.find((section) => {
@@ -3144,6 +3155,7 @@ function grooveAwareBedEntry(
         `at the selected passage, ${drumLabel} ${vocalOnsetLabel} overlap measured drum transients and ${bassLabel} overlap low-band bass attacks`,
       ].filter(Boolean).join("; "),
       warning: [
+        rollingClockWarning,
         `The passage choice is only the highest relative evidence ranking among current candidates (${passageEntry.score.toFixed(3)}); it is not calibrated or listener-validated. It does not establish a good-sounding arrangement; transient matches are only a tie-breaker.`,
         passageEntry.vocalHarmonyUnmeasured
           ? "At the selected passage the placed vocal's harmony against the bed could not be measured (too few stable notes or too little bed chord coverage), so it was scored as unknown agreement rather than as agreement. This placement is not harmonically verified."
@@ -3165,7 +3177,7 @@ function grooveAwareBedEntry(
     at: base.at,
     why: `${base.why}; ${phraseTiming}; ${passageDecision.reason}, so transient coincidences alone do not shift this passage-entry fallback`,
     warning: options.searchPassages
-      ? `Passage matching remains a measured-beat fallback because ${passageDecision.reason}.${grid ? "" : " No trusted bed beat grid was available."}${body.vocalActivityEvidence ? "" : " No current isolated-vocal activity or pitch intervals were available."} A separate whole-body fit may move the complete performance using its combined evidence; these observations are not lyric phrases, and event timing does not establish musical fit or listening quality.`
+      ? `${rollingClockWarning ? rollingClockWarning + " " : ""}Passage matching remains a measured-beat fallback because ${passageDecision.reason}.${grid ? "" : " No trusted bed beat grid was available."}${body.vocalActivityEvidence ? "" : " No current isolated-vocal activity or pitch intervals were available."} A separate whole-body fit may move the complete performance using its combined evidence; these observations are not lyric phrases, and event timing does not establish musical fit or listening quality.`
       : `This candidate deliberately skips passage ranking and uses the baseline bed entry; it is beat-snapped only when a trusted bed beat grid exists. It is not a lyric-aware or sound-quality judgement.`,
     passageSearch: passageDecision.search,
   };

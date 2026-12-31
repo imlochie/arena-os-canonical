@@ -1623,3 +1623,284 @@ noncoverage, even though four-role exact local recovery passed. Test-only
 bounded timer and generated-fixture trace summaries preserve these failures
 and record timing evidence, without changing acceptance, exits or production
 audio. No hosted re-run or overall release readiness claimed here.
+
+### EXP-038 — compare source placement, not just synchronization
+
+The listener's new broad feedback is that recent comparisons do not sound in
+time and that the decision behavior differs materially from the reference.
+The historical individually approved auditions are not new approval evidence;
+recent failed comparisons remain failed. No new subjective judgment by the
+assistant or strict fully matched ordinary listening success is claimed.
+
+**Question.** Do the same retained role clocks, approximate donor pitch and
+duration ratios actually place donor material on the same native timeline?
+On the previously authorized archived recordings, prelock source-coordinate
+hypotheses with independent training and held-out feature windows. No
+reference recording is newly acquired; do not use its measured offsets as
+a production optimizer.
+
+- LAB03, Lean On lead, A Bar Song (Tipsy) Other replacement (AAAB).
+  Native Drum/Bass/Vocal source-coordinate lag is zero in all three archived
+  mixes. With +1 semitone and approximately 0.826 duration ratio, the reference
+  supports an approximately 0.7-second source advance and a recurring source
+  head at 138.9 seconds. The original Waveyard audition has source-zero entry
+  and reprise at 141.445 seconds; a later explicit revision has +2.030 seconds
+  entry and reprise at 143.764 seconds. Held-out reference correspondence
+  medians (first/repeated pass) 0.682/0.551 for its own prelocked coordinates
+  versus 0.304/0.344 old and 0.304/0.438 revised Waveyard coordinates; 10/11
+  applicable first-pass windows corroborate within 50 ms (one ambiguous),
+  6/6 repeated. Result digest
+  `46745eecb0cd548fc5a5a3ae04d439f4152b5923a088a418cdb7119350ec7181`.
+  In the reference, strong first-pass source features end before the recurring
+  source-head appears, around 1.9 seconds before the mapped complete source
+  endpoint. This is consistent with different structural placement; it does
+  not prove an internal trim, crossfade, overlap, or mode.
+- LAB02, Helicopter lead, E.G.G.M.A.N. Bass/Other replacements (AABB),
+  common first 148 seconds only. Native Vocal/Drums lag zero across all
+  three archived mixes. Reference supports an approximately 0.967-second
+  donor source advance, whereas old and revised Waveyard both support
+  approximately +0.998-second timeline entry delay. For reference Bass low
+  band and Other mid band, held-out correspondence medians 0.765 and 0.698
+  under the source-advance hypothesis versus 0.076 and 0.222 under the
+  opposite delay, respectively; all 16 held-out windows identify the
+  direction. No later recurrence or exact internal behavior claim.
+  Result digest
+  `cd30db4475cdc8e65d4e27cc71ef8a5c4dc533447cf1f7dbf112f4c88793c2f4`.
+
+**Source-preserving constraints.** The measured reference entry is not
+automatically a safe crop. LAB03 source-only preparation retains +1 semitone
+and the exact previously verified rate, but its leading signal has protected
+active material; strict last-six-second silence capacity supports at most
+1.514 seconds of removal, less than the proposed earlier four/eight-pulse
+reprise reductions (2.149/4.598 seconds). LAB02's exact source and actual
+prepared Bass/Other have at most 330 ms jointly quiet leading audio, with
+65/98 10 ms blocks in the approximately 975 ms reference advance nonquiet
+and actual donor attacks present. The prior complete-source policy must not
+be weakened by arbitrarily trimming these source portions. Geometry and
+source transfer verification are necessary but can omit a constant offset
+when estimating relative phase drift; that does not prove semantic alignment
+against native drums, vocals or bass.
+
+**Positive control challenge.** The same previously preferred Joji vocal over
+Empire of the Sun native backing was replayed through the ordinary current
+Waveyard planning workflow on the exact earlier two complete source files
+and eight distinct verified separated role files. The actual authenticated
+disposable-database native-bank request returned HTTP 200; ordinary plan
+returned HTTP 422, not audio. Source clocks 123.05 BPM and 83.35 BPM led to
+a 1.355 duration ratio outside the verified range. The independently measured
+selected-vocal ~123.9 BPM is offered as an explicit frequency-only audition,
+not automatic placement/loop. Run result
+`6eb623d6da3c1dfa8760177823a3c0fa7c77ebe79fb12225d55d09793f852512`.
+The separately explicit historical quiet arrangement retained all 34 measured
+articulations and most prepared vocal frames byte-identically; prior actual
+isolated drum timing measurements improved first/reprise/final-prefix median
+relative timing from 217/206/226 ms to 3/16/2 ms, respectively. Independent
+raw-source phase and harmonic support remain insufficient to automatically
+choose this arrangement for new material. Do not imply the ordinary product
+currently regenerates the preferred mix.
+
+**Implementation direction.** Distinguish complete-source Full Tracks from
+source-semantic musical passages; select phrase and section boundaries through
+existing role-bound source analysis, with independently supported tempo
+family and musical downbeat/phrase closure, retained-role pocket and chords,
+and explicit protected edge/geometry witnesses. Any new passage route must
+preserve exact source offsets, independent lanes, pitch/rate and full
+render/Keep/reopen/Studio/export identity. Test both full-source and passage
+policies without song-specific settings; distinguish geometry from musical
+acceptance. Such a policy is not yet implemented or musically verified.
+
+**Actual source-structure analysis.** Complete exact Lean On/Tipsy Standard
+source/role banks run through existing section, activity, fingerprint and
+repeated-phrase primitives. The source-grid path produced 29 and 37
+normalized sections with all four role activity profiles, but maximum
+section duration 17.299/17.787 seconds; none is a verified 30–90-second
+passage. Downbeat and complete vocal phrase boundary evidence was
+unavailable. Choosing the actual independently analyzed, validated isolated
+drum grid instead produced 32/18 sections, maximum 22.198/17.798 seconds;
+none established a longer semantic passage. Boundaries materially changed
+(Lean nearest old-to-alternate median 0.622 seconds, Tipsy 2.206 seconds).
+The real Tipsy raw/drum broadband physical 161.989 BPM and finer 323.988 BPM
+periods were independently stable; no unique 80/160 tactus or bar origin was
+established. On the coarser common physical family, held-out source-grid
+absolute median/P90 phase deviation 136/178 ms versus 11/59 ms for the
+validated drum grid. Fixed independent train-phase correction does not
+resolve the source-grid inconsistency; at the finer frequency both are
+closer. Lean has strong independent 98/196 pulse evidence but its two
+tracker grids lose an ordinal after the first passage. Do not trust a single
+beatConfidence=1 as semantic authority, forcibly halve a tempo, or switch
+all sections to isolated drums because one phase measure improves.
+
+LAB02's source-preserving pre-roll alternatives were preregistered from
+source geometry alone, not from the reference offset. None of six bounded
+delay families plus simultaneous onset independently improved all training
+and held-out retained drum/selected Bass and Other rhythmic witnesses;
+some local gains coincide with lower chord membership and higher
+voice/Bass dissonance. This is negative evidence for a simple universal
+constant-offset fix, not a claim all such pre-rolls are musically bad.
+
+The next task is independent semantic structure and role-specific
+complementarity (multiple source/role evidence streams, bounded local
+phrase grouping, verified source edges), then ordinary playback and
+listening assessment. Do not present a structural confidence flag or
+geometry-only prototype as a musical improvement.
+
+**Third controlled comparison, LAB08 Mollasseo × People (ABBA).** Common
+56–152 seconds after the known native bass intro. Exact retained V/O and
+selected donor Bass/Drum source estimates, independently tied to the actual
+old production bank. Revised Waveyard native lag zero; true linked donor
+entry 7.226s, fitted rate 1.099693. Held-out source-coordinate Bass low/body
+correspondence 0.835/0.573 and Drum low/mid/upper 0.325/0.611/0.649 under the
+actual plan. Reference native lag −286.168ms independently corroborates the
+archived origin. Its held-out Bass correspondence under the old 0.416s
+coordinate (0.589/0.312) exceeds the current linked entry (0.173/−0.013).
+Repeated phase families approximately 0.9, 11.6, and −9.7 seconds are
+plausible in both selected roles, with a ~10.66s repeated pattern. Thus the
+reference placement differs but the hypothesized independent absolute
+Bass/Drum offset is not uniquely established. Do not equate local repeated
+feature correlation with unique source identity or impose those offsets.
+Result digest
+`cca27f3135714c7141d5306d2ab6496042887222a25f1f326deaff6b388660a9`.
+
+**Source-structure alternative, not a passage admission.** A separate
+prespecified source-only multi-role texture-change analysis used native
+and donor source/role bands, 0.5s bins, six-second windows on either side,
+alternating train/holdout bins, fixed thresholds and suppression. It found
+3/9 Lean and 5/9 Tipsy held-out structural-change neighborhoods, without
+assuming a beat-grid ordinal or optimizing against the reference. One
+independently nominated 59-second native versus 58.673-second fitted donor
+interval has close duration, but the actual native vocal edges and donor
+Other end are active, including a separately preregistered four-physical-
+pulse search radius. Sources remain unchanged. A structural texture change
+is not a phrase closure.
+
+The native full-song policy should **not** simultaneously crop the original
+native performance simply to match an incoming passage. In the measured
+LAB03 reference, retained native V/D/B source geometry is unchanged; the
+incoming musical placement differs. Reuse source-bounded section and phrase
+evidence for *donor* choices within the preserved full native timeline.
+Measure role-specific acoustic and musical closure, not silence of the
+whole native ensemble. Keep Full Tracks a separate full-source mode; an
+explicit donor-passage mode can represent musically selected source ranges
+with independently verified exact prepared offsets and timing, rather than
+hidden source trimming. Neither policy currently has new musical acceptance.
+
+### EXP-039 — structural section grid versus request-time physical playback clock
+
+A replay of the existing generic phrase-aware path on the exact old
+Empire/Joji sources, using an authenticated disposable database populated by
+actual current source, isolated-drum, vocal, section and harmony analysis
+workers, returned a plan but not a musically verified native arrangement.
+It ranked seven of eight vocal-bearing sections; selected relative score
+0.608, rhythm 0.544, harmony 0.672, beat phase 0.994, minimum feature
+confidence 0.438, chord fit unmeasured. It would place source 14.594–93.090s
+of the 110.434-second singer into 152.686–258.129s of the native lead at
+1.355570× duration. The native ordinary plan correctly refused that rate;
+the generic path cannot be promoted as full-source native placement.
+
+More importantly, the actual persisted donor structure's 227-point original
+grid (about 123.047 BPM) maps all 44 section start/end coordinates exactly.
+Request-time separated drum timing replaced it with a 153-point 83.354 BPM
+grid while leaving section and rolling fingerprint indices unchanged.
+Among 14 comparable sections, using the new grid for old section coordinates
+gives median 11.378s, P90 29.014s and maximum 30.755s error; eight of 22
+section end indices are outside the new grid. This is a concrete structural
+coordinate defect, not proof of the root cause of every native listening
+failure. Section geometry and physical transport grid must remain separate.
+A section fingerprint may not be interpreted using a different playback
+grid simply because request-time timing confidence is better; original
+absolute section endpoint identity/current source provenance must hold.
+Legacy sections with no reconstructable ordinal authority should abstain
+from rolling windows, rather than guess.
+
+The existing role-aware live section comparator returns explicit donor and
+recipient rolling windows instead of cropping the full vocalist. On exact
+Lean/Tipsy descriptive source-grid and alternate isolated-grid sections,
+it yielded no Other placement candidates under the verified affine ratio,
+rhythm/harmony and key gates. Its shared fingerprint and placement
+mechanisms are reusable, but the actual musical evidence has not yet
+admitted a full-native donor-passage arrangement.
+
+**Correction and actual regression.** The planner now binds an independent
+source-section ordinal clock before request-time playback timing can be
+substituted. The stored source checksum, duration, every ordinal-bearing
+section endpoint, and fingerprint coordinates must agree. When the source
+worker used a different grid that legacy metadata cannot authenticate, the
+ordinal clock is explicitly unavailable; a substituted transport grid
+cannot resurrect it. Rolling ranges are checked within both stored section
+bounds, and the original structural confidence is used for rolling-window
+eligibility. Composed content invalidates the inherited structure clock.
+Existing absolute whole-section candidates remain available; no musical
+threshold was relaxed and the native complete-source plan is unchanged.
+
+On the same actual old Empire/Joji source banks and worker/store fixture,
+the corrected generic plan returns an explicit rolling authority of donor
+low-confidence, bed verified, zero compared rolling windows. The old
+absolute whole-section fallback is still selected; its prior late,
+cropped geometry has **not** become a good musical arrangement merely
+because invalid rolling placement is now blocked. Actual native ordinary
+control remains the same honest HTTP 422. In an independently generated
+verified-source-clock regression, the old substituted-grid coordinate
+6000–12000 ms incorrectly produced an 11167 ms vocal entry; the source
+clock correctly addresses 4000–8000 ms and yields 12500 ms under the
+same placement calculation. Unavailable, mismatched source identity or
+duration, and lower-confidence structure do not revive invalid windows.
+63 focused existing and new planner checks passed.
+
+**Why harmony must precede reprise timing.** In a separate source-only
+Lean/Tipsy recurrence investigation, actual source-derived Other pickup
+attacks near 48.44 and 95.85 seconds have independently supported rhythm
+and tonal recurrence. Native physical D/Raw/B anchors near 141.475 and
+180.646 seconds occur on a coherent independent 64-pulse recurrence.
+The existing prepared first donor length is 6,237,720 frames. Exact
+source-view span 2,123,259–4,217,667 maps to absolute prepared
+1,753,034–3,482,247 (edges independently measured quiet). Two prospective
+continuation starts 6,230,606 and 7,958,046 permit the preceding complete
+donor quiet tail and incoming source-defined pickup to overlap by 7,114
+and 1,773 frames without removing first-pass samples. Actual selected-role
+summed overlap peaks were approximately −30.47/−35.73 dBFS; the native
+timeline remains 10,175,488 frames. This is coherent geometry, not
+musical admission.
+
+The candidate was rejected: actual prepared-role held-out Bass harmonic
+support averages fell 0.4155 to 0.2585 at essentially equal coverage, and
+selected-source attack transfer fell below the preregistered 70% gate in
+the first passage (37/62, 59.7%; second 57/78, 73.1%). A source onset
+mark in the second recurrence also disagreed by 71 ms with the prelocked
+70 ms tolerance. The prepared timing comparison beat the displaced
+90 ms controls, but that cannot overrule actual harmonic degradation.
+No mix was generated or delivered. Reuse explicit additive same-role
+overlap geometry only after independently selecting a genuinely
+complementary source phrase; retain the full native performance.
+
+The earlier Joji preferred explicit vocal timing family was independently
+recovered from actual source training windows (+216.01 ms / −271.81 ms).
+The positive source-complete hypothesis reduced held-out drum-phase
+median errors substantially across first and repeated passages, while
+bass phase differences traded off and final voiced continuity crossed
+the cutoff. Two bounded quiet-tail recurrence reductions preserved active
+source but worsened final bass harmonic support; the nearest verified
+earlier vocal closure leaves a 35-second remaining native outro without
+measured final timing support. An unrelated in-domain actual other-song
+control did not qualify for this frequency-fallback candidate. Do not
+promote a source-ranked timing hypothesis into automatic product
+musical acceptance without a complete phrase ending and independent
+held-out context. No ordinary native rendering success or new listener
+verdict occurred.
+
+**Independent actual structural-clock control.** A second exact-source,
+authenticated current worker/plan fixture used Tipsy vocals over Lean On
+generic BAAA. The verified original structural grid confidence was
+0.546 and 0.666 while request-time isolated transport confidence was
+0.993 and 0.990, respectively. The corrected path really compared
+4,355 rolling windows and ranked 35 of 36 candidates rather than
+disabling valid structure universally. The highest relative score
+0.582 (harmony −0.337, rhythm 0.669) still does not establish a musical
+fit; it crops the actual source and relocates the vocal to 76.505s.
+Its generic AAAB retained-role composition independently invalidated
+the stale section clock and compared zero rolling windows; it uses the
+foreign backing clock and is not the full-native donor-only workflow.
+Actual compact result digest
+`733fee5b5c63d065138e545ffdad83eb8b824497473d41c774bf0c0d048353aa`.
+All 82 focused canonical planner/composition tests passed. The exact
+old-bank real plan/native control confirms the targeted correction,
+not improved listening parity or a new native full-song arrangement.

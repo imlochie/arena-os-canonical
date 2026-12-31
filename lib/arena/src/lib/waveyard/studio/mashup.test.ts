@@ -2483,3 +2483,63 @@ test("full-length doubled donor beat grid corrects common pulses without snappin
   assert.equal(acrossRestart.vocalsToMs, vocals.durationMs);
   assert.ok(acrossRestart.mashupEndMs > 25_000);
 });
+
+test("phrase-aware rolling windows retain the original section ordinal clock after a playback pulse change", () => {
+  const sourceHash = "a".repeat(64);
+  const bedHash = "b".repeat(64);
+  const sourceGrid = Array.from({ length: 41 }, (_, index) => index * 500);
+  const transportGrid = Array.from({ length: 27 }, (_, index) => index * 750);
+  const stem = profile({
+    role: "vocals", sourceChecksumSha256: sourceHash,
+    bpm: 80, bpmConfidence: 0.95, beatGridMs: transportGrid, beatConfidence: 0.99,
+    durationMs: 20_000,
+    sections: [{
+      id: "vocal-source", label: "section", startMs: 4_000, endMs: 12_000,
+      startBeatIndex: 8, endBeatIndex: 24,
+      passageFingerprint: passageFingerprint(sourceHash, 8, 24, "compatible", 500,
+        [rollingWindow(8, 16)]),
+    }],
+    vocalPhrases: [{ startMs: 5_000, endMs: 6_500, confidence: 0.95 }],
+    vocalActivityIntervals: [{ startMs: 5_000, endMs: 6_500, confidence: 0.95 }],
+    sectionOrdinalClock: { sourceChecksumSha256: sourceHash, beatsMs: sourceGrid,
+      durationMs: 20_000, confidence: 0.95 },
+  });
+  const backingGrid = Array.from({ length: 81 }, (_, index) => index * 500);
+  const backing = profile({
+    sourceChecksumSha256: bedHash, durationMs: 40_000,
+    beatGridMs: backingGrid, beatConfidence: 0.95,
+    sections: [{
+      id: "bed-source", label: "section", startMs: 12_000, endMs: 20_000,
+      startBeatIndex: 24, endBeatIndex: 40,
+      passageFingerprint: passageFingerprint(bedHash, 24, 40, "compatible", 500,
+        [rollingWindow(24, 32)]),
+    }],
+    sectionOrdinalClock: { sourceChecksumSha256: bedHash, beatsMs: backingGrid,
+      durationMs: 40_000, confidence: 0.95 },
+  });
+  const result = planMashup(stem, backing, { strategy: "phrase-aware" });
+  assert.ok(result.ok);
+  const search = result.plan.passageSearch!;
+  assert.deepEqual(search.rollingClock, { donor: "verified", bed: "verified", comparedWindows: 1 });
+  assert.equal(search.evaluations.find((evaluation) => evaluation.selected)?.plannedEntryMs, 12_500,
+    "old transport-ordinal substitution incorrectly proposed 11167ms");
+  assert.ok(result.plan.rationale.some((r) => r.includes("4000–8000ms") && r.includes("12000–16000ms")),
+    "the ranked local source window must be addressed by its original grid, not transport indices 6000–12000ms");
+  // The source/transport mismatch is not repaired by merely falling back to
+  // the transported beat grid. Explicitly unavailable or lower-confidence
+  // source structure with high transport confidence must not re-enable it.
+  for (const [clock, expected] of [
+    [null, "unavailable"],
+    [{ ...stem.sectionOrdinalClock!, confidence: 0.438 }, "low-confidence"],
+    [{ ...stem.sectionOrdinalClock!, sourceChecksumSha256: "f".repeat(64) }, "unavailable"],
+    [{ ...stem.sectionOrdinalClock!, durationMs: 21_000 }, "unavailable"],
+    [undefined, "unavailable"],
+  ] as const) {
+    const candidate = planMashup({ ...stem, sectionOrdinalClock: clock }, backing, { strategy: "phrase-aware" });
+    assert.ok(candidate.ok);
+    assert.equal(candidate.plan.passageSearch?.rollingClock?.donor, expected);
+    assert.equal(candidate.plan.passageSearch?.rollingClock?.comparedWindows, 0);
+    assert.ok(candidate.plan.warnings.some((warning) => warning.includes("Local rolling-window placement withheld")));
+    assert.ok(!candidate.plan.rationale.some((r) => r.includes("aligned an eight-beat local")));
+  }
+});

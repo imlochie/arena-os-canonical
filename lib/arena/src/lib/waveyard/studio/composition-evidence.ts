@@ -40,6 +40,7 @@ export function invalidateCompositionEvidence(
     musicalKey: null,
     keyConfidence: null,
     sections: [],
+    sectionOrdinalClock: null,
     harmonyEvents: [],
     harmonyEvidenceSource: undefined,
     harmonyEvidenceStemType: undefined,

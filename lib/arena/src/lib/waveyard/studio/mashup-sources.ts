@@ -59,6 +59,7 @@ import {
   type MusicalEvidenceProvenance,
 } from "./musical-evidence";
 import type { MashupSourceProfile } from "./mashup";
+import { bindSectionOrdinalClock } from "./section-ordinal-clock";
 import { tempoCandidates } from "../worker-local/analysis-engine";
 
 export async function loadSourceProfile(
@@ -369,6 +370,13 @@ export async function loadSourceProfile(
     downbeatConfidence: parsedDownbeatGrid ? analysis?.downbeatConfidence ?? null : null,
     durationMs: evidence.source.durationMs,
     sections,
+    // Bind to the source-analysis grid BEFORE the route chooses an isolated
+    // drum playback clock. If the section worker chose another grid, its legacy
+    // stored absolute boundaries remain usable but local ordinals are unknown.
+    sectionOrdinalClock: sectionRows.length === sections.length && currentSections.status === "measured"
+      ? bindSectionOrdinalClock({ sourceChecksumSha256: asset.checksumSha256, sections, beatsMs: parsedGrid,
+        durationMs: checkedDurationMs, confidence: analysis?.beatConfidence ?? null, requireEverySection: true })
+      : null,
     vocalPhrases: vocalEvidence?.phrases ?? [],
     ...(vocalEvidence ? { vocalActivityIntervals: vocalEvidence.activityIntervals } : {}),
     ...(measuredVocalPitchFrames !== null ? { vocalPitchFrames: measuredVocalPitchFrames } : {}),
