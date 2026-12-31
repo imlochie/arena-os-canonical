@@ -379,7 +379,7 @@ if (mashupEvaluationOnly) {
   // natural queue advancement. Give that longer interaction actual media
   // headroom rather than letting WebKit's headless clock reach the test EOF.
   const recipientDuration=sessionControlsOnly?60:20;
-  assets.set("a-source",(discoveryBankOnly||localVerifiedLifecycle)
+  assets.set("a-source",(discoveryBankOnly||localVerifiedLifecycle||timingOnly||sessionControlsOnly)
     ?canonicalFixtureWav(recipientDuration,frame=>types.reduce((sum,_role,i)=>sum+markerSample(frame,i),0))
     :wav(recipientDuration,130));
   assets.set("b-source",(discoveryBankOnly||localVerifiedLifecycle)
@@ -390,10 +390,10 @@ if (mashupEvaluationOnly) {
     const duration = [recipientDuration, pausedNextCueOnly?30:discoveryBankOnly?45:8, discoveryBankOnly?45:12][index];
     const stems = types.map((stemType, i) => {
       const key = `${id}-${stemType}`;
-      assets.set(key,pausedNextCueOnly&&index===1?markerWav(duration,i+6):index===0&&sessionControlsOnly?markerWav(duration,i):(discoveryBankOnly||localVerifiedLifecycle)
+      assets.set(key,pausedNextCueOnly&&index===1?markerWav(duration,i+6):index===0&&(sessionControlsOnly||timingOnly)?markerWav(duration,i):(discoveryBankOnly||localVerifiedLifecycle)
         ?canonicalFixtureWav(duration,frame=>fixtureTone(frame,130+index*100+i*40))
         :wav(duration,130+index*100+i*40));
-      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(pausedNextCueOnly&&index===1?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"b-job",localExactPcmRange:true,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...(index===0&&sessionControlsOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...(exactInitialMode&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified"?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(pausedNextCueOnly&&index===1?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"b-job",localExactPcmRange:true,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...(index===0&&(sessionControlsOnly||timingOnly)?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...((exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified")?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
     return { id, position: index, sourceAssetId: id === "a"||discoveryBankOnly||pausedNextCueOnly&&id==="b" ? `${id}-source` : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
