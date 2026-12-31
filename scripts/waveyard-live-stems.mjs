@@ -13,6 +13,7 @@ import {
   LIVE_STEM_TIMING_SAMPLE_COUNT,
 } from "./waveyard-live-stem-timing-budget.mjs";
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
+import { SESSION_CONTROLS_CASES,LIVE_STEM_TIMING_CASES,runBrowserAcceptanceMatrix } from "./waveyard-browser-acceptance-matrix.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
 const localVerifiedLifecycle=process.argv.includes("--native-local-lifecycle")||process.argv.includes("--native-local-lifecycle-six");
@@ -58,114 +59,93 @@ const appBase = new URL(appBaseUrl);
 if (appBase.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(appBase.hostname)) {
   throw new Error("WAVEYARD_APP_BASE_URL must point to a local HTTP Waveyard app.");
 }
+// The parent orchestrator writes captured child logs to a pipe on hosted CI.
+// Drain both streams before exiting so the final explicit summary is retained.
+const flushMatrixOutput=()=>Promise.all([
+  new Promise(resolve=>process.stdout.write("",resolve)),
+  new Promise(resolve=>process.stderr.write("",resolve)),
+]);
 if (process.argv.includes("--session-controls-matrix")) {
   const { spawnSync } = await import("node:child_process");
-  const skippedEngines = [];
-  for (const [engine,control] of [
-    ["firefox",null],["webkit",null],["webkit","--inject-recovery-peer-clock-jump"],
-    ["webkit","--inject-startup-drift"],["webkit","--inject-preflight-drift"],["webkit","--poisoned-six-role"],["webkit","--inject-stale-bank-clock"],["webkit","--inject-persistent-stale-bank-clock"],["webkit","--inject-ambiguous-bank-clock"],["webkit","--inject-no-authority-staircase"],["webkit","--inject-intermittent-spread"],["webkit","--transition-clock-only"],
-    ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
-    ["chromium","--discovery-bank-only"],
-  ]) {
-    console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`);
-    const args = [process.argv[1], "--session-controls-only", `--engine=${engine}`];
-    if(control)args.push(control);
-    if (requireBrowserEngines) args.push("--require-browser-engines");
-    const result = spawnSync(process.execPath, args, {
-      stdio: ["inherit", "pipe", "pipe"],
-      env: process.env,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    const engineOut = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-    if (result.stdout) process.stdout.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
-    if (result.error) throw result.error;
-    if (result.status === 3 && !requireBrowserEngines) {
-      skippedEngines.push(engine);
-      continue;
-    }
-    if (result.status !== 0) {
-      if (process.env.GITHUB_ACTIONS === "true") {
-        console.log(`::error::SESSION_CONTROLS_ENGINE ${engine} exited with status ${result.status}`);
-        const diagnostic = engineOut
-          .split("\n")
-          .map(line => line.trim())
-          .filter(line => line.length > 0 && /SESSION_CONTROLS_|INCOMPLETE|TimeoutError|\bError\b|waveyard-live-stems\.mjs:\d+/i.test(line))
-          .slice(-6);
-        for (const line of diagnostic) console.log(`::error::${engine}: ${line.slice(0, 900)}`);
-        if (diagnostic.length === 0) console.log(`::error::${engine}: produced no diagnostic output`);
+  const summary=runBrowserAcceptanceMatrix({
+    cases:SESSION_CONTROLS_CASES,requireBrowserEngines,optionalSkipExit:3,
+    onCaseStart:({engine,control})=>console.log(`SESSION_CONTROLS_ENGINE ${engine}${control?` (${control})`:""}`),
+    spawnCase:({engine,control})=>{
+      const args=[process.argv[1],"--session-controls-only",`--engine=${engine}`];
+      if(control)args.push(control);
+      if(requireBrowserEngines)args.push("--require-browser-engines");
+      return spawnSync(process.execPath,args,{stdio:["inherit","pipe","pipe"],env:process.env,maxBuffer:64*1024*1024});
+    },
+    onCaseResult:(record,result)=>{
+      const {engine,control,outcome,status,signal,exitCode}=record;
+      const label=`${engine}${control?` (${control})`:""}`;
+      const engineOut=`${result.stdout??""}${result.stderr??""}`;
+      if(result.stdout)process.stdout.write(result.stdout);
+      if(result.stderr)process.stderr.write(result.stderr);
+      if(result.error)console.error(result.error);
+      if(signal)console.error(`Browser child signal: ${signal}`);
+      if(outcome!=="failed")return;
+      if(process.env.GITHUB_ACTIONS==="true"){
+        console.log(`::error::SESSION_CONTROLS_ENGINE ${label} exited with status ${status} (effective ${exitCode})`);
+        const diagnostic=engineOut.split("\n").map(line=>line.trim())
+          .filter(line=>line.length>0&&/SESSION_CONTROLS_|INCOMPLETE|TimeoutError|\bError\b|waveyard-live-stems\.mjs:\d+/i.test(line)).slice(-6);
+        for(const line of diagnostic)console.log(`::error::${label}: ${line.slice(0,900)}`);
+        if(record.error)console.log(`::error::${label}: ${record.error.slice(0,900)}`);
+        if(signal)console.log(`::error::${label}: terminated by ${signal}`);
+        if(diagnostic.length===0&&!record.error&&!signal)console.log(`::error::${label}: produced no diagnostic output`);
       }
-      console.log(`SESSION_CONTROLS_FAILED ${engine} status=${result.status}`);
-      process.exit(result.status ?? 1);
+      console.log(`SESSION_CONTROLS_FAILED ${label} status=${status} effective=${exitCode}`);
     }
-  }
-  if (skippedEngines.length > 0) {
+  });
+  console.log("SESSION_CONTROLS_MATRIX_SUMMARY "+JSON.stringify(summary));
+  if(summary.skipped>0){
+    const skippedEngines=summary.cases.filter(c=>c.outcome==="skipped").map(c=>c.engine);
     console.log(`INCOMPLETE: session playback, live-swap, and Studio handoff coverage unavailable for ${skippedEngines.join(", ")}; this is not a pass.`);
-    process.exit(3);
   }
-  console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock and real drift controls, measured transition cues, bank-bound discovery, queue, live-swap, and Studio handoff checks completed.");
-  process.exit(0);
+  if(summary.outcome==="passed")console.log("PASS: Firefox and WebKit session playback, isolation, peer-clock and real drift controls, measured transition cues, bank-bound discovery, queue, live-swap, and Studio handoff checks completed.");
+  await flushMatrixOutput();
+  process.exit(summary.exitCode);
 }
 if (process.argv.includes("--live-stem-timing-matrix")) {
   const { spawnSync } = await import("node:child_process");
-  const skippedEngines = [];
-  for (const engine of ["chromium", "webkit", "firefox"]) {
-    console.log(`LIVE_STEM_TIMING_ENGINE ${engine}`);
-    const args = [process.argv[1], "--live-stem-timing-only", `--engine=${engine}`];
-    if (requireBrowserEngines) args.push("--require-browser-engines");
-    // Capture as well as stream: on failure the engine's own diagnostic lines
-    // are lifted into workflow annotations, so the reason is readable in the
-    // check run instead of only inside the log archive.
-    const result = spawnSync(process.execPath, args, {
-      stdio: ["inherit", "pipe", "pipe"],
-      env: process.env,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    const engineOut = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-    if (result.stdout) process.stdout.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
-    if (result.error) throw result.error;
-    if (result.status === 3 && !requireBrowserEngines) {
-      skippedEngines.push(engine);
-      continue;
-    }
-    if (result.status !== 0) {
-      // Name the engine in a workflow annotation, not only in the log: the
-      // check-run annotation is the one part of a failed CI job that can be
-      // read without downloading the log archive, and "the matrix failed" is
-      // not actionable without knowing which browser failed.
-      if (process.env.GITHUB_ACTIONS === "true") {
-        console.log(`::error::LIVE_STEM_TIMING_ENGINE ${engine} exited with status ${result.status}`);
-        const diagnostic = engineOut
-          .split("\n")
-          .map((line) => line.trim())
-          // The cause-carrying lines: keep them all, and keep them short. A
-          // truncated annotation cost two CI round-trips already.
-          // Include the "at ...waveyard-live-stems.mjs:NNN" frame: without it a
-          // TimeoutError says a wait expired but not which one, and there are
-          // dozens of waits in this file.
-          // Also keep the error message itself and this script's own
-          // RESTORE_* / LIVE_STEM_* diagnostics: the 2026-11-09 WebKit failure
-          // (run 42651025511) surfaced only the ":2526:18" frame because the
-          // non-timeout error line matched nothing here, so the annotation named
-          // the wait but not what rejected it.
-          .filter((line) => line.length > 0 && /TIMING_SETUP_ERRORS|TIMING_SETUP_PLAY_STATE|TIMING_SETUP_AUDIO_STATE|TimeoutError|\bError\b|RESTORE_[A-Z_]+|LIVE_STEM_[A-Z_]+|exited with status|waveyard-live-stems\.mjs:\d+/i.test(line))
-          .slice(-6);
-        for (const line of diagnostic) {
-          console.log(`::error::${engine}: ${line.slice(0, 900)}`);
-        }
-        if (diagnostic.length === 0) console.log(`::error::${engine}: produced no diagnostic output`);
+  const summary=runBrowserAcceptanceMatrix({
+    cases:LIVE_STEM_TIMING_CASES,requireBrowserEngines,optionalSkipExit:0,
+    onCaseStart:({engine})=>console.log(`LIVE_STEM_TIMING_ENGINE ${engine}`),
+    spawnCase:({engine})=>{
+      const args=[process.argv[1],"--live-stem-timing-only",`--engine=${engine}`];
+      if(requireBrowserEngines)args.push("--require-browser-engines");
+      // Capture as well as stream: keep actual per-engine failure diagnostics.
+      return spawnSync(process.execPath,args,{stdio:["inherit","pipe","pipe"],env:process.env,maxBuffer:64*1024*1024});
+    },
+    onCaseResult:(record,result)=>{
+      const {engine,outcome,status,signal,exitCode}=record;
+      const engineOut=`${result.stdout??""}${result.stderr??""}`;
+      if(result.stdout)process.stdout.write(result.stdout);
+      if(result.stderr)process.stderr.write(result.stderr);
+      if(result.error)console.error(result.error);
+      if(signal)console.error(`Browser child signal: ${signal}`);
+      if(outcome!=="failed")return;
+      if(process.env.GITHUB_ACTIONS==="true"){
+        console.log(`::error::LIVE_STEM_TIMING_ENGINE ${engine} exited with status ${status} (effective ${exitCode})`);
+        // Retain the original exact cause-carrying line filters and caps.
+        const diagnostic=engineOut.split("\n").map(line=>line.trim())
+          .filter(line=>line.length>0&&/TIMING_SETUP_ERRORS|TIMING_SETUP_PLAY_STATE|TIMING_SETUP_AUDIO_STATE|TimeoutError|\bError\b|RESTORE_[A-Z_]+|LIVE_STEM_[A-Z_]+|exited with status|waveyard-live-stems\.mjs:\d+/i.test(line)).slice(-6);
+        for(const line of diagnostic)console.log(`::error::${engine}: ${line.slice(0,900)}`);
+        if(record.error)console.log(`::error::${engine}: ${record.error.slice(0,900)}`);
+        if(signal)console.log(`::error::${engine}: terminated by ${signal}`);
+        if(diagnostic.length===0&&!record.error&&!signal)console.log(`::error::${engine}: produced no diagnostic output`);
       }
-      console.log(`LIVE_STEM_TIMING_FAILED ${engine} status=${result.status}`);
-      process.exit(result.status ?? 1);
+      console.log(`LIVE_STEM_TIMING_FAILED ${engine} status=${status} effective=${exitCode}`);
     }
-  }
-  if (skippedEngines.length > 0) {
+  });
+  console.log("LIVE_STEM_TIMING_MATRIX_SUMMARY "+JSON.stringify(summary));
+  if(summary.skipped>0){
+    const skippedEngines=summary.cases.filter(c=>c.outcome==="skipped").map(c=>c.engine);
     console.log(`PARTIAL: timing checks skipped for ${skippedEngines.join(", ")}; this is not full cross-browser coverage.`);
-  } else {
-    console.log("PASS: Chromium, WebKit, and Firefox timing checks all completed.");
   }
-  process.exit(0);
+  if(summary.outcome==="passed")console.log("PASS: Chromium, WebKit, and Firefox timing checks all completed.");
+  await flushMatrixOutput();
+  process.exit(summary.exitCode);
 }
 const require = createRequire(new URL("../artifacts/api-server/package.json", import.meta.url));
 const { chromium, firefox, webkit } = require("playwright-core");

@@ -2230,3 +2230,63 @@ This is an isolated processing-responsiveness measurement, not a claim that
 all complete production separation timing has passed. The full hosted gate
 must remain strict; cancellation and stale-bank publication behavior remain
 independent acceptance requirements.
+
+### EXP-051 — the opposite native master is a new musical decision
+
+An earlier listener-approved arrangement retained one source's Vocals and
+Drums, with the other source supplying Bass and Instruments. A new ordinary
+request retained the **same exact four selected role identities** but chose
+the opposite native master (native Bass/Instruments with linked incoming
+Vocals/Drums). The ordinary route refused its 1.345 duration ratio outside
+the verified 0.75–1.33 range. It did not generate or render an unsupported
+arrangement. This is a new directed engine refusal, not a negative listening
+review or a regression against the approved first orientation.
+
+An independent prelocked source experiment reproduced the broadband
+mismatch: the retained Bass/Instruments recurrence was approximately
+0.096/0.105 across halves, without adequate support, while the incoming
+isolated Drum recurrence had both halves above 0.65 and full support.
+Fixed low/high spectral bands across all four source quarters did support
+the shared group period, with minimum recurrence 0.173 and active power
+−36.78 dB. The incoming Drum and raw source independently supported the
+expected triplet family; their four-quarter cross-phase differences were
+all below 8 ms.
+
+However, the retained native Bass/Instruments did not establish a common
+physical phase with their complete original source under the fixed group,
+full-rate or double-rate hypotheses. The only stable raw/Instruments
+middle double-rate pair still had 40.90 and 35.23 ms cross-phase errors in
+two quarters, outside the prelocked 30 ms bound. The Bass had no stable
+same-family pair. Local original decode wrapper hashes differ from earlier
+archived prepared source wrappers; exact original compressed source and all
+eight role files were verified, without claiming identical production PCM
+wrappers.
+
+A shared periodic relationship does not establish a complete native clock
+or group phase. Existing melodic-group phase validation covers the first
+orientation, not automatically this reversed one. A new linked incoming
+Vocals/Drums arrangement would independently require a complete first
+performance, coherent source preparation, a verified native accompaniment
+clock, group entry, harmony and actual repeat seam/geometry. Do not invert
+the old cue, force the ratio or independently shift the incoming vocalist
+to manufacture success. The earlier approved orientation is preserved.
+
+### Release evidence — execute the complete declared browser matrix
+
+Two consecutive hosted browser runs failed at the same native WebKit
+opening/precondition before deterministic fault injection. Their outer
+session matrix exited immediately at its second item, so the already
+listed exact initial four/six-role PCM controls and later discovery checks
+were never executed. The live timing matrix similarly omitted Firefox after
+a WebKit failure. These are gaps in collected evidence, not established
+failures of the omitted product paths.
+
+The matrix runner now records every original declared case in the original
+order, retains per-case error/signal/required-engine diagnostics, and exits
+nonzero when any required case fails. The optional skip policies and the
+original hosted strict flags, case timeouts, fault criteria and product
+implementation are unchanged. Seven deterministic runner tests cover an
+early failure followed by successful later controls, required-engine absence,
+optional skips, child errors/signals, and all original case identifiers.
+This does not make the failing WebKit coverage green; it makes the next
+hosted verdict more complete and actionable.
