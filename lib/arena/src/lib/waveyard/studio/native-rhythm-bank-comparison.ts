@@ -1,14 +1,95 @@
 import {closerNativeHighWaveform,recoveredNativeHighBank,validNativeHighBankFidelity,type NativeHighBankFidelity} from "./native-high-bank-fidelity-geometry";
+import type {NativeRolePcm} from "./native-lead-role-render";
 import type {NativeRhythmSourceBudget} from "./native-rhythm-source-budget";
 
-export type NativeRhythmBankResult={jobId:string;budget:NativeRhythmSourceBudget;high?:NativeHighBankFidelity};
+export type NativeRhythmBankResult={jobId:string;budget:NativeRhythmSourceBudget;high?:NativeHighBankFidelity;reconstruction?:NativeRawBankReconstruction};
 export type NativeRhythmBankComparison={
  version:"rhythm-bank-comparison-v1";sourceId:string;sourceChecksumSha256:string;
  banks:[NativeRhythmBankResult,NativeRhythmBankResult];
  status:"alternate-recovers-source"|"alternate-retains-upper-spectrum"|"alternate-preserves-upper-waveform"|"no-verified-alternate"|"unverified";
  recommendedJobId:string|null;reason:string;
 };
-const sha=(x:string)=>/^[a-f0-9]{64}$/i.test(x);
+const sha=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/i.test(x);
+export type NativeRawBankReconstructionWindow={
+ startFrame:number;endFrame:number;sourceMeanSquare:number;bankMeanSquare:number;residualMeanSquare:number;
+ snrDb:number|null;combinedDeltaDb:number|null;signedCorrelation:number|null;exactSum:boolean;
+};
+export type NativeRawBankReconstruction={
+ version:"raw-primary-bank-reconstruction-v1";sourceId:string;sourceChecksumSha256:string;
+ bankFingerprint:string;model:string;sampleRate:44100;frames:number;roles:{role:NativeRolePcm["role"];stemChecksumSha256:string}[];
+ full:NativeRawBankReconstructionWindow;quarters:NativeRawBankReconstructionWindow[];
+ roleQuality:"not-established";
+};
+type RawPower={source:number;bank:number;residual:number;cross:number};
+const power=():RawPower=>({source:0,bank:0,residual:0,cross:0});
+const ratioDb=(a:number,b:number)=>a>0&&b>0?10*Math.log10(a/b):null;
+/** Exact decoded source coordinates, raw stereo sum at stored primary lane
+ * levels. No residual/correction lane, gain alignment, filter, mask, clamp
+ * or role-quality inference. All frames, including silent/tail frames, are
+ * counted once in four disjoint quarters. Caller verifies actual bytes/job. */
+export function measureNativeRawBankReconstruction(
+ original:{sourceId:string;sourceChecksumSha256:string;pcm:Float32Array},
+ bank:readonly NativeRolePcm[],identity:{bankFingerprint:string;model:string}
+):NativeRawBankReconstruction|null{
+ const frames=original.pcm.length/2;
+ const expected=bank.length===6?["vocals","drums","bass","other","guitar","piano"]:["vocals","drums","bass","other"];
+ if(!original.sourceId||!sha(original.sourceChecksumSha256)||!sha(identity.bankFingerprint)||!identity.model||
+   !Number.isSafeInteger(frames)||frames<4||frames>44100*300||bank.length!==expected.length||
+   expected.some(role=>bank.filter(s=>s.role===role).length!==1)||
+   bank.some(s=>s.sourceId!==original.sourceId||s.sourceChecksumSha256!==original.sourceChecksumSha256||
+      !sha(s.stemChecksumSha256)||s.sampleRate!==44100||s.pcm.length!==original.pcm.length))return null;
+ const ordered=expected.map(role=>bank.find(s=>s.role===role)!);
+ const lanes=ordered.map(s=>s.pcm),total=power(),quarters:NativeRawBankReconstructionWindow[]=[];
+ const finish=(v:RawPower,startFrame:number,endFrame:number):NativeRawBankReconstructionWindow=>{
+   const count=(endFrame-startFrame)*2;
+   return {startFrame,endFrame,sourceMeanSquare:v.source/count,bankMeanSquare:v.bank/count,residualMeanSquare:v.residual/count,
+    snrDb:ratioDb(v.source,v.residual),combinedDeltaDb:ratioDb(v.bank,v.source),
+    signedCorrelation:v.source>0&&v.bank>0?Math.max(-1,Math.min(1,v.cross/Math.sqrt(v.source*v.bank))):null,
+    exactSum:v.residual===0};
+ };
+ for(let q=0;q<4;q++){
+  const start=Math.floor(frames*q/4),end=Math.floor(frames*(q+1)/4),v=power();
+  for(let i=start*2;i<end*2;i++){
+   const x=original.pcm[i]!;
+   let y=0;for(const lane of lanes)y+=lane[i]!;
+   if(!Number.isFinite(x)||!Number.isFinite(y))return null;
+   const d=x-y;v.source+=x*x;v.bank+=y*y;v.residual+=d*d;v.cross+=x*y;
+  }
+  total.source+=v.source;total.bank+=v.bank;total.residual+=v.residual;total.cross+=v.cross;
+  quarters.push(finish(v,start,end));
+ }
+ return {version:"raw-primary-bank-reconstruction-v1",sourceId:original.sourceId,sourceChecksumSha256:original.sourceChecksumSha256,
+  bankFingerprint:identity.bankFingerprint,model:identity.model,sampleRate:44100,frames,
+  roles:ordered.map(s=>({role:s.role,stemChecksumSha256:s.stemChecksumSha256})),
+  full:finish(total,0,frames),quarters,roleQuality:"not-established"};
+}
+/** Reply geometry and source binding, not independent verification of its PCM. */
+export function validNativeRawBankReconstruction(r:NativeRawBankReconstruction,sourceId:string,sourceChecksumSha256:string,bank:{fingerprint:string|null;model:string|null;roles:readonly string[]}):boolean{
+ if(!r||r.version!=="raw-primary-bank-reconstruction-v1"||r.sourceId!==sourceId||r.sourceChecksumSha256!==sourceChecksumSha256||
+   !sha(r.sourceChecksumSha256)||r.bankFingerprint!==bank.fingerprint||!sha(r.bankFingerprint)||r.model!==bank.model||!r.model||
+   r.sampleRate!==44100||!Number.isSafeInteger(r.frames)||r.frames<4||r.frames>44100*300||r.roleQuality!=="not-established"||
+   !Array.isArray(r.roles)||r.roles.length!==bank.roles.length||!bank.roles.every(role=>r.roles.filter(s=>s?.role===role&&sha(s.stemChecksumSha256)).length===1)||
+   !Array.isArray(r.quarters)||r.quarters.length!==4)return false;
+ const metric=(x:number|null,y:number|null)=>x===null?y===null:y!==null&&Number.isFinite(x)&&Math.abs(x-y)<1e-7;
+ // Scale-relative comparison tolerates the accumulation order and cancellation
+ // near an exact sum, without treating zero or tiny actual powers as arbitrary.
+ const near=(a:number,b:number,scale:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Number.isFinite(scale)&&
+   Math.abs(a-b)<=1e-8*scale;
+ const valid=(w:NativeRawBankReconstructionWindow,start:number,end:number)=>{
+  if(!w||w.startFrame!==start||w.endFrame!==end||![w.sourceMeanSquare,w.bankMeanSquare,w.residualMeanSquare].every(v=>Number.isFinite(v)&&v>=0)||
+    w.exactSum!==(w.residualMeanSquare===0)||!metric(w.snrDb,ratioDb(w.sourceMeanSquare,w.residualMeanSquare))||
+    !metric(w.combinedDeltaDb,ratioDb(w.bankMeanSquare,w.sourceMeanSquare)))return false;
+  const a=w.sourceMeanSquare,b=w.bankMeanSquare,c=w.signedCorrelation;
+  if(a>0&&b>0?(c===null||!Number.isFinite(c)||Math.abs(c)>1):c!==null)return false;
+  // Avoid overflow in sqrt(a*b) for malformed finite reply numbers.
+  return near(w.residualMeanSquare,a+b-2*(c??0)*Math.sqrt(a)*Math.sqrt(b),Math.max(a,b,w.residualMeanSquare));
+ };
+ if(!valid(r.full,0,r.frames)||!r.quarters.every((w,i)=>valid(w,Math.floor(i*r.frames/4),Math.floor((i+1)*r.frames/4))))return false;
+ return (["sourceMeanSquare","bankMeanSquare","residualMeanSquare"] as const).every(key=>{
+  const weighted=r.quarters.reduce((sum,w)=>sum+w[key]*((w.endFrame-w.startFrame)/r.frames),0);
+  return near(r.full[key],weighted,Math.max(r.full[key],weighted));
+ });
+}
 const validHalves=(r:NativeRhythmSourceBudget)=>r.status!=="unverified"&&r.halves?.length===2&&r.halves.every(h=>
  Number.isSafeInteger(h.activeWindows)&&h.activeWindows>=20&&Number.isFinite(h.deficitShare)&&h.deficitShare>=0&&h.deficitShare<=1&&
  Number.isFinite(h.combinedDeltaDb)&&Number.isFinite(h.rhythmDeltaDb));

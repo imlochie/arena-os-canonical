@@ -95,7 +95,7 @@ import { recommendNativeInstrumentAlternative } from "@workspace/arena/lib/wavey
 import { fitNativeCoherentRhythmGroup } from "@workspace/arena/lib/waveyard/studio/native-coherent-rhythm-group";
 import {measureNativeRhythmSourceBudget,nativeRhythmSourceRefusal,type NativeRhythmSourceBudget} from "@workspace/arena/lib/waveyard/studio/native-rhythm-source-budget";
 import {measureNativeHighBankFidelity} from "@workspace/arena/lib/waveyard/studio/native-high-bank-fidelity";
-import {compareNativeRhythmBanks,type NativeRhythmBankResult} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
+import {compareNativeRhythmBanks,measureNativeRawBankReconstruction,type NativeRhythmBankResult} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {measureNativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 import {fitNativeLocalVocal,type LocalVocalClockWitness} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-fit";
 import {fitWholeVocalPocket,WHOLE_VOCAL_PLACEMENT_MAX_SECONDS,WHOLE_VOCAL_REPORT_MAX_SECONDS,type WholeVocalPocketReport} from "@workspace/arena/lib/waveyard/studio/native-whole-vocal-pocket";
@@ -1735,6 +1735,7 @@ const mappedDrumSourceActivityCache=new NativeAnalysisCache<ReturnType<typeof in
 const nativeDrumRoleContrastCache=new NativeAnalysisCache<ReturnType<typeof inspectNativeDrumRoleContrast>>(6);
 const nativeDrumLeadInCache=new NativeAnalysisCache<ReturnType<typeof proposeNativeDrumLeadIn>>(4);
 const nativeHighBankFidelityCache=new NativeAnalysisCache<ReturnType<typeof measureNativeHighBankFidelity>>(4);
+const nativeRawBankReconstructionCache=new NativeAnalysisCache<ReturnType<typeof measureNativeRawBankReconstruction>>(4);
 const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumEntry>>(4);
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeTonalOutroCache=new NativeAnalysisCache<ReturnType<typeof fitNativeTonalOutroFade>>(4);
@@ -1899,7 +1900,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           // A separate whole-bank upper-spectrum comparison only on explicit
           // same-layout four-role audits, never on every mashup plan.
           const high=description.kind==="four"?nativeHighBankFidelityCache.remember(verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["complete-bank-upper-spectrum-v1",key]),()=>measureNativeHighBankFidelity({sourceId,sourceChecksumSha256:original.checksumSha256,pcm:original.pcm},pcmBank),v=>!!v):null;
-          return {jobId:jobs[index] as string,budget,...(high?{high}:{})};
+          const model=eligible.find(o=>o.jobId===jobs[index])?.model;
+          const reconstruction=model?nativeRawBankReconstructionCache.remember(verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["raw-primary-bank-reconstruction-v1",key,model]),()=>measureNativeRawBankReconstruction({sourceId,sourceChecksumSha256:original.checksumSha256,pcm:original.pcm},pcmBank,{bankFingerprint:fingerprints[index] as string,model}),v=>!!v):null;
+          return {jobId:jobs[index] as string,budget,...(high?{high}:{}),...(reconstruction?{reconstruction}:{})};
         };
         const a=await readBudget(loaded[0]!,0),b=await readBudget(loaded[1]!,1);
         if(!a||!b)return Response.json({error:"Complete checksum-current stem geometry could not be verified."},{status:422});

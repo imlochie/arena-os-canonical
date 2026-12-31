@@ -1,4 +1,4 @@
-import type {NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
+import type {NativeRhythmBankComparison,NativeRawBankReconstructionWindow} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import type {NativeVocalBankDisagreement} from "@workspace/arena/lib/waveyard/studio/native-vocal-bank-disagreement";
 "use client";
 import {useEffect,useRef,useState} from "react";
@@ -11,6 +11,15 @@ type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedNa
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;repeatCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
 const format=(s:number)=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,"0")}`;
+function rawSnrLabel(w:NativeRawBankReconstructionWindow):string{
+ return w.sourceMeanSquare===0?"no source energy":w.exactSum?"exact sum":w.snrDb===null?"unavailable":w.snrDb.toFixed(1)+" dB";
+}
+function rawReconstructionLabel(w:NativeRawBankReconstructionWindow):string{
+ const residual=w.residualMeanSquare===0?"zero":(10*Math.log10(w.residualMeanSquare)).toFixed(1)+" dBFS RMS";
+ const level=w.combinedDeltaDb===null?"unavailable":w.combinedDeltaDb.toFixed(1)+" dB";
+ const corr=w.signedCorrelation===null?"unavailable":w.signedCorrelation.toFixed(3);
+ return `SNR ${rawSnrLabel(w)}; residual ${residual}; sum level vs original ${level}; signed correlation ${corr}`;
+}
 /** This is deliberately an independent audition workflow, not a silent
  * replacement for the existing alignment comparison path. Save is enabled
  * only after the exact plan is rendered; backend binds its identity too. */
@@ -317,12 +326,16 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     const suffix=side==="bed"?"":"-vocal";
     return <div key={side} data-testid={"native-rhythm-bank-audit-control"+suffix} style={{marginBottom:8}}>
     <button type="button" className="button secondary" disabled={!enabled||Boolean(busy)} onClick={()=>void compareRhythmBanks(target)}>{side==="bed"?"Compare backing separation banks":`Compare separation banks: ${vocalName}`}</button>
-    <small style={{display:"block"}}>Measures complete-bank low-end recovery and, for exact four-role banks, upper-frequency fidelity for {side==="vocal"?vocalName:bedName} against the unchanged original. No stem, level, or saved blend is changed.</small>
+    <small style={{display:"block"}}>Measures whole-bank reconstruction, low-end recovery and, for exact four-role banks, upper-frequency fidelity for {side==="vocal"?vocalName:bedName} against the unchanged original. No stem, level, or saved blend is changed.</small>
     {rhythmAuditError?.side===side&&<p role="alert">{rhythmAuditError.message}</p>}
     {report&&<div data-testid={"native-rhythm-bank-audit-result"+suffix} role="status">
       <p><b>{recommended?(report.status==="alternate-retains-upper-spectrum"?"Alternate complete bank retains more upper spectrum":report.status==="alternate-preserves-upper-waveform"?"Alternate complete bank better preserves upper waveform":"Alternate complete bank retains more low end"):report.status==="unverified"?"Comparison unverified":"No verified alternate recovery"}</b>: {report.reason}</p>
       {report.banks.map(row=><p key={row.jobId}>{(bankOptions[side].find(o=>o.jobId===row.jobId)?nativeBankOptionLabel(bankOptions[side].find(o=>o.jobId===row.jobId)!):"Compared bank")}: {row.budget.halves?row.budget.halves.map(h=>`${h.combinedDeltaDb.toFixed(1)} dB`).join(" / ")+" relative to the original (first / second half). Rhythm lanes alone: "+row.budget.halves.map(h=>`${h.rhythmDeltaDb.toFixed(1)} dB`).join(" / "):"insufficient evidence."}</p>)}
       {report.banks.map(row=>row.high&&<p key={row.jobId+"-upper"}>{(bankOptions[side].find(o=>o.jobId===row.jobId)?nativeBankOptionLabel(bankOptions[side].find(o=>o.jobId===row.jobId)!):"Compared bank")} upper spectrum: {row.high.halves.map(h=>h.combinedDeltaDb.toFixed(1)+" dB").join(" / ")} relative to the original; gain-aligned residual {row.high.halves.map(h=>h.gainAlignedResidualDb.toFixed(1)+" dB").join(" / ")}. Lower residual is more faithful complete-bank waveform, not proof of isolated drum quality.</p>)}
+      {report.banks.some(row=>row.reconstruction)&&<div data-testid={"native-raw-bank-reconstruction"+suffix}>
+       <small>Whole-bank reconstruction, not individual stem quality. Uses raw stereo primary stem sum at stored levels; hidden correction residual excluded. Common storage gain can change these measurements. No gain alignment or recommendation change.</small>
+       {report.banks.map(row=>row.reconstruction&&<p key={row.jobId+"-raw"}>{(bankOptions[side].find(o=>o.jobId===row.jobId)?nativeBankOptionLabel(bankOptions[side].find(o=>o.jobId===row.jobId)!):"Compared bank")}: {rawReconstructionLabel(row.reconstruction.full)}. Quarter SNR (first to last): {row.reconstruction.quarters.map(rawSnrLabel).join(" / ")}.</p>)}
+      </div>}
       {selection&&<button type="button" className="button secondary" disabled={Boolean(busy)} onClick={()=>{
         invalidate();setBanks(null);choiceTouched.current=true;fromCurrentChoices.current=false;
         setBankSelection(selection);

@@ -7376,12 +7376,18 @@ test("backing bank comparison measures exact Standard and complete Deep banks wi
  const [source]=await db.db.insert(schema.sourceAssets).values({projectId:project.id,originalFilename:"diagnostic.wav",mimeType:"audio/wav",...await put("original",sourcePcm),durationSeconds:24,sampleRate:sr,channels:2,codec:"pcm_s16le"}).returning();
  const makeBank=async(deep:boolean)=>{
   const model=deep?"deep_6s":"stems_4";
-  const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"rhythm-bank-audit:"+model+":"+source.id,model,metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256}),requestedDevice:"cpu",completedAt:new Date()}).returning();
+  const [job]=await db.db.insert(schema.processingJobs).values({projectId:project.id,sourceAssetId:source.id,type:"separation",status:"complete",stage:"complete",idempotencyKey:"rhythm-bank-audit:"+model+":"+source.id,model,metadata:JSON.stringify({sourceChecksumSha256:source.checksumSha256,...(!deep?{outputCount:4,stems:roles.slice(0,4),mixCorrection:{available:true,hidden:true,gain:1}}:{})}),requestedDevice:"cpu",completedAt:new Date()}).returning();
   for(const r of deep?roles:roles.slice(0,4)){
    const pcm=lanes.get(r)!.slice();
    if(!deep&&r==="bass")for(let n=0;n<pcm.length;n++)pcm[n]*=.65;
    if(!deep&&r==="other")for(let n=0;n<pcm.length;n++)pcm[n]+=lanes.get("piano")![n]!+lanes.get("guitar")![n]!;
    await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:r,engine:deep?"demucs":"mdx",model,modelVersion:"fixture",...await put(model+"-"+r,pcm),durationSeconds:24,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"});
+  }
+  if(!deep){
+   const correction=Float32Array.from(lanes.get("bass")!,x=>x*.35);
+   await db.db.insert(schema.stemAssets).values({projectId:project.id,sourceAssetId:source.id,separationJobId:job.id,stemType:"mix-correction",
+    engine:"waveyard-source-residual",model:"source-minus-separated-stems",modelVersion:"1",...await put("hidden-correction",correction),
+    durationSeconds:24,sampleRate:sr,channels:2,codec:"pcm_s16le",format:"wav"});
   }
   return job;
  };
@@ -7397,6 +7403,17 @@ test("backing bank comparison measures exact Standard and complete Deep banks wi
  assert.equal(report.status,"alternate-recovers-source");assert.equal(report.recommendedJobId,deep.id);assert.equal(report.sourceChecksumSha256,source.checksumSha256);
  assert(report.banks[0].budget.halves.every((h:any)=>h.combinedDeltaDb< -3));
  assert(report.banks[1].budget.halves.every((h:any)=>Math.abs(h.combinedDeltaDb)<.02));
+ const raw=report.banks.map((row:any)=>row.reconstruction);
+ for(let i=0;i<raw.length;i++){
+  const r=raw[i],option=[a,b][i];assert.equal(r.version,"raw-primary-bank-reconstruction-v1");assert.equal(r.sourceChecksumSha256,source.checksumSha256);
+  assert.equal(r.bankFingerprint,option.fingerprint);assert.equal(r.model,option.model);assert.equal(r.frames,frames);
+  assert.equal(r.roleQuality,"not-established");assert.equal(r.roles.length,i===0?4:6);assert(!r.roles.some((x:any)=>x.role==="mix-correction"));
+  assert.deepEqual(r.quarters.map((q:any)=>[q.startFrame,q.endFrame]),Array.from({length:4},(_,i)=>[frames*i/4,frames*(i+1)/4]));
+  assert.equal(r.full.exactSum,false);assert(r.full.signedCorrelation>.95);
+ }
+ assert(raw[0].full.snrDb>8&&raw[0].full.snrDb<10,"hidden residual must not hide raw Standard reconstruction loss");
+ assert(raw[1].full.snrDb>65,"complete Deep fixture preserves raw sum within expected quantization");
+
  assert.equal((await db.db.select().from(schema.remixSessions).where(eq(schema.remixSessions.projectId,project.id))).length,0);
  assert.equal((await db.db.select().from(schema.processingJobs).where(eq(schema.processingJobs.projectId,project.id))).length,2);
 });

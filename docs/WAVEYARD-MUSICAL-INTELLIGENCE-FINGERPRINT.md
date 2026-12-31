@@ -2526,3 +2526,111 @@ The ordinary plan is recorded as offered but not rendered or kept:
 independent raw/source phase and the native repeated accompaniment seam
 need further evidence. The source model improvement, a valid plan, and a
 quiet final boundary must not be counted as a listening win.
+
+### EXP-057 — a shared physical subdivision is not a common whole-beat origin
+
+The actual prepared isolated replacement Drums from EXP-055 were separately
+measured against the exact native source/Drums using fixed training and
+held-out windows. The common doubled-pulse family had a small training
+offset of −27.876 ms with corresponding improvement in held-out broadband
+native Drums and raw-source phase. The full-rate raw training support did
+not establish the same origin. A full-rate isolated-Drums-only estimate
+instead preferred a substantially different phase. Neither licenses
+negative entry, an automatic source crop, or a manually chosen shift.
+
+The new role preserved most fixed source low/high attacks through actual
+affine preparation; timing uncertainty is not equivalent to loss of
+drum transients. A distinct source-time alternating-accent experiment
+found stronger opposite low-band polarity in one candidate but lacked
+independent retained Bass/Instruments held-out anchors; an unrelated
+partial positive control did not robustly discriminate its true placement
+from a half-period-shifted negative. Therefore the source evidence cannot
+safely choose a whole-beat interpretation. No mix was produced by either
+diagnostic.
+
+The exact source and prepared final tonal fade receipt reverified. The
+complete 12.615-second donor extension was not silent: 47 of 127 prepared
+100 ms windows failed the existing strict silence condition. The retained
+native singer and tonal roles ended quietly, while the incoming drums
+continued actively for approximately eight seconds. Suppressing that
+entire tonal reprise by expanding an existing 1.5-second silence-based
+scope would turn this into an unverified drum-only outro. The existing
+automatic joint Bass/Instruments source offset is restricted to verified
+triplet-grid evidence and quiet source prefixes; the manual complete
+native backing cue belongs to the different vocalist-incoming layout.
+Neither is permission to force a new linked reprise. A future section
+recurrence choice must independently establish source structure and
+held-out prepared rhythmic context, or abstain.
+
+### EXP-058 — same-family agreement can still disagree with physical tempo
+
+The preselected reverse challenge used the exact complete stock Deep4
+The 27 Club native backing and the archived exact four-role Contact bank
+for the incoming vocal. The ordinary user-facing request selected
+100.847 and 84.677 BPM, a duration ratio of 0.839653. It preserved the
+complete selected vocalist once at 8,912,562 fitted frames and the
+three complete native roles at 10,429,440 frames. The existing automatic
+vocal ending correctly removed a repeated prefix that cut active material;
+the complete prepared vocal had a verified quiet end. The remaining
+34.4-second backing outro met its existing structural criterion.
+
+However, neither this valid arrangement geometry nor the quiet ending
+establishes rhythm/harmony: the vocal pocket evidence was unverified
+across all eight attempted windows and the native pitch collections were
+ambiguous. Independent actual raw and isolated Drums measurements for
+Contact support a physical frequency near 127 BPM. A normal paused
+Popular-catalogue visit also displayed The 27 Club at 101 BPM and
+Contact at 127 BPM; these are catalogue metadata, not proof of identical
+recording masters or of the service's internal decision-making. The
+current ordinary coarse raw/Drums estimates agree with each other but
+can both belong to the same ambiguous 3:2 family.
+
+The existing selected-vocal alias proof is limited to separately
+corroborated full semantic phase, not an arbitrary substitution. The
+physical-frequency counterfactual ratio near 1.259 would require the
+complete selected vocal to run approximately 303 seconds and introduce
+another ~66.6 seconds of native backing. The original native drum opening
+is active (source peak −0.63 dB), and the corresponding selected vocal
+at the repeat seam is active. The existing explicit near-unity
+frequency-only alternative does not support this new backing geometry.
+No rate, cue or source-repeat override was applied; the plan was
+withheld from musical audition. A future correction must separately
+verify source frequency, source-role phase and the linked backing
+reprise rather than rounding to a more plausible catalogue BPM.
+
+### EXP-059 — expose raw primary reconstruction separately from isolated-role quality
+
+The existing explicit same-source complete-bank audition already verifies
+source, completed job, role asset checksums and bank fingerprints and
+compares low-band recovery and upper waveform fidelity. It now also
+reports unaligned signed stereo primary-bank reconstruction against the
+original over every source frame and four disjoint quarters. The hidden
+source-minus-stems correction is excluded; common stored headroom gain
+can change the numbers. No estimated gain alignment or new automatic
+recommendation is introduced. Perfect reconstruction by a single lane
+or swapped/compensating lanes is possible without good separation, so
+the individual-role quality status remains explicitly unestablished.
+
+A separate existing authorized complete production Standard and Deep4
+bank pair for *People* was replayed through the actual authenticated
+resource-bound comparison route. Both derive from the same original
+compressed source with identical 8,142,848-frame geometry; their historical
+source decodes differ by at most one PCM16 level (0.206 RMS level), so
+they are not a claim of byte-identical source PCM. The primary stored
+Standard sum had full residual SNR 6.443 dB, quarter values
+6.488/6.259/6.651/6.400 dB, summed level −2.329 dB and signed
+correlation 0.88787. The complete Deep4 sum had residual SNR 26.574 dB,
+quarter values 26.741/26.812/26.544/26.244 dB, level −0.226 dB,
+correlation 0.99921. An independent source-frame calculation matched
+the route metrics within numerical tolerance. The existing low-end
+alternate recommendation remained unchanged and no saved arrangement
+or processing job was created by the audit itself. A separate generated
+authenticated route verified that a documented hidden correction cannot
+mask primary reconstruction loss.
+
+This is useful source-level evidence, not a model winner, a role leakage
+classifier or a listening verdict. A new exact complete current
+Standard-versus-Deep job on another existing recording has been
+preregistered with identical original and fixed source attack coordinates
+to extend the evidence without conflating older individually inferred
+roles and current complete production banks.

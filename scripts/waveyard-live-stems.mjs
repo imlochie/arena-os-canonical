@@ -5883,8 +5883,16 @@ try {
           const halves=x=>[168,170].map(activeWindows=>({activeWindows,deficitShare:x< -2?.9:.02,combinedDeltaDb:x,rhythmDeltaDb:-5}));
           const alternate=body.auditBankJobIds[1];
           assert.equal(alternate,sameLayoutAuditFixture?compatibleBankJob:deepBankJob);
+          const raw=(fingerprint,model,roles,exactSum)=>{
+            const window=(startFrame,endFrame)=>({startFrame,endFrame,sourceMeanSquare:.25,bankMeanSquare:exactSum ? .25 : .0625,residualMeanSquare:exactSum?0:.0625,
+              snrDb:exactSum?null:10*Math.log10(4),combinedDeltaDb:exactSum?0:10*Math.log10(.25),signedCorrelation:1,exactSum});
+            return {version:"raw-primary-bank-reconstruction-v1",sourceId,sourceChecksumSha256,bankFingerprint:fingerprint.repeat(64),model,sampleRate:44100,frames:44100*198,
+              roles:roles.map((role,i)=>({role,stemChecksumSha256:String(i+4).repeat(64)})),roleQuality:"not-established",full:window(0,44100*198),
+              quarters:Array.from({length:4},(_,i)=>window(44100*198*i/4,44100*198*(i+1)/4))};
+          };
+          const four=["vocals","drums","bass","other"],deep=[...four,"guitar","piano"];
           return route.fulfill({json:{fingerprints:["e".repeat(64),(sameLayoutAuditFixture?"a":"f").repeat(64)],report:{version:"rhythm-bank-comparison-v1",sourceId,sourceChecksumSha256,
-            banks:[{jobId:standardBankJob,budget:{...base,bank:"four",status:"measured-loss",halves:halves(-2.8)}},{jobId:alternate,budget:{...base,bank:sameLayoutAuditFixture?"four":"deep",status:"no-consistent-loss",halves:halves(-.35)}}],
+            banks:[{jobId:standardBankJob,budget:{...base,bank:"four",status:"measured-loss",halves:halves(-2.8)},reconstruction:raw("e","stems_4",four,false)},{jobId:alternate,budget:{...base,bank:sameLayoutAuditFixture?"four":"deep",status:"no-consistent-loss",halves:halves(-.35)},reconstruction:raw(sameLayoutAuditFixture?"a":"f",sameLayoutAuditFixture?"deep_4s":"deep_6s",sameLayoutAuditFixture?four:deep,true)}],
             status:"alternate-recovers-source",recommendedJobId:alternate}}});
         }
         nativeRequests.push(body);
@@ -5980,6 +5988,11 @@ try {
       const priorAuditPreview=await active.getAttribute("src"),beforeAudit=nativeRequests.length;
       await mashup.getByRole("button",{name:"Compare backing separation banks"}).click();
       await mashup.getByTestId("native-rhythm-bank-audit-result").filter({hasText:"Alternate complete bank retains more low end"}).waitFor();
+      const rawReport=mashup.getByTestId("native-raw-bank-reconstruction");
+      await rawReport.getByText("Whole-bank reconstruction, not individual stem quality.",{exact:false}).waitFor();
+      await rawReport.getByText("SNR 6.0 dB",{exact:false}).waitFor();
+      await rawReport.getByText("SNR exact sum",{exact:false}).waitFor();
+
       assert.equal(rhythmAuditRequests.length,1);assert.deepEqual(rhythmAuditRequests[0].auditBankJobIds,[standardBankJob,deepBankJob]);
       assert.equal(await active.getAttribute("src"),priorAuditPreview,"read-only comparison must keep the active preview");
       assert.equal(nativeRequests.length,beforeAudit,"comparison neither replans nor saves");
@@ -6063,6 +6076,11 @@ try {
       const compatiblePreview=await active.getAttribute("src"),beforeCompatible=nativeRequests.length,beforeCompatibleChecks=bankCheckRequests.length;
       await mashup.getByRole("button",{name:"Compare backing separation banks"}).click();
       await mashup.getByTestId("native-rhythm-bank-audit-result").filter({hasText:"Alternate complete bank retains more low end"}).waitFor();
+      const sameLayoutRawReport=mashup.getByTestId("native-raw-bank-reconstruction");
+      await sameLayoutRawReport.getByText("Whole-bank reconstruction, not individual stem quality.",{exact:false}).waitFor();
+      await sameLayoutRawReport.getByText("SNR 6.0 dB",{exact:false}).waitFor();
+      await sameLayoutRawReport.getByText("SNR exact sum",{exact:false}).waitFor();
+
       assert.deepEqual(rhythmAuditRequests.at(-1).auditBankJobIds,[standardBankJob,compatibleBankJob]);
       assert.equal(await active.getAttribute("src"),compatiblePreview);
       await mashup.getByRole("button",{name:"Select alternate bank for a new audition"}).click();

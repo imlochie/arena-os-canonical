@@ -21,7 +21,7 @@ import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNative
 import type {NativeBackingRepeatActivity,NativeBackingRepeatCueRecommendation} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue";
 import {manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {verifyNativeDeepPhysicalRatePlan} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate-geometry";
-import {compareNativeRhythmBanks,type NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
+import {compareNativeRhythmBanks,validNativeRawBankReconstruction,type NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {validateVocalGrooveOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening-geometry";
 import {validateNativeLocalVocalPlan} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,validateNativeVocalIntensityPlan} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-geometry";
@@ -499,6 +499,7 @@ export async function getNativeRhythmBankAudit(url:string,sourceId:string,a:Nati
    row.budget.sourceId!==sourceId||row.budget.sourceChecksumSha256!==r.sourceChecksumSha256||row.budget.bank!==[a,b][i]!.kind||
    !["measured-loss","no-consistent-loss","unverified"].includes(row.budget.status)||
    row.high!==undefined&&(row.budget.bank!=="four"||!validNativeHighBankFidelity(row.high,sourceId,r.sourceChecksumSha256))||
+   row.reconstruction!==undefined&&!validNativeRawBankReconstruction(row.reconstruction,sourceId,r.sourceChecksumSha256,[a,b][i]!)||
    (row.budget.halves!==undefined&&(!Array.isArray(row.budget.halves)||row.budget.halves.length!==2||row.budget.halves.some(h=>!h||!Number.isFinite(h.combinedDeltaDb)||!Number.isFinite(h.rhythmDeltaDb))))))
   throw Error("The comparison did not match the selected source and bank identities.");
  const verified=compareNativeRhythmBanks(r.banks[0],r.banks[1]);
