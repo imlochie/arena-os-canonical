@@ -2358,3 +2358,171 @@ exact against the independent bank sum and shared offline limiter; the Session's
 signal evidence from the hook bound to the actual saved GET, alongside the
 separate full server/worker lifecycle above, not a listening review or a
 claim for native-media-only startup, every device rate or every edit mode.
+
+### EXP-053 — recommendations and displayed match score are different signals
+
+Six normal-catalogue seed searches were investigated without acquiring or
+recording audio. Five usable single-seed recommendation lists yielded 100
+visible rows. A sixth search distinguished JPEGMAFIA's original explicit
+*The 27 Club* listing from the separately titled instrumental, but its new
+session did not populate and supplies no recommendation or tempo evidence.
+
+A direct example distinguishes the hypothesis “recommendations are sorted
+by the displayed match score” from the observed behaviour. For the *Descent
+Into Madness* seed, the first suggested result displayed 57% when queried,
+the second 100%, the third 57%, and the nineteenth 50%. The recommendation
+order was not descending by that displayed score. The exact internal
+mechanism, popularity, weighting and whether the score represents the
+current selected roles remain unknown. This is normal catalogue metadata,
+not a listening experiment or a reconstruction of proprietary logic.
+
+Waveyard's independent discovery improvement keeps its existing
+key/tempo/role tiers, using measured drum texture only as a tie-break for
+an exactly identified incoming candidate and active selected drum source.
+A separate opt-in favourites shelf finds explicit four/five-star ratings
+across the owner's catalogue before its bounded query, rather than silently
+limiting curation to recent imports. Labels and ratings resolve existing
+fit ties and are not presented as musical compatibility or inferred taste.
+These are verified product behaviours, not evidence of better mashups.
+
+### EXP-054 — distinguish unavailable phase proof from bad listening
+
+The complete previously listener-approved Joji × Empire control was
+reexamined with the same strict local raw-plus-isolated-drums multiband
+phase observer used on a more difficult vocal-only development case.
+Neither the accepted rate family nor its doubled subdivision produced a
+joint qualifying phase island across the control's complete or partial
+vocal cycles: eight affine windows failed the common-band training
+requirement. The listener had preferred the actual control arrangement.
+This falsifies use of this observer's coverage as a standalone listening
+quality discriminator; it does not establish that the detector itself or
+any specific phase correction is valid. Missing evidence constrains
+automatic timing changes, not the listener's ability to audition.
+
+In a separate actual full-length Contact × Helicopter plan, both chosen
+coarse tempo estimates were approximately two-thirds of independent
+physical candidates, yet their ratio was close to 134/127. Whole-song
+vocal pocket evidence remained unavailable and its final partial repeat
+ended in measurable active material. Independent semantic-rate checks did
+not justify relabeling either clock or forcing a phase correction. Selecting
+the existing explicit complete-vocal-once option retained the full first
+vocal performance, original native backing, pitch and faders and removed
+the cut, but left approximately 66.4 seconds of instrumental backing and did
+not verify pocket or harmony. No mix from this case was rendered or
+classified by subjective listening. This is why the product surfaces
+timing, harmonic and cut warnings before Keep, without imposing a blanket
+audition refusal on missing phase evidence.
+
+The appropriate progression is source-bound, held-out musical evidence,
+actual prepared-signal verification, and independent listening, not a
+lowered score threshold or song-specific tempo setting. Preserve the
+approved control and record the alternative arrangement separately from
+the default automatic result.
+
+### EXP-055 — complete-bank separation changes the drum evidence
+
+A complete stock Deep4 production job processed an exact previously held
+236.495-second JPEGMAFIA *The 27 Club* recording on CPU, with the pinned
+model, without changing source geometry. All four independently checked
+44.1 kHz stereo role files contained 10,429,440 frames. The first job was
+interrupted by a computer disconnect before any complete roles existed; a
+fresh normal queued retry completed. The older comparison consists of the
+same original's individually inferred Standard roles, not a newly run
+complete Standard job.
+
+The unweighted four-role reconstruction residual SNR improved from 6.09
+to 17.93 dB, with improvement in all four quarters; diagnostic sum peak
+changed from +3.34 to −0.013 dBFS. These are unfitted sum measurements,
+not the production limiter or semantic separation ground truth. Isolated
+Drums gained 2.49/4.74/6.95 dB in the low/body/high analysis bands.
+Across 4,421 fixed original-source band attack events, one-to-one source
+contacts went from 1,028 to 1,074 while selected Drum event count declined
+from 1,937 to 1,892. A fixed held-out high-band set of 273 events showed
+raw-supported Drum contacts 32 to 79, with strict signed source waveform
+projection 31 to 76. Within-bank matching overlap in the three other
+roles declined from 0/9/9 to 0/3/5. The low-band held-out changes were
+smaller; intermediate-band support remained weak. These source-bound
+proxies support a real allocation/reconstruction difference rather than
+a simple gain increase, but cannot identify every musical transient or
+prove subjective separation quality.
+
+Two distinct new arrangements were selected before the Deep4 result:
+a near-unity drum-only swap against an existing exact *Lean On (J Balvin
+& Farruko Remix)* recording, and a harder Contact-vocal swap with the
+new recording's complete backing. The archived Lean On remix must not be
+reported as the generic catalogue version. The actual selected new
+Drums show a strong doubled frequency family, while the complete raw
+recording does not establish a stable semantic phase family. This requires
+ordinary planner evidence; a favourable separation score cannot certify a
+musical arrangement. Full-length level-matched isolated-drum A/B files
+were prepared from the exact user-held sources to request listener
+judgment, not to manufacture a Stem.fm comparison.
+
+### EXP-056 — preserve an audible phrase ending at the real arrangement gains
+
+The actual ordinary Contact-native / Helicopter-vocal case from EXP-054
+revealed another structural distinction. The existing structural ending
+search was restricted to unity balance, while the ordinary vocal-space
+plan had a measured, uniform −6 dB native Drums/Bass/Instruments group
+gain (exact linear gain 0.501187) and unity selected vocal. Applying a
+unity-based backing evidence receipt to this actual arrangement would
+misstate the tail's support.
+
+A separate versioned structural proof supports the existing exactly
+source-anchored uniform gain, leaves the V1 unity contract unchanged, and
+measures the original accompaniment at that actual gain. Existing
+duration limits, source/actual-prepared quiet boundary criteria, active
+old cut, independently complete first performance, and source frame
+mapping remain unchanged. The exact gains and source/role geometry are
+bound to the initial receipt and rechecked during preview and export.
+An independent subsequent Studio edit may intentionally change backing
+activity; the original receipt is not proof of an edited mix's musical
+quality.
+
+The actual default UI request returned the V2 structural result without
+a manual cue or tempo/pitch override. The old active repeat cut was
+replaced by an earlier source-bound quiet boundary at source frame
+948,596, actual prepared frame 1,000,410. Source and prepared RMS were
+−64.06 and −65.59 dB respectively, with no qualifying voiced frames or
+attacks at the boundary. The corresponding old cut remained clearly
+active in both signals. The first entire vocal performance retained
+7,289,280 source frames and 7,687,436 prepared frames, and the three
+native roles retained their original complete 10,614,575-frame timeline.
+The earlier repeated prefix leaves 1,926,729 frames of original
+accompaniment, 73.24% of which met the existing gain-applied activity
+criterion. This is a verified acoustic boundary, not a word-recognition,
+phase or harmony guarantee.
+
+The ordinary render, Keep, cold reopen, five exact clip maps, independent
+Bass pan edit/restore and full WAV export all passed. Preview and export
+retained 10,614,575 frames; mean PCM16 sample delta was 0.347, peak
+0.929169. A separate existing actual Hate × Mollasseo V1 control
+reproduced its original source/prepared boundary and backing activity
+without modifying the V1 proof. Changing its balance invalidates the
+old V1 receipt. New generated controls cover incorrect gain, scope,
+stale proof, and a native drum lane that qualifies at unity but fails
+with the actual attenuated gain. Missing musical pocket remains visible
+in the plan advisory; no listening verdict is assigned to this
+development case.
+
+### EXP-055 follow-up — a strong separation bank is not a pocket proof
+
+The preselected ordinary *Lean On (J Balvin & Farruko Remix)* native
+Vocals/Bass/Instruments × *The 27 Club* incoming Deep4 Drums request
+returned an actual plan, retaining the exact chosen source roles. The
+master was 98.006 BPM and incoming 100.847 BPM, ratio 1.028991, consistent
+with a plausible physical rate relationship without independently proving
+a common semantic beat origin. Entry remained zero. The entire vocalist
+retained 10,175,488 frames; the complete fitted incoming drums became
+10,731,800 frames. Only Bass and Instruments repeated the opening
+556,312-frame prefix. The normal planner verified a quiet source and
+prepared drum ending and selected its existing final four-beat tonal fade
+to avoid cutting active Instruments at the end. That fade does not verify
+the preceding accompaniment restart seam or solve an unverified rhythmic
+connection. A real selected-drum high/low texture contrast of −15.2 dB
+also remained visible relative to the native bank.
+
+The ordinary plan is recorded as offered but not rendered or kept:
+independent raw/source phase and the native repeated accompaniment seam
+need further evidence. The source model improvement, a valid plan, and a
+quiet final boundary must not be counted as a listening win.

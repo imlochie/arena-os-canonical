@@ -403,7 +403,7 @@ export function nativeWholePocketNotices(warnings:readonly unknown[]|undefined){
  * An explicit measured ending risk must not disappear into collapsed details. */
 export function nativeAuditionFitWarning(reply:NativeAuditionPlanReply){
  const roles=reply.nativeRolePlan.roles;
- const timing=Boolean(nativeVocalTimingNotice(roles))||nativeWholePocketNotices(reply.warnings).some(w=>
+ const timing=Boolean(reply.nativeRolePlan.nativeStructuralVocalOutro)||Boolean(nativeVocalTimingNotice(roles))||nativeWholePocketNotices(reply.warnings).some(w=>
   w.startsWith("Whole-song vocal pocket:")&&w.includes("unverified")||
   w.startsWith("Long-song vocal pocket:")&&w.includes("not verified")||
   w.startsWith("Vocal pocket evidence covers"));

@@ -336,6 +336,10 @@ test("playable vocal plan warns visibly about unverified whole pocket, harmony a
  assert.match(warning!.message,/can audition/);
  const measured={nativeRolePlan:{roles:[{...roles[0],passes:[{tempoMap:{correctedFit:{matchedBeats:12,comparedBeats:12}}}]}]},harmony:{status:"measured",pitchSemitones:0},warnings:[]};
  assert.equal(nativeAuditionFitWarning(measured as any),null);
+ const structural={...measured,nativeRolePlan:{...measured.nativeRolePlan,nativeStructuralVocalOutro:{version:"structural-vocal-outro-v2"}},warnings:[]};
+ const endingWarning=nativeAuditionFitWarning(structural as any);
+ assert.match(endingWarning!.message,/Vocal timing is not fully verified/);
+ assert.doesNotMatch(endingWarning!.message,/cuts audible material/);
  assert.match(nativeAuditionFitWarning({...measured,warnings:reply.warnings} as any)!.message,/final vocal repeat cuts audible material/);
 });
 

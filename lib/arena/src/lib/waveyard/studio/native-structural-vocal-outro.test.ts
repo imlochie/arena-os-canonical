@@ -1,7 +1,7 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {donorClipTempoMap,createPersistedClipTempoMap,parseSavedClipTimingMaps} from "./local-tempo-map";
 import {chooseStructuralVocalOutro,verifyStructuralVocalOutroAudio,verifyStructuralVocalOutroBacking} from "./native-structural-vocal-outro";
-import {validateStructuralVocalOutro,structuralVocalOutroGeometry} from "./native-structural-vocal-outro-geometry";
+import {validateStructuralVocalOutro,structuralVocalOutroGeometry,structuralVocalOutroBackingGain} from "./native-structural-vocal-outro-geometry";
 import {renderNativeRoleTrack} from "./native-lead-role-render";
 import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
 import type {NativeRolePcm} from "./native-lead-role-render";
@@ -14,6 +14,7 @@ const selected:NativeRolePcm[]=plan.roles.map(r=>{const pcm=new Float32Array(r.p
 test("structural partial outro validates actual quiet boundary, active bed, intact first pass and exact crop",()=>{
  assert.equal(structuralVocalOutroGeometry({...plan,durationFrames:301*SR}),null);
  const x=chooseStructuralVocalOutro(plan,selected);assert(x);const p=x.proof,v=x.plan.roles[0]!;
+ assert.equal(p.version,"structural-vocal-outro-v1");assert.equal(p.backingGain,undefined);
  assert(validateStructuralVocalOutro(x.plan));assert(p.tailFrames>=8*SR&&p.tailFrames<=60*SR);assert.equal(p.oldPreparedCutFrame,cut);
  assert.deepEqual(v.passes[0],voice.passes[0]);assert.deepEqual(x.plan.roles.slice(1),bed);
  assert(verifyStructuralVocalOutroBacking(x.plan,selected));
@@ -41,6 +42,30 @@ test("structural partial outro validates actual quiet boundary, active bed, inta
  assert.equal(parseSavedClipTimingMaps(maps.slice(1),live,undefined,undefined,undefined,snapshot),null);
  assert.equal(parseSavedClipTimingMaps(maps,live,undefined,undefined,undefined,{...snapshot,plan:invalid}),null);
  assert.equal(parseSavedClipTimingMaps(maps,live,undefined,undefined,undefined,{...snapshot,sha256:"f".repeat(64)}),null);
+});
+
+test("fixed native group attenuation gets a distinct source-bound structural proof; no simulated unity",()=>{
+ const gain=.501187,groupBalance:NonNullable<NativeRoleClockPlan["groupBalance"]>={status:"applied",anchorSourceId:voice.sourceId,fittedRoles:["drums","bass","other"],volume:{vocals:1,drums:gain,bass:gain,other:gain},appliedDifferenceDb:-6,reason:"Generated fixed native group fixture."};
+ const attenuated={...plan,groupBalance};
+ assert.equal(structuralVocalOutroBackingGain(attenuated),gain);
+ const x=chooseStructuralVocalOutro(attenuated,selected);assert(x);
+ assert.equal(x.proof.version,"structural-vocal-outro-v2");assert.equal(x.proof.backingGain,gain);
+ assert.deepEqual(x.plan.groupBalance,groupBalance);assert.deepEqual(x.plan.roles.slice(1),bed);assert.deepEqual(x.plan.roles[0]!.passes[0],voice.passes[0]);
+ assert(validateStructuralVocalOutro(x.plan));assert(verifyStructuralVocalOutroBacking(x.plan,selected));
+ assert.equal(validateStructuralVocalOutro({...x.plan,nativeStructuralVocalOutro:{...x.proof,backingGain:.7}}),false);
+ assert.equal(validateStructuralVocalOutro({...x.plan,groupBalance:undefined}),false);
+ assert.equal(validateStructuralVocalOutro({...x.plan,nativeStructuralVocalOutro:{...x.proof,version:"structural-vocal-outro-v1"} as any}),false);
+ assert.equal(structuralVocalOutroGeometry({...attenuated,groupBalance:{...groupBalance,anchorSourceId:"wrong"}}),null);
+ assert.equal(structuralVocalOutroGeometry({...attenuated,groupBalance:{...groupBalance,volume:{...groupBalance.volume,vocals:.9}}}),null);
+ assert.equal(structuralVocalOutroGeometry({...attenuated,groupBalance:{...groupBalance,volume:{...groupBalance.volume,drums:.7}}}),null);
+ assert.equal(structuralVocalOutroGeometry({...attenuated,groupBalance:{...groupBalance,appliedDifferenceDb:-4}}),null);
+ // This original Drum lane is above -40dB at unity but below it at the
+ // actual fixed gain; the exact same source/role receipt must not pass.
+ const drum=selected.find(r=>r.role==="drums")!,quietDrum=Float32Array.from(drum.pcm,x=>x*.20);
+ const thinner=selected.map(r=>r===drum?{...r,pcm:quietDrum}:r);
+ assert(chooseStructuralVocalOutro(plan,thinner),"generated unity control");
+ assert.equal(chooseStructuralVocalOutro(attenuated,thinner),null);
+ assert.equal(verifyStructuralVocalOutroBacking(x.plan,thinner),false);
 });
 
 // Early source rests can all be plausible while the original native ending

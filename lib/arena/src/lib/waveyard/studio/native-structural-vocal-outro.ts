@@ -5,9 +5,9 @@ import {prepareWholeRoleSource,donorClipTempoMap} from "./local-tempo-map";
 import {downsampleToAnalysisPcm} from "./mashup";
 import {detectSpectralAttacks,detectVocalPitchFrames} from "../worker-local/analysis-engine";
 const SR=44100;
-function levels(p:Float32Array,a:number,b:number){
- if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<0||b>p.length/2||b<=a)return null;
- let power=0,peak=0;for(let i=a*2;i<b*2;i++){const x=p[i]!;if(!Number.isFinite(x))return null;power+=x*x;peak=Math.max(peak,Math.abs(x));}
+function levels(p:Float32Array,a:number,b:number,gain=1){
+ if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<0||b>p.length/2||b<=a||!Number.isFinite(gain)||gain<=0||gain>1)return null;
+ let power=0,peak=0;for(let i=a*2;i<b*2;i++){const x=p[i]!*gain;if(!Number.isFinite(x))return null;power+=x*x;peak=Math.max(peak,Math.abs(x));}
  return {rmsDb:10*Math.log10(Math.max(1e-20,power/((b-a)*2))),peakDb:20*Math.log10(Math.max(1e-10,peak))};
 }
 const active=(p:Float32Array,cut:number)=>[levels(p,cut-4410,cut),levels(p,cut,cut+4410)].every(x=>x&&x.rmsDb>=-28&&x.peakDb>=-18);
@@ -22,7 +22,7 @@ function backingActive(plan:NativeRoleClockPlan,selected:readonly NativeRolePcm[
  const roles=["drums","bass","other"].map(role=>g.backing.find(x=>x.role===role)!);
  const sources=roles.map(r=>bound(r,selected));if(sources.some(x=>!x))return null;
  let activeFrames=0;
- for(let f=start;f<plan.durationFrames;f+=SR){const to=Math.min(plan.durationFrames,f+SR),x=sources.map(s=>levels(s!.pcm,f,to));if(x.some(a=>!a))return null;
+ for(let f=start;f<plan.durationFrames;f+=SR){const to=Math.min(plan.durationFrames,f+SR),x=sources.map(s=>levels(s!.pcm,f,to,g.backingGain));if(x.some(a=>!a))return null;
   if(x[0]!.rmsDb>=-40&&Math.max(x[1]!.rmsDb,x[2]!.rmsDb)>=-38)activeFrames+=to-f;}
  return activeFrames;
 }
@@ -66,7 +66,7 @@ export function chooseStructuralVocalOutro(plan:NativeRoleClockPlan,selected:rea
   const pb=boundary(prepared,end);if(!pb)continue;
   const activity=backingActive(plan,selected,plan.durationFrames-gap);if(activity===null||activity<gap*.7)continue;
   const map=donorClipTempoMap(sc/44.1,end/44.1,v.durationRatio);if(!map)continue;
-  const proof:StructuralVocalOutroProof={version:"structural-vocal-outro-v1",sourceId:v.sourceId,sourceChecksumSha256:v.sourceChecksumSha256,stemChecksumSha256:v.stemChecksumSha256,sourceFrames:v.preparedSourceFrames,preparedFrames:v.preparedOutputFrames,durationRatio:v.durationRatio,entryFrame:v.entryFrame,oldPreparedCutFrame:oldCut,oldSourceCutFrame:oldSourceCut,preparedCutFrame:end,sourceCutFrame:sc,tailFrames:gap,activeBackingFrames:activity,sourceBoundary:sb,preparedBoundary:pb};
+  const proof:StructuralVocalOutroProof={...(g.backingGain===1?{version:"structural-vocal-outro-v1" as const}:{version:"structural-vocal-outro-v2" as const,backingGain:g.backingGain}),sourceId:v.sourceId,sourceChecksumSha256:v.sourceChecksumSha256,stemChecksumSha256:v.stemChecksumSha256,sourceFrames:v.preparedSourceFrames,preparedFrames:v.preparedOutputFrames,durationRatio:v.durationRatio,entryFrame:v.entryFrame,oldPreparedCutFrame:oldCut,oldSourceCutFrame:oldSourceCut,preparedCutFrame:end,sourceCutFrame:sc,tailFrames:gap,activeBackingFrames:activity,sourceBoundary:sb,preparedBoundary:pb};
   const r={...v,vocalStructuralOutroGapFrames:gap,passes:[g.first,{...last,durationFrames:end,sourceDurationFrames:sc,tempoMap:map}]};
   const next={...plan,nativeStructuralVocalOutro:proof,roles:plan.roles.map(x=>x===v?r:x)};
   if(validateStructuralVocalOutro(next))return {plan:next,proof};

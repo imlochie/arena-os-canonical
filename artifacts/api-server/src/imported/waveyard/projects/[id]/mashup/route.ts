@@ -2904,7 +2904,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["automatic-vocal-outro-v2",base,selected.map(verifiedRoleMetadata)]);
           try{const measured=automaticVocalOutroCache.remember(key,()=>chooseAutomaticVocalOutro(base,selected),()=>true);if(measured){plan=measured.plan;automaticVocalOutro=measured.proof;}}catch{ /* Keep the existing arrangement on unavailable evidence. */ }
           if(!automaticVocalOutro&&!plan.nativeVocalEnding&&body.nativeVocalBreakdownOpening!==true){
-            const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structural-partial-vocal-outro-v1",base,selected.map(verifiedRoleMetadata)]);
+            const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["structural-partial-vocal-outro-v2-gain-bound",base,selected.map(verifiedRoleMetadata)]);
             try{const measured=structuralVocalOutroCache.remember(key,()=>chooseStructuralVocalOutro(base,selected),()=>true);
               if(measured){plan=measured.plan;wholeVocalPocket=null;harmony={status:"unavailable",pitchSemitones:0,reason:"Harmony and pocket for the shortened repeated prefix remain unverified; no automatic pitch or phase change."};}
             }catch{/* Existing ordinary paths remain unchanged on missing structural proof. */}
