@@ -31,7 +31,7 @@ import { pitchShiftPreviewStereoPcm } from "./arrangement-preview-audio";
 import type { ArrangementPreviewClip, ArrangementPreviewTrack } from "./arrangement-preview-key-sync";
 import {instantMixGainAt,parseInstantMixContract,type InstantMixContract} from "./studio/instant-mix-contract";
 import outputPeakWorkletUrl from "./output-peak-worklet.ts?worker&url";
-import {ensureArrangementPeakWorklet,createArrangementPeakOutput,arrangementPeakDelayMs,arrangementAudiblePositionMs} from "./arrangement-preview-peak";
+import {ensureArrangementPeakWorklet,createArrangementPeakOutput,arrangementPeakDelayMs,arrangementAudiblePositionMs,createArrangementStaticGain,connectArrangementStaticStereoPan} from "./arrangement-preview-peak";
 import {parseSessionPeakMixContract,sessionPeakMixSupport,sessionPeakInitialFrameExtent} from "./studio/session-peak-mix-contract";
 import type {InsertChain} from "./mixer/inserts";
 import type {RemixAutomationLane} from "./types";
@@ -268,9 +268,10 @@ export function useArrangementPreview(
   }, []);
 
   const connectMaster = useCallback((state: PreviewState, audio: AudioContext, generation: number) => {
-    const master = audio.createGain();
-    master.gain.value = state.masterVolume;
-    if (state.sessionPeakMixContract !== undefined) {
+    const marked=state.sessionPeakMixContract!==undefined;
+    const master = marked?createArrangementStaticGain(audio,state.masterVolume,2):audio.createGain();
+    if(!marked)master.gain.value = state.masterVolume;
+    if (marked) {
       const output = createArrangementPeakOutput(audio, master, () => {
         if (generation !== playbackGeneration.current || masterGain.current !== master) return;
         playbackGeneration.current += 1;
@@ -666,22 +667,32 @@ export function useArrangementPreview(
     if (!master) {
       master = connectMaster(state, audio, generation);
     }
-    const nodes: Array<{segment:ReadySegment;source:AudioBufferSourceNode;gain:GainNode;panner:StereoPannerNode|null;release:()=>void}> = [];
+    const marked=state.sessionPeakMixContract!==undefined;
+    const nodes: Array<{segment:ReadySegment;source:AudioBufferSourceNode;gain:GainNode;release:()=>void}> = [];
     for(const segment of ready){
       if(generation!==playbackGeneration.current)return;
-      const source=audio.createBufferSource(),gain=audio.createGain(),panner="createStereoPanner" in audio ? audio.createStereoPanner() : null;
+      const source=audio.createBufferSource();
+      const gain=marked?createArrangementStaticGain(audio,segment.track.volume*segment.clip.gain,2):audio.createGain();
+      const panner=!marked&&"createStereoPanner" in audio ? audio.createStereoPanner() : null;
       graphNodes.current.add(source);graphNodes.current.add(gain);if(panner)graphNodes.current.add(panner);
-      source.buffer=segment.buffer;source.connect(gain);
-      if(panner){gain.connect(panner);panner.pan.value=segment.track.pan;panner.connect(master);}else gain.connect(master);
-      const release=()=>{source.disconnect();source.buffer=null;gain.disconnect();panner?.disconnect();graphNodes.current.delete(source);graphNodes.current.delete(gain);if(panner)graphNodes.current.delete(panner);if(buffers.current.get(segment.key)===segment.buffer)buffers.current.delete(segment.key);scheduled.current=scheduled.current.filter(item=>item.source!==source);};
-      source.onended=release;scheduled.current.push({source,gain});nodes.push({segment,source,gain,panner,release});
+      source.buffer=segment.buffer;
+      // Marked clips are verified static raw stereo: initialize the entire
+      // channel matrix before connecting the source. Never ask a platform
+      // StereoPanner to transition its AudioParam at the first source sample.
+      const staticNodes=marked?connectArrangementStaticStereoPan(audio,gain,master,segment.track.pan):[];
+      for(const node of staticNodes)graphNodes.current.add(node);
+      source.connect(gain);
+      if(!marked){if(panner){gain.connect(panner);panner.pan.value=segment.track.pan;panner.connect(master);}else gain.connect(master);}
+      const release=()=>{source.disconnect();source.buffer=null;gain.disconnect();panner?.disconnect();graphNodes.current.delete(source);graphNodes.current.delete(gain);if(panner)graphNodes.current.delete(panner);for(const node of staticNodes){node.disconnect();graphNodes.current.delete(node);}if(buffers.current.get(segment.key)===segment.buffer)buffers.current.delete(segment.key);scheduled.current=scheduled.current.filter(item=>item.source!==source);};
+      source.onended=release;scheduled.current.push({source,gain});nodes.push({segment,source,gain,release});
     }
     // Build every sample-domain gain curve before choosing the initial clock.
     // Instant Mix curves can be expensive on a full arrangement; measuring
     // wall time first would consume the scheduling lead while still preparing.
-    const starts=nodes.flatMap(({segment,source,gain,release})=>{
+    const starts=nodes.flatMap<{segment:ReadySegment;source:AudioBufferSourceNode;gain:GainNode;durationSeconds:number;curve:Float32Array|null}>(({segment,source,gain,release})=>{
       const durationSeconds=Math.min(segment.durationMs/1000,segment.buffer.duration);
       if(durationSeconds<=0){release();return [];}
+      if(marked)return [{segment,source,gain,durationSeconds,curve:null}];
       const baseGain=segment.track.volume*segment.clip.gain;
       const instantCurve=instantClipGainCurve(state,segment.track,segment.clip,segment.clipElapsedMs,durationSeconds*1000);
       const curve=instantCurve??new Float32Array(33);
@@ -700,11 +711,11 @@ export function useArrangementPreview(
       const timed=starts.map(item=>({...item,startAt:contextTime+(item.segment.timelineStartMs-positionMs)/1000}));
       const before=audio.currentTime;
       if(timed.some(item=>item.startAt<=before))throw deadlineError();
-      for(const item of timed)item.gain.gain.setValueCurveAtTime(item.curve,item.startAt,item.durationSeconds);
+      for(const item of timed)if(item.curve)item.gain.gain.setValueCurveAtTime(item.curve,item.startAt,item.durationSeconds);
       const after=audio.currentTime;
       if(timed.some(item=>item.startAt<=after+0.005)){
         if(initialPositionMs===undefined || attempt===2)throw deadlineError();
-        for(const item of timed)item.gain.gain.cancelScheduledValues(0);
+        for(const item of timed)if(item.curve)item.gain.gain.cancelScheduledValues(0);
         lead=Math.min(1,Math.max(lead*2,after-before+baseLead));
         continue;
       }

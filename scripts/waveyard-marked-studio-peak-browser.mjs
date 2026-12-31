@@ -54,7 +54,22 @@ try{
  await page.addInitScript(()=>{
   const NativeContext=window.AudioContext,NativeWorklet=window.AudioWorkletNode,connect=AudioNode.prototype.connect;
   window.__witness=[];window.__direct=0;window.__processorCount=0;window.__moduleCount=0;
-  window.AudioContext=class extends NativeContext{constructor(...args){super(...args);const worklet=this.audioWorklet,load=worklet.addModule.bind(worklet);let signalReady;worklet.addModule=async(url,...rest)=>{if(!signalReady)signalReady=load("/capture.js");await signalReady;window.__moduleCount++;return load(url,...rest);};}};
+  // WebKit may expose a new JS wrapper each time context.audioWorklet is
+  // read. Intercept its shared prototype rather than mutating one wrapper;
+  // otherwise the actual output loads but the paired witness is absent.
+  const patchedWorkletPrototypes=new WeakSet();
+  window.AudioContext=class extends NativeContext{constructor(...args){super(...args);
+    const proto=Object.getPrototypeOf(this.audioWorklet);
+    if(!patchedWorkletPrototypes.has(proto)){
+      const load=proto.addModule,ready=new WeakMap();
+      if(typeof load!=="function")throw new Error("AudioWorklet module loader unavailable");
+      Object.defineProperty(proto,"addModule",{configurable:true,writable:true,value:async function(url,...rest){
+        let pending=ready.get(this);if(!pending){pending=load.call(this,"/capture.js");ready.set(this,pending);}
+        await pending;window.__moduleCount++;return load.call(this,url,...rest);
+      }});
+      patchedWorkletPrototypes.add(proto);
+    }
+  }};
   window.AudioWorkletNode=class extends NativeWorklet{constructor(ctx,name,opt){super(ctx,name,opt);this.__name=name;if(name==="waveyard-output-peak")window.__processorCount++;}};
   AudioNode.prototype.connect=function(dest,...args){const result=connect.call(this,dest,...args);
    if(dest instanceof AudioDestinationNode&&this instanceof GainNode)window.__direct++;
@@ -87,22 +102,62 @@ try{
  assert.ok(peakPre>1&&peakPost<.98,"real overload limited");
  assert.ok(Math.abs(all[2][first+frames-1+233])+Math.abs(all[3][first+frames-1+233])>1e-6,"last exact frame actually audible after delay");
  console.log(JSON.stringify({fixture:"generated full original bank",frames,first,delay:oracle.delay,maxPre,sumError,maxPost,peakPre,peakPost,position:witness.position,module:witness.module,processors:witness.processors}));
- // Static raw edit and seek: every start constructs a fresh processor, not a stale tail.
+ // Static edited witness: independent mathematical WebAudio stereo law,
+ // not the production matrix helper. Report every exact 128-frame block
+ // before asserting, so a transient first-frame error is distinguishable
+ // from persistent coefficient or source-origin disagreement.
+ async function verifyStaticWindow(index,sourceOffsetFrames,pans,gains,master,label){
+   const witness=await page.evaluate(i=>window.__witness[i],index);
+   assert.equal(witness.rate,rate);
+   const all=Array.from({length:4},(_,c)=>witness.blocks.flatMap(b=>b.channels[c]));
+   assert.ok(witness.blocks.every((b,i)=>!i||b.frame===witness.blocks[i-1].frame+128));
+   const first=all[0].findIndex((x,i)=>Math.abs(x)+Math.abs(all[1][i])>1e-6);
+   assert.ok(first>=0&&first+4096+233<all[0].length,"actual edited raw source window");
+   const expectedAt=(at)=>{
+     let l=0,r=0;
+     for(let lane=0;lane<4;lane++){
+       const x=inputs[lane][at*2]/32768*gains[lane],y=inputs[lane][at*2+1]/32768*gains[lane],pan=pans[lane];
+       if(pan===0){l+=x;r+=y;}
+       else if(pan<0){const a=(pan+1)*Math.PI/2;l+=x+y*Math.cos(a);r+=y*Math.sin(a);}
+       else{const a=pan*Math.PI/2;l+=x*Math.cos(a);r+=y+x*Math.sin(a);}
+     }
+     return [l*master,r*master];
+   };
+   const oracle=await page.evaluate(([l,r])=>window.oracle(l,r,44100),[all[0],all[1]]);
+   assert.equal(oracle.delay,233);
+   let maxPre=0,maxPost=0;
+   const blockErrors=[];
+   for(let start=0;start<4096;start+=128){
+     let preMax=0,postMax=0,sumSq=0;
+     for(let i=start;i<start+128;i++){
+       const expected=expectedAt(sourceOffsetFrames+i);
+       for(let c=0;c<2;c++){const error=Math.abs(expected[c]-all[c][first+i]),postError=Math.abs((c?oracle.right:oracle.left)[first+i+233]-all[c+2][first+i+233]);preMax=Math.max(preMax,error);postMax=Math.max(postMax,postError);sumSq+=error**2;}
+     }
+     maxPre=Math.max(maxPre,preMax);maxPost=Math.max(maxPost,postMax);
+     blockErrors.push({fromFrame:start,preMax,preRms:Math.sqrt(sumSq/256),postMax});
+   }
+   // Diagnostic only, not a fitted correction or relaxed acceptance. The
+   // exact source-frame comparison above always governs acceptance.
+   const sourceShiftDiagnostic=[-2,-1,0,1,2].map(shift=>{
+     let sum=0;for(let i=0;i<4096;i++){const expected=expectedAt(sourceOffsetFrames+i+shift);for(let c=0;c<2;c++)sum+=Math.abs(expected[c]-all[c][first+i]);}
+     return {shift,meanAbsoluteError:sum/8192};
+   });
+   const residualProjection=[0,3968].map(fromFrame=>({fromFrame,roles:inputs.map((pcm,lane)=>({lane,channels:[0,1].map(ch=>{
+     let power=0,dotL=0,dotR=0;for(let i=fromFrame;i<fromFrame+128;i++){const x=pcm[(sourceOffsetFrames+i)*2+ch]/32768,expected=expectedAt(sourceOffsetFrames+i);power+=x*x;dotL+=x*(all[0][first+i]-expected[0]);dotR+=x*(all[1][first+i]-expected[1]);}
+     return {sourceChannel:ch,leftResidualProjection:power?dotL/power:null,rightResidualProjection:power?dotR/power:null};
+   })}))}));
+   console.log(JSON.stringify({label,editedStereoPannerAndLaneGainMaxError:maxPre,postLimiterMaxError:maxPost,sourceOffsetFrames,first,blockErrors,sourceShiftDiagnostic,residualProjection}));
+   assert.ok(maxPre<.0002,"actual static stereo pan crossfeed and lane gain, no center attenuation: "+maxPre);
+   assert.ok(maxPost<.0002,"actual shared limiter edit output: "+maxPost);
+ }
+ // Negative panning and one independent fader from an exact 400ms source cue.
  await page.evaluate(()=>{window.studioState.tracks[0].volume=.45;window.studioState.tracks[1].pan=-.4;window.requestedMs=400;});
  await play();await waitPlaying();await page.waitForTimeout(250);await page.getByRole("button",{name:"Pause"}).click();
- const editWitness=await page.evaluate(()=>window.__witness[1]);
- const edited=Array.from({length:2},(_,c)=>editWitness.blocks.flatMap(b=>b.channels[c]));
- const editFirst=edited[0].findIndex((x,i)=>Math.abs(x)+Math.abs(edited[1][i])>1e-6);
- assert.ok(editFirst>=0&&editFirst+4096<edited[0].length,"actual edited raw source window");
- let editMax=0;const panAngle=(1-.4)*Math.PI/2;
- for(let i=0;i<4096;i++){const at=17640+i,l=inputs[1][2*at]/32768,r=inputs[1][2*at+1]/32768;
-   const expectedL=.45*inputs[0][2*at]/32768+l+r*Math.cos(panAngle)+(inputs[2][2*at]+inputs[3][2*at])/32768;
-   const expectedR=.45*inputs[0][2*at+1]/32768+r*Math.sin(panAngle)+(inputs[2][2*at+1]+inputs[3][2*at+1])/32768;
-   editMax=Math.max(editMax,Math.abs(expectedL-edited[0][editFirst+i]),Math.abs(expectedR-edited[1][editFirst+i]));
- }
- assert.ok(editMax<.0002,"actual negative stereo pan crossfeed and lane gain, no center attenuation: "+editMax);
- console.log(JSON.stringify({editedStereoPannerAndLaneGainMaxError:editMax,sourceOffsetFrames:17640}));
- await page.evaluate(()=>window.requestedMs=900);await play();await waitPlaying();await page.waitForTimeout(150);await stop();
+ await verifyStaticWindow(1,17640,[0,-.4,0,0],[.45,1,1,1],1,"negative pan / independent vocal fader");
+ // Independent positive and both hard-pans, with clip and master gains.
+ await page.evaluate(base=>{base.tracks[0].pan=-1;base.tracks[1].pan=1;base.tracks[2].pan=.4;base.tracks[3].clips[0].gain=.8;base.masterVolume=.73;window.studioState=base;window.requestedMs=900;},state);
+ await play();await waitPlaying();await page.waitForTimeout(250);await stop();
+ await verifyStaticWindow(2,39690,[-1,1,.4,0],[1,1,1,.8],.73,"positive pan / hard left/right / clip and master");
  let gates=await page.evaluate(()=>({processors:window.__processorCount,module:window.__moduleCount,direct:window.__direct}));
  assert.deepEqual(gates,{processors:3,module:1,direct:0});
  // A cancelled stale bounded range may resolve afterwards, but cannot create

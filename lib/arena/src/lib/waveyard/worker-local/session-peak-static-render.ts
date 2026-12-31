@@ -1,12 +1,14 @@
+import {sessionPeakStereoMatrix} from "../studio/session-peak-stereo-pan";
+
 /** WebAudio StereoPannerNode stereo-input law, unlike the historical
  * equal-power mono-source gains. Clip/track gains precede the panner. */
 export function sessionPeakStereoPanner(pan: number): string {
-  if (!Number.isFinite(pan) || pan < -1 || pan > 1) throw new Error("Invalid static stereo pan.");
+  const matrix=sessionPeakStereoMatrix(pan);
   if (pan === 0) return "pan=stereo|c0=c0|c1=c1";
   if (pan === -1) return "pan=stereo|c0=c0+c1|c1=0*c1";
   if (pan === 1) return "pan=stereo|c0=0*c0|c1=c0+c1";
-  const angle = (pan < 0 ? pan + 1 : pan) * Math.PI / 2;
-  const cosine = Math.cos(angle).toFixed(16), sine = Math.sin(angle).toFixed(16);
+  const cosine=(pan<0?matrix[0][1]:matrix[0][0]).toFixed(16);
+  const sine=(pan<0?matrix[1][1]:matrix[1][0]).toFixed(16);
   return pan < 0
     ? `pan=stereo|c0=c0+${cosine}*c1|c1=${sine}*c1`
     : `pan=stereo|c0=${cosine}*c0|c1=c1+${sine}*c0`;
