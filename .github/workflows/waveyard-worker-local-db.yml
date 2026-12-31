@@ -147,7 +147,6 @@ jobs:
             "../lib/arena/src/lib/waveyard/studio/draft-bank-route.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-edge-route-candidate.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-prepared-vocal-split.test.ts"
-            "../artifacts/arenaforge/src/components/waveyard/studio/checked-offset-audition.test.ts"
           )
           failed=0
           cd scripts
@@ -201,13 +200,13 @@ jobs:
           fi
 
           # Draft edge protection is only verified when the generated bank
-          # transaction, previous positive controls and exact split/preview
-          # suites execute without skips. Merely compiling the controls is insufficient.
+          # transaction, previous positive controls and exact split suites
+          # execute without skips. The UI preview suite runs in mashup acceptance,
+          # where the web importer dependency graph is installed.
           for draft in \
             lib_arena_src_lib_waveyard_studio_draft-bank-route.test.ts.txt \
             lib_arena_src_lib_waveyard_studio_draft-edge-route-candidate.test.ts.txt \
-            lib_arena_src_lib_waveyard_studio_draft-prepared-vocal-split.test.ts.txt \
-            artifacts_arenaforge_src_components_waveyard_studio_checked-offset-audition.test.ts.txt; do
+            lib_arena_src_lib_waveyard_studio_draft-prepared-vocal-split.test.ts.txt; do
             if ! grep -Eq '^# pass [1-9][0-9]*$' "$evidence/$draft" ||
                ! grep -Eq '^# fail 0$' "$evidence/$draft" ||
                ! grep -Eq '^# skipped 0$' "$evidence/$draft"; then

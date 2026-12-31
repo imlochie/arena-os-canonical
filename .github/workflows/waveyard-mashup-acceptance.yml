@@ -169,6 +169,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/library/discovery-vocal-role.test.ts \
             ../lib/arena/src/lib/waveyard/library/discovery-drum-texture.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts \
+            ../artifacts/arenaforge/src/components/waveyard/studio/checked-offset-audition.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/arrangement-intent.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-geometry.test.ts \
             ../lib/arena/src/lib/waveyard/library/kept-lead-replay.test.ts \
@@ -186,6 +187,10 @@ jobs:
             grep -qE '^ok [0-9]+ - both untouched held-out quarters' "$evidence/native-source-clock.txt" &&
             grep -qE '^# fail 0$' "$evidence/native-source-clock.txt" &&
             grep -qE '^# skipped 0$' "$evidence/native-source-clock.txt" || exit 1
+          # Checked draft audition belongs here: this job installs the
+          # web workspace importer, unlike the worker-local DB job.
+          grep -qE '^ok [0-9]+ - checked offset builds an ephemeral preview and leaves the saved arrangement untouched$' "$evidence/studio-suites.txt" &&
+            grep -qE '^ok [0-9]+ - stale, tampered source and changed prepared geometry cannot preview$' "$evidence/studio-suites.txt" || exit 1
           # tee masks the exit status, so read the summary back explicitly.
           grep -qE '^# fail 0$' "$evidence/studio-suites.txt" || {
             echo "::error::Studio mashup suites failed or did not report a clean summary."
