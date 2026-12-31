@@ -36,8 +36,10 @@ shared stem clocks, explicit range refusal, and retry. Exact commands:
 pnpm run typecheck
 pnpm --filter @workspace/scripts exec tsx --test ../lib/arena/src/lib/waveyard/library/live-passage.test.ts ../lib/arena/src/lib/waveyard/pcm16-wav-range-reader.test.ts ../scripts/waveyard-browser-acceptance-matrix.test.mjs
 node --test scripts/waveyard-native-startup-fault-classification.test.mjs scripts/waveyard-native-startup-trace-summary.test.mjs
+PORT=19745 BASE_PATH=/ pnpm --filter @workspace/arenaforge run dev
 WAVEYARD_APP_BASE_URL=http://localhost:19745 WAVEYARD_REQUIRE_BROWSER_ENGINES=1 node scripts/waveyard-live-stems.mjs --session-controls-only --library-fit-check-only --engine=chromium
 WAVEYARD_APP_BASE_URL=http://localhost:19745 WAVEYARD_REQUIRE_BROWSER_ENGINES=1 node scripts/waveyard-live-stems.mjs --session-controls-only --inject-preflight-drift --engine=chromium
+node --check scripts/waveyard-live-stems.mjs && node --check scripts/waveyard-native-fault-acceptance.mjs && git diff --check
 ```
 
 The preceding Actions run `53038436445` passed WebKit's healthy timing,
