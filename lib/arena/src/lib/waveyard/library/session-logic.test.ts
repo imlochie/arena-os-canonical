@@ -513,6 +513,24 @@ test("full-track drum structure is used only with its own measured grid", () => 
   assert.deepEqual(clock.sections?.[0], { ...drumSections[0], endMs: 6_400 });
 });
 
+test("live section clock uses exact worker ordinal witness, never the newer transport grid", () => {
+  const sections = [{sectionIndex:0,startMs:50,endMs:2_010,startBeatIndex:0,endBeatIndex:4,
+    label:"section",labelConfidence:0.4,structuralConfidence:0.8}];
+  const workerGrid=[50,540,1030,1520,2010,2500];
+  const input = {mode:"recipient" as const,stretchRatio:1,recipientBeatGridMs:[0,500,1000,1500,2000,2500],
+    recipientBeatConfidence:0.99,recipientSections:sections,
+    activeDrumBeatGridMs:[0,600,1200,1800],activeDrumBeatConfidence:0.99,activeDrumSections:null};
+  const witnessed=resolveLiveStemSectionClock({...input,recipientSectionOrdinalClock:{
+    sourceChecksumSha256:"a".repeat(64),beatsMs:workerGrid,durationMs:3000,confidence:0.8}});
+  assert.deepEqual(witnessed.beatGridMs,workerGrid);
+  assert.equal(witnessed.beatConfidence,0.8);
+  assert.deepEqual(witnessed.sections,sections);
+  const legacy=resolveLiveStemSectionClock({...input,recipientSectionOrdinalClock:null});
+  assert.equal(legacy.beatGridMs,null);
+  assert.equal(legacy.beatConfidence,null);
+  assert.equal(legacy.sections?.[0]?.startMs,50);
+});
+
 test("live stem section phase aligns corresponding, structurally compatible sections", () => {
   const recipient = [
     { sectionIndex: 0, startMs: 0, endMs: 8_000, startBeatIndex: 0, endBeatIndex: 16, label: "chorus", labelConfidence: 0.92, structuralConfidence: 0.9 },

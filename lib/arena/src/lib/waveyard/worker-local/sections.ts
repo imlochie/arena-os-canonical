@@ -51,6 +51,8 @@ import {
   measureFormWindows,
 } from "./musical-form";
 import { ANALYSIS_PCM_RATE, decodeMonoPcm, onsetEnvelope } from "./analysis-engine";
+import { attachSectionGridWitness } from "../studio/section-clock-provenance";
+import type { SectionGridAuthority } from "../types/section-clock-witness";
 import { selectSectionBeatGrid } from "./section-beat-grid";
 import {
   buildPassageFingerprint,
@@ -129,6 +131,7 @@ async function loadStemActivityProfiles(input: {
   vocalPcm?: Float32Array;
   beatGridMs: number[] | null;
   beatConfidence: number | null;
+  gridAuthority: SectionGridAuthority;
 }> {
   const rows = await input.database
     .select({ stem: stemAssets, job: processingJobs })
@@ -153,6 +156,7 @@ async function loadStemActivityProfiles(input: {
     vocalActivity: undefined,
     beatGridMs: input.sourceBeatGridMs,
     beatConfidence: input.sourceBeatConfidence,
+    gridAuthority: {kind:"source"},
   };
 
   const selected = new Map<string, typeof rows[number]["stem"]>();
@@ -168,9 +172,11 @@ async function loadStemActivityProfiles(input: {
     beatGrid: unknown;
     beatConfidence: number | null;
   } | null = null;
+  let drumAuthority: SectionGridAuthority | null = null;
   const drumStem = selected.get("drums") ?? selected.get("percussion");
   if (drumStem) {
     const [drumAnalysis] = await input.database.select({
+      id: drumAnalyses.id,
       bpm: drumAnalyses.bpm,
       bpmConfidence: drumAnalyses.bpmConfidence,
       beatGrid: drumAnalyses.beatGrid,
@@ -191,6 +197,7 @@ async function loadStemActivityProfiles(input: {
           ...drumAnalysis,
           beatGrid: JSON.parse(drumAnalysis.beatGrid),
         };
+        if (drumStem.checksumSha256) drumAuthority = {kind:"isolated-drums", drumAnalysisId:drumAnalysis.id, stemAssetId:drumStem.id, stemChecksumSha256:drumStem.checksumSha256, separationJobId:activeJob.id};
       } catch {
         isolatedDrumEvidence = null;
       }
@@ -208,6 +215,7 @@ async function loadStemActivityProfiles(input: {
     vocalActivity: undefined,
     beatGridMs: null,
     beatConfidence: null,
+    gridAuthority: {kind:"source"},
   };
   if (gridSelection.source === "isolated-drums") {
     console.info("Waveyard used checksum-current isolated drum timing for low-confidence structure", {
@@ -327,6 +335,7 @@ async function loadStemActivityProfiles(input: {
     vocalPcm,
     beatGridMs: gridSelection.beatGridMs,
     beatConfidence: gridSelection.beatConfidence,
+    gridAuthority: gridSelection.source === "isolated-drums" && drumAuthority ? drumAuthority : {kind:"source"},
   };
 }
 
@@ -363,7 +372,9 @@ export async function handleSectionAnalysisJob(
     .where(and(eq(sourceAssets.id, job.sourceAssetId), eq(sourceAssets.projectId, job.projectId)))
     .limit(1);
   const sourceBeatGrid = analysis ? parseBeatGrid(analysis.beatGrid) : null;
-  if (!source || source.checksumSha256 !== job.sourceChecksumSha256 || !analysis || analysis.status !== "complete") {
+  if (!source || source.checksumSha256 !== job.sourceChecksumSha256 || !analysis || analysis.status !== "complete"
+    || analysis.projectId !== source.projectId || analysis.sourceAssetId !== source.id
+    || analysis.sourceChecksumSha256 !== source.checksumSha256) {
     await updateSectionAnalysis(database, job.id, {
       status: "unavailable",
       stage: "insufficient-analysis",
@@ -497,6 +508,9 @@ export async function handleSectionAnalysisJob(
       }, "processing");
       return;
     }
+    const witnessedSections = attachSectionGridWitness(sections, {sourceChecksumSha256:source.checksumSha256,
+      sourceAnalysisId:analysis.id, sectionAnalysisId:job.id, durationMs:decodedSourceDurationMs,
+      confidence:stemActivity.beatConfidence, authority:stemActivity.gridAuthority, beatsMs:beatGrid});
     const analyzedAt = new Date();
     await database.transaction(async (tx) => {
       const [currentJob] = await tx.select().from(sourceSectionAnalyses)
@@ -514,7 +528,7 @@ export async function handleSectionAnalysisJob(
         || currentSource.checksumSha256 !== source.checksumSha256) return;
       await tx.delete(sourceSections).where(eq(sourceSections.sourceAssetId, source.id));
       await tx.insert(sourceSections).values(
-        sections.map((section) => ({
+        witnessedSections.map((section) => ({
           ...section,
           projectId: source.projectId,
           sourceAssetId: source.id,

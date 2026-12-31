@@ -1904,3 +1904,42 @@ Actual compact result digest
 All 82 focused canonical planner/composition tests passed. The exact
 old-bank real plan/native control confirms the targeted correction,
 not improved listening parity or a new native full-song arrangement.
+
+### EXP-040 — persist and refresh the exact structural grid
+
+Endpoint equality alone still cannot establish the interior grid that
+generated a legacy v3 rolling fingerprint. Extend the existing
+checksum-bound v3 JSONB metadata with a versioned worker-authored exact
+section-grid witness. The full grid is stored once, with independent source
+and section-analysis identities, decoded duration, confidence, and the
+measured authority (original source or current isolated drum job and
+stem checksum). Each section binds to its exact witness digest.
+Readers validate current worker and source/role provenance, exact full
+grid and all section bounds; if the structure authority is absent or
+stale, ordinal-based local placement abstains rather than interpreting
+it on a transport clock. The generic and live role-aware section
+paths use the independent structural grid. Neither the witness nor
+physical pulse confidence certifies semantic downbeat or musical quality.
+
+Actual authorized Lean On/Tipsy source workers produced 377/462 exact
+structural beats, decoded durations 230736/171316ms; same-source verified
+generic BAAA evaluated 4,355 rolling comparisons. Removing only the
+new witness from 39 legacy donor sections preserves the absolute markers
+while withholding ordinal matching. The actual authenticated refresh API
+returned HTTP 503 when its worker queue was unavailable, preserving the
+previous complete section job and all 39 original rows. The real local
+broker then successfully refreshed the same source/section job (HTTP 200),
+preserving all 39 section IDs; the actual session reader recovered the
+new exact 462-beat grid, and the generic planner again evaluated 4,355
+rolling comparisons. Reanalysis of composed content remains correctly
+unavailable. Generated real-worker database controls also verified exact
+isolated-drum grid rehydration, rejected wrong active-stem identity and
+rejected a one-millisecond interior grid edit with unchanged endpoints.
+Compact exact actual test receipt digest
+`c17331e3ec3afb4884b36f2ac3e94eae05ae847965f514cd3ffbb62c7ea6b543`.
+Existing absolute historical source sections remain intact; refresh
+does not require reimport or delete them before the worker succeeds.
+216 focused tests and API/UI checks passed, with additional actual
+legacy refresh and live-session controls. This is decision-coordinate
+integrity and a practical way to regenerate older source analysis, not
+a claimed listening improvement or proof of musical passage suitability.

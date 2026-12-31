@@ -1,3 +1,5 @@
+import { loadVerifiedSectionGrid } from "../studio/section-clock-provenance";
+import type { SectionOrdinalClock } from "../studio/section-ordinal-clock";
 /**
  * Listening-session service (docs/waveyard-evolution-plan.md P3).
  *
@@ -2742,6 +2744,7 @@ export interface SessionTrackAnalysis {
   beatGridMs: number[] | null;
   downbeatGridMs: number[] | null;
   sections: SourceSection[] | null;
+  sectionOrdinalClock?: SectionOrdinalClock | null;
   /** Checksum-verified isolated-vocal activity starts; these are not lyric word boundaries. */
   vocalActivityStartsMs: { startMs: number; confidence: number }[] | null;
   /** Checksum-verified activity intervals; durations preserve where the backing has vocal space. */
@@ -2924,6 +2927,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
       beatGridMs: null,
       downbeatGridMs: null,
       sections: null,
+      sectionOrdinalClock: null,
       vocalActivityStartsMs: null,
       vocalActivityIntervals: null,
       voicedPhraseStartsMs: null,
@@ -2946,6 +2950,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
       beatGridMs: null,
       downbeatGridMs: null,
       sections: null,
+      sectionOrdinalClock: null,
       vocalActivityStartsMs: null,
       vocalActivityIntervals: null,
       voicedPhraseStartsMs: null,
@@ -2992,9 +2997,9 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
   if (!hasReliableSessionDownbeatEvidence(downbeatConfidence, downbeatGridMs)) downbeatGridMs = null;
 
   let sections: SourceSection[] | null = null;
+  let sectionOrdinalClock: SectionOrdinalClock | null = null;
   if (
-    beatGridMs !== null
-    && sourceTrack.checksumSha256 !== null
+    sourceTrack.checksumSha256 !== null
     && analysis.sourceChecksumSha256 === sourceTrack.checksumSha256
   ) {
     const [sectionAnalysis] = await db
@@ -3075,7 +3080,17 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
           }),
         }));
         const durationMs = sessionSectionDurationMs(candidates, detail.durationSeconds);
-        if (sourceSectionsAreValid(candidates, beatGridMs, durationMs)) sections = candidates;
+        sectionOrdinalClock = await loadVerifiedSectionGrid(db, {
+          projectId:sourceTrack.projectId, sourceAssetId:sourceTrack.sourceAssetId, sourceChecksumSha256:sourceTrack.checksumSha256,
+          sourceAnalysisId:analysis.id, sectionAnalysisId:sectionAnalysis.id, durationMs, sections:candidates,
+          source:{beatsMs:beatGridMs,confidence:measuredBeatConfidence},
+          activeDrumAssetId:detail.stems.find(stem=>stem.stemType==="drums" || stem.stemType==="percussion")?.id ?? null,
+        });
+        if (sectionOrdinalClock) sections = candidates;
+        // Legacy rows can still expose their absolute markers, but not their
+        // unproven ordinal fingerprints or placement evidence.
+        else if (sourceSectionsAreValid(candidates, beatGridMs, durationMs))
+          sections = candidates.map(section=>({...section, passageFingerprint:null}));
       }
     }
   }
@@ -3190,6 +3205,7 @@ async function sessionTrackAnalysisUsingDetail(ownerId:string,trackId:string,det
     beatGridMs,
     downbeatGridMs,
     sections,
+    sectionOrdinalClock,
     vocalActivityStartsMs,
     vocalActivityIntervals: vocalActivityIntervalData,
     voicedPhraseStartsMs,

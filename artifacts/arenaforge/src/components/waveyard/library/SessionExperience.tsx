@@ -202,6 +202,7 @@ interface SessionTrackItem {
     drumTextureProfile?: DiscoveryEvidence["drumTexture"];
     isolatedDrumTempoStatus: "not_applicable" | "queued" | "processing" | "complete" | "failed" | "unavailable";
     sections: SourceSection[] | null;
+    sectionOrdinalClock?: {beatsMs:number[]; confidence:number|null; durationMs:number; sourceChecksumSha256:string|null} | null;
     vocalActivityStartsMs: { startMs: number; confidence: number }[] | null;
     vocalActivityIntervals: { startMs: number; endMs: number; confidence: number }[] | null;
     voicedPhraseStartsMs: { startMs: number; confidence: number }[] | null;
@@ -616,9 +617,11 @@ export function getPersistedSwapSetup(
     recipientBeatGridMs: item.analysis?.beatGridMs,
     recipientBeatConfidence: item.analysis?.beatConfidence ?? null,
     recipientSections: item.analysis?.sections,
+    recipientSectionOrdinalClock: item.analysis?.sectionOrdinalClock,
     activeDrumBeatGridMs: rhythmClockSourceBeatGrid,
     activeDrumBeatConfidence: drumDonorTempo?.beatConfidence ?? null,
     activeDrumSections: drumDonorAnalysis?.sections,
+    activeDrumSectionOrdinalClock: drumDonorAnalysis?.sectionOrdinalClock,
   });
   const tempoMasterBpm = tempoMaster?.master === "donor-drums" && !masterWouldExceedPlaybackBounds
     ? tempoMaster.donorBpm
@@ -736,13 +739,13 @@ export function getPersistedSwapSetup(
       ratio,
       {
         recipientBeatGridMs: sectionClock.beatGridMs,
-        donorBeatGridMs: donorTempo.beatGridMs,
+        donorBeatGridMs: donorAnalysis?.sectionOrdinalClock === undefined ? donorTempo.beatGridMs : donorAnalysis.sectionOrdinalClock?.beatsMs ?? null,
         recipientBpm: recipientTempo.bpm,
         donorBpm: donorTempo.bpm,
         recipientBpmConfidence: recipientTempo.confidence,
         donorBpmConfidence: donorTempo.confidence,
         recipientBeatConfidence: sectionClock.beatConfidence,
-        donorBeatConfidence: donorTempo.beatConfidence,
+        donorBeatConfidence: donorAnalysis?.sectionOrdinalClock === undefined ? donorTempo.beatConfidence : donorAnalysis.sectionOrdinalClock?.confidence ?? null,
         recipientKey: alignmentRecipientKey,
         donorKey: donorAnalysis?.musicalKey ?? null,
         recipientKeyConfidence: alignmentRecipientKeyConfidence,
@@ -6223,7 +6226,8 @@ export default function SessionExperience({
         stemType,
         donorStemDurationMs,
         recipientBeatGridMs: currentSwapSetup.sectionClock.beatGridMs,
-        donorBeatGridMs: donorAnalysis.beatGridMs,
+        donorBeatGridMs: donorAnalysis.sectionOrdinalClock === undefined ? donorAnalysis.beatGridMs : donorAnalysis.sectionOrdinalClock?.beatsMs ?? null,
+        donorBeatConfidence: donorAnalysis.sectionOrdinalClock === undefined ? donorAnalysis.beatConfidence : donorAnalysis.sectionOrdinalClock?.confidence ?? null,
         recipientVocalActivityStartsMs,
         donorVocalActivityStartsMs: donorAnalysis.vocalActivityStartsMs,
         recipientVoicedPhraseStartsMs,

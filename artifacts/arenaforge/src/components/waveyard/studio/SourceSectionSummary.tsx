@@ -34,6 +34,8 @@ export function SourceSectionSummary({ source, onRetry }: {
             <b>Section {section.sectionIndex + 1}</b> · bars {section.startBar}–{section.endBar} · beats {section.startBeatIndex}–{section.endBeatIndex}
           </li>)}
         </ol>
+        {!sections.every(section=>section.passageFingerprint?.sectionGridWitness) && <p className="notice">Older section analysis retains its absolute markers. Recheck structure to verify the exact beat grid for local phrase matching.</p>}
+        {onRetry && source.sectionAnalysis && <button className="button secondary" onClick={() => onRetry(source.sectionAnalysis!)}>Recheck structure</button>}
         <p className="analysis-provenance">Structure engine {source.sectionAnalysis?.analysisEngine} {source.sectionAnalysis?.analysisEngineVersion}</p>
       </>}
     </section>

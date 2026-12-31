@@ -1,3 +1,4 @@
+import type { SectionOrdinalClock } from "../studio/section-ordinal-clock";
 /**
  * Session-layer pure logic (docs/waveyard-evolution-plan.md P3).
  *
@@ -628,17 +629,18 @@ export function resolveLiveStemSectionClock(input: {
   activeDrumBeatGridMs: unknown;
   activeDrumBeatConfidence: number | null;
   activeDrumSections: readonly LiveStemSection[] | null | undefined;
+  recipientSectionOrdinalClock?: SectionOrdinalClock | null;
+  activeDrumSectionOrdinalClock?: SectionOrdinalClock | null;
 }): LiveStemSectionClock {
   const activeDrumStructure = input.mode === "active-drum";
-  const grid = !activeDrumStructure
-    ? input.recipientBeatGridMs
-    : input.activeDrumBeatGridMs;
+  const witness = !activeDrumStructure ? input.recipientSectionOrdinalClock : input.activeDrumSectionOrdinalClock;
+  const grid = witness !== undefined ? witness?.beatsMs ?? null
+    : !activeDrumStructure ? input.recipientBeatGridMs : input.activeDrumBeatGridMs;
   const sections = !activeDrumStructure
     ? input.recipientSections
     : input.activeDrumSections;
-  const beatConfidence = !activeDrumStructure
-    ? input.recipientBeatConfidence
-    : input.activeDrumBeatConfidence;
+  const beatConfidence = witness !== undefined ? witness?.confidence ?? null
+    : !activeDrumStructure ? input.recipientBeatConfidence : input.activeDrumBeatConfidence;
   const projectedRatio = activeDrumStructure ? input.stretchRatio : 1;
   const basis: LiveStemSectionClockBasis = activeDrumStructure
     ? "active-drum-structure"
@@ -649,7 +651,7 @@ export function resolveLiveStemSectionClock(input: {
     beatConfidence: typeof beatConfidence === "number" && Number.isFinite(beatConfidence)
       ? beatConfidence
       : null,
-    sections: projectLiveStemSectionsToCommonClock(sections, projectedRatio),
+    sections: projectLiveStemSectionsToCommonClock(witness === null ? sections?.map(section=>({...section,passageFingerprint:null})) : sections, projectedRatio),
     basis,
   };
 }

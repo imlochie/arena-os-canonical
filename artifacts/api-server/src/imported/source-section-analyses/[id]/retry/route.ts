@@ -1,14 +1,16 @@
 
+import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   sourceAnalyses,
   sourceAssets,
   sourceSectionAnalyses,
-  sourceSections,
 } from "@workspace/db/waveyardSchema";
-import { enqueueSourceSectionAnalysis, getSourceSectionAnalysisQueue } from "@workspace/arena/lib/waveyard/queue";
+import { enqueueSourceSectionAnalysis } from "@workspace/arena/lib/waveyard/queue";
 import { requireUser } from "@workspace/arena/lib/waveyard/local-context";
+import { localWorkerActive } from "@workspace/arena/lib/waveyard/worker-local/broker";
+import { DESKTOP_SECTION_ENGINE, DESKTOP_SECTION_ENGINE_VERSION, desktopSectionIdempotencyKey } from "@workspace/arena/lib/waveyard/worker-local/analysis";
 import { requireProjectRole } from "@workspace/arena/lib/waveyard/local-context";
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -25,17 +27,20 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       db.select().from(sourceAnalyses).where(and(eq(sourceAnalyses.id, sectionAnalysis.sourceAnalysisId), eq(sourceAnalyses.projectId, sectionAnalysis.projectId))).limit(1),
       db.select().from(sourceAssets).where(and(eq(sourceAssets.id, sectionAnalysis.sourceAssetId), eq(sourceAssets.projectId, sectionAnalysis.projectId))).limit(1),
     ]);
-    if (!analysis || analysis.status !== "complete" || !analysis.beatGrid || !source || source.checksumSha256 !== sectionAnalysis.sourceChecksumSha256)
+    if (!analysis || analysis.status !== "complete" || !analysis.beatGrid || !source || source.checksumSha256 !== sectionAnalysis.sourceChecksumSha256
+      || analysis.sourceAssetId !== source.id || analysis.sourceChecksumSha256 !== source.checksumSha256)
       return Response.json({ errorCode: "insufficient_analysis", error: "A complete matching source beat analysis is required before structural analysis can retry." }, { status: 422 });
     const [updated] = await db.update(sourceSectionAnalyses).set({
       status: "queued", stage: "queued", errorCode: null, errorMessage: null,
       startedAt: null, analyzedAt: null, completedAt: null, updatedAt: new Date(),
-    }).where(eq(sourceSectionAnalyses.id, sectionAnalysis.id)).returning();
-    await db.delete(sourceSections).where(eq(sourceSections.sourceAssetId, updated.sourceAssetId));
+      ...(localWorkerActive() ? {analysisEngine:DESKTOP_SECTION_ENGINE, analysisEngineVersion:DESKTOP_SECTION_ENGINE_VERSION,
+        idempotencyKey:desktopSectionIdempotencyKey(source.id)} : {}),
+    }).where(and(eq(sourceSectionAnalyses.id, sectionAnalysis.id),
+      eq(sourceSectionAnalyses.status, sectionAnalysis.status))).returning();
+    if (!updated) return Response.json({error:"Structural analysis changed; refresh the source status."},{status:409});
+    // Preserve published sections until the worker's atomic successful
+    // replacement. In particular, an unavailable queue cannot erase them.
     try {
-      const queue = await getSourceSectionAnalysisQueue();
-      const queueJob = await queue.getJob(updated.id);
-      if (queueJob) await queueJob.remove();
       await enqueueSourceSectionAnalysis({
         sourceSectionAnalysisId: updated.id,
         projectId: updated.projectId,
@@ -43,10 +48,17 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
         sourceAnalysisId: updated.sourceAnalysisId,
         analysisEngine: updated.analysisEngine,
         analysisEngineVersion: updated.analysisEngineVersion,
+        dispatchKey: randomUUID().replace(/-/g,""),
       });
     } catch (error) {
-      await db.update(sourceSectionAnalyses).set({ status: "failed", stage: "queue-unavailable", errorCode: "queue_unavailable", errorMessage: error instanceof Error ? error.message.slice(0, 1000) : "Section queue is unavailable.", completedAt: new Date(), updatedAt: new Date() }).where(eq(sourceSectionAnalyses.id, updated.id));
-      return Response.json({ error: "The section analysis was reset but the worker queue is unavailable." }, { status: 503 });
+      await db.update(sourceSectionAnalyses).set(sectionAnalysis.status==="complete" ? {
+        status:sectionAnalysis.status, stage:sectionAnalysis.stage, errorCode:sectionAnalysis.errorCode,
+        errorMessage:sectionAnalysis.errorMessage, startedAt:sectionAnalysis.startedAt, analyzedAt:sectionAnalysis.analyzedAt,
+        completedAt:sectionAnalysis.completedAt, analysisEngine:sectionAnalysis.analysisEngine,
+        analysisEngineVersion:sectionAnalysis.analysisEngineVersion,idempotencyKey:sectionAnalysis.idempotencyKey,updatedAt:new Date(),
+      } : { status: "failed", stage: "queue-unavailable", errorCode: "queue_unavailable", errorMessage: error instanceof Error ? error.message.slice(0, 1000) : "Section queue is unavailable.", completedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(sourceSectionAnalyses.id,updated.id),eq(sourceSectionAnalyses.status,"queued")));
+      return Response.json({ error: "The worker queue is unavailable; existing source sections were not deleted." }, { status: 503 });
     }
     return Response.json({ sectionAnalysis: updated });
   } catch (error) {

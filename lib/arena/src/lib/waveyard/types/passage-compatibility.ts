@@ -1,3 +1,4 @@
+import { parseSectionGridWitness, type SectionGridWitness } from "./section-clock-witness";
 import {
   MAX_AUTOMATIC_TEMPO_RATIO,
   MIN_AUTOMATIC_TEMPO_RATIO,
@@ -79,6 +80,8 @@ export type VocalEntryBed = {
 export type PassageFingerprint = {
   /** Exact analysis PCM extent, before library duration rounding. */
   decodedDurationMs?: number;
+  /** Exact worker grid provenance, absent in legacy v3 fingerprints. */
+  sectionGridWitness?: SectionGridWitness;
   schemaVersion: 3;
   engine: typeof PASSAGE_FINGERPRINT_ENGINE;
   engineVersion: typeof PASSAGE_FINGERPRINT_ENGINE_VERSION;
@@ -427,6 +430,7 @@ export function parsePassageFingerprint(
     sourceChecksumSha256: value.sourceChecksumSha256,
     ...(Number.isSafeInteger(value.decodedDurationMs) && Number(value.decodedDurationMs) > 0
       ? { decodedDurationMs: Number(value.decodedDurationMs) } : {}),
+    ...(parseSectionGridWitness(value.sectionGridWitness) ? { sectionGridWitness: parseSectionGridWitness(value.sectionGridWitness) } : {}),
     startBeatIndex: value.startBeatIndex as number,
     endBeatIndex: value.endBeatIndex as number,
     rhythm, chroma, beatPhase, energy, downbeatConfidence, vocalActivity, instrumentalDensity, stemActivity,

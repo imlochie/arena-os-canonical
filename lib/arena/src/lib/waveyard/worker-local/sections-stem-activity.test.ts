@@ -36,6 +36,7 @@ import {
   vocalAnalysisIdempotencyKey,
 } from "../types/vocal-analysis";
 import { ANALYSIS_PCM_RATE } from "./analysis-engine";
+import { loadVerifiedSectionGrid } from "../studio/section-clock-provenance";
 import { handleSectionAnalysisJob } from "./sections";
 import { provisionDesktopSectionAnalysis } from "./analysis";
 import { applyDesktopMigrationsToPGlite } from "./pglite-migrations.test-helper";
@@ -333,6 +334,26 @@ test("persisted structure uses current isolated-drum timing when the source grid
       section.startMs === drumGrid[section.startBeatIndex]
       && section.startMs !== beatGrid[section.startBeatIndex]),
     "saved source-time boundaries use the isolated-drums grid rather than the low-confidence source grid");
+    const toCandidates = (rows:typeof sections) => rows.map(row=>({...row,
+      passageFingerprint:parsePassageFingerprint(row.passageFingerprint)}));
+    const candidates=toCandidates(sections);
+    const input={projectId:fixture.source.projectId,sourceAssetId:fixture.source.id,
+      sourceChecksumSha256:sourceChecksum,sourceAnalysisId:fixture.analysis.id,sectionAnalysisId:fixture.sectionAnalysis.id,
+      durationMs:32_000,sections:candidates,source:{beatsMs:beatGrid,confidence:0.2}};
+    const first=candidates[0]!.passageFingerprint!.sectionGridWitness!;
+    assert.equal(first.identity?.authority.kind,"isolated-drums");
+    assert.deepEqual(first.identity?.beatsMs,drumGrid);
+    assert.ok(candidates.every((s,i)=>s.passageFingerprint?.sectionGridWitness?.sha256===first.sha256
+      && (i===0 || s.passageFingerprint.sectionGridWitness.identity===undefined)));
+    const exact=await loadVerifiedSectionGrid(fixture.database,input);
+    assert.deepEqual(exact?.beatsMs,drumGrid,"reader restores exact measured alternate grid, not the source or transport guess");
+    assert.equal(await loadVerifiedSectionGrid(fixture.database,{...input,activeDrumAssetId:"stale"}),null);
+    const legacy=candidates.map(section=>({...section,passageFingerprint:{...section.passageFingerprint!,sectionGridWitness:undefined}}));
+    assert.equal(await loadVerifiedSectionGrid(fixture.database,{...input,sections:legacy}),null,"legacy endpoints cannot prove exact interior ordinals");
+    const changed=[...drumGrid];changed[1]+=1;
+    await fixture.database.update(drumAnalyses).set({beatGrid:JSON.stringify(changed)}).where(eq(drumAnalyses.sourceAssetId,fixture.source.id));
+    assert.equal(await loadVerifiedSectionGrid(fixture.database,input),null,"even a one-ms interior edit with unchanged section endpoints invalidates exact witness");
+
   } finally {
     await fixture.client.close();
   }
