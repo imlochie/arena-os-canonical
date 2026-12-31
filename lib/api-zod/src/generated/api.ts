@@ -499,7 +499,8 @@ export const getLibraryTracksQueryLimitMax = 500;
 
 export const GetLibraryTracksQueryParams = zod.object({
   "q": zod.coerce.string().optional(),
-  "limit": zod.coerce.number().int().min(1).max(getLibraryTracksQueryLimitMax).optional()
+  "limit": zod.coerce.number().int().min(1).max(getLibraryTracksQueryLimitMax).optional(),
+  "favourites": zod.enum(["true"]).optional()
 })
 
 export const getLibraryTracksResponseTracksItemRatingMin = 0;

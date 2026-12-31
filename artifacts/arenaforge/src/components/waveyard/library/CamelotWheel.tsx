@@ -14,6 +14,7 @@ import {
   type DiscoveryDrumTextureTarget,
 } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 
+import FavouriteAuditions from "./FavouriteAuditions";
 import {resolveSessionKeyMatch,type SessionKeyMode} from "@workspace/arena/lib/waveyard/library/session-key-matching";
 
 type CamelotTrack = DiscoveryTrack;
@@ -21,6 +22,8 @@ type CamelotTrack = DiscoveryTrack;
 export default function CamelotWheel({
   currentTrackId,
   currentEvidence,
+  currentTasteLabels=[],
+  tasteExcludedTrackIds=[],
   currentContext,
   contextualDrumTexture=false,
   onMeasureDrumTexture,
@@ -41,6 +44,8 @@ export default function CamelotWheel({
 }: {
   currentTrackId: string;
   currentEvidence: DiscoveryEvidence;
+  currentTasteLabels?:readonly string[];
+  tasteExcludedTrackIds?:readonly string[];
   currentContext: { leadLabel: string; tempoLabel: string; keyLabel: string; drumTextureTitle: string|null };
   contextualDrumTexture?:boolean;
   onMeasureDrumTexture?:()=>Promise<void>;
@@ -180,6 +185,7 @@ export default function CamelotWheel({
       {roleFocus==="any"&&chosenCode===null&&contextualDrumTexture&&!currentEvidence.manualTempo&&discoveryDrumTextureComparable(currentEvidence.drumTexture)&&
         <p className="wy-camelot-hint" data-testid="discovery-context-texture">Within the same key and tempo tier, closer measured drum character comes first. This is source-time texture of {currentContext.drumTextureTitle}, not a musical fit or quality score.</p>}
       <p className="wy-camelot-hint">Source estimates guide auditioning, not confirmed phrase, chord, or rhythmic alignment.</p>
+      <FavouriteAuditions lead={currentEvidence} currentLabels={currentTasteLabels} excludedTrackIds={tasteExcludedTrackIds} projectKey={projectKey} disabled={disabled||pendingId!==null} onAddNext={async id=>{setPendingId(`library:${id}`);try{await onAddNext(id);}finally{setPendingId(null);}}}/>
       {matches.length > 0 && (
         <>
           <p className="wy-camelot-hint">In this session</p>

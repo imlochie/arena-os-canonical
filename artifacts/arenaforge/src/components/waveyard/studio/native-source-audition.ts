@@ -399,6 +399,20 @@ export function nativeWholePocketNotices(warnings:readonly unknown[]|undefined){
  const prefixes=["Whole-song vocal pocket:","Long-song vocal pocket:","Independently observed local rhythm at the accepted vocal rate differs from the native backing","Whole-vocal entry follows","The leading vocal position was supported","Vocal pocket evidence covers","The verified original and isolated drum pulse frequencies support","The complete original backing repeats","Backing repeat context:","Native tonal outro:","Coherent melodic reprise:","Source bank low-end loss:"];
  return [...new Set((warnings??[]).filter((w):w is string=>typeof w==="string"&&prefixes.some(p=>w.startsWith(p))))];
 }
+/** Advisory only: a technically valid plan is not proof of musical fit.
+ * An explicit measured ending risk must not disappear into collapsed details. */
+export function nativeAuditionFitWarning(reply:NativeAuditionPlanReply){
+ const roles=reply.nativeRolePlan.roles;
+ const timing=Boolean(nativeVocalTimingNotice(roles))||nativeWholePocketNotices(reply.warnings).some(w=>
+  w.startsWith("Whole-song vocal pocket:")&&w.includes("unverified")||
+  w.startsWith("Long-song vocal pocket:")&&w.includes("not verified")||
+  w.startsWith("Vocal pocket evidence covers"));
+ const harmony=nativeHarmonyNotice(roles,reply.harmony)?.warning===true;
+ const audibleCut=Boolean(verifiedVocalOutroRecommendation(reply))||
+  (reply.warnings??[]).some(w=>typeof w==="string"&&w.startsWith("Vocal ending: the final partial repeat cuts audible vocal-stem material."));
+ const risks=[...(timing?["Vocal timing is not fully verified."]:[]),...(harmony?["Pitch or harmonic fit is not fully verified."]:[]),...(audibleCut?["The final vocal repeat cuts audible material."]:[])];
+ return risks.length?{title:"Musical fit needs listening",message:risks.join(" ")+" You can audition this plan before deciding whether to keep it."}:null;
+}
 export function nativeHarmonyNotice(roles:readonly {role:string;native:boolean;pitchSemitones:number}[],harmony?:NativeHarmonyEvidence){
  const fitted=roles.filter(r=>!r.native&&r.role!=="drums");
  if(!fitted.length)return null;

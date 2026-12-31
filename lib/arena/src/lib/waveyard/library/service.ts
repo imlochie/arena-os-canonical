@@ -19,7 +19,7 @@
  * scoping is real so multi-user never leaks).
  */
 
-import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import { db, pool } from "@workspace/db";
 import { currentBeatConfidence, currentBpmConfidence, currentKeyConfidence } from "../types/analysis-provenance";
@@ -656,9 +656,20 @@ export async function listTracks(input: {
   ownerId: string;
   search?: string;
   limit?: number;
+  /** Explicit curation only; never infer liking from playback or imports. */
+  favourites?: boolean;
 }): Promise<TrackSummary[]> {
   const search = (input.search ?? "").trim().replace(/\s+/g, " ");
   const limit = Math.min(Math.max(input.limit ?? 200, 1), 500);
+  if (input.favourites === true) {
+    // Filter the entire owner's catalogue before taking a bounded page, so an
+    // older high rating is not hidden by the latest-import window.
+    const rows = await db.select(trackSelection).from(tracks).where(and(
+      eq(tracks.ownerId, input.ownerId), gte(tracks.rating, 4),
+      search ? or(ilike(tracks.title, `%${search}%`), ilike(tracks.artist, `%${search}%`), ilike(tracks.album, `%${search}%`)) : undefined,
+    )).orderBy(desc(tracks.rating), desc(tracks.createdAt), asc(tracks.id)).limit(Number.isSafeInteger(limit) ? limit : 200);
+    return summariesFor(rows);
+  }
   const rows = search
     ? await db
         .select(trackSelection)

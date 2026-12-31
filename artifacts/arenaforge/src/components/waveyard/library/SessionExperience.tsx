@@ -181,7 +181,7 @@ interface SessionTrackItem {
   id: string;
   position: number;
   queueItemId: string | null;
-  track: { id: string; title: string; artist: string; durationSeconds: number };
+  track: { id: string; title: string; artist: string; durationSeconds: number; labels?: string[] };
   sourceAssetId: string | null;
   stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number; checksumSha256?:string;separationJobId?:string;localExactPcmRange?:true;pcmGeometry?:{frames:number;sampleRate:number;channels:number} }>;
   mixCorrectionAssetId: string | null;
@@ -7798,6 +7798,8 @@ export default function SessionExperience({
                 key={currentItem.id}
                 currentTrackId={currentItem.id}
                 currentEvidence={currentDiscoveryEvidence}
+                currentTasteLabels={currentItem.track.labels??[]}
+                tasteExcludedTrackIds={session.tracks.map(item=>item.track.id)}
                 contextualDrumTexture={!!currentDrumTextureReference?.profile&&!!currentDrumTextureReference.identity.sourceId&&!!currentDrumTextureReference.identity.stemChecksumSha256&&!!currentDrumTextureReference.identity.separationJobId&&currentDrumTextureReference.identity.frames!==undefined}
                 currentContext={{ leadLabel: discoveryLeadLabel, tempoLabel: tempoReferenceLabel, keyLabel: keyReferenceLabel, drumTextureTitle:currentDrumTextureReference?.profile?currentDrumTextureReference.title:null }}
                 onMeasureDrumTexture={currentDrumTextureReference?.canMeasure&&!currentDrumTextureReference.profile?()=>measureDrumTexture(currentDrumTextureReference):undefined}

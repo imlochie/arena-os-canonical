@@ -1,6 +1,6 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
-import {compareNativeVocalDirections,keepNativeDirectionReceipt,nativeVocalComparisonPosition,nativeDirectionDecisionEvidence,nativeVocalRestReviewNotice,strongerVocalDirection,NativeAuditionRequestError,type NativeAuditionBanks,type NativeBalanceChoice,type NativeDirectionOutcome,type NativeDirectionReceipt} from "./native-source-audition";
+import {compareNativeVocalDirections,keepNativeDirectionReceipt,nativeVocalComparisonPosition,nativeDirectionDecisionEvidence,nativeAuditionFitWarning,nativeVocalRestReviewNotice,strongerVocalDirection,NativeAuditionRequestError,type NativeAuditionBanks,type NativeBalanceChoice,type NativeDirectionOutcome,type NativeDirectionReceipt} from "./native-source-audition";
 type Direction="forward"|"reverse";
 type Row={outcome:NativeDirectionOutcome;url:string|null;saved:boolean};
 type Props={projectId:string;vocalId:string;bedId:string;vocalName:string;bedName:string;banks:NativeAuditionBanks;balance:Exclude<NativeBalanceChoice,"deep-vocal">;disabled:boolean;onBusyChange:(busy:boolean)=>void};
@@ -69,9 +69,10 @@ export function NativeDirectionAudition({projectId,vocalId,bedId,vocalName,bedNa
   {rows.map(row=>{
    const {direction,receipt}=row.outcome,forward=direction==="forward",name=forward?`${vocalName} vocals over ${bedName}`:`${bedName} vocals over ${vocalName}`;
    if(!receipt||!row.url)return <div key={direction}><b>{name}</b><p role="status">{row.outcome.error??"Unavailable."}</p></div>;
-   const plan=receipt.plan.nativeRolePlan,v=plan.roles.find(r=>r.role==="vocals")!,p=receipt.plan.automaticVocalOutro,evidence=nativeDirectionDecisionEvidence(receipt.plan),restReview=nativeVocalRestReviewNotice(receipt.plan);
+   const plan=receipt.plan.nativeRolePlan,v=plan.roles.find(r=>r.role==="vocals")!,p=receipt.plan.automaticVocalOutro,evidence=nativeDirectionDecisionEvidence(receipt.plan),restReview=nativeVocalRestReviewNotice(receipt.plan),fitWarning=nativeAuditionFitWarning(receipt.plan);
    return <article key={direction} data-testid={`native-direction-${direction}`} style={{marginTop:8}}>
     <b>{name}</b><div>{time(plan.durationFrames/44100)} · {plan.masterBpm.toFixed(1)} BPM · {evidence.rate??"Vocal speed unverified"}{v.pitchSemitones? ` · ${v.pitchSemitones>0?"+":""}${v.pitchSemitones} semitones`:" · original pitch"}</div>
+    {fitWarning&&<p role="alert" data-testid="native-direction-fit-warning"><b>{fitWarning.title}:</b> {fitWarning.message}</p>}
     {evidence.coverage?.status==="sparse"&&<p role="status" data-testid="native-direction-sparse-vocal">Sparse vocal-stem signal: {Math.round(evidence.coverage.fraction*100)}% of active original windows contain measured vocal-role energy. This could be an intentional short vocal or separation residue; audition before keeping.</p>}
     {p&&<p>Complete vocal once, then {Math.round(p.outroFrames/44100)} seconds of original backing.</p>}
     {evidence.vocalRepeat!==null&&<p>Additional vocal repeat begins at {time(evidence.vocalRepeat/44100)}.</p>}

@@ -2,7 +2,7 @@ import {test} from "node:test";
 import {createHash} from "node:crypto";
 import {createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,nativeRhythmAuditTargets,nativeRhythmAuditSelection,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeAuditionFitWarning,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,nativeRhythmAuditTargets,nativeRhythmAuditSelection,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
 import {withNativeVocalRestReview,nativeVocalRestReviewNotice,verifiedInstrumentAlternative,type NativeAuditionPlanReply} from "./native-source-audition";
 import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -321,6 +321,22 @@ test("whole-song pocket notices surface actual coverage and first-pass limits wi
  assert.deepEqual(nativeWholePocketNotices([uncertain,limited,uncertain,null,"Vocal ending: cut",frequency,seam,sparse,long,rate,long,outro,outro,budget,budget]),[uncertain,limited,frequency,seam,sparse,long,rate,outro,budget]);
  assert.deepEqual(nativeWholePocketNotices(undefined),[]);
  assert.deepEqual(nativeWholePocketNotices(["Native-source-clock Studio save is experimental."]),[]);
+});
+
+test("playable vocal plan warns visibly about unverified whole pocket, harmony and audible repeat cut",()=>{
+ const roles=[{role:"vocals",native:false,pitchSemitones:0,passes:[{},{}]}];
+ const reply:any={nativeRolePlan:{roles},harmony:{status:"unavailable",pitchSemitones:0},
+  warnings:["Whole-song vocal pocket: independent local rhythmic evidence covers only 0% of the performance or lacks sufficient articulation matches. Treat the automatic entry as unverified.",
+   "Vocal ending: the final partial repeat cuts audible vocal-stem material. The complete first vocal and backing are preserved; check the ending in Studio before keeping."]};
+ const warning=nativeAuditionFitWarning(reply);
+ assert.equal(warning?.title,"Musical fit needs listening");
+ assert.match(warning!.message,/Vocal timing is not fully verified/);
+ assert.match(warning!.message,/Pitch or harmonic fit is not fully verified/);
+ assert.match(warning!.message,/final vocal repeat cuts audible material/);
+ assert.match(warning!.message,/can audition/);
+ const measured={nativeRolePlan:{roles:[{...roles[0],passes:[{tempoMap:{correctedFit:{matchedBeats:12,comparedBeats:12}}}]}]},harmony:{status:"measured",pitchSemitones:0},warnings:[]};
+ assert.equal(nativeAuditionFitWarning(measured as any),null);
+ assert.match(nativeAuditionFitWarning({...measured,warnings:reply.warnings} as any)!.message,/final vocal repeat cuts audible material/);
 });
 
 test("measured opening is opt-in and only available with a complete vocal once on the exact backing",()=>{

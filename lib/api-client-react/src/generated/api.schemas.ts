@@ -972,6 +972,7 @@ q?: string;
  * @maximum 500
  */
 limit?: number;
+favourites?: "true";
 };
 
 export type GetLibraryAudioCaptureOptionsParams = {

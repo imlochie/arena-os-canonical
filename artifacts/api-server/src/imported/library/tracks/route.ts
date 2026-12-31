@@ -12,15 +12,18 @@ import { guardedFormData } from "@workspace/arena/lib/security/request-limits";
 export const runtime = "nodejs";
 
 /**
- * GET /api/library/tracks?q=&limit= — the listening library (real persisted
+ * GET /api/library/tracks?q=&limit=&favourites=true — the listening library (real persisted
  * metadata only; search hits title/artist/album).
  */
 export async function GET(request: Request) {
   try {
     const user = await requireUser();
     const url = new URL(request.url);
+    const favourites = url.searchParams.get("favourites");
+    if (favourites !== null && favourites !== "true") return Response.json({ error: "Invalid favourites filter." }, { status: 400 });
     const tracks = await listTracks({
       ownerId: user.id,
+      favourites: favourites === "true",
       search: url.searchParams.get("q") ?? undefined,
       limit: url.searchParams.get("limit") !== null ? Number(url.searchParams.get("limit")) : undefined,
     });

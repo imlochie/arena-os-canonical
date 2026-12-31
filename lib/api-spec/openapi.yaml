@@ -353,6 +353,13 @@ paths:
             type: integer
             minimum: 1
             maximum: 500
+        - name: favourites
+          in: query
+          required: false
+          description: Explicitly rated four or five stars, across the owner's library before the limit.
+          schema:
+            type: string
+            enum: ["true"]
       responses:
         "200":
           description: Library tracks

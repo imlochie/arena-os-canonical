@@ -3197,11 +3197,33 @@ try {
         isolatedDrumTempo:measured("b-drums"),vocalRoleCoverage:vocalCoverage("b-vocals","substantial",.89263),keyConfidence:null,drumTextureProfile:contrastTexture};
       libraryRows.find(row=>row.id==="c").analysis={bpm:129.199,bpmConfidence:.464,beatConfidence:1,
         isolatedDrumTempo:measured("c-drums"),vocalRoleCoverage:vocalCoverage("c-vocals","sparse",.08756),musicalKey:null,keyConfidence:null,status:"complete",drumTextureProfile:nearTexture,drumTextureTargetStemId:"c-drums"};
+      // Explicit taste retrieval is independent of the normal recent-import
+      // fixture. No preference query should occur before the person opens it.
+      session.tracks[0].track.labels=["Night"];
+      let favouriteRequests=0;
+      let favouriteRows=[{...libraryRows.find(row=>row.id==="c"),id:"older-favourite",title:"Older favourite",rating:5,labels:["Night"]},
+        {...libraryRows.find(row=>row.id==="a"),rating:5,labels:["Night"]}];
+      await context.route(/\/api\/library\/tracks\?favourites=true&limit=100$/,route=>{
+        assert.equal(route.request().method(),"GET");favouriteRequests++;return route.fulfill({json:{tracks:favouriteRows}});
+      });
       await page.goto(`${appBaseUrl}/waveyard/session/${sessionId}`,{waitUntil:"domcontentloaded"});
       const wheel=page.getByTestId("session-camelot-wheel");
       const queued=wheel.getByRole("list",{name:"Suggested tracks in this session"}).getByRole("listitem").filter({hasText:"Test b"});
       const library=wheel.getByRole("list",{name:"Suggested tracks in your library"}).getByRole("listitem").filter({hasText:"Test c"});
       try{await queued.waitFor();await library.waitFor();}catch(error){console.log("DISCOVERY_FIXTURE_STATE",JSON.stringify({url:page.url(),title:await page.title(),body:(await page.locator("body").innerText().catch(()=>"(unreadable)")).slice(0,8000),wheel:await wheel.count(),queued:await queued.count(),library:await library.count()}));throw error;}
+      assert.equal(favouriteRequests,0,"personal retrieval must remain opt-in");
+      await wheel.getByRole("button",{name:"Find your favourites to audition"}).click();
+      const taste=wheel.getByRole("list",{name:"Favourite songs to audition"});
+      await taste.waitFor();assert.equal(favouriteRequests,1);
+      assert.equal(await taste.getByRole("listitem").count(),1,"current session source is not offered again");
+      assert.match(await taste.innerText(),/Older favourite.*You rated 5 stars/s);
+      assert.match(await taste.innerText(),/Shared labels: Night/);
+      favouriteRows=[];await wheel.getByRole("button",{name:"Refresh ratings"}).click();
+      await wheel.getByText(/No rated favourites outside this session/).waitFor();assert.equal(favouriteRequests,2);
+      await wheel.getByRole("button",{name:"Hide your favourites"}).click();
+      assert.equal(await taste.count(),0);
+      assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);assert.equal(session.currentSessionTrackId,"a");
+      assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
       const reference=wheel.getByTestId("discovery-reference");
       const leadRef=reference.getByTestId("discovery-lead-reference");
       const rhythmRef=reference.getByTestId("discovery-tempo-reference");

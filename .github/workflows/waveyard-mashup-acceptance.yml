@@ -170,6 +170,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/shared-physical-pulse-family.test.ts \
             ../lib/arena/src/lib/waveyard/studio/phrase-continuity/alternating-accent-family.test.ts \
             ../lib/arena/src/lib/waveyard/library/camelot-wheel.test.ts \
+            ../lib/arena/src/lib/waveyard/library/favourite-auditions.test.ts \
             ../lib/arena/src/lib/waveyard/library/discovery-vocal-role.test.ts \
             ../lib/arena/src/lib/waveyard/library/discovery-drum-texture.test.ts \
             ../artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts \
