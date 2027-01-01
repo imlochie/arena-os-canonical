@@ -176,6 +176,7 @@ import {InstantMixRecipeCache,instantMixRecipeKey,ordinaryPreviewFingerprint,typ
 import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,verifiedVocalConflictFamilyKey,verifiedVocalConflictVoiceKey,type NativeMasterGainMetadata} from "./native-analysis-cache";
 import {analyseNativeSourceClock,analyseSelectedInstrumentSourceClock,analyseSelectedInstrumentTargetClock,type SelectedInstrumentSourceClock,type SelectedInstrumentTargetClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
 import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch, nativePhysicalBankRows} from "./native-bank-identity";
+import {FEEDBACK_HEADER,issueNativeDrumFeedback,feedbackSelection} from "./native-drum-feedback";
 import { deliverySpaceVolumePoints, applyDeliverySpacePoints, deliveryMelodicBank } from "@workspace/arena/lib/waveyard/studio/delivery-space";
 import { bedProfileFromComposition } from "@workspace/arena/lib/waveyard/studio/composition-profile";
 import { retainFullLengthLeadClock } from "@workspace/arena/lib/waveyard/studio/composition-evidence";
@@ -3383,8 +3384,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
           });
           return Response.json({ok:true,...saved,nativePlanFingerprint,nativeMasterGainReused,...(protectedReceipt?{nativeProtectedVocalTimingReceipt:protectedReceipt}:{}),...(tripleAliasSummary?{selectedVocalSourceAlias:tripleAliasSummary}:{}),warnings:[...(tripleAliasWarning?[tripleAliasWarning]:[]),...(structuralOutroWarning?[structuralOutroWarning]:[]),"Experimental exact 44.1kHz export; timing edits and additional fades require a regenerated fit. Browser playback may be limited by preparation memory.",...(plan.roles.some(r=>r.native&&r.passes.length>1)?["Native backing restarts after its complete first pass; the complete fitted donor is kept."]:[])]},{status:201});
         }
-        return new Response(encodeWav16(rendered!.pcm,44100) as unknown as BodyInit,{headers:{"content-type":"audio/wav",
-          "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint,...(restReview?{"x-waveyard-vocal-rest-review":JSON.stringify(restReview)}:{})}});
+        const wav=encodeWav16(rendered!.pcm,44100);
+        // Optional owner listening-feedback proof: only for this completed
+        // ordinary drums-only render, never a plan, save or alternate.
+        const feedbackScope=physicalDrumRequested&&body.nativeDrumLeadIn===undefined&&!plan.nativeDrumLeadIn&&body.nativeBankFingerprint===nativeBanks?.nativeBankFingerprint&&body.nativePlanFingerprint===nativePlanFingerprint&&wav.byteLength===44+plan.durationFrames*4?
+          feedbackSelection({nativeSourceId:vocalsId,donorSourceId:bedId,nativeJobId:nativeBanks?.vocal.jobId,donorJobId:nativeBanks?.bed.jobId,bankFingerprint:nativeBanks?.nativeBankFingerprint,planFingerprint:nativePlanFingerprint}):null;
+        const feedbackReceipt=feedbackScope?await issueNativeDrumFeedback(request,user.id,projectId,feedbackScope,plan):null;
+        return new Response(wav as unknown as BodyInit,{headers:{"content-type":"audio/wav",
+          "x-waveyard-native-lead":nativeLeadId,"x-waveyard-native-frames":String(plan.durationFrames),"x-waveyard-native-plan":nativePlanFingerprint,...(restReview?{"x-waveyard-vocal-rest-review":JSON.stringify(restReview)}:{}),...(feedbackReceipt?{[FEEDBACK_HEADER]:feedbackReceipt,"Cache-Control":"private, no-store"}:{})}});
       }
       // Measure retained roles against their OWN source grid before composite
       // re-analysis can replace the mixture's tempo/grid evidence.

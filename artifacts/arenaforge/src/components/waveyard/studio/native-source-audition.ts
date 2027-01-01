@@ -383,7 +383,9 @@ export async function planAndRenderNativeAudition(input:{
   if(actual!==claimed)throw Error("The quiet preview bytes do not match their exact audio receipt.");
   quietPreviewSha256=actual;
  }
- return {plan:withNativeVocalRestReview(rendered,plan),blob,quietPreviewSha256};
+ const receipt=rendered.headers.get("x-waveyard-native-feedback-receipt");
+ const drumFeedbackReceipt=receipt&&receipt.length<=4096&&/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(receipt)?receipt:null;
+ return {plan:withNativeVocalRestReview(rendered,plan),blob,quietPreviewSha256,drumFeedbackReceipt};
 }
 
 /** Keep only a user-auditioned, frozen quiet preview. The server independently

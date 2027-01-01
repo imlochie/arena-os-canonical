@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MashupArrangement } from "@workspace/arena/lib/waveyard/studio/mashup";
 import type { Source, Stem } from "./types";
 import { NativeSourceAudition } from "./NativeSourceAudition";
+import { NativeDrumFeedbackHistory } from "./NativeDrumAuditionFeedback";
 import { resolveArrangementIntent } from "./arrangement-intent";
 import { compactMusicAnalysisLabel } from "@workspace/arena/lib/waveyard/types";
 import { applyEvidenceStemRecommendations } from "@workspace/arena/lib/waveyard/studio/mashup-bed";
@@ -275,6 +276,7 @@ export function MashupStudio({
   });
   const [savingRemix, setSavingRemix] = useState(false);
   const [nativeBusy,setNativeBusy]=useState(false);
+  const [feedbackRevision,setFeedbackRevision]=useState(0);
   const arrangementBusy=nativeBusy||planning||candidateRendering!==null||rendering!==null||savingRemix;
   // A composition change invalidates the previous render: the mix report and
   // the saved-session claim describe audio that no longer matches the choice.
@@ -825,12 +827,13 @@ export function MashupStudio({
           </button>
         </div>
       )}
+      {canEdit&&<NativeDrumFeedbackHistory projectId={projectId} revision={feedbackRevision} onChanged={()=>setFeedbackRevision(x=>x+1)}/>}
       {canEdit && arrangementMode === "full-length" && vocalsId !== bedId && (
         <NativeSourceAudition key={`${projectId}:${vocalsId}:${bedId}`} projectId={projectId} vocalsId={vocalsId} bedId={bedId}
           vocalName={sources.find(source=>source.id===vocalsId)?.originalFilename??"Vocal source"}
           bedName={sources.find(source=>source.id===bedId)?.originalFilename??"Backing source"}
           localVocalSource={sources.find(source=>source.id===vocalsId)} localVocalStems={stems.filter(stem=>stem.sourceAssetId===vocalsId&&stem.stemType==="vocals")}
-          stemDecisions={stemDecisions} disabled={planning||candidateRendering!==null||rendering!==null||savingRemix} onBusyChange={setNativeBusy}/>
+          stemDecisions={stemDecisions} disabled={planning||candidateRendering!==null||rendering!==null||savingRemix} onBusyChange={setNativeBusy} feedbackRevision={feedbackRevision} onFeedbackChanged={()=>setFeedbackRevision(x=>x+1)}/>
       )}
       {directionComparisons.length > 0 && (
         <section className="mashup-direction-comparison" data-testid="mashup-direction-comparison" aria-labelledby="mashup-direction-heading">

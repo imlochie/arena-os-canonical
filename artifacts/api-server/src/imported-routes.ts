@@ -52,6 +52,7 @@ export const importedRoutes = [
   { path: "/waveyard/projects/:id/cleanup", methods: ["GET","POST","DELETE"], load: () => import("./imported/waveyard/projects/[id]/cleanup/route.ts") },
   { path: "/waveyard/projects/:id/deep-stems", methods: ["GET","POST"], load: () => import("./imported/waveyard/projects/[id]/deep-stems/route.ts") },
   { path: "/waveyard/projects/:id/mashup", methods: ["POST"], load: () => import("./imported/waveyard/projects/[id]/mashup/route.ts") },
+  { path: "/waveyard/projects/:id/native-audition-preferences", methods: ["GET","POST","DELETE"], load: () => import("./imported/waveyard/projects/[id]/native-audition-preferences/route.ts") },
   { path: "/waveyard/projects/:id/master/:audioId", methods: ["GET"], load: () => import("./imported/waveyard/projects/[id]/master/[audioId]/route.ts") },
   { path: "/waveyard/projects/:id/master", methods: ["GET","POST"], load: () => import("./imported/waveyard/projects/[id]/master/route.ts") },
   { path: "/waveyard/projects/:id/midi/:audioId", methods: ["GET"], load: () => import("./imported/waveyard/projects/[id]/midi/[audioId]/route.ts") },

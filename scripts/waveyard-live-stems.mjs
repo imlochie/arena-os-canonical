@@ -6376,7 +6376,28 @@ try {
       };
       const standardBankJob="11111111-1111-4111-8111-111111111111",deepBankJob="22222222-2222-4222-8222-222222222222",
         vocalBankJob="33333333-3333-4333-8333-333333333333",compatibleBankJob="55555555-5555-4555-8555-555555555555";
-      let sameLayoutAuditFixture=false;
+      let sameLayoutAuditFixture=false,drumFeedbackFixture=false,drumFeedbackHeader=true;
+      const drumFeedbackPosts=[],drumFeedbackRows=[];
+      const drumFeedbackEndpoint=`**/api/waveyard/projects/${studioProjectId}/native-audition-preferences**`;
+      const testDrumFeedbackPlan=body=>{
+        const lead=body.vocalsSourceId,donor=body.instrumentalSourceId,n=fixtureFrames;
+        const roles=["vocals","drums","bass","other"].map((role,i)=>({role,native:role!=="drums",sourceId:role==="drums"?donor:lead,sourceChecksumSha256:(role==="drums"?"2":"1").repeat(64),
+          stemChecksumSha256:String(i+3).repeat(64),preparedSourceFrames:n,preparedOutputFrames:n,durationRatio:1,pitchSemitones:0,entryFrame:0,
+          passes:[{timelineStartFrame:0,durationFrames:n,sourceOffsetFrame:0,sourceDurationFrames:n,tempoMap:role==="drums"?{points:[{sourceMs:0,outputMs:0},{sourceMs:n/44.1,outputMs:n/44.1}]}:null}]}));
+        return {nativeBankFingerprint:body.nativeBankFingerprint,nativePlanFingerprint:"a".repeat(64),nativeRolePlan:{leadSourceId:lead,durationFrames:n,masterBpm:120,roles}};
+      };
+      await page.route(drumFeedbackEndpoint,async route=>{
+        const req=route.request(),u=new URL(req.url());
+        if(req.method()==="GET")return route.fulfill({json:{preferences:drumFeedbackRows,nextCursor:null}});
+        if(req.method()==="POST"){
+          const x=req.postDataJSON();drumFeedbackPosts.push(x);
+          assert.equal(x.receipt,"test.receipt");assert.equal(x.preference,"does-not-fit");assert.equal(x.planFingerprint,"a".repeat(64));
+          const row={id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",nativeSourceId:x.nativeSourceId,donorSourceId:x.donorSourceId,nativeTitle:"Generated native",donorTitle:"Generated donor",planFingerprint:x.planFingerprint,preference:x.preference,reason:x.reason,updatedAt:new Date(0).toISOString()};
+          drumFeedbackRows.splice(0,drumFeedbackRows.length,row);return route.fulfill({json:{ok:true,id:row.id}});
+        }
+        if(req.method()==="DELETE"){assert.equal(u.searchParams.get("id"),drumFeedbackRows[0]?.id);drumFeedbackRows.splice(0);return route.fulfill({json:{ok:true}});}
+        return route.fulfill({status:422,json:{error:"Unexpected feedback action"}});
+      });
       const rhythmAuditRequests=[],bankCheckRequests=[];
       await page.route(matchRoute,async route=>{
         const body=route.request().postDataJSON();
@@ -6418,18 +6439,18 @@ try {
         if(body.nativeVocalGrooveOpening)return route.fulfill({status:422,json:{error:"No verified opening for this control."}});
         if(body.nativeManualVocalEntryMs!==undefined&&(!body.nativeVocalPlayOnce||body.nativeManualVocalEntryMs>1000))return route.fulfill({status:422,json:{error:"Manual cue would cut vocalist."}});
         if(repeatSectionFixture&&body.nativeBackingRepeatStartMs!==undefined&&body.nativeBackingRepeatStartMs>22000)return route.fulfill({status:422,json:{error:"Backing section would exceed its original source."}});
-        const planned=directionFixture?testDirectionPlan(body):automaticEndingFixture?testAutomaticEndingPlan(body):repeatSectionFixture?testRepeatSectionPlan(body):testNativePlan(body);
+        const planned=drumFeedbackFixture?testDrumFeedbackPlan(body):directionFixture?testDirectionPlan(body):automaticEndingFixture?testAutomaticEndingPlan(body):repeatSectionFixture?testRepeatSectionPlan(body):testNativePlan(body);
 
-        if(sameLayoutAuditFixture&&body.nativeBedBankJobId===compatibleBankJob){
+        if(!drumFeedbackFixture&&sameLayoutAuditFixture&&body.nativeBedBankJobId===compatibleBankJob){
           assert.equal(body.nativeVocalBankJobId,vocalBankJob);assert.equal(body.nativeBankFingerprint,"a".repeat(64));
           planned.nativeBankFingerprint="a".repeat(64);planned.nativePlanFingerprint="5".repeat(64);
         }
         if(body.action==="plan")return route.fulfill({json:planned});
         if(body.nativePlanFingerprint!==planned.nativePlanFingerprint)return route.fulfill({status:409,json:{error:"Wrong arrangement fingerprint."}});
         if(body.action==="render"){
-          const bytes=automaticEndingFixture?wav(directionFixture?140:84,body.nativeVocalBreakdownOpening?440:body.nativeAutoVocalEnding?330:220,.08,false,2):repeatSectionFixture?wav(84,body.nativeBackingRepeatStartMs!==undefined?330:220,.08,true,2):testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined);
+          const bytes=drumFeedbackFixture?testNativeWav(false,false):automaticEndingFixture?wav(directionFixture?140:84,body.nativeVocalBreakdownOpening?440:body.nativeAutoVocalEnding?330:220,.08,false,2):repeatSectionFixture?wav(84,body.nativeBackingRepeatStartMs!==undefined?330:220,.08,true,2):testNativeWav(!!body.nativeVocalPlayOnce,body.nativeManualVocalEntryMs!==undefined);
           if(repeatSectionFixture||automaticEndingFixture){bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(44100*4,28);}
-          return route.fulfill({contentType:"audio/wav",body:bytes,headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(planned.nativeRolePlan.durationFrames)}});
+          return route.fulfill({contentType:"audio/wav",body:bytes,headers:{"x-waveyard-native-plan":planned.nativePlanFingerprint,"x-waveyard-native-lead":planned.nativeRolePlan.leadSourceId,"x-waveyard-native-frames":String(planned.nativeRolePlan.durationFrames),...(drumFeedbackFixture&&drumFeedbackHeader?{"x-waveyard-native-feedback-receipt":"test.receipt"}:{})}});
         }
         if(body.action==="save"){nativeSaves.push(body);return route.fulfill({status:201,json:{ok:true,nativePlanFingerprint:planned.nativePlanFingerprint}});}
         return route.fulfill({status:422,json:{error:"Unrequested native operation"}});
@@ -6615,6 +6636,30 @@ try {
         [["plan",vocalBankJob,compatibleBankJob,"a".repeat(64),null],["render",vocalBankJob,compatibleBankJob,"a".repeat(64),"5".repeat(64)]]);
       assert.equal(nativeSaves.length,6);
       console.log("PASS: same-layout alternate pins both exact jobs, preserves chosen roles, invalidates old audition, does not regenerate automatically and renders only its new exact fingerprint explicitly.");
+      // Actual Studio component with complete generated PCM response and
+      // mocked feedback transport; real owner/auth/persistence tested separately.
+      drumFeedbackFixture=true;
+      await native.getByLabel("Native audition roles").selectOption("vocal-drums");
+      await planButton.click();await renderButton.click();await active.waitFor();
+      const drumFeedback=native.getByRole("region",{name:"Private drum audition feedback"}),reject=drumFeedback.getByRole("button",{name:"These drums don't fit this track"});
+      await reject.waitFor();assert(await reject.isDisabled(),"verified blob alone is not a started audition");assert.equal(drumFeedbackPosts.length,0);
+      await active.evaluate(a=>a.play());await page.waitForFunction(()=>{const a=document.querySelector('[data-testid="audio-native-source"]');return a&&!a.paused&&a.currentTime>0;});
+      await page.waitForFunction(()=>[...document.querySelectorAll('[aria-label="Private drum audition feedback"] button')].some(b=>b.textContent==="These drums don't fit this track"&&!b.disabled));
+      assert.equal(drumFeedbackPosts.length,0,"starting playback is not consent to record a judgement");
+      await reject.click();await page.waitForFunction(()=>document.querySelector('[aria-label="Private drum audition feedback"] button[aria-pressed="true"]')?.textContent==="These drums don't fit this track");
+      assert.equal(drumFeedbackPosts.length,1);assert.equal(nativeSaves.length,6,"recording incompatibility must not Keep");
+      const ratedUrl=await active.getAttribute("src");drumFeedbackHeader=false;
+      await renderButton.click();await page.waitForFunction(old=>document.querySelector('[data-testid="audio-native-source"]')?.getAttribute("src")!==old,ratedUrl);
+      await active.evaluate(a=>a.play());await page.waitForFunction(()=>{const a=document.querySelector('[data-testid="audio-native-source"]');return a&&!a.paused&&a.currentTime>0;});
+      assert(await reject.isDisabled(),"a new unreceipted preview cannot use the prior started receipt");
+      assert.equal(drumFeedbackPosts.length,1);
+      await native.getByLabel("Native audition roles").selectOption("bed-vocal");assert.equal(await drumFeedback.count(),0,"role change invalidates preview rating");
+      const history=mashup.getByRole("region",{name:"Private project drum feedback history"});await history.getByRole("button",{name:"Private drum feedback history"}).click();
+      await history.getByText("Generated native × Generated donor: These drums don't fit this track").waitFor();
+      await history.getByRole("button",{name:"Erase feedback"}).click();await history.getByText("No recorded drum feedback.").waitFor();
+      assert.equal(drumFeedbackRows.length,0);assert.equal(drumFeedbackPosts.length,1);
+      console.log("PASS: private drum feedback requires current verified preview and actual playback start, explicit choice, never Keep; stale receipt cannot rate and history erases without a current plan.");
+      drumFeedbackFixture=false;await page.unroute(drumFeedbackEndpoint);
       directionFixture=true;
       await page.reload({waitUntil:"domcontentloaded"});await page.getByRole("heading",{name:"Mixer console"}).waitFor();
       await page.getByRole("tab",{name:"Analyze",exact:true}).click();

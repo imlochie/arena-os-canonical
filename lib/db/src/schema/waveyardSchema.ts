@@ -1182,3 +1182,31 @@ export const librarySnapshots = pgTable("wy_library_snapshots", {
   index("wy_library_snapshots_account_taken_idx").on(table.accountId, table.takenAt),
   index("wy_library_snapshots_owner_idx").on(table.ownerId),
 ]);
+
+/** Private owner listening judgments about a verified native drums-only audition,
+ * separate from saved arrangement sessions and automatic recommendations. */
+export const nativeDrumAuditionPreferences=pgTable("native_drum_audition_preferences",{
+ id:uuid("id").defaultRandom().primaryKey(),
+ ownerId:uuid("owner_id").notNull(),
+ projectId:uuid("project_id").notNull().references(()=>projects.id,{onDelete:"cascade"}),
+ nativeSourceId:uuid("native_source_id").notNull().references(()=>sourceAssets.id,{onDelete:"cascade"}),
+ donorSourceId:uuid("donor_source_id").notNull().references(()=>sourceAssets.id,{onDelete:"cascade"}),
+ nativeJobId:uuid("native_job_id").notNull().references(()=>processingJobs.id,{onDelete:"cascade"}),
+ donorJobId:uuid("donor_job_id").notNull().references(()=>processingJobs.id,{onDelete:"cascade"}),
+ bankFingerprint:text("bank_fingerprint").notNull(),
+ contextDigest:text("context_digest").notNull(),
+ planFingerprint:text("plan_fingerprint").notNull(),
+ durationFrames:integer("duration_frames").notNull(),
+ preference:text("preference").notNull(),
+ reason:text("reason"),
+ ...timestamps,
+},table=>[
+ uniqueIndex("native_drum_audition_preferences_scope_unique").on(table.ownerId,table.projectId,table.contextDigest,table.planFingerprint),
+ index("native_drum_audition_preferences_owner_project_idx").on(table.ownerId,table.projectId),
+ check("native_drum_audition_preferences_bank_sha_check",sql`${table.bankFingerprint} ~ '^[a-f0-9]{64}$'`),
+ check("native_drum_audition_preferences_context_sha_check",sql`${table.contextDigest} ~ '^[a-f0-9]{64}$'`),
+ check("native_drum_audition_preferences_plan_sha_check",sql`${table.planFingerprint} ~ '^[a-f0-9]{64}$'`),
+ check("native_drum_audition_preferences_frames_check",sql`${table.durationFrames}>0`),
+ check("native_drum_audition_preferences_preference_check",sql`${table.preference} IN ('fits','does-not-fit')`),
+ check("native_drum_audition_preferences_reason_check",sql`${table.reason} IN ('timing-pocket','texture','section','other')`),
+]);
