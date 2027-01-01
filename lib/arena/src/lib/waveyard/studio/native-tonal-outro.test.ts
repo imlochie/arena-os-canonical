@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {fitNativeTonalOutroFade,verifyTonalOutroSources,verifyTonalOutroPreparedDrum} from "./native-tonal-outro";
-import {nativeTonalOutroAutomation,validateNativeTonalOutroFade} from "./native-tonal-outro-geometry";
+import {nativeTonalOutroAutomation,validateNativeTonalOutroFade,nativeTonalOutroFadeGeometry} from "./native-tonal-outro-geometry";
 import {renderNativeRoleStaticMaster, type NativeRolePcm} from "./native-lead-role-render";
 import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
 import {donorClipTempoMap} from "./local-tempo-map";
@@ -90,8 +90,8 @@ test("fitted outro refuses active final syllable or drum hit, unverified pair, m
  const shifted={...plan,roles:plan.roles.map(r=>r.role==="other"?{...r,passes:[r.passes[0]!,{...r.passes[1]!,sourceOffsetFrame:1}]}:r)};assert.equal(fitNativeTonalOutroFade(shifted,selected),shifted);
  assert.equal(fitNativeTonalOutroFade(plan,selected.map(s=>s.role==="bass"?{...s,stemChecksumSha256:"f".repeat(64)}:s)),plan);
 });
-function shortRepriseFixture(){
- const {plan,selected}=fixture(),end=lead+Math.round(.7*SR);plan.durationFrames=end;
+function shortRepriseFixture(tailSeconds=.7){
+ const {plan,selected}=fixture(),end=lead+Math.round(tailSeconds*SR);plan.durationFrames=end;
  for(const r of plan.roles){
   const s=selected.find(x=>x.role===r.role)!;
   if(r.role==="drums"){
@@ -135,4 +135,49 @@ test("short reprise preserves independent incoming drum attenuation and refuses 
  assert.deepEqual(f.groupBalance,plan.groupBalance);
  const altered=structuredClone(plan);altered.groupBalance!.volume.bass=.8;
  assert.equal(fitNativeTonalOutroFade(altered,selected),altered);
+});
+
+test("a quiet completed ending covers only the existing uncovered tonal-reprise interval",()=>{
+ const {plan,selected}=shortRepriseFixture(2.5);
+ assert.equal(nativeTonalOutroFadeGeometry(plan),null);
+ assert.equal(nativeTonalOutroFadeGeometry(plan,true),null);
+ assert(nativeTonalOutroFadeGeometry(plan,true,true));
+ const f=fitNativeTonalOutroFade(plan,selected),p=f.nativeTonalOutroFade;
+ assert(p&&p.version==="quiet-completed-tonal-reprise-v2");
+ assert.equal(p.startMs,9000);assert.equal(p.endMs,10000);
+ assert.deepEqual(f.roles,plan.roles);assert.equal(f.durationFrames,plan.durationFrames);
+ assert.deepEqual(f.groupBalance,plan.groupBalance);
+ assert(validateNativeTonalOutroFade(f)&&verifyTonalOutroSources(f,selected));
+ assert(verifyTonalOutroPreparedDrum(f,selected.find(x=>x.role==="drums")!.pcm));
+ const before=renderNativeRoleStaticMaster(plan,selected),after=renderNativeRoleStaticMaster(f,selected);
+ assert.equal(before.masterGain,after.masterGain);assert.equal(before.pcm.length,after.pcm.length);
+ assert.deepEqual(before.pcm.subarray(0,9000*44.1*2),after.pcm.subarray(0,9000*44.1*2));
+ assert(before.pcm.subarray(lead*2).some(x=>Math.abs(x)>.05));
+ assert(after.pcm.subarray(lead*2).every(x=>Math.abs(x)<1e-7));
+ assert(!validateNativeTonalOutroFade({...f,nativeTonalOutroFade:{...p,version:"quiet-short-tonal-reprise-v1"}}));
+ const old=fitNativeTonalOutroFade(...(()=>{const x=shortRepriseFixture();return [x.plan,x.selected] as const;})());
+ assert.equal(old.nativeTonalOutroFade?.version,"quiet-short-tonal-reprise-v1");
+ assert(!validateNativeTonalOutroFade({...old,nativeTonalOutroFade:{...old.nativeTonalOutroFade!,version:"quiet-completed-tonal-reprise-v2"} as typeof p}));
+ const longer=shortRepriseFixture(3.5);
+ assert.equal(nativeTonalOutroFadeGeometry(longer.plan,true,true),null);
+ assert.notEqual(fitNativeTonalOutroFade(longer.plan,longer.selected).nativeTonalOutroFade?.version,"quiet-completed-tonal-reprise-v2");
+});
+test("quiet completed reprise requires all native endings and entire donor source and prepared suffix",()=>{
+ for(const [role,seconds] of [["vocals",9.3],["bass",9.3],["other",9.3],["drums",9.3],["drums",11.5]] as const){
+  const {plan,selected}=shortRepriseFixture(2.5);
+  selected.find(s=>s.role===role)!.pcm.fill(.1,Math.round(seconds*SR)*2,Math.round((seconds+.05)*SR)*2);
+  assert.equal(fitNativeTonalOutroFade(plan,selected),plan);
+ }
+ const {plan,selected}=shortRepriseFixture(2.5),f=fitNativeTonalOutroFade(plan,selected),p=f.nativeTonalOutroFade;
+ assert(p&&p.version==="quiet-completed-tonal-reprise-v2");
+ const prepared=Float32Array.from(selected.find(s=>s.role==="drums")!.pcm);
+ prepared.fill(.1,11.5*SR*2,Math.round(11.55*SR)*2);
+ assert(!verifyTonalOutroPreparedDrum(f,prepared));
+ assert(!validateNativeTonalOutroFade({...f,nativeTonalOutroFade:{...p,endMs:p.endMs+1}}));
+ assert.equal(fitNativeTonalOutroFade(plan,selected.map(s=>s.role==="other"?{...s,stemChecksumSha256:"f".repeat(64)}:s)),plan);
+ const quiet=selected.map(s=>s.role==="bass"||s.role==="other"?{...s,pcm:new Float32Array(s.pcm.length)}:s);
+ assert.equal(fitNativeTonalOutroFade(plan,quiet),plan);
+ plan.groupBalance={status:"applied",anchorSourceId:plan.leadSourceId,fittedRoles:["drums"],volume:{vocals:1,drums:.6,bass:1,other:1},appliedDifferenceDb:-4.44,reason:"test"} as NativeRoleClockPlan["groupBalance"];
+ assert.equal(fitNativeTonalOutroFade(plan,selected).nativeTonalOutroFade?.version,"quiet-completed-tonal-reprise-v2");
+ plan.groupBalance.volume.bass=.8;assert.equal(fitNativeTonalOutroFade(plan,selected),plan);
 });

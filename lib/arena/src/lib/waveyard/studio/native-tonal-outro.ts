@@ -70,8 +70,8 @@ function fittedTonalOutroFade(plan:NativeRoleClockPlan,stems:readonly NativeRole
  const next:NativeRoleClockPlan={...plan,nativeTonalOutroFade:{version:"fitted-tonal-outro-fade-v1",startMs:g.startMs,endMs:g.endMs,sourceCutFrame:g.sourceCutFrame,preparedCutFrame:g.preparedCutFrame,nativeQuiet,tonalRoles:prepared}};
  return validateNativeTonalOutroFade(next)?next:plan;
 }
-function shortRepriseSourceEvidence(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]){
- const g=nativeTonalOutroFadeGeometry(plan,true),voice=plan.roles.find(r=>r.role==="vocals");
+function shortRepriseSourceEvidence(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],quietGap=false){
+ const g=nativeTonalOutroFadeGeometry(plan,true,quietGap),voice=plan.roles.find(r=>r.role==="vocals");
  if(!g||!voice)return null;
  const d=bound(g.drums,stems);if(!d)return null;
  const sourceStart=Math.floor(g.startMs*44.1/g.drums.durationRatio)-4410;
@@ -91,18 +91,19 @@ function shortRepriseSourceEvidence(plan:NativeRoleClockPlan,stems:readonly Nati
  if(!tonalRoles.some(x=>activeOutroLevel(x.repeat)))return null;
  return {g,d,donorSourceQuiet,nativeQuiet,tonalRoles};
 }
-function shortRepriseFade(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]){
- const e=shortRepriseSourceEvidence(plan,stems);if(!e)return plan;
+function shortRepriseFade(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],quietGap=false){
+ const e=shortRepriseSourceEvidence(plan,stems,quietGap);if(!e)return plan;
  const {g,d,donorSourceQuiet,nativeQuiet,tonalRoles}=e;
  const prepared=prepareWholeRoleSource(d.pcm,g.drums.durationRatio,g.drums.pitchSemitones,g.drums.renderMode,g.drums.warpPoints);
  const donorPreparedQuiet=prepared.length===g.drums.preparedOutputFrames*2?quietSpan(prepared,Math.floor(g.startMs*44.1),true):null;
  if(!donorPreparedQuiet)return plan;
- const next:NativeRoleClockPlan={...plan,nativeTonalOutroFade:{version:"quiet-short-tonal-reprise-v1",startMs:g.startMs,endMs:g.endMs,sourceCutFrame:g.sourceCutFrame,donorSourceId:d.sourceId,donorSourceChecksumSha256:d.sourceChecksumSha256,donorDrumChecksumSha256:d.stemChecksumSha256,donorSourceQuiet,donorPreparedQuiet,nativeQuiet,tonalRoles}};
+ const proof={startMs:g.startMs,endMs:g.endMs,sourceCutFrame:g.sourceCutFrame,donorSourceId:d.sourceId,donorSourceChecksumSha256:d.sourceChecksumSha256,donorDrumChecksumSha256:d.stemChecksumSha256,donorSourceQuiet,donorPreparedQuiet,nativeQuiet,tonalRoles};
+ const next:NativeRoleClockPlan={...plan,nativeTonalOutroFade:quietGap?{version:"quiet-completed-tonal-reprise-v2",...proof}:{version:"quiet-short-tonal-reprise-v1",...proof}};
  return validateNativeTonalOutroFade(next)?next:plan;
 }
 export function fitNativeTonalOutroFade(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[]):NativeRoleClockPlan{
  if(plan.nativeTonalOutroFade)return plan;
- const evidence=sourceEvidence(plan,stems);if(!evidence){const short=shortRepriseFade(plan,stems);return short===plan?fittedTonalOutroFade(plan,stems):short;}
+ const evidence=sourceEvidence(plan,stems);if(!evidence){const short=shortRepriseFade(plan,stems);if(short!==plan)return short;const gap=shortRepriseFade(plan,stems,true);return gap===plan?fittedTonalOutroFade(plan,stems):gap;}
  const {g,d,donorSourceQuiet,tonalRoles}=evidence;
  const prepared=prepareWholeRoleSource(d.pcm,g.drums.durationRatio,g.drums.pitchSemitones,g.drums.renderMode,g.drums.warpPoints);
  const donorPreparedQuiet=prepared.length===g.drums.preparedOutputFrames*2?quietSpan(prepared,Math.floor(g.startMs*44.1)-4410):null;if(!donorPreparedQuiet)return plan;
@@ -114,15 +115,15 @@ export function verifyTonalOutroSources(plan:NativeRoleClockPlan,stems:readonly 
  if(p.version==="fitted-tonal-outro-fade-v1"){
   const e=fittedSourceEvidence(plan,stems);return !!e&&JSON.stringify(e.nativeQuiet)===JSON.stringify(p.nativeQuiet)&&JSON.stringify(e.tonalRoles)===JSON.stringify(p.tonalRoles.map(({preparedBefore,preparedAfter,...r})=>r));
  }
- if(p.version==="quiet-short-tonal-reprise-v1"){
-  const e=shortRepriseSourceEvidence(plan,stems);return !!e&&JSON.stringify(e.donorSourceQuiet)===JSON.stringify(p.donorSourceQuiet)&&JSON.stringify(e.nativeQuiet)===JSON.stringify(p.nativeQuiet)&&JSON.stringify(e.tonalRoles)===JSON.stringify(p.tonalRoles);
+ if(p.version==="quiet-short-tonal-reprise-v1"||p.version==="quiet-completed-tonal-reprise-v2"){
+  const e=shortRepriseSourceEvidence(plan,stems,p.version==="quiet-completed-tonal-reprise-v2");return !!e&&JSON.stringify(e.donorSourceQuiet)===JSON.stringify(p.donorSourceQuiet)&&JSON.stringify(e.nativeQuiet)===JSON.stringify(p.nativeQuiet)&&JSON.stringify(e.tonalRoles)===JSON.stringify(p.tonalRoles);
  }
  const e=sourceEvidence(plan,stems);return !!e&&JSON.stringify(e.donorSourceQuiet)===JSON.stringify(p.donorSourceQuiet)&&JSON.stringify(e.tonalRoles)===JSON.stringify(p.tonalRoles);
 }
 export function verifyTonalOutroPreparedDrum(plan:NativeRoleClockPlan,prepared:Float32Array){
  const p=plan.nativeTonalOutroFade;if(!p)return true;
- if(p.version==="quiet-short-tonal-reprise-v1"){
-  const g=nativeTonalOutroFadeGeometry(plan,true);
+ if(p.version==="quiet-short-tonal-reprise-v1"||p.version==="quiet-completed-tonal-reprise-v2"){
+  const g=nativeTonalOutroFadeGeometry(plan,true,p.version==="quiet-completed-tonal-reprise-v2");
   return !!g&&prepared.length===g.drums.preparedOutputFrames*2&&JSON.stringify(quietSpan(prepared,Math.floor(p.startMs*44.1),true))===JSON.stringify(p.donorPreparedQuiet);
  }
  if(p.version!=="native-tonal-outro-fade-v1")return true;

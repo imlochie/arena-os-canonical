@@ -20,7 +20,11 @@ export type QuietShortTonalRepriseProof={
  nativeQuiet:{role:"vocals"|"bass"|"other";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;quiet:OutroLevel}[];
  tonalRoles:{role:"bass"|"other";sourceId:string;sourceChecksumSha256:string;stemChecksumSha256:string;repeat:OutroLevel}[];
 };
-export type NativeTonalOutroFadeProof=RetainedTonalOutroFadeProof|FittedTonalOutroFadeProof|QuietShortTonalRepriseProof;
+/** A separate measured completed-ending proof for the uncovered interval
+ * between the existing short-repeat and regular four-period fade policies.
+ * The older receipt versions remain disjoint and unchanged. */
+export type QuietCompletedTonalRepriseProof=Omit<QuietShortTonalRepriseProof,"version">&{version:"quiet-completed-tonal-reprise-v2"};
+export type NativeTonalOutroFadeProof=RetainedTonalOutroFadeProof|FittedTonalOutroFadeProof|QuietShortTonalRepriseProof|QuietCompletedTonalRepriseProof;
 export const validOutroLevel=(x:OutroLevel|undefined)=>!!x&&Number.isFinite(x.rmsDb)&&Number.isFinite(x.peakDb)&&x.rmsDb<=x.peakDb+1e-6;
 export const quietOutroLevel=(x:OutroLevel|undefined)=>validOutroLevel(x)&&x!.rmsDb<=-45&&x!.peakDb<=-30;
 export const quietShortOutroLevel=(x:OutroLevel|undefined)=>validOutroLevel(x)&&x!.rmsDb<=-50&&x!.peakDb<=-35;
@@ -28,7 +32,8 @@ export const activeOutroLevel=(x:OutroLevel|undefined)=>validOutroLevel(x)&&x!.r
 /** Only the complete original singer + longer, complete fitted drum
  * performance, with two exactly linked native tonal passes. No new entry,
  * re-pitch, special repeat, gain choice or cut is implied by this geometry. */
-export function nativeTonalOutroFadeGeometry(plan:NativeRoleClockPlan,short=false){
+export function nativeTonalOutroFadeGeometry(plan:NativeRoleClockPlan,short=false,quietGap=false){
+ if(quietGap&&!short)return null;
  const v=plan.roles.find(r=>r.role==="vocals"),d=plan.roles.find(r=>r.role==="drums"),b=plan.roles.find(r=>r.role==="bass"),o=plan.roles.find(r=>r.role==="other");
  if(!v||!d||!b||!o||plan.roles.length!==4||!v.native||d.native||!b.native||!o.native||
  v.sourceId!==plan.leadSourceId||b.sourceId!==plan.leadSourceId||o.sourceId!==plan.leadSourceId||d.sourceId===plan.leadSourceId||
@@ -57,7 +62,16 @@ export function nativeTonalOutroFadeGeometry(plan:NativeRoleClockPlan,short=fals
  // tracks before the repeat, and only after separately proving silence.
  if(short){
   const endMs=Math.floor(lead/44.1),startMs=endMs-1000;
-  if(tail<5292||tail>66150||lead<2*SR||startMs<0)return null;
+  if(lead<2*SR||startMs<0)return null;
+  if(quietGap){
+   // The old quiet-short policy is still exactly <=1.5s. Only the
+   // uncovered interval in which the old regular fade cannot fit after
+   // one second of actual reprise may use this distinct proof.
+   const regularDurationMs=Math.round(240000/plan.masterBpm);
+   const regularStartMs=Math.floor(plan.durationFrames/44.1)-regularDurationMs;
+   if(tail<=66150||regularDurationMs<2000||regularDurationMs>4000||
+    (regularStartMs*44.1>=lead+SR&&tail>=regularDurationMs*44.1+SR))return null;
+  }else if(tail<5292||tail>66150)return null;
   return {startMs,endMs,sourceCutFrame:tail,drums:d,tonal:[b,o] as const};
  }
  // Four physical beat periods, without claiming a downbeat or bar grid.
@@ -106,8 +120,8 @@ export function validateNativeTonalOutroFade(plan:NativeRoleClockPlan):boolean{
  const p=plan.nativeTonalOutroFade;
  if(!p)return true;
  if(p.version==="fitted-tonal-outro-fade-v1")return validateFittedTonalOutroFade(plan,p);
- if(p.version==="quiet-short-tonal-reprise-v1"){
-  const g=nativeTonalOutroFadeGeometry(plan,true),voice=plan.roles.find(r=>r.role==="vocals");
+ if(p.version==="quiet-short-tonal-reprise-v1"||p.version==="quiet-completed-tonal-reprise-v2"){
+  const g=nativeTonalOutroFadeGeometry(plan,true,p.version==="quiet-completed-tonal-reprise-v2"),voice=plan.roles.find(r=>r.role==="vocals");
   return !!g&&!!voice&&p.startMs===g.startMs&&p.endMs===g.endMs&&p.sourceCutFrame===g.sourceCutFrame&&
    p.donorSourceId===g.drums.sourceId&&p.donorSourceChecksumSha256===g.drums.sourceChecksumSha256&&p.donorDrumChecksumSha256===g.drums.stemChecksumSha256&&
    quietShortOutroLevel(p.donorSourceQuiet)&&quietShortOutroLevel(p.donorPreparedQuiet)&&
