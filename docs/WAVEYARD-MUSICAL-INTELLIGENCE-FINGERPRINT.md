@@ -2764,3 +2764,52 @@ different); both still fall in the previous broad “contrasting” class. Those
 exports are not Waveyard-bound receipts and did not enter the app ranker or
 any arrangement. This is numerical feature evidence, not an independent
 musical judgment, production playback, a 15-pair rerun or parity evidence.
+
+### EXP-064 — distinguish relative vocal presence from whole-performance placement
+
+Two actual incoming-vocal arrangements showed opposite source-relative vocal
+prominence changes. A generic arrangement's mapped source-to-mix projection
+estimated about +5 dB against its donor's original accompaniment; a native
+arrangement's detached placed-role observation measured about -2 dB against
+its donor's original accompaniment. The latter accounted for every rendered
+sample and reproduced the unobserved output byte-for-byte. These are unlike
+source and render geometries, not a controlled native-versus-generic causal
+comparison, calibrated listening scores, or a common optimal gain.
+
+Compare actual prepared vocal and summed retained roles on matching mapped
+source-active windows, with exact current bank identity, applied role gains
+and common-master accounting. A mixed master or isolated fader coefficient
+alone cannot identify either contribution; missing prepared-role evidence is
+unavailable, not zero. No automatic gain change is justified. Any later
+explicit, reversible level audition needs independent source-aligned support.
+Likewise, better full-bank reconstruction or additional raw-corroborated
+attacks can coexist with a different perceived drum sound; retain separation
+accounting, arrangement fit and listening acceptance as distinct outcomes
+(EXP-059/062).
+
+At `bae10e6`, the ordinary generic UI explicitly defaults to Full Length.
+Its planner retains the complete first vocal source, restarts the backing
+from source zero when needed, and schedules only complete vocal repeats
+that fit. Explicit passage/other comparison modes and historical
+omitted-strategy API plans may crop; they do not establish silent cropping
+by the current ordinary UI. Full Length may still choose an inferred
+body-section entrance without independent pocket/pre-roll evidence. The
+existing fallback warnings and visible rationale disclose the limitation:
+a section label, beat snap or complete frame count is not proof of natural
+phrasing. Preserve the existing passage contract and saved plans. Future
+entrance alternatives must retain the whole performance and independently
+support actual retained-role pocket and phrase timing.
+
+Generated checks (run from `scripts/` after the pinned workspace
+dependencies are installed):
+
+```sh
+./node_modules/.bin/tsx --test \
+  ../lib/arena/src/lib/waveyard/studio/native-source-context-observer.test.ts \
+  ../lib/arena/src/lib/waveyard/studio/mashup-full-length-mode.test.ts
+```
+
+The test-only native observer added at `019a144` verifies exact static
+sample accounting, detached observation, bounded geometry and unchanged
+normal rendering. These generated checks establish mechanism, not listening
+parity, subjective superiority or a universal gain threshold.
