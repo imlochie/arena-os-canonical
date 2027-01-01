@@ -64,10 +64,10 @@ export function measureNativeRawBankReconstruction(
   full:finish(total,0,frames),quarters,roleQuality:"not-established"};
 }
 /** Reply geometry and source binding, not independent verification of its PCM. */
-export function validNativeRawBankReconstruction(r:NativeRawBankReconstruction,sourceId:string,sourceChecksumSha256:string,bank:{fingerprint:string|null;model:string|null;roles:readonly string[]}):boolean{
+export function validNativeRawBankReconstruction(r:NativeRawBankReconstruction,sourceId:string,sourceChecksumSha256:string,bank:{fingerprint:string|null;model:string|null;roles:readonly string[]},maxFrames=44100*300):boolean{
  if(!r||r.version!=="raw-primary-bank-reconstruction-v1"||r.sourceId!==sourceId||r.sourceChecksumSha256!==sourceChecksumSha256||
    !sha(r.sourceChecksumSha256)||r.bankFingerprint!==bank.fingerprint||!sha(r.bankFingerprint)||r.model!==bank.model||!r.model||
-   r.sampleRate!==44100||!Number.isSafeInteger(r.frames)||r.frames<4||r.frames>44100*300||r.roleQuality!=="not-established"||
+   r.sampleRate!==44100||!Number.isSafeInteger(r.frames)||r.frames<4||r.frames>maxFrames||!Number.isSafeInteger(maxFrames)||maxFrames>44100*900||r.roleQuality!=="not-established"||
    !Array.isArray(r.roles)||r.roles.length!==bank.roles.length||!bank.roles.every(role=>r.roles.filter(s=>s?.role===role&&sha(s.stemChecksumSha256)).length===1)||
    !Array.isArray(r.quarters)||r.quarters.length!==4)return false;
  const metric=(x:number|null,y:number|null)=>x===null?y===null:y!==null&&Number.isFinite(x)&&Math.abs(x-y)<1e-7;

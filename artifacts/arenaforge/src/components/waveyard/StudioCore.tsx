@@ -965,10 +965,10 @@ export function StudioCore({ editorId, projectId, remixSessionId, stems: allStem
     void persist(next);
   }, [historyRedo, persist, remix]);
   const stopDraftAudition=useCallback(()=>{if(draftAuditionActive.current){draftAuditionActive.current=false;arrangementPreview.pause();}},[arrangementPreview]);
-  const auditionCheckedOffset=useCallback((proposal:CheckedOffsetProposal,mode:"original"|"offset",startMs:number)=>{
+  const auditionCheckedOffset=useCallback(async (proposal:CheckedOffsetProposal,mode:"original"|"offset",startMs:number)=>{
     const current=remixRef.current;if(!current||dirtyRef.current||saveState!=="saved"||saveConflict||recoveryDraft||selectedClipIds.length!==1||selectedClipIds[0]!==proposal.clipId||!Number.isFinite(startMs)||startMs<0)return false;
-    const candidate=checkedOffsetAudition(current,proposal,mode);if(!candidate)return false;
-    transport.pause();arrangementPreview.pause();draftAuditionActive.current=true;void arrangementPreview.play({...prepareArrangementPreview(candidate),preparedPreviewExpectedVersion:current.version},startMs);return true;
+    const candidate=checkedOffsetAudition(current,proposal,mode,startMs);if(!candidate)return false;
+    transport.pause();arrangementPreview.pause();draftAuditionActive.current=true;let scheduled=false;await arrangementPreview.play({...prepareArrangementPreview(candidate),preparedPreviewExpectedVersion:current.version},startMs,()=>{scheduled=true;});return scheduled&&draftAuditionActive.current&&remixRef.current?.version===current.version&&!dirtyRef.current;
   },[arrangementPreview,prepareArrangementPreview,transport,saveState,saveConflict,recoveryDraft,selectedClipIds]);
   const toggleStemPreview = useCallback(() => {
     draftAuditionActive.current=false;

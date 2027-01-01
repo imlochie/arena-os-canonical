@@ -9,7 +9,7 @@ import {MANUAL_BACKING_REPEAT_MAX_MS,manualBackingRepeatCueFrames,nativeBackingR
 import {MANUAL_VOCAL_CUE_MAX_MS,manualVocalCueFrames} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {NativeRoutingPlayer} from "./NativeRoutingPlayer";
 import {NativeDirectionAudition} from "./NativeDirectionAudition";
-import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeAuditionFitWarning,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeDirectionDecisionEvidence,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyProtectedVocalTimingReply,verifyNativeAuditionPreview,withNativeVocalRestReview,nativeVocalRestReviewNotice,planAndRenderNativeAudition,keepVerifiedQuietAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,nativeRhythmAuditTargets,nativeRhythmAuditSelection,type NativeRhythmAuditTarget,deriveNativePercussionAlternative,independentPercussionWitness,type NativePercussionRepairReply,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedInstrumentAlternative,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeSourceAuditionPayload,type NativeBalanceChoice,type NativeBassPreparationChoice,type NativeRoleChoice,nativeHarmonyNotice,nativeAuditionFitWarning,nativeVocalTimingNotice,nativeWholePocketNotices,nativeVocalCoverageNotice,nativeDirectionDecisionEvidence,nativeChoiceFromStemDecisions,nativeChoicesForBanks,getNativeAuditionBanks,type NativeAuditionBanks,verifyNativeAuditionPlan,verifyProtectedVocalTimingReply,verifyNativeAuditionPreview,withNativeVocalRestReview,nativeVocalRestReviewNotice,planAndRenderNativeAudition,keepVerifiedQuietAudition,NativeAuditionRequestError,type NativeAuditionPlanReply,type NativeBankSelection,type NativeAuditionBankOption,nativeBankOptionLabel,getNativeVocalBankAudit,getNativeRhythmBankAudit,getNativeRawBankAudit,canAuditRawBank,type NativeRawBankAuditReply,nativeRhythmAuditTargets,nativeRhythmAuditSelection,type NativeRhythmAuditTarget,deriveNativePercussionAlternative,independentPercussionWitness,type NativePercussionRepairReply,NATIVE_VOCAL_ARRANGEMENTS,nativeVocalComparisonScope,nativeVocalComparisonPosition,verifiedInstrumentAlternative,verifiedVocalOutroRecommendation,verifiedBackingRepeatCueRecommendation,verifiedBreakdownOpeningRecommendation,type NativeVocalArrangementChoice} from "./native-source-audition";
 type Props={projectId:string;vocalsId:string;bedId:string;vocalName:string;bedName:string;localVocalSource?:Source;localVocalStems?:readonly Stem[];disabled?:boolean;stemDecisions?:Readonly<Record<string,"retain"|"replace"|"layer">>;onBusyChange?:(busy:boolean)=>void};
 type VocalListeningReference={url:string;scope:string;choice:NativeVocalArrangementChoice;manualCue:number|null;repeatCue:number|null;result:NativeAuditionPlanReply;saved:boolean};
 const label=(r:string)=>r==="other"?"Instruments":r[0]!.toUpperCase()+r.slice(1);
@@ -57,6 +57,8 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  const frequencyUrl=useRef<string|null>(null),frequencyAudio=useRef<HTMLAudioElement|null>(null);
  const [audit,setAudit]=useState<NativeVocalBankDisagreement|null>(null);
  const [auditError,setAuditError]=useState<string|null>(null);
+ const [rawAudit,setRawAudit]=useState<{side:"vocal"|"bed";value:NativeRawBankAuditReply}|null>(null);
+ const [rawAuditError,setRawAuditError]=useState<{side:"vocal"|"bed";message:string}|null>(null);
  const [rhythmAudit,setRhythmAudit]=useState<{side:"vocal"|"bed";value:NativeRhythmBankComparison}|null>(null);
  const [rhythmAuditError,setRhythmAuditError]=useState<{side:"vocal"|"bed";message:string}|null>(null);
  const [percussionRepair,setPercussionRepair]=useState<{side:"vocal"|"bed";value:NativePercussionRepairReply}|null>(null);
@@ -70,7 +72,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
  useEffect(()=>{
   if(!needsCurrentBank||!vocalsId||!bedId||vocalsId===bedId)return;
   const controller=new AbortController();
-  setBanks(null);setBankError(null);setAudit(null);setAuditError(null);setRhythmAudit(null);setRhythmAuditError(null);setPercussionRepair(null);setPercussionRepairError(null);
+  setBanks(null);setBankError(null);setAudit(null);setAuditError(null);setRhythmAudit(null);setRhythmAuditError(null);setRawAudit(null);setRawAuditError(null);setPercussionRepair(null);setPercussionRepairError(null);
   void getNativeAuditionBanks(`/api/waveyard/projects/${projectId}/mashup`,vocalsId,bedId,fetch,controller.signal,bankSelection).then(value=>{
    if(!controller.signal.aborted){setBanks(value);setBankOptions({vocal:value.vocalOptions??[],bed:value.bedOptions??[]});}
   }).catch(e=>{if(!controller.signal.aborted)setBankError(e instanceof Error?e.message:"Current separation banks unavailable.");});
@@ -96,7 +98,7 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
   if(urlRef.current){URL.revokeObjectURL(urlRef.current);urlRef.current=null;}
   previewScope.current=null;
   if(!preserveComparison)clearComparison();
-  setAudit(null);setAuditError(null);setPercussionRepair(null);setPercussionRepairError(null);setResult(null);setPreview(null);setError(null);setBusy(null);setSaved(false);onBusyChange?.(false);
+  setAudit(null);setAuditError(null);setRawAudit(null);setRawAuditError(null);setPercussionRepair(null);setPercussionRepairError(null);setResult(null);setPreview(null);setError(null);setBusy(null);setSaved(false);onBusyChange?.(false);
  };
  useEffect(()=>{
   if(lastDecisions.current!==decisionsSignature&&fromCurrentChoices.current){fromCurrentChoices.current=false;invalidate();}
@@ -259,6 +261,17 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
 
  // Either source can be the native rhythm carrier. Compare exact banks
  // without changing the existing preview or selected arrangement.
+ const rawTargets=(["vocal","bed"] as const).flatMap(side=>{
+  const b=banks?.[side],current=bankOptions[side].find(o=>o.jobId===b?.jobId&&o.fingerprint===b?.fingerprint&&o.sourceId===b?.sourceId);
+  return current&&canAuditRawBank(current)?[{side,current}]:[];
+ });
+ async function measureRawBank(side:"vocal"|"bed",current:NativeAuditionBankOption){
+  if(disabled||busy||!rawTargets.some(t=>t.side===side&&t.current===current))return;
+  const id=++generation.current,controller=new AbortController();requestRef.current=controller;setBusy("audit");onBusyChange?.(true);setRawAudit(null);setRawAuditError(null);
+  try{const value=await getNativeRawBankAudit(`/api/waveyard/projects/${projectId}/mashup`,current,fetch,controller.signal);if(id===generation.current)setRawAudit({side,value});}
+  catch(e){if(id===generation.current&&!controller.signal.aborted)setRawAuditError({side,message:e instanceof Error?e.message:"Source reconstruction measure failed."});}
+  finally{if(id===generation.current){setBusy(null);requestRef.current=null;onBusyChange?.(false);}}
+ }
  const rhythmTargets=nativeRhythmAuditTargets(banks,bankOptions,choice);
  async function compareRhythmBanks(target:NativeRhythmAuditTarget){
   if(!enabled||busy)return;
@@ -328,6 +341,15 @@ export function NativeSourceAudition({projectId,vocalsId,bedId,vocalName,bedName
     </div>}
   </div>}
 
+  {rawTargets.map(({side,current})=>{
+    const value=rawAudit?.side===side&&rawAudit.value.jobId===current.jobId&&rawAudit.value.fingerprint===current.fingerprint&&rawAudit.value.reconstruction.sourceChecksumSha256===current.sourceChecksumSha256?rawAudit.value:null;
+    return <div key={"raw-"+side} data-testid={"native-single-bank-raw-audit-"+side}>
+    <button type="button" className="button secondary" disabled={Boolean(disabled)||Boolean(busy)} onClick={()=>void measureRawBank(side,current)}>Measure source reconstruction: {side==="vocal"?vocalName:bedName}</button>
+    <small style={{display:"block"}}>Owner-only measure of stored source and selected stems on this device/server (up to 15 minutes). No upload or new separation. Reports a verified captured snapshot, not live playback, isolated stem quality or musical fit. Raw primary sum at stored levels; excludes correction residual.</small>
+    {rawAuditError?.side===side&&<p role="alert">{rawAuditError.message}</p>}
+    {value&&<p role="status">{rawReconstructionLabel(value.reconstruction.full)}. Quarter SNR: {value.reconstruction.quarters.map(rawSnrLabel).join(" / ")}. Raw sum peak {value.rawBankPeak.toFixed(3)}; {value.overRangeSamples} samples beyond full scale (before playback gain).</p>}
+    </div>;
+  })}
   {rhythmTargets.map(target=>{
     const {side,current,alternate}=target,report=rhythmAudit?.side===side?rhythmAudit.value:null;
     const recommended=Boolean(report?.recommendedJobId===alternate.jobId&&report.banks[0].jobId===current.jobId);

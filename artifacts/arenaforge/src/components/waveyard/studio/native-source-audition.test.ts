@@ -2,7 +2,7 @@ import {test} from "node:test";
 import {createHash} from "node:crypto";
 import {createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import assert from "node:assert/strict";
-import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeAuditionFitWarning,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,nativeRhythmAuditTargets,nativeRhythmAuditSelection,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
+import {NATIVE_CHOICES,nativeVocalComparisonScope,nativeVocalComparisonPosition,keepVerifiedQuietAudition,nativeVisualRoutingChoice,nativeSourceAuditionPayload,nativeChoiceFromStemDecisions,nativeChoicesForBanks,nativeAuditionPlanMatchesChoices,planAndRenderNativeAudition,nativeHarmonyNotice,nativeAuditionFitWarning,nativeVocalTimingNotice,nativeWholePocketNotices,verifyNativeAuditionBanks,verifyNativeAuditionPlan,verifyNativeAuditionPreview,getNativeAuditionBanks,getNativeVocalBankAudit,getNativeRhythmBankAudit,getNativeRawBankAudit,canAuditRawBank,nativeRhythmAuditTargets,nativeRhythmAuditSelection,deriveNativePercussionAlternative,independentPercussionWitness,nativeBankOptionLabel,type NativeAuditionBanks} from "./native-source-audition";
 import {withNativeVocalRestReview,nativeVocalRestReviewNotice,verifiedInstrumentAlternative,type NativeAuditionPlanReply} from "./native-source-audition";
 import {planNativeRoleClock,type NativeRoleClock} from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {encodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
@@ -833,4 +833,20 @@ test("explicit current local transcript cache produces only protected ranges; st
  const fallback=localProtectedVocalContext(source,stem,id,k=>k===key?JSON.stringify({...cache,stemChecksumSha256:"0".repeat(64)}):null);
  assert.equal(fallback?.origin,"acoustic-continuity-context");
  assert.equal(localProtectedVocalContext(source,{...stem,vocalAnalysis:{...stem.vocalAnalysis,stemChecksumSha256:"0".repeat(64)}},id,read),null);
+});
+
+
+test("single stock bank raw audit binds exact current source, job and long geometry without ranking or changing the existing mix",async()=>{
+ const a={...bankFixture("four").bed,jobId:"11111111-1111-4111-8111-111111111111",model:"deep_4s",fingerprint:"a".repeat(64),sourceChecksumSha256:"c".repeat(64)};
+ const frames=44100*385,window=(startFrame:number,endFrame:number)=>({startFrame,endFrame,sourceMeanSquare:.25,bankMeanSquare:.25,residualMeanSquare:0,snrDb:null,combinedDeltaDb:0,signedCorrelation:1,exactSum:true});
+ const reconstruction={version:"raw-primary-bank-reconstruction-v1",sourceId:a.sourceId,sourceChecksumSha256:a.sourceChecksumSha256,bankFingerprint:a.fingerprint,model:a.model,sampleRate:44100,frames,roles:a.roles.map(role=>({role,stemChecksumSha256:"b".repeat(64)})),full:window(0,frames),quarters:[0,1,2,3].map(q=>window(Math.floor(frames*q/4),Math.floor(frames*(q+1)/4))),roleQuality:"not-established"};
+ const value={jobId:a.jobId,fingerprint:a.fingerprint,captureScope:"verified-stored-audio-snapshot-v1",reconstruction,rawBankPeak:.9,overRangeSamples:0};
+ const calls:any[]=[],fetcher=(v:unknown):typeof fetch=>async(_url,init)=>{calls.push(JSON.parse(init!.body as string));return new Response(JSON.stringify(v));};
+ const signal=new AbortController().signal;
+ assert.equal(canAuditRawBank(a),true);assert.equal(canAuditRawBank({...a,model:"corroborated-percussion-v1"}),false);assert.equal(canAuditRawBank({...a,sourceChecksumSha256:undefined}),false);
+ assert.equal((await getNativeRawBankAudit("/test",a,fetcher(value),signal)).reconstruction.frames,frames);
+ assert.deepEqual(calls[0],{action:"native-raw-bank-audit",sourceAssetId:a.sourceId,rawBankJobId:a.jobId,rawBankFingerprint:a.fingerprint,rawBankSourceChecksumSha256:a.sourceChecksumSha256});
+ await assert.rejects(getNativeRawBankAudit("/test",{...a,sourceChecksumSha256:"d".repeat(64)},fetcher(value),signal));
+ await assert.rejects(getNativeRawBankAudit("/test",a,fetcher({...value,rawBankPeak:1.2}),signal));
+ await assert.rejects(getNativeRawBankAudit("/test",a,fetcher({...value,reconstruction:{...reconstruction,frames:frames+1}}),signal));
 });

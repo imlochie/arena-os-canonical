@@ -1,4 +1,5 @@
 export const importedRoutes = [
+  { path: "/remixes/:id/vocal-draft-preferences", methods: ["GET","POST","DELETE"], load: () => import("./imported/remixes/[id]/vocal-draft-preferences/route.ts") },
   { path: "/arcade/development", methods: ["POST"], load: () => import("./imported/arcade/development/route.ts") },
   { path: "/remixes/:id/manual-vocal-sections/:sourceAssetId/:stemAssetId", methods: ["GET","PUT"], load: () => import("./imported/remixes/[id]/manual-vocal-sections/route.ts") },
   { path: "/arcade/mods/repository/review", methods: ["POST"], load: () => import("./imported/arcade/mods/repository/review/route.ts") },

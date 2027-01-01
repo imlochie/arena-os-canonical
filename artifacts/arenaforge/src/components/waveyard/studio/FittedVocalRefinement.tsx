@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 import type {CheckedOffsetProposal} from "./checked-offset-audition";
 import type {DraftPlacement} from "./draft-placement";
+import {VocalDraftPreference,type DraftAuditionEvidence} from "./VocalDraftPreference";
 
 type SplitProposal={fingerprint:string;expectedVersion:number;clipId:string;splitOffsetMs:number;actualSplitOffsetMs:number;preferQuietCut:boolean;splitTimelineMs:number;leftDurationMs:number;rightDurationMs:number};
 type Proposal=CheckedOffsetProposal;
@@ -14,18 +15,20 @@ function validProposal(x:Partial<Proposal>,clipId:string,version:number,delta:nu
 export function FittedVocalRefinement({remixId,version,clipId,disabled,onApplied,allowSplit=false,durationMs,clipStartMs,playheadMs,isDraftSlice=false,roughPlacement,onRoughPlacementConsumed,onAudition,onStopAudition}:{
  remixId:string;version:number;clipId:string;disabled:boolean;allowSplit?:boolean;durationMs?:number;clipStartMs?:number;playheadMs?:number;isDraftSlice?:boolean;roughPlacement?:DraftPlacement;onRoughPlacementConsumed?:(placement:DraftPlacement)=>void;
  onApplied:(remixId:string,previousVersion:number)=>Promise<boolean>;
- onAudition?:(proposal:Proposal,mode:"original"|"offset",startMs:number)=>boolean;
+ onAudition?:(proposal:Proposal,mode:"original"|"offset",startMs:number)=>Promise<boolean>;
  onStopAudition?:()=>void;
 }){
  const [value,setValue]=useState("-50"),[proposal,setProposal]=useState<Proposal|null>(null);
  const [busy,setBusy]=useState(false),[message,setMessage]=useState<string|null>(null);
  const [suggestionReceipt,setSuggestionReceipt]=useState<string|null>(null);
  const [auditionMode,setAuditionMode]=useState<"original"|"offset"|null>(null);
- const compareOrigin=useRef<number|null>(null),auditionActive=useRef(false),stopRef=useRef(onStopAudition);
+ const compareOrigin=useRef<number|null>(null),auditionActive=useRef(false),stopRef=useRef(onStopAudition),auditionGeneration=useRef(0),auditionPending=useRef(false);
+ const [auditionEvidence,setAuditionEvidence]=useState<DraftAuditionEvidence|null>(null);
  stopRef.current=onStopAudition;
- const stopComparison=()=>{if(auditionActive.current)stopRef.current?.();auditionActive.current=false;compareOrigin.current=null;setAuditionMode(null);};
- useEffect(()=>()=>{if(auditionActive.current)stopRef.current?.();},[]);
- useEffect(()=>{if(disabled&&auditionActive.current){stopRef.current?.();auditionActive.current=false;compareOrigin.current=null;setAuditionMode(null);}},[disabled]);
+ const stopComparison=()=>{auditionGeneration.current++;if(auditionPending.current){auditionPending.current=false;setBusy(false);}if(auditionActive.current)stopRef.current?.();auditionActive.current=false;compareOrigin.current=null;setAuditionMode(null);};
+ useEffect(()=>()=>{auditionGeneration.current++;if(auditionActive.current)stopRef.current?.();},[]);
+ useEffect(()=>{if(disabled){stopComparison();setAuditionEvidence(null);}},[disabled]);
+ useEffect(()=>{setAuditionEvidence(null);},[proposal?.fingerprint]);
  const [cutValue,setCutValue]=useState(""),[cutProposal,setCutProposal]=useState<SplitProposal|null>(null),[preferQuietCut,setPreferQuietCut]=useState(true);
  const cut=Number(cutValue),validCut=allowSplit&&Number.isSafeInteger(cut)&&cut>=100&&durationMs!==undefined&&cut<=durationMs-100;
  const validSplit=(x:Partial<SplitProposal>):x is SplitProposal=>typeof x.fingerprint==="string"&&/^[a-f0-9]{64}$/.test(x.fingerprint)&&x.expectedVersion===version&&x.clipId===clipId&&x.splitOffsetMs===cut&&x.preferQuietCut===preferQuietCut&&typeof x.actualSplitOffsetMs==="number"&&Math.abs(x.actualSplitOffsetMs-cut)<=(preferQuietCut?250:0)&&typeof x.splitTimelineMs==="number"&&typeof x.leftDurationMs==="number"&&typeof x.rightDurationMs==="number"&&x.leftDurationMs+x.rightDurationMs===durationMs;
@@ -39,11 +42,19 @@ export function FittedVocalRefinement({remixId,version,clipId,disabled,onApplied
  },[roughPlacement]);
  const maxOffsetMs=isDraftSlice?5000:150;
  const delta=Number(value),validDelta=Number.isSafeInteger(delta)&&Math.abs(delta)>=10&&Math.abs(delta)<=maxOffsetMs;
- const audition=(mode:"original"|"offset")=>{
+ const audition=async(mode:"original"|"offset")=>{
   if(disabled||busy||!proposal||!validProposal(proposal,clipId,version,delta)||!onAudition||!proposal.previewLocalTempoMap)return;
-  const start=compareOrigin.current??Math.max(0,playheadMs??proposal.oldStartMs);
-  if(onAudition(proposal,mode,start)){compareOrigin.current=start;auditionActive.current=true;setAuditionMode(mode);setMessage(null);}
-  else{stopComparison();setMessage("This saved timing proposal is no longer current. Check the offset again.");}
+  const start=compareOrigin.current??Math.max(0,Math.round(playheadMs??proposal.oldStartMs)),generation=++auditionGeneration.current;
+  compareOrigin.current=start;auditionActive.current=true;auditionPending.current=true;setBusy(true);setMessage(null);
+  try{
+   const scheduled=await onAudition(proposal,mode,start);
+   if(generation!==auditionGeneration.current)return;
+   if(!scheduled){stopComparison();setAuditionEvidence(null);setMessage("This comparison did not start. Check the offset, playhead or saved loop and try again.");return;}
+   setAuditionMode(mode);
+   setAuditionEvidence(prior=>({fingerprint:proposal.fingerprint,cue:start,original:mode==="original"||!!(prior?.fingerprint===proposal.fingerprint&&prior.cue===start&&prior.original),offset:mode==="offset"||!!(prior?.fingerprint===proposal.fingerprint&&prior.cue===start&&prior.offset)}));
+   setMessage(null);
+  }catch{if(generation===auditionGeneration.current){stopComparison();setAuditionEvidence(null);setMessage("This comparison did not start. Check the offset, playhead or saved loop and try again.");}}
+  finally{if(generation===auditionGeneration.current){auditionPending.current=false;setBusy(false);}}
  };
  const request=async(operation:"refine-preview"|"refine-apply")=>{
   if(disabled||busy||!validDelta)return;
@@ -104,7 +115,8 @@ export function FittedVocalRefinement({remixId,version,clipId,disabled,onApplied
   {isDraftSlice&&<button type="button" className="button secondary" disabled={disabled||busy||!validDelta} onClick={()=>void suggest()}>Suggest rhythmic cleanup</button>}
   <button type="button" className="button secondary" disabled={disabled||busy||!validDelta} onClick={()=>void request("refine-preview")}>Check offset</button>
   {proposal&&validProposal(proposal,clipId,version,delta)&&<span role="status">{(proposal.oldStartMs/1000).toFixed(3)}s → {(proposal.newStartMs/1000).toFixed(3)}s. Other clips remain unchanged. A reversible version will be saved.{suggestionReceipt?" Your approval of this suggestion will be saved in the version.":""}</span>}
-  {proposal&&proposal.previewLocalTempoMap&&onAudition&&<div className="clip-edit-row"><button type="button" className="button secondary" disabled={disabled||busy} onClick={()=>audition("original")}>Hear original</button><button type="button" className="button secondary" disabled={disabled||busy} onClick={()=>audition("offset")}>Hear checked offset</button>{auditionMode&&<><button type="button" className="button secondary" onClick={stopComparison}>Stop comparison</button><span role="status">{auditionMode==="offset"?"Unsaved offset preview":"Original arrangement preview"}. Both start at the same playhead; nothing is saved.</span></>}</div>}
+  {proposal&&proposal.previewLocalTempoMap&&onAudition&&<div className="clip-edit-row"><button type="button" className="button secondary" disabled={disabled||busy} onClick={()=>void audition("original")}>Hear original</button><button type="button" className="button secondary" disabled={disabled||busy} onClick={()=>void audition("offset")}>Hear checked offset</button>{(auditionMode||auditionPending.current)&&<><button type="button" className="button secondary" onClick={stopComparison}>Stop comparison</button><span role="status">{auditionPending.current?"Starting comparison preview":auditionMode==="offset"?"Unsaved offset preview":"Original arrangement preview"}. Both start at the same playhead; nothing is saved.</span></>}</div>}
+  <VocalDraftPreference remixId={remixId} version={version} clipId={clipId} proposal={proposal&&validProposal(proposal,clipId,version,delta)?proposal:null} evidence={auditionEvidence} suggestionReceipt={suggestionReceipt} disabled={disabled||busy}/>
   {proposal?.edgeContextWarning&&<span role="alert">{proposal.edgeContextWarning==="nearby-vocal-activity"?"Nearby vocal activity occurs on both sides of this cut. It may split a syllable. Listen to the checked offset before deliberately applying it.":"The wider vocal context could not be verified. Listen to the checked offset before deliberately applying it."}</span>}
   {proposal&&<button type="button" className="button" disabled={disabled||busy||!validProposal(proposal,clipId,version,delta)} onClick={()=>void request("refine-apply")}>{proposal.edgeContextWarning?"Apply offset anyway":"Apply offset"}</button>}
   {proposal&&<button type="button" className="button secondary" disabled={busy} onClick={()=>{stopComparison();setProposal(null);setSuggestionReceipt(null);}}>Cancel</button>}

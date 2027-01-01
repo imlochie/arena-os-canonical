@@ -28,3 +28,13 @@ test("stale, tampered source and changed prepared geometry cannot preview",()=>{
  assert.equal(checkedOffsetAudition(state,{...proposal,previewLocalTempoMap:{...map,preparedRole:{...map.preparedRole!,timelineStartFrame:23991}}},"offset"),null);
  assert.equal(checkedOffsetAudition(state,{...proposal,previewLocalTempoMap:undefined},"original"),null);
 });
+
+test("comparison cue must reach both non-muted vocal placements inside the saved loop",()=>{
+ const {state,proposal}=fixture();const audible={...state,masterVolume:1,loopStartMs:0,loopEndMs:null,tracks:state.tracks.map(t=>({...t,muted:false,volume:1,solo:false,clips:t.clips.map(c=>({...c,gain:1}))}))};
+ assert(checkedOffsetAudition(audible,proposal,"original",0));
+ assert(checkedOffsetAudition(audible,proposal,"offset",0));
+ assert.equal(checkedOffsetAudition(audible,proposal,"offset",4520),null);
+ assert.equal(checkedOffsetAudition({...audible,loopEndMs:520},proposal,"original",100),null);
+ assert.equal(checkedOffsetAudition({...audible,loopEndMs:520},proposal,"offset",100),null);
+ assert(checkedOffsetAudition({...audible,loopEndMs:600},proposal,"offset",100));
+});

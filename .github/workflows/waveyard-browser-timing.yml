@@ -167,6 +167,12 @@ jobs:
           # native baseline; never treat WebKit's naturally split opening as
           # a clean baseline for an injected-fault assertion.
           failed=0
+          echo "::group::vocal-draft-private-preference"
+          if ! WAVEYARD_PREFERENCE_BROWSER_ENGINE=firefox node scripts/waveyard-vocal-draft-preference-browser.mjs; then
+            echo "::error::Generated explicit draft A/B preference acceptance failed."
+            failed=1
+          fi
+          echo "::endgroup::"
           echo "::group::marked-studio-peak-output"
           if ! node scripts/waveyard-marked-studio-peak-browser.mjs; then
             echo "::error::Marked Studio shared peak/latency acceptance failed."

@@ -127,6 +127,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-instrument-render-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/full-length-instrument-fit.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-bank-comparison.test.ts \
+            ../lib/arena/src/lib/waveyard/measure/raw-bank-streaming.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-high-bank-fidelity.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-rhythm-source-budget.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-physical-rate.test.ts \
@@ -257,6 +258,8 @@ jobs:
           tsx="$PWD/scripts/node_modules/.bin/tsx"
           cd "artifacts/api-server/src/imported/waveyard/projects/[id]/mashup"
           "$tsx" --test instant-mix-cache.test.ts || exit 1
+          "$tsx" --test --test-reporter=tap raw-bank-audit.test.ts 2>&1 | tee "$evidence/raw-bank-audit.txt" || exit 1
+          grep -qE "^# fail 0$" "$evidence/raw-bank-audit.txt" || exit 1
           "$tsx" --test --test-reporter=tap "$GITHUB_WORKSPACE/lib/arena/src/lib/waveyard/studio/prepared-timing-persistence.test.ts" "$GITHUB_WORKSPACE/artifacts/api-server/src/imported/assets/prepared-role-range-cache.test.ts" 2>&1 | tee "$evidence/prepared-repeat-offset.txt" || exit 1
           grep -qE "^# fail 0$" "$evidence/prepared-repeat-offset.txt" || exit 1
           # Independent exact backing source-range/reopen/export numerical control.

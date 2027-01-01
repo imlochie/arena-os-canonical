@@ -23,7 +23,7 @@ import {chooseNativeBackingRepeatCue,manualBackingRepeatCueFrames,validateNative
 import type {NativeBackingRepeatActivity,NativeBackingRepeatCueRecommendation} from "@workspace/arena/lib/waveyard/studio/native-backing-repeat-cue";
 import {manualVocalCueFrames,validateNativeManualVocalCue} from "@workspace/arena/lib/waveyard/studio/native-manual-vocal-cue";
 import {verifyNativeDeepPhysicalRatePlan} from "@workspace/arena/lib/waveyard/studio/native-deep-physical-rate-geometry";
-import {compareNativeRhythmBanks,validNativeRawBankReconstruction,type NativeRhythmBankComparison} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
+import {compareNativeRhythmBanks,validNativeRawBankReconstruction,type NativeRhythmBankComparison,type NativeRawBankReconstruction} from "@workspace/arena/lib/waveyard/studio/native-rhythm-bank-comparison";
 import {validateVocalGrooveOpening} from "@workspace/arena/lib/waveyard/studio/native-vocal-groove-opening-geometry";
 import {validateNativeLocalVocalPlan} from "@workspace/arena/lib/waveyard/studio/native-local-vocal-geometry";
 import {VOCAL_INTENSITY_CLOCK_MODE,validateNativeVocalIntensityPlan} from "@workspace/arena/lib/waveyard/studio/native-vocal-intensity-geometry";
@@ -43,7 +43,7 @@ import {validateNativeVocalLoopTiming} from "@workspace/arena/lib/waveyard/studi
 const ROLE_NAMES=["drums","bass","other"] as const;
 export type NativeRoleChoice = "vocal-drums"|"vocal-bass"|"vocal-other"|"vocal-drums-bass"|"vocal-drums-other"|"vocal-bass-other"|"bed-vocal"|"bed-vocal-drums"|"bed-vocal-deep";
 export type NativeAuditionBank={sourceId:string;kind:"four"|"deep"|"unsupported";roles:readonly string[];fingerprint:string|null;jobId?:string};
-export type NativeAuditionBankOption=NativeAuditionBank&{jobId:string;model:string|null};
+export type NativeAuditionBankOption=NativeAuditionBank&{jobId:string;model:string|null;sourceChecksumSha256?:string};
 export type NativeBankSelection={nativeVocalBankJobId?:string;nativeBedBankJobId?:string};
 export type NativeAuditionBanks={vocal:NativeAuditionBank;bed:NativeAuditionBank;nativeBankFingerprint:string|null;vocalOptions?:readonly NativeAuditionBankOption[];bedOptions?:readonly NativeAuditionBankOption[]};
 const jobId=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
@@ -511,6 +511,22 @@ export function nativeRhythmAuditSelection(banks:NativeAuditionBanks|null,target
  const next={...banks,[target.side]:target.alternate};
  if(!jobId(next.vocal.jobId)||!jobId(next.bed.jobId))return null;
  return {nativeVocalBankJobId:next.vocal.jobId,nativeBedBankJobId:next.bed.jobId};
+}
+
+export type NativeRawBankAuditReply={jobId:string;fingerprint:string;captureScope:"verified-stored-audio-snapshot-v1";reconstruction:NativeRawBankReconstruction;rawBankPeak:number;overRangeSamples:number};
+export function canAuditRawBank(bank:NativeAuditionBankOption){
+ return bankMatches(bank,bank.sourceId)&&jobId(bank.jobId)&&hash(bank.sourceChecksumSha256)&&
+  (bank.kind==="four"&&["stems_4","deep_4s"].includes(bank.model??"")||bank.kind==="deep"&&bank.model==="deep_6s");
+}
+export async function getNativeRawBankAudit(url:string,bank:NativeAuditionBankOption,request:typeof fetch,signal:AbortSignal):Promise<NativeRawBankAuditReply>{
+ if(!canAuditRawBank(bank))throw Error("Select an exact complete stock bank.");
+ const response=await request(url,{method:"POST",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({action:"native-raw-bank-audit",sourceAssetId:bank.sourceId,rawBankJobId:bank.jobId,rawBankFingerprint:bank.fingerprint,rawBankSourceChecksumSha256:bank.sourceChecksumSha256})});
+ await requireAuditionReply(response,"Could not measure source reconstruction.");
+ const v=await response.json() as NativeRawBankAuditReply;
+ if(!v||v.captureScope!=="verified-stored-audio-snapshot-v1"||v.jobId!==bank.jobId||v.fingerprint!==bank.fingerprint||!validNativeRawBankReconstruction(v.reconstruction,bank.sourceId,bank.sourceChecksumSha256!,bank,44100*900)||
+   !Number.isFinite(v.rawBankPeak)||v.rawBankPeak<0||v.rawBankPeak>bank.roles.length||!Number.isSafeInteger(v.overRangeSamples)||v.overRangeSamples<0||v.overRangeSamples>v.reconstruction.frames*2||
+   (v.rawBankPeak>1)!==(v.overRangeSamples>0))throw Error("The measure did not match the selected source and bank.");
+ return v;
 }
 
 export async function getNativeRhythmBankAudit(url:string,sourceId:string,a:NativeAuditionBankOption,b:NativeAuditionBankOption,request:typeof fetch,signal:AbortSignal){

@@ -26,3 +26,18 @@ export function translateVerifiedClipTempoMap(input:{
  const translated=parsePersistedClipTempoMap({...map,timelineStartMs:after.timelineStartMs,...(preparedRole?{preparedRole}:{})});
  return translated&&clipTempoMapMatches(translated,after)?translated:null;
 }
+
+/** The initial comparison window must actually reach the selected vocal in
+ * both placements. A scheduler starting a backing-only cue is insufficient.
+ * Preserve the user's saved loop; abstain if its end excludes either voice. */
+export function checkedVocalComparisonWindow(cueMs:number,original:{start:number;end:number},candidate:{start:number;end:number},loopStartMs:number,loopEndMs:number|null):boolean{
+ if(!Number.isSafeInteger(cueMs)||cueMs<0||!Number.isFinite(loopStartMs)||loopStartMs<0||
+  ![original.start,original.end,candidate.start,candidate.end].every(Number.isSafeInteger)||
+  original.start<0||candidate.start<0||original.end<=original.start||candidate.end<=candidate.start)return false;
+ const cue=Math.round(cueMs*44.1);
+ if(cue>=Math.min(original.end,candidate.end))return false;
+ if(loopEndMs===null)return true;
+ if(!Number.isFinite(loopEndMs)||loopEndMs<=loopStartMs||cueMs>=loopEndMs)return false;
+ const end=Math.round(loopEndMs*44.1);
+ return Math.max(cue,original.start)<Math.min(end,original.end)&&Math.max(cue,candidate.start)<Math.min(end,candidate.end);
+}

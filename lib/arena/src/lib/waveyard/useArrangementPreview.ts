@@ -1305,7 +1305,7 @@ export function useArrangementPreview(
     raf.current = requestAnimationFrame(tick);
   }, [failPreview, onPosition, pause, prepareSegmentWindow, schedule, supplementalAssets]);
 
-  const play = useCallback(async (state: PreviewState, fromMs: number) => {
+  const play = useCallback(async (state: PreviewState, fromMs: number, onScheduled?:()=>void) => {
     const generation = ++playbackGeneration.current;
     pendingStartMs.current = fromMs;
     currentState.current = state;
@@ -1321,6 +1321,7 @@ export function useArrangementPreview(
       if (!didSchedule || generation !== playbackGeneration.current) return;
       setPlaying(true);
       startClock(generation);
+      onScheduled?.();
     } catch (cause) {
       const blocked = typeof cause === "object" && cause !== null && "name" in cause && cause.name === "NotAllowedError";
       failPreview(

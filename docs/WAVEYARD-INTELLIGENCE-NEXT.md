@@ -138,3 +138,32 @@ role-pair controls give one strong original-Instruments comparison and
 three abstentions. These are measured relative alternatives, not listening
 approval. Continue testing full-arrangement section changes and explicit
 alternatives on held-out authorized recordings.
+
+### Explicit draft listening preferences (local evidence, not training)
+
+The existing checked fitted-vocal offset comparison is an editable draft audition,
+not an implicit vote. An optional preference is available only after the
+original and checked offset have each started from the same cue. The initial
+audition window must reach both selected vocal placements inside any saved loop;
+the loop and arrangement remain unchanged. Select original,
+checked offset or neither, optionally with a fixed timing/pocket,
+breathing/phrasing, ending or other reason. Applying an offset, saving a project,
+playing a mix, or abandoning a preview never creates a preference.
+
+The separate owner-only preference endpoint accepts the protected packaged
+desktop loopback or a verified passkey session, not development or internal
+bearer identity. It locks current project, remix, original source and selected
+stem rows during the checked write. It rechecks the current saved version,
+exact proposal fingerprint, source/stem identities and checked original/candidate
+maps. It records one revisable judgment per comparison and cue, using map hashes
+and small structured metadata rather than audio, pitch analysis, lyrics or text.
+A stale comparison cannot be recorded against a different arrangement. Users
+can inspect recent judgments and delete individual records independently of the
+arrangement; removing the associated remix/project/source/version also removes
+its dependent metadata. The general Arena privacy wipe is a different feature.
+
+This is self-reported preference evidence, not proof the person heard every note,
+nor a musical compatibility label. No learning model, ranking, automatic stem
+selection, audio transformation, preview, export or playback decision consumes it.
+Later generalization requires distinct matched judgments and explicit evaluation;
+a saved version alone is not a positive label.

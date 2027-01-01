@@ -69,7 +69,8 @@ import {
   stemAssets,
 } from "@workspace/db/waveyardSchema";
 import { requireProjectRole, requireUser } from "@workspace/arena/lib/waveyard/local-context";
-import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
+import { checksumFile, MAX_UPLOAD_BYTES } from "@workspace/arena/lib/waveyard/audio";
+import { measureStoredNativeRawBank, RAW_BANK_CAPTURE_SCOPE } from "@workspace/arena/lib/waveyard/measure/raw-bank-streaming";
 import { planNativeRoleClock, fusedNativeBassPlan, NATIVE_ROLES, NATIVE_DEEP_ROLES, type NativePhysicalRole, type NativeRoleClock, type NativeRoleClockPlan, type NativeRole } from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {measureSelectedVocalFrequency,createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
@@ -337,6 +338,9 @@ type MashupBody = {
   nativeBankFingerprint?: unknown;
   nativeVocalBankJobId?: unknown;
   nativeBedBankJobId?: unknown;
+  rawBankJobId?: unknown;
+  rawBankFingerprint?: unknown;
+  rawBankSourceChecksumSha256?: unknown;
   auditBankJobIds?: unknown;
   auditBankFingerprints?: unknown;
   /**
@@ -639,7 +643,7 @@ async function listNativeAuditionBanks(projectId:string,sourceId:string) {
     inArray(stemAssets.separationJobId,current.map(job=>job.id))));
   return current.flatMap(job=>{
     const bank=describeNativeAuditionBank(sourceId,{info:{source:"separated",separationJobId:job.id},allStems:nativePhysicalBankRows(sourceId,job,rows.filter(row=>row.separationJobId===job.id))});
-    return bank.fingerprint&&bank.jobId?[{...bank,jobId:bank.jobId,model:job.model}]:[];
+    return bank.fingerprint&&bank.jobId?[{...bank,jobId:bank.jobId,model:job.model,sourceChecksumSha256:source.checksumSha256}]:[];
   });
 }
 
@@ -1820,8 +1824,10 @@ async function ordinaryDeepPhysicalRate(input:{
  return proof?{proof,lead:lead.clock,donor:donor.clock}:undefined;
 }
 
+let rawBankAuditActive=false;
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const tempDir = join(tmpdir(), `arena-mashup-${randomUUID()}`);
+  let tempDirCleaned=false;
   try {
     const user = await requireUser();
     const { id: projectId } = await params;
@@ -1849,6 +1855,54 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       (action!=="native-banks" && (body.nativeLeadSourceId===undefined||typeof body.nativeBankFingerprint!=="string"||!["plan","render","save"].includes(action)))))
       return Response.json({error:"Explicit native banks require valid job IDs and a verified native bank fingerprint."},{status:422});
     const vocalJobId=body.nativeVocalBankJobId as string|undefined, bedJobId=body.nativeBedBankJobId as string|undefined;
+    if(action==="native-raw-bank-audit"){
+      const sourceId=typeof body.sourceAssetId==="string"?body.sourceAssetId:"";
+      const jobId=body.rawBankJobId,fingerprint=body.rawBankFingerprint,sourceChecksum=body.rawBankSourceChecksumSha256;
+      if(!isUuid(sourceId)||typeof jobId!=="string"||!isUuid(jobId)||typeof fingerprint!=="string"||!/^[a-f0-9]{64}$/.test(fingerprint)||typeof sourceChecksum!=="string"||!/^[a-f0-9]{64}$/.test(sourceChecksum))
+        return Response.json({error:"Select one exact complete stock bank."},{status:422});
+      await requireProjectRole(user.id,projectId,"owner");
+      const [source]=await db.select({storageKey:sourceAssets.storageKey,checksumSha256:sourceAssets.checksumSha256}).from(sourceAssets)
+        .where(and(eq(sourceAssets.id,sourceId),eq(sourceAssets.projectId,projectId))).limit(1);
+      if(!source)return Response.json({error:"Source unavailable in this project."},{status:404});
+      const current=async()=> (await listNativeAuditionBanks(projectId,sourceId)).find(o=>o.jobId===jobId&&o.fingerprint===fingerprint&&o.sourceChecksumSha256===sourceChecksum&&
+        (o.kind==="four"&&["stems_4","deep_4s"].includes(o.model)||o.kind==="deep"&&o.model==="deep_6s"));
+      const option=source.checksumSha256===sourceChecksum?await current():undefined;
+      if(!option)return Response.json({error:"The selected complete stock bank changed."},{status:409});
+      const loaded=await findBedSource(projectId,sourceId,jobId);
+      const description=describeNativeAuditionBank(sourceId,loaded);
+      if(description.jobId!==jobId||description.fingerprint!==fingerprint||description.kind!==option.kind)return Response.json({error:"The selected bank changed."},{status:409});
+      const roles=option.kind==="deep"?NATIVE_DEEP_ROLES:NATIVE_ROLES;
+      const bindings=(bank:BedSource)=>roles.map(role=>{
+        const r=bank.allStems.find(s=>s.stemType===role);
+        return r?{role,id:r.id,storageKey:r.storageKey,checksumSha256:r.checksumSha256,sourceAssetId:r.sourceAssetId,separationJobId:r.separationJobId,sampleRate:r.sampleRate,channels:r.channels,format:r.format,codec:r.codec}:null;
+      });
+      const inputs=bindings(loaded);
+      if(inputs.some(r=>!r))return Response.json({error:"The complete selected role bank changed."},{status:409});
+      if(rawBankAuditActive)return Response.json({error:"Another source reconstruction measurement is in progress."},{status:409});
+      rawBankAuditActive=true;
+      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(120000)]);
+      try{
+        await mkdir(tempDir,{recursive:true});
+        const report=await measureStoredNativeRawBank({storage:getStorage(),source,roles:inputs.flatMap(r=>r?[r]:[]),identity:{sourceId,sourceChecksumSha256:sourceChecksum,bankFingerprint:fingerprint,model:option.model},tempDir,signal,maxSourceBytes:MAX_UPLOAD_BYTES}).catch(()=>null);
+        await rm(tempDir,{recursive:true,force:true});tempDirCleaned=true;
+        if(!report)return Response.json({error:"Exact full-source reconstruction could not be verified. Supports PCM WAV, FLAC, MP3, Ogg, AAC and AIFF up to 15 minutes, with sufficient temporary storage."},{status:422});
+        signal.throwIfAborted();
+        const latest=await current();
+        const [latestSource]=await db.select({storageKey:sourceAssets.storageKey,checksumSha256:sourceAssets.checksumSha256}).from(sourceAssets)
+          .where(and(eq(sourceAssets.id,sourceId),eq(sourceAssets.projectId,projectId))).limit(1);
+        const latestBank=await findBedSource(projectId,sourceId,jobId);
+        const latestDescription=describeNativeAuditionBank(sourceId,latestBank);
+        if(!latest||latest.model!==option.model||latest.kind!==option.kind||latestSource?.checksumSha256!==sourceChecksum||latestSource.storageKey!==source.storageKey||
+          latestDescription.jobId!==jobId||latestDescription.fingerprint!==fingerprint||JSON.stringify(bindings(latestBank))!==JSON.stringify(inputs))
+          return Response.json({error:"The selected source or bank changed during the measurement."},{status:409});
+        // Authorize again immediately before returning captured numeric data.
+        const latestUser=await requireUser();
+        if(latestUser.id!==user.id)return Response.json({error:"Owner changed during the measurement."},{status:403});
+        await requireProjectRole(latestUser.id,projectId,"owner");
+        signal.throwIfAborted();
+        return Response.json({jobId,fingerprint,captureScope:RAW_BANK_CAPTURE_SCOPE,...report},{headers:{"cache-control":"no-store"}});
+      }finally{rawBankAuditActive=false;}
+    }
     if(action==="native-vocal-bank-audit"||action==="native-rhythm-bank-audit"||action==="native-percussion-bank-repair"){
       const percussionRepair=action==="native-percussion-bank-repair";
       const rhythmAudit=action==="native-rhythm-bank-audit";
@@ -4649,7 +4703,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     console.error("mashup route failed", error);
     return Response.json({ error: "The mashup could not be produced." }, { status: 500 });
   } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    if(!tempDirCleaned)await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

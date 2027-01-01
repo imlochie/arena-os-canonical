@@ -10,7 +10,7 @@
  * from "@/db/waveyardSchema" directly. drizzle.config.ts points at both files.
  */
 import { sql, type SQL } from "drizzle-orm";
-import { boolean, doublePrecision, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { boolean, check, doublePrecision, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -825,6 +825,42 @@ export const remixVersions = pgTable("remix_versions", {
   snapshot: text("snapshot").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index("remix_versions_session_id_idx").on(table.remixSessionId)]);
+
+// Private explicit listening judgments, separate from arrangement versions.
+export const vocalDraftPreferences = pgTable("vocal_draft_preferences", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  ownerId: uuid("owner_id").notNull(),
+  projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  remixSessionId: uuid("remix_session_id").notNull().references(() => remixSessions.id, { onDelete: "cascade" }),
+  remixVersionId: uuid("remix_version_id").notNull().references(() => remixVersions.id, { onDelete: "cascade" }),
+  arrangementVersion: integer("arrangement_version").notNull(),
+  clipId: uuid("clip_id").notNull(),
+  sourceAssetId: uuid("source_asset_id").notNull().references(() => sourceAssets.id, { onDelete: "cascade" }),
+  stemAssetId: uuid("stem_asset_id").notNull().references(() => stemAssets.id, { onDelete: "cascade" }),
+  sourceChecksumSha256: text("source_checksum_sha256").notNull(),
+  stemChecksumSha256: text("stem_checksum_sha256").notNull(),
+  proposalFingerprint: text("proposal_fingerprint").notNull(),
+  originalMapSha256: text("original_map_sha256").notNull(),
+  candidateMapSha256: text("candidate_map_sha256").notNull(),
+  oldStartMs: integer("old_start_ms").notNull(),
+  newStartMs: integer("new_start_ms").notNull(),
+  durationMs: integer("duration_ms").notNull(),
+  auditionStartMs: integer("audition_start_ms").notNull(),
+  preference: text("preference").notNull(),
+  reason: text("reason"),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("vocal_draft_preferences_scope_unique").on(table.ownerId, table.remixSessionId, table.proposalFingerprint, table.auditionStartMs),
+  index("vocal_draft_preferences_owner_remix_idx").on(table.ownerId, table.remixSessionId),
+  check("vocal_draft_preferences_arrangement_version_check", sql`${table.arrangementVersion} >= 1`),
+  check("vocal_draft_preferences_old_start_ms_check", sql`${table.oldStartMs} >= 0`),
+  check("vocal_draft_preferences_new_start_ms_check", sql`${table.newStartMs} >= 0`),
+  check("vocal_draft_preferences_duration_ms_check", sql`${table.durationMs} > 0`),
+  check("vocal_draft_preferences_audition_start_ms_check", sql`${table.auditionStartMs} >= 0`),
+  check("vocal_draft_preferences_preference_check", sql`${table.preference} IN ('original','offset','neither')`),
+  check("vocal_draft_preferences_reason_check", sql`${table.reason} IN ('timing-pocket','breathing-phrasing','ending','other')`),
+
+]);
 
 // An export request is immutable provenance over a named persisted remix
 // version. The worker is the only process allowed to render its output.

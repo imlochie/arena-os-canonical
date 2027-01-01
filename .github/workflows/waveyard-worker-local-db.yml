@@ -154,6 +154,7 @@ jobs:
             "../lib/arena/src/lib/waveyard/studio/mashup-db-acceptance.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-bank-route.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-edge-route-candidate.test.ts"
+            "../lib/arena/src/lib/waveyard/studio/vocal-draft-preference-route.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-prepared-vocal-split.test.ts"
           )
           failed=0
@@ -231,6 +232,7 @@ jobs:
           for draft in \
             lib_arena_src_lib_waveyard_studio_draft-bank-route.test.ts.txt \
             lib_arena_src_lib_waveyard_studio_draft-edge-route-candidate.test.ts.txt \
+            lib_arena_src_lib_waveyard_studio_vocal-draft-preference-route.test.ts.txt \
             lib_arena_src_lib_waveyard_studio_draft-prepared-vocal-split.test.ts.txt; do
             if ! grep -Eq '^# pass [1-9][0-9]*$' "$evidence/$draft" ||
                ! grep -Eq '^# fail 0$' "$evidence/$draft" ||

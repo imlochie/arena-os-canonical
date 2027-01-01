@@ -1,5 +1,5 @@
 import {parsePersistedClipTempoMap,type PersistedClipTempoMap} from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
-import {translateVerifiedClipTempoMap} from "@workspace/arena/lib/waveyard/studio/draft-tempo-map-translation";
+import {translateVerifiedClipTempoMap,checkedVocalComparisonWindow} from "@workspace/arena/lib/waveyard/studio/draft-tempo-map-translation";
 import {parseInstantMixContract} from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
 import type {Remix} from "./types";
 
@@ -8,7 +8,7 @@ export type CheckedOffsetProposal={fingerprint:string;expectedVersion:number;cli
 /** Build only a transient preview state. The server's checked move is compared
  * to a fresh local translation of the exact saved map. Never update the
  * actual arrangement or its revision, and never fetch a new prepared source. */
-export function checkedOffsetAudition(state:Remix,proposal:CheckedOffsetProposal,mode:"original"|"offset"):Remix|null{
+export function checkedOffsetAudition(state:Remix,proposal:CheckedOffsetProposal,mode:"original"|"offset",cueMs?:number):Remix|null{
  if(state.version!==proposal.expectedVersion||! /^[a-f0-9]{64}$/.test(proposal.fingerprint)||
  !Number.isSafeInteger(proposal.timelineDeltaMs)||Math.abs(proposal.timelineDeltaMs)<10||
  proposal.newStartMs!==proposal.oldStartMs+proposal.timelineDeltaMs||state.automation.length)return null;
@@ -22,6 +22,12 @@ export function checkedOffsetAudition(state:Remix,proposal:CheckedOffsetProposal
   timelineStartMs:clip.timelineStartMs,durationMs:clip.durationMs,sourceOffsetMs:clip.sourceOffsetMs,sessionTempoBpm:state.tempoBpm,stemDurationMs:map.preparedRole.sourceFrames/44.1,stemDurationIsRounded:false};
  const translated=translateVerifiedClipTempoMap({map,before,after:{...before,timelineStartMs:proposal.newStartMs},approvedTimelineDeltaMs:proposal.timelineDeltaMs,maximumApprovedMoveMs:map.preparedRole.draftSlice?5000:150});
  if(!translated||JSON.stringify(translated)!==JSON.stringify(preview))return null;
+ if(cueMs!==undefined){
+  const a=map.preparedRole,b=translated.preparedRole;
+  if(!b||!checkedVocalComparisonWindow(cueMs,{start:a.timelineStartFrame,end:a.timelineStartFrame+a.clipFrames},{start:b.timelineStartFrame,end:b.timelineStartFrame+b.clipFrames},state.loopStartMs,state.loopEndMs)||
+   track.muted||track.volume<=0||clip.gain<=0||state.masterVolume<=0||state.tracks.some(t=>t.solo)&&!track.solo)return null;
+ }
+
  if(mode==="original")return state;
  return {...state,tracks:state.tracks.map(t=>t.id!==track.id?t:{...t,clips:t.clips.map(c=>c.id!==clip.id?c:{...c,timelineStartMs:proposal.newStartMs,localTempoMap:translated})})};
 }

@@ -5060,24 +5060,80 @@ try {
         console.error(`TIMING_SETUP_PLAY_STATE ${scenarioLabel} ${JSON.stringify(state)}`);
         throw error;
       }
-      await deck.getByTestId("open-live-swap-vocals").click();
-      const candidate = deck.getByTestId(`live-swap-candidate-vocals-${scenario.donorId}`);
-      await candidate.waitFor();
-      // These calibration tones deliberately have no musical phrase evidence.
-      // Measure the real explicit Apply action, not a refused auto-fit click.
-      // Session-controls separately proves the automatic refusal and review.
-      if (scenario.name === "nativeTempo" && scenario.sampleIndex === 1) {
-        await candidate.click(); // Unverified automatic entry must open review with no saved swap.
-      } else {
-        await deck.getByTestId(`compare-vocal-entries-${scenario.donorId}`).click();
-      }
+      // Observe only generated fixture categories before the timed Apply.
+      // Keep the actual click and strict review wait unchanged. A failure
+      // reports bounded scalar evidence, never URLs or raw page/response text.
+      const donorReviewRangeBaseline=assetRequestTrace.length;
+      await page.evaluate(({donorId})=>{
+        const begin=performance.now(), events=[], transitions=[], recent=[];
+        const ids={open:"open-live-swap-vocals",candidate:`live-swap-candidate-vocals-${donorId}`,compare:`compare-vocal-entries-${donorId}`,review:"vocal-entry-alternatives",slider:"staged-donor-entry-slider"};
+        const get=key=>document.querySelector('[data-testid="'+ids[key]+'"]');
+        const finite=value=>Number.isFinite(value)?value:null;
+        const sample=()=>{
+          const root=document.querySelector('[data-role="current"]');
+          const play=document.querySelector('[data-testid="session-play"]');
+          const native=root?.querySelector('[data-testid="native-pcm-status"]');
+          const probe=window.audioProbe;
+          const matches=pattern=>[...document.querySelectorAll('[role="status"],[role="alert"]')].some(n=>pattern.test(n.textContent??""));
+          return {ms:Math.round(performance.now()-begin),open:get("open")?.getAttribute("aria-expanded")??null,
+            candidate:!!get("candidate"),candidateDisabled:get("candidate")?.disabled??null,review:!!get("review"),slider:!!get("slider"),
+            pressed:play?.getAttribute("aria-pressed")??null,busy:play?.getAttribute("aria-busy")??null,
+            clock:native?.getAttribute("data-clock")??null,cue:finite(Number(root?.querySelector('input[data-testid^="seek-deck-"]')?.value)),
+            source:(root?[...root.querySelectorAll("audio")]:[]).slice(0,6).map(a=>({role:a.getAttribute("data-waveyard-asset-url")?.split("-").at(-1)?.match(/^(vocals|drums|bass|other|guitar|piano)$/)?.[0]??null,paused:a.paused,ready:a.readyState,time:finite(a.currentTime),error:a.error?.code??null})),
+            contexts:(probe?.contexts??[]).slice(-3).map(c=>({state:c.state,time:finite(c.currentTime)})),
+            categories:{cancelled:matches(/Pending stem changes cancelled/),recovered:matches(/Recovered from native stem clock disagreement/),
+              unverifiedEntry:matches(/No source-verified vocal entry match|No verified entry match/),patternError:matches(/string did not match the expected pattern/i),
+              missingEvidence:matches(/Detailed donor evidence could not be loaded/)}
+          };
+        };
+        let signature="";
+        const record=()=>{
+          const row=sample();
+          const key=JSON.stringify([row.open,row.candidate,row.candidateDisabled,row.review,row.slider,row.pressed,row.busy,row.clock,row.categories,row.source.map(x=>[x.role,x.paused,x.ready,x.error]),row.contexts.map(c=>c.state)]);
+          if(key!==signature){signature=key;if(transitions.length<24)transitions.push(row);}
+          recent.push(row);if(recent.length>8)recent.shift();
+        };
+        const event=e=>{
+          const actual=e.target instanceof Element?e.target.closest("[data-testid]")?.getAttribute("data-testid"):null;
+          const target=Object.keys(ids).find(k=>ids[k]===actual)??"other";
+          if(events.length<16)events.push({event:e.type,target,trusted:e.isTrusted,state:sample()});
+        };
+        document.addEventListener("pointerdown",event,true);document.addEventListener("click",event,true);
+        record();const timer=setInterval(record,100);
+        window.__donorReviewTrace={finish(){
+          clearInterval(timer);document.removeEventListener("pointerdown",event,true);document.removeEventListener("click",event,true);record();
+          const api=(window.audioProbe?.apiResponses??[]).slice(-16).map(r=>{
+            let kind="other";try{const path=new URL(r.url,location.origin).pathname;
+              if(/\/swaps$/.test(path))kind="swap";else if(/\/library\/tracks\//.test(path))kind="donorDetail";else if(/\/library\/sessions\//.test(path))kind="session";else if(/\/api\/assets\//.test(path))kind="asset";
+            }catch{}
+            return {kind,status:Number.isInteger(r.status)?r.status:null,failed:!!r.failure};
+          });
+          delete window.__donorReviewTrace;
+          return {events,transitions,recent,api};
+        }};
+      },{donorId:scenario.donorId});
       const manualEntry = deck.getByTestId("staged-donor-entry-slider");
-      try { await manualEntry.waitFor({ timeout: 15_000 }); } catch (error) {
-        const review = await page.getByTestId("vocal-entry-alternatives").allTextContents().catch(() => []);
-        const visible = await page.getByRole("status").allTextContents().catch(() => []);
-        console.error("TIMING_MANUAL_REVIEW", scenarioLabel, JSON.stringify({review,visible,swaps:session.swaps.length}));
+      try {
+        await deck.getByTestId("open-live-swap-vocals").click();
+        const candidate = deck.getByTestId(`live-swap-candidate-vocals-${scenario.donorId}`);
+        await candidate.waitFor();
+        // These calibration tones deliberately have no musical phrase evidence.
+        // Measure the real explicit Apply action, not a refused auto-fit click.
+        // Session-controls separately proves the automatic refusal and review.
+        if (scenario.name === "nativeTempo" && scenario.sampleIndex === 1) {
+          await candidate.click(); // Unverified automatic entry must open review with no saved swap.
+        } else {
+          await deck.getByTestId(`compare-vocal-entries-${scenario.donorId}`).click();
+        }
+        await manualEntry.waitFor({ timeout: 15_000 });
+      } catch (error) {
+        const trace=await page.evaluate(()=>window.__donorReviewTrace?.finish()).catch(()=>null);
+        const exact=assetRequestTrace.slice(donorReviewRangeBaseline).filter(r=>r.nativeExactRange);
+        console.error("TIMING_MANUAL_REVIEW", scenarioLabel, JSON.stringify({trace,swaps:session.swaps.length,
+          currentRecipient:session.currentSessionTrackId==="a",savedCue:session.positionSeconds,exactRangeCount:exact.length}));
         throw error;
       }
+      await page.evaluate(()=>window.__donorReviewTrace?.finish());
       await manualEntry.fill("0");
       assert.equal(Number(await manualEntry.inputValue()), 0);
       assert.equal(session.swaps.length, 0, "reviewing a tone must not save a swap");
@@ -5971,6 +6027,46 @@ try {
     await page.locator(".timeline-track").first().waitFor();
     const verifyBackgroundRecovery = async ({ retryButton, playingButton, message }) => {
       const contextCountBeforePlay = await page.evaluate(() => window.audioProbe.contexts.length);
+      // Generated Studio fixture only. Capture media call/promise/event
+      // chronology without recording URLs, stack strings, audio, or IDs.
+      // Preserve the original browser promises and dispatch unchanged.
+      await page.evaluate(() => {
+        window.__studioReloadMediaTrace?.stop();
+        const proto=HTMLMediaElement.prototype, ids=new WeakMap(), entries=[], restore=[];
+        let serial=0, count=0, live=true;
+        const origin=performance.now(), finite=x=>Number.isFinite(x)?x:null;
+        const record=(element,event,caller=null)=>{
+          if(!live)return;
+          if(!ids.has(element))ids.set(element,++serial);
+          const row={seq:++count,ms:Math.round(performance.now()-origin),media:ids.get(element),event,caller,
+            connected:element.isConnected,paused:element.paused,ready:element.readyState,time:finite(element.currentTime),
+            src:!element.getAttribute("src")?"none":element.getAttribute("src").startsWith("blob:")?"blob":"asset"};
+          if(entries.length>=96)entries.splice(48,1);
+          entries.push(row);
+        };
+        const caller=()=>{const stack=String(new Error().stack??"");
+          return stack.includes("useStemTransport")?"stem-transport":stack.includes("useArrangementPreview")?"arrangement-preview":stack.includes("StudioCore")?"studio-core":"other";};
+        for(const method of ["play","pause","load"]){
+          const original=proto[method];
+          const wrapped=function(...args){
+            record(this,method+":call",caller());
+            let result;
+            try{result=original.apply(this,args);}catch(error){record(this,method+":throw");throw error;}
+            record(this,method+":return");
+            if(method==="play"&&result&&typeof result.then==="function")
+              result.then(()=>record(this,"play:fulfilled"),()=>record(this,"play:rejected"));
+            return result;
+          };
+          proto[method]=wrapped;restore.push(()=>{if(proto[method]===wrapped)proto[method]=original;});
+        }
+        for(const event of ["play","playing","pause","emptied","loadstart","abort","ended"]){
+          const listener=e=>{if(e.target instanceof HTMLMediaElement)record(e.target,event);};
+          document.addEventListener(event,listener,true);restore.push(()=>document.removeEventListener(event,listener,true));
+        }
+        window.__studioReloadMediaTrace={stop(){live=false;restore.forEach(f=>f());},
+          summary(){return {events:entries,total:count,displayed:[...document.querySelectorAll("audio")].slice(0,8).map(e=>ids.get(e)??null),
+            graphMedia:(window.audioProbe?.sources??[]).slice(0,16).map(s=>({media:ids.get(s.probeMediaElement??s.mediaElement)??null,connected:(s.probeMediaElement??s.mediaElement)?.isConnected??null,connections:s.probeConnections?.length??0}))};}};
+      });
       await page.getByRole("button", { name: retryButton, exact: true }).click();
       await page.getByRole("button", { name: playingButton, exact: true }).waitFor();
       const contextIndex = await waitForAudioContext(contextCountBeforePlay);
@@ -6029,7 +6125,7 @@ try {
               const pcm=new Float32Array(1024);meter.getFloatTimeDomainData(pcm);
               return {lane,gate:finite(gate.gain.value),rms:finite(Math.sqrt(pcm.reduce((sum,sample)=>sum+sample*sample,0)/pcm.length))};
             });
-            return {contextIndex,initialPosition,mode:retryButton,before,after:inspect(),sourceBuses};
+            return {contextIndex,initialPosition,mode:retryButton,before,after:inspect(),sourceBuses,mediaChronology:window.__studioReloadMediaTrace?.summary()??null};
           } finally {
             for (const {bus,meter,sink} of meters) {
               try { bus.disconnect(meter); meter.disconnect(); sink.disconnect(); } catch {}
@@ -6038,6 +6134,8 @@ try {
         },{contextIndex,initialPosition,playingButton,retryButton}).catch(()=>({diagnosticUnavailable:true,contextIndex,initialPosition,mode:retryButton}));
         console.error("STUDIO_POST_RELOAD_PROGRESS_FAILURE",JSON.stringify(diagnosis));
         throw error;
+      } finally {
+        await page.evaluate(()=>{window.__studioReloadMediaTrace?.stop();delete window.__studioReloadMediaTrace;}).catch(()=>{});
       }
       const interruptedPosition = await position();
 

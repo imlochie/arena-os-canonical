@@ -2,7 +2,7 @@ import {validSavedInitialProtectedVocalTiming} from "@workspace/arena/lib/waveya
 import {createHash,randomUUID} from "node:crypto";
 import {asc,desc,eq,inArray} from "drizzle-orm";
 import {db} from "@workspace/db";
-import {remixSessions,remixTracks,remixClips,remixVersions,remixAutomationPoints,sourceAssets,stemAssets,processingJobs} from "@workspace/db/waveyardSchema";
+import {remixSessions,remixTracks,remixClips,remixVersions,remixAutomationPoints,sourceAssets,stemAssets,processingJobs,vocalDraftPreferences} from "@workspace/db/waveyardSchema";
 import {buildVersionSnapshot} from "@workspace/arena/lib/waveyard/remix-versioning";
 import {parsePersistedClipTempoMap,clipTempoMapMatches,prepareWholeRoleSource,type ClipTempoMapIdentity,type PersistedClipTempoMap} from "@workspace/arena/lib/waveyard/studio/local-tempo-map";
 import {splitVerifiedPreparedVocalMap,findQuietPreparedVocalCut,measurePreparedCutQuietness,DRAFT_EXPOSED_EDGE_CONTEXT_FRAMES,measureDraftExposedEdgeActivity,draftSupportsAutomaticAffineSourceContext} from "@workspace/arena/lib/waveyard/studio/draft-prepared-vocal-split";
@@ -10,7 +10,7 @@ import {MAX_CLIPS_PER_TRACK} from "@workspace/arena/lib/waveyard/types";
 import {getStorage} from "@workspace/arena/lib/waveyard/storage";
 import {decodeWav16} from "@workspace/arena/lib/waveyard/mixer/synth";
 import {preparedRoleRanges,preparedRoleKey,PREPARED_MAX_BYTES,PREPARED_RAM_BYTES} from "../../../../assets/prepared-role-range-cache";
-import {translateVerifiedClipTempoMap} from "@workspace/arena/lib/waveyard/studio/draft-tempo-map-translation";
+import {translateVerifiedClipTempoMap,checkedVocalComparisonWindow} from "@workspace/arena/lib/waveyard/studio/draft-tempo-map-translation";
 import {parseInstantMixContract} from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
 import {crossfadeError,normaliseRemixState} from "@workspace/arena/lib/waveyard/remix";
 import {suggestPreparedDraftPhase} from "./draft-prepared-phase-suggestion";
@@ -135,9 +135,20 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  if(selected.chopStepIndex!==null||selected.chopSampleDurationMs!==null||!selected.tempoSyncEnabled)
   return refusal("Only an intact fitted vocal can be translated without regenerating the fit.");
  const stemIds=[...new Set(clips.map(c=>c.stemAssetId))];
- const stems=stemIds.length?await tx.select().from(stemAssets).where(inArray(stemAssets.id,stemIds)):[];
+ let stems=stemIds.length?await tx.select().from(stemAssets).where(inArray(stemAssets.id,stemIds)):[];
  if(stems.length!==stemIds.length||stems.some(s=>s.projectId!==remix.projectId))return refusal("A clip source is outside this project.");
- const sources=await tx.select().from(sourceAssets).where(inArray(sourceAssets.id,[...new Set(stems.map(s=>s.sourceAssetId))]));
+ const sourceIds=[...new Set(stems.map(s=>s.sourceAssetId))];
+ // Feedback must bind a current source identity even if original-audio
+ // restoration runs independently of the remix lock. Lock source rows first
+ // in deterministic order, then re-read and lock exact selected stems.
+ const feedback=body.operation==="refine-feedback";
+ const sourceQuery=tx.select().from(sourceAssets).where(inArray(sourceAssets.id,sourceIds));
+ const sources=feedback?await sourceQuery.orderBy(asc(sourceAssets.id)).for("share"):await sourceQuery;
+ if(feedback){
+  stems=await tx.select().from(stemAssets).where(inArray(stemAssets.id,stemIds)).orderBy(asc(stemAssets.id)).for("share");
+  if(stems.length!==stemIds.length||stems.some(s=>s.projectId!==remix.projectId||!sources.some(o=>o.id===s.sourceAssetId&&o.projectId===remix.projectId)))
+   return refusal("A compared audio identity changed. Check the offset again.",409,"REFINEMENT_PREVIEW_STALE");
+ }
  const stemById=new Map(stems.map(s=>[s.id,s])),sourceById=new Map(sources.map(s=>[s.id,s]));
  if(stemById.get(selected.stemAssetId)?.stemType!=="vocals")return refusal("The selected fitted clip is not a vocal.");
  const mapById=new Map<string,PersistedClipTempoMap>(),identityById=new Map<string,ClipTempoMapIdentity>();
@@ -280,6 +291,31 @@ export async function refineFittedVocal(tx:Tx,remix:Session,userId:string,clipId
  if(!normalized||normalized.tracks.some(t=>crossfadeError(t)))return refusal("This offset conflicts with the arrangement.");
  const fingerprint=createHash("sha256").update(JSON.stringify({remix,latest:{id:latest.id,snapshot:latest.snapshot},tracks:byId(tracks),clips:byId(clips),stems:byId(stems),sources:byId(sources),delta,clipId:selected.id,...(edgeContextWarning?{edgeContextWarning}:{}),...(acceptedSuggestion?{suggestionReceipt:body.suggestionReceipt}:{})})).digest("hex");
  if(body.operation==="refine-preview")return Response.json({fingerprint,expectedVersion:remix.version,clipId:selected.id,oldStartMs:selected.timelineStartMs,newStartMs:moved.timelineStartMs,durationMs:selected.durationMs,timelineDeltaMs:delta,previewLocalTempoMap:translated,...(edgeContextWarning?{edgeContextWarning}:{})});
+ if(body.operation==="refine-feedback"){
+  // The separate owner-only preference endpoint is the sole caller. Repeat
+  // the entire checked-offset validation above, never use client identities.
+  if(remix.ownerId!==userId||body.fingerprint!==fingerprint)return refusal("This comparison is no longer current.",409,"REFINEMENT_PREVIEW_STALE");
+  const selectedTrack=tracks.find(t=>t.id===selected.remixTrackId);
+  if(!selectedTrack||selectedTrack.muted||selectedTrack.volume<=0||selected.gain<=0||remix.masterVolume<=0||
+   tracks.some(t=>t.solo)&&!selectedTrack.solo)return refusal("Unmute the selected vocal before comparing its placements.",422,"DRAFT_PREFERENCE_INAUDIBLE");
+  const cue=body.auditionStartMs;
+  if(!map.preparedRole||!translated.preparedRole||typeof cue!=="number"||!checkedVocalComparisonWindow(cue,beforeExtent,afterExtent,remix.loopStartMs,remix.loopEndMs)||
+    body.originalAuditionStartMs!==cue||body.offsetAuditionStartMs!==cue||
+    !["original","offset","neither"].includes(String(body.preference))||
+    body.reason!==null&&!["timing-pocket","breathing-phrasing","ending","other"].includes(String(body.reason)))
+   return refusal("Both selected vocal placements must be in the same-cue audition window. Check the playhead or saved loop and choose a structured preference.",400,"DRAFT_PREFERENCE_INVALID");
+  const hash=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const [savedPreference]=await tx.insert(vocalDraftPreferences).values({
+   ownerId:userId,projectId:remix.projectId,remixSessionId:remix.id,remixVersionId:latest.id,arrangementVersion:remix.version,clipId:selected.id,
+   sourceAssetId:identity.sourceAssetId,stemAssetId:identity.stemAssetId,sourceChecksumSha256:identity.sourceChecksumSha256,stemChecksumSha256:identity.stemChecksumSha256,
+   proposalFingerprint:fingerprint,originalMapSha256:hash(map),candidateMapSha256:hash(translated),oldStartMs:selected.timelineStartMs,newStartMs:moved.timelineStartMs,durationMs:selected.durationMs,
+   auditionStartMs:cue,preference:String(body.preference),reason:body.reason===null?null:String(body.reason),
+  }).onConflictDoUpdate({
+   target:[vocalDraftPreferences.ownerId,vocalDraftPreferences.remixSessionId,vocalDraftPreferences.proposalFingerprint,vocalDraftPreferences.auditionStartMs],
+   set:{preference:String(body.preference),reason:body.reason===null?null:String(body.reason),updatedAt:new Date()},
+  }).returning();
+  return Response.json({preference:savedPreference});
+ }
  if(body.approved!==true||body.fingerprint!==fingerprint)return refusal("This refinement preview is stale or was not approved.",409,"REFINEMENT_PREVIEW_STALE");
  const stamp=Math.max(Date.now(),latest.createdAt.getTime()+1);
  const [undo]=await tx.insert(remixVersions).values({remixSessionId:remix.id,createdById:userId,name:"Before vocal refinement",snapshot:JSON.stringify({...before,mashupPlan:plan}),createdAt:new Date(stamp)}).returning({id:remixVersions.id});
