@@ -4,7 +4,9 @@ const sha=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)
 const rec=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const int=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x);
 const keys=(x:Record<string,unknown>,expected:string[])=>Object.keys(x).length===expected.length&&expected.every(k=>Object.hasOwn(x,k));
-export const SEMANTIC_WRAPPER_SHA="abbb5066c12bc83f7ecdc66652b7e3b3eccf8e3eecc03abc9e3f6d838967275d";
+export const LEGACY_LINUX_SEMANTIC_WRAPPER_SHA="abbb5066c12bc83f7ecdc66652b7e3b3eccf8e3eecc03abc9e3f6d838967275d";
+export const SEMANTIC_WRAPPER_SHA="45825f8fcb80b529bb61966dda7cfb6ca164b05856a59f2422c2c4d10c3b4017";
+export const supportedSemanticWrapperSha=(digest:unknown):boolean=>digest===SEMANTIC_WRAPPER_SHA||digest===LEGACY_LINUX_SEMANTIC_WRAPPER_SHA;
 export const BEAT_THIS_SMALL0={model:"small0",upstream:"6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5dc7d47b",converted:"8e31b2fe0a60751d2644e2f12c75ba6c1b72a6d4beba2fe9f65734b00e5491bc",bytes:8423232} as const;
 export type SemanticTimingSourceBinding={
  projectId:string;sourceAssetId:string;sourceAnalysisId:string;sourceChecksumSha256:string;
@@ -58,7 +60,7 @@ function logitHash(a:number[]){
 export function parseSemanticTimingSidecar(raw:unknown,source:SemanticTimingSourceBinding):SemanticTimingCandidateReceipt|null{
  if(!rec(raw)||![source.projectId,source.sourceAssetId,source.sourceAnalysisId,source.decoderVersion].every(x=>typeof x==="string"&&x.length>0&&x.length<=256)||
   ![source.sourceChecksumSha256,source.canonicalPcmSha256,source.monoPcmSha256,source.runtimeManifestSha256,source.wrapperSha256].every(sha)||
-  source.wrapperSha256!==SEMANTIC_WRAPPER_SHA||source.canonicalSampleRate!==44100||source.canonicalChannels!==2||!int(source.canonicalFrames)||!int(source.monoSamples)||source.monoSamples<RATE||source.monoSamples>MAX||
+  !supportedSemanticWrapperSha(source.wrapperSha256)||source.canonicalSampleRate!==44100||source.canonicalChannels!==2||!int(source.canonicalFrames)||!int(source.monoSamples)||source.monoSamples<RATE||source.monoSamples>MAX||
   Math.abs(source.canonicalFrames-2*source.monoSamples)>1)return null;
  const deps=raw.deps;
  if(raw.version!=="research-beatthis-raw-logit-v1"||!rec(raw.source_identity)||!keys(raw.source_identity,["kind","source_sha256"])||

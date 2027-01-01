@@ -4,8 +4,14 @@ import {readFile,stat} from "node:fs/promises";
 import {isAbsolute,join} from "node:path";
 import {spawn} from "node:child_process";
 import {resolveToolPath} from "../ffmpeg";
-import {BEAT_THIS_SMALL0,SEMANTIC_WRAPPER_SHA,parseSemanticTimingSidecar,type SemanticTimingSourceBinding} from "./semantic-timing-sidecar";
-const LOCK_SHA="0b1b9fd3b073edfef25b6b77b8ee91fb80d57b5064c0c76d434a685e892fa232";
+import {BEAT_THIS_SMALL0,SEMANTIC_WRAPPER_SHA,LEGACY_LINUX_SEMANTIC_WRAPPER_SHA,parseSemanticTimingSidecar,type SemanticTimingSourceBinding} from "./semantic-timing-sidecar";
+const LINUX_LOCK_SHA="0b1b9fd3b073edfef25b6b77b8ee91fb80d57b5064c0c76d434a685e892fa232";
+const WINDOWS_LOCK_SHA="5db633bfb3e2b7abd1f95569e4914e94de34a1e7980fa7fdc16910f92daf7c47";
+export function supportedSemanticRuntimeFiles(platform:string,arch:string,wrapperSha:string,lockSha:string):boolean{
+ if(arch!=="x64")return false;
+ if(platform==="linux")return lockSha===LINUX_LOCK_SHA&&(wrapperSha===SEMANTIC_WRAPPER_SHA||wrapperSha===LEGACY_LINUX_SEMANTIC_WRAPPER_SHA);
+ return platform==="win32"&&lockSha===WINDOWS_LOCK_SHA&&wrapperSha===SEMANTIC_WRAPPER_SHA;
+}
 const DEPS={"beat-this":"1.1.0",torch:"2.11.0+cpu",torchaudio:"2.11.0+cpu",numpy:"1.26.4",soxr:"0.3.7",einops:"0.8.0","rotary-embedding-torch":"0.6.4"} as const;
 export const SEMANTIC_DECODER_VERSION="ffmpeg-first-audio-stereo44100-mono22050-f32-v1";
 const hash=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");
@@ -13,7 +19,7 @@ export async function semanticFileSha(path:string){
  const h=createHash("sha256");for await(const b of createReadStream(path))h.update(b);return h.digest("hex");
 }
 const sha=(x:unknown):x is string=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
-export type SemanticRuntime={python:string;pythonSha256:string;wrapper:string;numeric:string;lock:string;manifestSha256:string};
+export type SemanticRuntime={python:string;pythonSha256:string;wrapper:string;numeric:string;lock:string;wrapperSha256:string;manifestSha256:string};
 /** Explicit administrator-provisioned local runtime only. No download/install or
  * arbitrary path supplied by a request. The manifest binds the local interpreter;
  * its owner is responsible for the verified hash-locked environment. */
@@ -25,9 +31,10 @@ export async function semanticRuntime():Promise<SemanticRuntime|null>{
   if(!m||Object.keys(m).sort().join(",")!=="lock,numeric,python,pythonSha256,version,wrapper"||m.version!=="beat-this-small0-cpu-v1"||
    ![m.python,m.wrapper,m.numeric,m.lock].every(x=>typeof x==="string"&&isAbsolute(x))||!sha(m.pythonSha256))return null;
   if((await stat(m.numeric)).size!==BEAT_THIS_SMALL0.bytes||(await stat(m.wrapper)).size>100_000||(await stat(m.lock)).size>100_000||
-   await semanticFileSha(m.numeric)!==BEAT_THIS_SMALL0.converted||await semanticFileSha(m.wrapper)!==SEMANTIC_WRAPPER_SHA||
-   await semanticFileSha(m.lock)!==LOCK_SHA||await semanticFileSha(m.python)!==m.pythonSha256)return null;
-  return {python:m.python,pythonSha256:m.pythonSha256,wrapper:m.wrapper,numeric:m.numeric,lock:m.lock,manifestSha256:hash(bytes)};
+   await semanticFileSha(m.numeric)!==BEAT_THIS_SMALL0.converted||await semanticFileSha(m.python)!==m.pythonSha256)return null;
+  const wrapperSha256=await semanticFileSha(m.wrapper),lockSha=await semanticFileSha(m.lock);
+  if(!supportedSemanticRuntimeFiles(process.platform,process.arch,wrapperSha256,lockSha))return null;
+  return {python:m.python,pythonSha256:m.pythonSha256,wrapper:m.wrapper,numeric:m.numeric,lock:m.lock,wrapperSha256,manifestSha256:hash(bytes)};
  }catch{return null;}
 }
 function run(command:string,args:string[],cwd:string,signal:AbortSignal,timeoutMs:number,restricted=false):Promise<void>{
@@ -58,7 +65,7 @@ export async function runSemanticTimingSource(input:{projectId:string;sourceAsse
  const source:SemanticTimingSourceBinding={projectId:input.projectId,sourceAssetId:input.sourceAssetId,sourceAnalysisId:input.sourceAnalysisId,
   sourceChecksumSha256:input.sourceChecksumSha256,canonicalFrames:frames,canonicalSampleRate:44100,canonicalChannels:2,canonicalPcmSha256:await semanticFileSha(stereo),
   monoSamples,monoPcmSha256:await semanticFileSha(mono),runtimeManifestSha256:runtime.manifestSha256,decoderVersion:SEMANTIC_DECODER_VERSION,
-  wrapperSha256:SEMANTIC_WRAPPER_SHA,dependencies:DEPS};
+  wrapperSha256:runtime.wrapperSha256,dependencies:DEPS};
  // Runtime and numeric files were verified immediately before this job;
  // wrapper independently verifies input and numeric model bytes itself.
  await run(runtime.python,["-I",runtime.wrapper,"--numeric",runtime.numeric,"--output",output,"--pcm",mono,"--pcm-sha",source.monoPcmSha256,

@@ -8,7 +8,7 @@ import {processingJobs,processingJobIsActive,sourceAnalyses,sourceAssets} from "
 import {getStorage} from "../storage";
 import {getLocalJobBroker,localWorkerActive} from "./broker";
 import {semanticRuntime,runSemanticTimingSource,SEMANTIC_DECODER_VERSION} from "./semantic-timing-runtime";
-import {BEAT_THIS_SMALL0,SEMANTIC_WRAPPER_SHA,type SemanticTimingCandidateReceipt} from "./semantic-timing-sidecar";
+import {BEAT_THIS_SMALL0,supportedSemanticWrapperSha,type SemanticTimingCandidateReceipt} from "./semantic-timing-sidecar";
 import {SEMANTIC_TIMING_TYPE} from "../types/semantic-timing";
 export {SEMANTIC_TIMING_TYPE};
 export const SEMANTIC_TIMING_QUEUE="waveyard-source-semantic-timing-local";
@@ -97,7 +97,7 @@ export async function readSemanticTiming(source:SourceRef){
   if(!r||r.version!=="source-semantic-timing-candidates-v1"||r.status!=="unverified-model-candidates"||sha(r)!==meta.receiptSha256||
    r.source.sourceAssetId!==source.id||r.source.projectId!==source.projectId||r.source.sourceChecksumSha256!==source.checksumSha256||
    r.source.sourceAnalysisId!==a.id||r.source.runtimeManifestSha256!==t.runtimeManifestSha256||r.source.decoderVersion!==SEMANTIC_DECODER_VERSION||
-   r.source.wrapperSha256!==SEMANTIC_WRAPPER_SHA||sha(r.model)!==sha(BEAT_THIS_SMALL0))return {status:"stale",runtimeAvailable};
+   !supportedSemanticWrapperSha(r.source.wrapperSha256)||sha(r.model)!==sha(BEAT_THIS_SMALL0))return {status:"stale",runtimeAvailable};
   return {status:"unverified-model-candidates",runtimeAvailable,summary:{beatCandidates:r.beatPeaks.length,downbeatCandidates:r.downbeatPeaks.length,
    uniqueRawLinks:r.boundedUniqueRawLinks.length,model:"Beat This small0",resolutionMs:20,sourceFrames:r.source.canonicalFrames}};
  }catch{return {status:"stale",runtimeAvailable};}

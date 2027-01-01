@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {parseSemanticTimingSidecar,BEAT_THIS_SMALL0,SEMANTIC_WRAPPER_SHA,type SemanticTimingSourceBinding} from "./semantic-timing-sidecar.ts";
+import {parseSemanticTimingSidecar,BEAT_THIS_SMALL0,SEMANTIC_WRAPPER_SHA,LEGACY_LINUX_SEMANTIC_WRAPPER_SHA,type SemanticTimingSourceBinding} from "./semantic-timing-sidecar.ts";
 const hash=(c:string)=>c.repeat(64);
 const source:SemanticTimingSourceBinding={projectId:"p",sourceAssetId:"s",sourceAnalysisId:"a",sourceChecksumSha256:hash("a"),canonicalFrames:44101,canonicalSampleRate:44100,canonicalChannels:2,canonicalPcmSha256:hash("b"),monoSamples:22051,monoPcmSha256:hash("c"),runtimeManifestSha256:hash("d"),decoderVersion:"decoder-v1",wrapperSha256:SEMANTIC_WRAPPER_SHA,dependencies:{"beat-this":"1.1.0",torch:"2.11.0+cpu",torchaudio:"2.11.0+cpu",numpy:"locked",soxr:"locked",einops:"locked","rotary-embedding-torch":"locked"}};
 const mk=()=>{
@@ -21,4 +21,10 @@ test("raw padded frame is not retained and boundary beyond decoded extent refuse
  const raw=mk();raw.pcm_samples=s.monoSamples;raw.beat_logits[50]=4;
  assert(parseSemanticTimingSidecar(raw,s));
  raw.raw_beat_peaks.push({frame:50,source_sample:22050,logit:4});assert.equal(parseSemanticTimingSidecar(raw,s),null);
+});
+
+test("legacy Linux source-bound receipts remain valid; unreviewed wrapper bytes fail closed",()=>{
+ const legacy=parseSemanticTimingSidecar(mk(),{...source,wrapperSha256:LEGACY_LINUX_SEMANTIC_WRAPPER_SHA});
+ assert(legacy);assert.equal(legacy.source.wrapperSha256,LEGACY_LINUX_SEMANTIC_WRAPPER_SHA);
+ assert.equal(parseSemanticTimingSidecar(mk(),{...source,wrapperSha256:hash("f")}),null);
 });

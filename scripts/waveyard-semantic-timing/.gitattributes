@@ -1,0 +1,3 @@
+# These files are independently byte-hash-pinned by the local source worker.
+*.py text eol=lf
+*.lock text eol=lf

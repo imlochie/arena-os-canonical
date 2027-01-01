@@ -1,0 +1,100 @@
+name: Waveyard optional Windows timing runtime
+
+# Only relevant runtime changes trigger this package/model smoke. No music is
+# downloaded, no deployment occurs, and results do not certify musical timing.
+on:
+  push:
+    paths:
+      - 'scripts/waveyard-semantic-timing/**'
+      - 'lib/arena/src/lib/waveyard/worker-local/semantic-timing-*'
+      - '.github/workflows/waveyard-semantic-timing-windows.yml'
+  pull_request:
+    paths:
+      - 'scripts/waveyard-semantic-timing/**'
+      - 'lib/arena/src/lib/waveyard/worker-local/semantic-timing-*'
+      - '.github/workflows/waveyard-semantic-timing-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-generated-worker:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile --filter "@workspace/scripts..." --filter "@workspace/arena..." --filter "@workspace/desktop..."
+      - name: Stage pinned FFmpeg
+        shell: pwsh
+        run: |
+          $stage = @'
+          import { stageFfmpegBundle } from "./desktop/ffmpeg-bundle.mjs";
+          const staged = await stageFfmpegBundle({cacheDir:process.argv[1],destinationBin:process.argv[2]});
+          console.log(JSON.stringify(staged));
+          '@
+          $cache = Join-Path $env:RUNNER_TEMP "semantic-ffmpeg-cache"
+          $bin = Join-Path $env:RUNNER_TEMP "semantic-ffmpeg-bin"
+          $output = @(node --input-type=module -e $stage -- $cache $bin)
+          if ($LASTEXITCODE -ne 0) { throw "Pinned FFmpeg staging failed." }
+          $json = $output | Where-Object { "$_" -like '{*' } | Select-Object -Last 1
+          if (-not $json) { throw "FFmpeg staging receipt missing." }
+          $staged = $json | ConvertFrom-Json
+          if (-not (Test-Path $staged.ffmpeg)) { throw "FFmpeg executable missing." }
+          "ARENA_FFMPEG_PATH=$($staged.ffmpeg)" >> $env:GITHUB_ENV
+      - name: Provision exact optional CPU inference runtime
+        shell: pwsh
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP "waveyard-semantic"
+          New-Item -ItemType Directory -Force $runtime | Out-Null
+          python -m venv (Join-Path $runtime "venv")
+          if ($LASTEXITCODE -ne 0) { throw "Virtual environment failed." }
+          $python = Join-Path $runtime "venv/Scripts/python.exe"
+          $scriptDir = (Resolve-Path "scripts/waveyard-semantic-timing").Path
+          $lock = Join-Path $scriptDir "requirements-windows.lock"
+          & $python -m pip install --disable-pip-version-check --require-hashes --only-binary :all: -r $lock
+          if ($LASTEXITCODE -ne 0) { throw "Hash-locked Windows runtime failed." }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw "Runtime dependencies failed check." }
+          $checkpoint = Join-Path $runtime "small0.ckpt"
+          $numeric = Join-Path $runtime "small0.safetensors"
+          # Official analysis-model checkpoint only, not music. Never load pickle.
+          Invoke-WebRequest -Uri "https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/small0.ckpt" -OutFile $checkpoint
+          if ((Get-FileHash -Algorithm SHA256 $checkpoint).Hash.ToLowerInvariant() -ne "6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5dc7d47b") { throw "Checkpoint digest mismatch." }
+          & $python -I (Join-Path $scriptDir "convert.py") $checkpoint $numeric (Join-Path $runtime "conversion.json")
+          if ($LASTEXITCODE -ne 0) { throw "Safe numeric conversion failed." }
+          $manifest = Join-Path $runtime "manifest.json"
+          @{
+            version = "beat-this-small0-cpu-v1"
+            python = $python
+            pythonSha256 = (Get-FileHash -Algorithm SHA256 $python).Hash.ToLowerInvariant()
+            wrapper = (Join-Path $scriptDir "shadow.py")
+            numeric = $numeric
+            lock = $lock
+          } | ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM $manifest
+          "WAVEYARD_SEMANTIC_TIMING_RUNTIME_MANIFEST=$manifest" >> $env:GITHUB_ENV
+      - name: Actual generated-source Worker runtime
+        shell: pwsh
+        working-directory: scripts
+        env:
+          WAVEYARD_SEMANTIC_RUNTIME_SMOKE: '1'
+          DATABASE_URL: postgres://unit@127.0.0.1:1/unit
+        run: |
+          & .\node_modules\.bin\tsx --test ../lib/arena/src/lib/waveyard/worker-local/semantic-timing-runtime.test.ts ../lib/arena/src/lib/waveyard/worker-local/semantic-timing-sidecar.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,9 +1,14 @@
 """Source-only numeric semantic hypotheses, no waveform output or checkpoint deserialization."""
-import argparse,hashlib,json,math,os,pathlib,re,resource,struct,time
+import argparse,hashlib,json,math,os,pathlib,re,struct,time
 import numpy as np
 SHA="8e31b2fe0a60751d2644e2f12c75ba6c1b72a6d4beba2fe9f65734b00e5491bc"
 UPSTREAM="6074be2c4d490c5f6101fcc374a1ec72ae93456e23bb6019783b849f5dc7d47b"
 RATE=22050;HOP=441
+def peak_rss_kib():
+ # Optional process telemetry is not timing evidence. Windows has no resource module.
+ if os.name=="nt":return None
+ import resource
+ return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 def chk(x,s):
  if not x:raise ValueError(s)
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -97,6 +102,6 @@ def main():
  with torch.inference_mode():ub,ud=Postprocessor(type="minimal",fps=50)(torch.from_numpy(b),torch.from_numpy(d))
  output={"version":"research-beatthis-raw-logit-v1","source_identity":source,"pcm_sha256":sha(signal.tobytes()),"pcm_rate":RATE,"pcm_samples":len(signal),"hop":HOP,
  "model":"small0","upstream_checkpoint_sha256":UPSTREAM,"converted_numeric_sha256":SHA,"deps":{k:md.version(k) for k in ("beat-this","torch","torchaudio","numpy","soxr","einops","rotary-embedding-torch")},
- "beat_logits":b.tolist(),"downbeat_logits":d.tolist(),"raw_beat_peaks":bp,"raw_downbeat_peaks":dp,"bounded_unique_raw_links":links,"official_decoder_seconds":{"beats":np.asarray(ub).tolist(),"downbeats":np.asarray(ud).tolist()},"truth":truth,"elapsed_seconds":time.monotonic()-t,"model_load_seconds":loaded-t,"peak_rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,"authority":"source model hypothesis only; no verified musical beat or bar"}
+ "beat_logits":b.tolist(),"downbeat_logits":d.tolist(),"raw_beat_peaks":bp,"raw_downbeat_peaks":dp,"bounded_unique_raw_links":links,"official_decoder_seconds":{"beats":np.asarray(ub).tolist(),"downbeats":np.asarray(ud).tolist()},"truth":truth,"elapsed_seconds":time.monotonic()-t,"model_load_seconds":loaded-t,"peak_rss_kib":peak_rss_kib(),"authority":"source model hypothesis only; no verified musical beat or bar"}
  with a.output.open("x") as f:json.dump(output,f,allow_nan=False,separators=(",",":"))
 if __name__=="__main__":main()
