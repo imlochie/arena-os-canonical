@@ -1,6 +1,7 @@
 "use client";
 import { sectionMeasurementGrid } from "@workspace/arena/lib/waveyard/types/section-clock-witness";
 import { ordinaryRecoveryBankFor } from "@workspace/arena/lib/waveyard/native-poisoned-bank-recovery";
+import { ordinarySessionClockPolicy } from "./ordinary-session-clock-policy";
 import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-bank-correction";
 
 
@@ -1240,10 +1241,15 @@ function SessionDeck({
   // Conservative opt-in: the exact first-play route is proven only for
   // local unmodified WebKit banks. A preselected tempo/key/lead transform
   // keeps the original native media preparation and playback policy.
-  const canUseOriginalClock=webKitOriginalClock&&!preview&&!savedBlend&&Math.abs(playbackRate*tempoMasterRate-1)<=1e-6&&keyShiftSemitones===0;
-  const preferOriginalClock=verifiedOriginalClock&&canUseOriginalClock;
+  const {canUseOriginalClock,preferOriginalClock,allowAutomaticFaultRecovery}=ordinarySessionClockPolicy({
+    webKitOriginalClock,verifiedOriginalClock,preview:!!preview,savedBlend:!!savedBlend,
+    rate:playbackRate*tempoMasterRate,keyShiftSemitones,active,staging:!!stagingTarget,performanceDisabled,parked:!!parked,
+  });
   const exactLocalIds=useMemo(()=>new Set(preferOriginalClock?ordinaryRecoveryBanks.filter(bank=>bank.localRangeAvailable===true).flatMap(bank=>bank.stems.map(stem=>stem.id)):[]),[ordinaryRecoveryBanks,preferOriginalClock]);
-  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks,preferOriginalClock,active&&canUseOriginalClock&&!stagingTarget&&!performanceDisabled&&!parked);
+  // Automatic recovery is separate from the WebKit-only first-play preference:
+  // it requires an actual authority fault and the transport's complete,
+  // immutable local PCM bank, current play request and bounded retry gates.
+  const transport = useStemTransport(transportIds, duration, assetIds, outputGroup, audioAssetPool, nativeCorrectionBanks, true,ordinaryRecoveryBanks,preferOriginalClock,allowAutomaticFaultRecovery);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const lead = preview ?? savedBlend;
   const comparing = !!lead;

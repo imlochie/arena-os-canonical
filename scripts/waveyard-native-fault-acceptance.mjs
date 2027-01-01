@@ -32,7 +32,7 @@ export async function runNativeFaultRecovery({page,currentDeck,play,types,assetR
    Object.defineProperty(e,'currentTime',{configurable:true,get(){const step=Math.floor((performance.now()-began)/40),offset=(lanes.length===4?(step%2===0?[0,.08,.16,.24]:[0,.08,.20,.28]):(step%2===0?[0,.04,.08,.16,.20,.24]:[0,.04,.08,.20,.24,.28]))[i];return base+step*.04+offset;},set(v){writes.push({i,v});d.set.call(this,v);}});
   }
   const rows=[];const timer=setInterval(()=>rows.push({at:performance.now()-began,actual:lanes.map(a=>d.get.call(a)),reported:lanes.map(a=>a.currentTime),paused:lanes.map(a=>a.paused),status:document.querySelector('[data-testid="native-pcm-status"]')?.dataset.clock??null,pressed:document.querySelector('[data-testid="session-play"]')?.getAttribute('aria-pressed')}),25);
-  window.__nativeFault={finish(){clearInterval(timer);for(const e of lanes){delete e.currentTime;delete e.load;delete e.play;}return {rows,writes,loads,plays};}};
+  window.__nativeFault={hasStopped(){return rows.some(row=>row.paused.every(Boolean));},finish(){clearInterval(timer);for(const e of lanes){delete e.currentTime;delete e.load;delete e.play;}return {rows,writes,loads,plays};}};
   return {initial,base,bufferBase:window.audioProbe.buffers.length};
  });
  if(mode==='donor')assert.equal(start.bufferBase,0,'saved fixture donor has not scheduled any buffer when the fault starts');
@@ -41,8 +41,13 @@ export async function runNativeFaultRecovery({page,currentDeck,play,types,assetR
   await page.waitForFunction(()=>document.querySelector('[data-testid="native-pcm-status"][data-clock="preparing"]'),null,{timeout:3000});
   await play.click();await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute('aria-pressed')==='false');await page.waitForTimeout(2200);
  }else if(mode==='refusal'||mode==='unverified'){
-  await page.waitForFunction(()=>document.querySelector('[data-testid="session-play"]')?.getAttribute('aria-pressed')==='false'&&[...document.querySelectorAll('[role="alert"]')].some(n=>/Exact original stem recovery failed|The stem clocks no longer agree/.test(n.textContent??'')),null,{timeout:12000});
+  await page.waitForFunction(wantRefusal=>document.querySelector('[data-testid="session-play"]')?.getAttribute('aria-pressed')==='false'&&[...document.querySelectorAll('[role="alert"]')].some(n=>wantRefusal?/Exact original stem recovery failed/.test(n.textContent??''):/The stem clocks no longer agree/.test(n.textContent??'')),mode==='refusal',{timeout:12000});
  }else await shared();
+ // The error/pressed render can reach the test before the next 25 ms
+ // trace tick. Require the actual all-native pause observation rather than
+ // destroying its sampler on that UI state change. The original strict
+ // 500–1300 ms stop deadline below is unchanged.
+ await page.waitForFunction(()=>window.__nativeFault.hasStopped(),null,{timeout:500});
  const fault=await page.evaluate(()=>window.__nativeFault.finish());console.log('NATIVE_FAULT_RECOVERY_TRACE',JSON.stringify({mode,start,...fault}));
  assert.ok(fault.rows.length>=15&&fault.rows.some(r=>r.paused.every(Boolean)),'native fault must be bounded and stop the bank');
  const stopped=fault.rows.find(r=>r.paused.every(Boolean));assert.ok(stopped.at>=500&&stopped.at<=1300,'preserve existing sustained authority-loss deadline');
