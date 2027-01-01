@@ -5933,9 +5933,70 @@ try {
       await page.getByRole("button", { name: playingButton, exact: true }).waitFor();
       const contextIndex = await waitForAudioContext(contextCountBeforePlay);
       const initialPosition = await position();
-      await page.waitForFunction(previousPosition =>
-        Number(document.querySelector('[aria-label="Seek project"]')?.value ?? 0) > previousPosition + 0.1,
-      initialPosition, { timeout: 10_000 });
+      try {
+        await page.waitForFunction(previousPosition =>
+          Number(document.querySelector('[aria-label="Seek project"]')?.value ?? 0) > previousPosition + 0.1,
+        initialPosition, { timeout: 10_000 });
+      } catch (error) {
+        // Generated fixture only, after the original strict progress assertion
+        // failed. No source URLs, file paths, response bodies or PCM samples
+        // leave the page; measure only bounded scalar source-bus evidence.
+        const diagnosis = await page.evaluate(async ({ contextIndex, initialPosition, playingButton, retryButton }) => {
+          const probe = window.audioProbe;
+          const seek = document.querySelector('[aria-label="Seek project"]');
+          const media = [...document.querySelectorAll("audio")].slice(0, 8);
+          const meters = [];
+          const finite = value => Number.isFinite(value) ? value : null;
+          const inspect = () => ({
+            seek: seek ? { value: Number(seek.value), min: Number(seek.min), max: Number(seek.max) } : null,
+            contexts: (probe?.contexts ?? []).slice(0, 8).map(c => ({
+              state: c.state, time: finite(c.currentTime), rate: c.sampleRate,
+            })),
+            playing: [...document.querySelectorAll("button")].some(e => e.textContent?.trim() === playingButton),
+            retry: [...document.querySelectorAll("button")].some(e => e.textContent?.trim() === retryButton),
+            media: media.map(a => ({
+              ready: a.readyState, network: a.networkState, paused: a.paused, ended: a.ended,
+              seeking: a.seeking, time: finite(a.currentTime), duration: finite(a.duration),
+              error: a.error?.code ?? null, src: !a.getAttribute("src") ? "none" : a.getAttribute("src").startsWith("blob:") ? "blob" : "asset",
+            })),
+            buffers: (probe?.buffers ?? []).slice(-8).map(n => ({
+              channels: n.buffer?.numberOfChannels ?? null, duration: finite(n.buffer?.duration),
+              scheduled: finite(n.scheduledWhen), offset: finite(n.startedOffset), stopped: n.stopCount ?? 0,
+            })),
+            alertCounts: {
+              total: document.querySelectorAll('[role="alert"]').length,
+              interrupted: [...document.querySelectorAll('[role="alert"]')].filter(n=>/audio playback was interrupted|could not resume|couldn't resume/i.test(n.textContent??"")).length,
+              clock: [...document.querySelectorAll('[role="alert"]')].filter(n=>/stem clock|clock disagreement/i.test(n.textContent??"")).length,
+            },
+            visibility: document.visibilityState,
+          });
+          const before = inspect();
+          try {
+            for (const [lane,a] of media.entries()) {
+              const source = probe?.sources?.find(s => (s.probeMediaElement??s.mediaElement)===a && s.probeConnections?.length);
+              const gate = source?.probeConnections?.find(n => n instanceof GainNode);
+              const bus = gate?.probeConnections?.find(n => n instanceof GainNode);
+              if (!bus || source.context.state!=="running") continue;
+              const meter = source.context.createAnalyser(), sink = source.context.createGain();
+              meters.push({lane,bus,meter,sink,gate});
+              meter.fftSize=1024; sink.gain.value=0;
+              bus.connect(meter); meter.connect(sink); sink.connect(source.context.destination);
+            }
+            await new Promise(resolve=>setTimeout(resolve,100));
+            const sourceBuses = meters.map(({lane,meter,gate})=>{
+              const pcm=new Float32Array(1024);meter.getFloatTimeDomainData(pcm);
+              return {lane,gate:finite(gate.gain.value),rms:finite(Math.sqrt(pcm.reduce((sum,sample)=>sum+sample*sample,0)/pcm.length))};
+            });
+            return {contextIndex,initialPosition,mode:retryButton,before,after:inspect(),sourceBuses};
+          } finally {
+            for (const {bus,meter,sink} of meters) {
+              try { bus.disconnect(meter); meter.disconnect(); sink.disconnect(); } catch {}
+            }
+          }
+        },{contextIndex,initialPosition,playingButton,retryButton}).catch(()=>({diagnosticUnavailable:true,contextIndex,initialPosition,mode:retryButton}));
+        console.error("STUDIO_POST_RELOAD_PROGRESS_FAILURE",JSON.stringify(diagnosis));
+        throw error;
+      }
       const interruptedPosition = await position();
 
       await page.evaluate(async (index) => {

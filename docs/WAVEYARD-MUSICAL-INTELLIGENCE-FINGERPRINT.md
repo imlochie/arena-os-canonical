@@ -7,6 +7,10 @@ user-facing controls and permitted metadata, and compare authorised local
 or user-provided audio only. No external protected audio acquisition,
 recording, stem extraction, private endpoints, or invented listening observations.
 
+## January 1 continuation
+
+[Measured decision replay](WAVEYARD-JAN01-DECISION-REPLAY.md) records the source-bound timing, contradictory vocal repetition and natural native-ending experiments, including negative results, actual lifecycle scope, and pending listening evidence.
+
 ## Evidence contract and experiment register
 
 Each row/experiment needs: identifier and preregistered question; exact

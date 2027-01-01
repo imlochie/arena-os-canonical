@@ -2,6 +2,10 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2027-01-01 AEST: measured timing, vocal repetition and native outro
+
+Read [the January 1 measured decision replay](WAVEYARD-JAN01-DECISION-REPLAY.md) for the latest cumulative verified local source timing, vocal-rate conflict, exact ordinary ending preservation, Windows runtime, and browser acceptance limits. Existing release and matched listening gates remain outstanding; preserve the same authoritative branch.
+
 ## 2027-01-01 AEST: measured library fit for vocals and drums
 
 On task branch `replit/waveyard-experience-20270101`, base
