@@ -182,6 +182,7 @@ export const importedRoutes = [
   { path: "/source-section-analyses/:id/retry", methods: ["POST"], load: () => import("./imported/source-section-analyses/[id]/retry/route.ts") },
   { path: "/sources/:id/events", methods: ["GET","POST"], load: () => import("./imported/sources/[id]/events/route.ts") },
   { path: "/sources/:id/harmony-analysis", methods: ["GET","POST"], load: () => import("./imported/sources/[id]/harmony-analysis/route.ts") },
+  { path: "/sources/:id/semantic-timing", methods: ["GET","POST"], load: () => import("./imported/sources/[id]/semantic-timing/route.ts") },
   { path: "/spaces/:id/agents/:agentId", methods: ["DELETE"], load: () => import("./imported/spaces/[id]/agents/[agentId]/route.ts") },
   { path: "/spaces/:id/agents", methods: ["GET","POST"], load: () => import("./imported/spaces/[id]/agents/route.ts") },
   { path: "/spaces/:id/fleet", methods: ["POST"], load: () => import("./imported/spaces/[id]/fleet/route.ts") },

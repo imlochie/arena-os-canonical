@@ -654,6 +654,8 @@
     "./lib/waveyard/worker-local/analysis": "./src/lib/waveyard/worker-local/analysis.ts",
     "./lib/waveyard/worker-local/broker.test": "./src/lib/waveyard/worker-local/broker.test.ts",
     "./lib/waveyard/worker-local/broker": "./src/lib/waveyard/worker-local/broker.ts",
+    "./lib/waveyard/types/semantic-timing": "./src/lib/waveyard/types/semantic-timing.ts",
+    "./lib/waveyard/worker-local/semantic-timing-job": "./src/lib/waveyard/worker-local/semantic-timing-job.ts",
     "./lib/waveyard/worker-local/export": "./src/lib/waveyard/worker-local/export.ts",
     "./lib/waveyard/worker-local": "./src/lib/waveyard/worker-local/index.ts",
     "./lib/waveyard/worker-local/render-helpers.test": "./src/lib/waveyard/worker-local/render-helpers.test.ts",

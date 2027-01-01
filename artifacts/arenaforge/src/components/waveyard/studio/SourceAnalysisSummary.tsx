@@ -1,5 +1,6 @@
 "use client";
 
+import {LocalSemanticTiming} from "./LocalSemanticTiming";
 import type { Source, SourceAnalysis } from "./types";
 import {
   isStaleDesktopAnalysis,
@@ -93,6 +94,7 @@ export function SourceAnalysisSummary({
               </small>
             </dd>
           </dl>
+          {!compact&&<LocalSemanticTiming key={source.id+":"+source.checksumSha256} sourceId={source.id}/>}
           <p className="analysis-provenance">
             Analysis engine {analysis.analysisEngine} {analysis.analysisEngineVersion}
           </p>

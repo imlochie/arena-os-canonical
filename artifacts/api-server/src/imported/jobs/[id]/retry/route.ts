@@ -1,5 +1,6 @@
 
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
+import {SEMANTIC_TIMING_TYPE} from "@workspace/arena/lib/waveyard/types/semantic-timing";
 import { db } from "@workspace/db";
 import {
   processingJobs,
@@ -28,7 +29,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   let queue: QueueLike | null = null;
   try {
     const user = await requireUser(); const { id } = await params;
-    const [job] = await db.select().from(processingJobs).where(eq(processingJobs.id, id)).limit(1);
+    const [job] = await db.select().from(processingJobs).where(and(eq(processingJobs.id, id),ne(processingJobs.type,SEMANTIC_TIMING_TYPE))).limit(1);
     if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
     await requireProjectRole(user.id, job.projectId, "editor");
     if (job.status !== "failed") return Response.json({ error: "Only a failed job can be retried." }, { status: 409 });
@@ -43,7 +44,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     if (!result.queued) {
       return Response.json({ error: result.reason }, { status: result.kind === "queue-refused" ? 503 : 409 });
     }
-    const [updated] = await db.select().from(processingJobs).where(eq(processingJobs.id, id)).limit(1);
+    const [updated] = await db.select().from(processingJobs).where(and(eq(processingJobs.id, id),ne(processingJobs.type,SEMANTIC_TIMING_TYPE))).limit(1);
     return Response.json({ job: updated });
   } catch (error) {
     if (error instanceof Response) return error;

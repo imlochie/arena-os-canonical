@@ -30,6 +30,8 @@ import {
 import { cleanupOrphanedSourceObjects } from "./source-cleanup";
 import { runStartupCleanup } from "./startup-cleanup";
 import { handleSeparationJob } from "./separation";
+import {handleSemanticTimingJob,SEMANTIC_TIMING_QUEUE} from "./semantic-timing-job";
+export {recoverInterruptedSemanticTimingJobs} from "./semantic-timing-job";
 import { handleSourceAnalysisJob } from "./analysis";
 import { handleSectionAnalysisJob } from "./sections";
 import { handleExportJob } from "./export";
@@ -88,6 +90,7 @@ export function startLocalWorker(cleanupOverrides: LocalWorkerCleanupOverrides =
     handleSeparationJob(payload, { signal: context.signal }),
   );
   broker.register(SOURCE_ANALYSIS_QUEUE, handleSourceAnalysisJob);
+  broker.registerCancellable(SEMANTIC_TIMING_QUEUE,handleSemanticTimingJob);
   broker.register(SOURCE_SECTION_ANALYSIS_QUEUE, handleSectionAnalysisJob);
   broker.register(DRUM_ANALYSIS_QUEUE, handleDrumAnalysisJob);
   broker.register(BASS_ANALYSIS_QUEUE, handleBassAnalysisJob);

@@ -6,6 +6,7 @@ import {
   recoverInterruptedLocalSeparationJobs,
   recoverPendingLocalWaveformJobs,
   recoverPendingLocalSourceAnalyses,
+  recoverInterruptedSemanticTimingJobs,
   recoverPendingLocalSourceSectionAnalyses,
   recoverPendingLocalDrumAnalyses,
   recoverPendingLocalBassAnalyses,
@@ -54,6 +55,7 @@ if (worker) {
     drumAnalysisRecovery, bassAnalysisRecovery, harmonyAnalysisRecovery, stemHarmonyAnalysisRecovery, vocalAnalysisRecovery } = await runWaveyardStartupRecovery(
     async () => {
       const recovery = await recoverInterruptedLocalSeparationJobs(db);
+      await recoverInterruptedSemanticTimingJobs();
       const waveformRecovery = await recoverPendingLocalWaveformJobs(db);
       const sourceAnalysisRecovery = await recoverPendingLocalSourceAnalyses(db);
       const sectionAnalysisRecovery = await recoverPendingLocalSourceSectionAnalyses(db);

@@ -1,4 +1,5 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
+import {SEMANTIC_TIMING_TYPE} from "@workspace/arena/lib/waveyard/types/semantic-timing";
 import { db } from "@workspace/db";
 import { processingJobs } from "@workspace/db/waveyardSchema";
 import { getLocalJobBroker, localWorkerActive } from "@workspace/arena/lib/waveyard/worker-local/broker";
@@ -11,7 +12,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   try {
     const user = await requireUser();
     const { id } = await params;
-    const [job] = await db.select().from(processingJobs).where(eq(processingJobs.id, id)).limit(1);
+    const [job] = await db.select().from(processingJobs).where(and(eq(processingJobs.id, id),ne(processingJobs.type,SEMANTIC_TIMING_TYPE))).limit(1);
     if (!job) return Response.json({ error: "Job not found." }, { status: 404 });
     await requireProjectRole(user.id, job.projectId, "editor");
     const result = await requestSeparationCancellation(db, id, getLocalJobBroker(), localWorkerActive());
