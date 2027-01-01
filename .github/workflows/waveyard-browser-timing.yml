@@ -100,7 +100,7 @@ jobs:
 
       - name: Verify live-swap latency budgets and bounded channel recovery
         run: |
-          node --test scripts/waveyard-live-stem-timing-budget.test.mjs scripts/waveyard-native-startup-trace-summary.test.mjs scripts/waveyard-browser-acceptance-matrix.test.mjs
+          node --test scripts/waveyard-live-stem-timing-budget.test.mjs scripts/waveyard-native-startup-trace-summary.test.mjs scripts/waveyard-browser-acceptance-matrix.test.mjs scripts/waveyard-manual-clock-fault-control.test.mjs
           node --experimental-strip-types --test lib/arena/src/lib/waveyard/paused-channel-recovery.test.ts lib/arena/src/lib/waveyard/media-playback-settings.test.ts
           scripts/node_modules/.bin/tsx --test lib/arena/src/lib/waveyard/recovered-pcm-lane-clock.test.ts lib/arena/src/lib/waveyard/native-start-origin-guard.test.ts artifacts/arenaforge/src/components/waveyard/studio/native-source-audition.test.ts artifacts/arenaforge/src/components/waveyard/library/session-persistence-cue.test.ts artifacts/arenaforge/src/components/waveyard/library/ordinary-session-clock-policy.test.ts
 
@@ -189,7 +189,7 @@ jobs:
               tail -20 "$log" | cut -c1-1200 || true
               failed=1
             fi
-            grep -E '^(ACTUAL_NATIVE_START_CLASSIFICATION|ACTUAL_NATIVE_START_AUTOMATIC_EXACT_CUE|VERIFIED_LOCAL_HEALTHY_NATIVE_START|VERIFIED_LOCAL_RESUME|VERIFIED_LOCAL_LIFECYCLE_PASS)' "$log" | cut -c1-1500 || true
+            grep -E '^(ACTUAL_NATIVE_START_CLASSIFICATION|ACTUAL_NATIVE_START_AUTOMATIC_EXACT_CUE|VERIFIED_LOCAL_HEALTHY_NATIVE_START|VERIFIED_LOCAL_RESUME|VERIFIED_LOCAL_LIFECYCLE_PASS|SESSION_PREPLAY_READINESS_FAILURE)' "$log" | cut -c1-1500 || true
           done
           echo "::endgroup::"
 

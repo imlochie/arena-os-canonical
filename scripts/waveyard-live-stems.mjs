@@ -14,8 +14,10 @@ import {
 } from "./waveyard-live-stem-timing-budget.mjs";
 import { runEntryAuditionAcceptance } from "./waveyard-entry-audition-fixture.mjs";
 import { SESSION_CONTROLS_CASES,LIVE_STEM_TIMING_CASES,runBrowserAcceptanceMatrix } from "./waveyard-browser-acceptance-matrix.mjs";
+import {manualClockFaultControl,manualClockRecoveryAuthorization} from "./waveyard-manual-clock-fault-control.mjs";
 const timingOnly = process.argv.includes("--live-stem-timing-only");
 const sessionControlsOnly = process.argv.includes("--session-controls-only");
+const manualClockControl = manualClockFaultControl(process.argv);
 const libraryFitCheckOnly = process.argv.includes("--library-fit-check-only");
 const pausedNextCueOnly=process.argv.includes("--paused-next-cue-only");
 const localVerifiedLifecycle=pausedNextCueOnly||process.argv.includes("--native-local-lifecycle")||process.argv.includes("--native-local-lifecycle-six");
@@ -435,7 +437,7 @@ if (mashupEvaluationOnly) {
       assets.set(key,pausedNextCueOnly&&index===1?markerWav(duration,i+6):index===0&&(sessionControlsOnly||timingOnly)?markerWav(duration,i):(discoveryBankOnly||localVerifiedLifecycle)
         ?canonicalFixtureWav(duration,frame=>fixtureTone(frame,130+index*100+i*40))
         :wav(duration,130+index*100+i*40));
-      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(pausedNextCueOnly&&index===1?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"b-job",localExactPcmRange:true,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...(index===0&&(sessionControlsOnly||timingOnly)?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...((exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified")?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
+      return { id: key, stemType, engine: discoveryBankOnly?"mdx":"synthetic-test", ...(discoveryBankOnly?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:`${id}-job`,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}), ...(pausedNextCueOnly&&index===1?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"b-job",localExactPcmRange:true,pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...(index===0&&(sessionControlsOnly||timingOnly)?{checksumSha256:createHash("sha256").update(assets.get(key)).digest("hex"),separationJobId:"a-job",...((!manualClockControl&&exactInitialMode!=="unverified"&&faultRecoveryMode!=="unverified"&&realStartFaultMode!=="unverified")?{localExactPcmRange:true}:{}),pcmGeometry:{frames:duration*44100,sampleRate:44100,channels:2}}:{}),...((timingOnly || sessionControlsOnly) ? { durationSeconds: duration } : {}) };
     });
     return { id, position: index, sourceAssetId: id === "a"||discoveryBankOnly||pausedNextCueOnly&&id==="b" ? `${id}-source` : null,
       track: { id, title: `Test ${id}`, artist: "Synthetic fixture", durationSeconds: duration },
@@ -1265,6 +1267,7 @@ try {
   let preflightReopenDelayArmed=false,preflightReopenDelayCount=0,rejectRecoveryRange=false;
   const liveSwapRequestOrder = [];
   const assetRequestTrace = [];
+  const manualRecovery = manualClockRecoveryAuthorization(manualClockControl,assetRequestTrace);
   let externalDonorSaveGate = null;
   let signalExternalDonorSave;
   let signalExternalDonorWarm;
@@ -1337,6 +1340,7 @@ try {
       return route.fulfill({ status: 404 });
     }
     const recoveryKey=new URL(route.request().url()).searchParams.get("nativeRecovery");
+    if(recoveryKey)manualRecovery.requireExplicitRange();
     if(recoveryKey&&rejectRecoveryRange&&id==="a-other"){requestTrace.responseStatus=422;return route.fulfill({status:422,body:"test verified source unavailable"});}
     if(recoveryKey){
       const b=JSON.parse(recoveryKey),p=pausedNextCueOnly&&id.startsWith("b-")?"b":"a";
@@ -1348,7 +1352,7 @@ try {
       assert.equal(b.checksumSha256,createHash("sha256").update(body).digest("hex"));
     }
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
-    if(localVerifiedLifecycle&&recoveryKey){
+    if((localVerifiedLifecycle||manualClockControl)&&recoveryKey){
       const binding=JSON.parse(recoveryKey),selected=session.tracks.find(t=>t.id===session.currentSessionTrackId);
       const stem=selected?.stems.find(s=>s.id===id);
       // Simulated route authorization: the original selected bank belongs
@@ -1369,7 +1373,7 @@ try {
         ...(range ? { "Content-Range": `bytes ${start}-${end}/${body.length}` } : {}) },
     };
     requestTrace.responseStatus = response.status;
-    if(localVerifiedLifecycle&&recoveryKey)requestTrace.verifiedFixtureReceipt=response.headers["X-Waveyard-Native-Recovery"];
+    if((localVerifiedLifecycle||manualClockControl)&&recoveryKey)requestTrace.verifiedFixtureReceipt=response.headers["X-Waveyard-Native-Recovery"];
     if (!isHeldAssetRequest) {
       try {
         await route.fulfill(response);
@@ -3598,12 +3602,24 @@ try {
       await page.reload({waitUntil:"domcontentloaded"});await preference.waitFor({timeout:10000});assert.equal(await preference.getAttribute("aria-pressed"),"true","explicit preference survives fresh session");
       if(exactInitialMode==="rate")await setSessionRateInPage(page,1.2);
     }
-    await page.waitForFunction(({required,exact}) => {
+    try { await page.waitForFunction(({required,exact}) => {
       const audio = [...document.querySelectorAll('[data-role="current"] audio')];
       return audio.length === required && audio.every(element =>
         (exact||element.readyState === 4) && window.audioProbe.assetUrl(element).includes("/api/assets/a-"),
       );
-    }, {required:types.length,exact:!!exactInitialMode&&!["unverified","optout","rate","key","fault"].includes(exactInitialMode)}, { timeout: 15_000 });
+    }, {required:types.length,exact:!!exactInitialMode&&!["unverified","optout","rate","key","fault"].includes(exactInitialMode)}, { timeout: 15_000 }); }
+    catch(error) {
+      console.error("SESSION_PREPLAY_READINESS_FAILURE", JSON.stringify(await page.evaluate(()=>({
+        preference:document.querySelector('[data-testid="verified-original-clock"]')?.getAttribute("aria-pressed")??null,
+        play:document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")??null,
+        lanes:[...document.querySelectorAll('[data-role="current"] audio')].slice(0,6).map(a=>({
+          id:a.getAttribute("data-waveyard-asset-url")?.split("/").at(-1)??null,
+          hasSrc:!!a.getAttribute("src"),srcKind:a.getAttribute("src")?.startsWith("blob:")?"blob":a.getAttribute("src")?"asset":null,
+          ready:a.readyState,network:a.networkState,error:a.error?.code??null,paused:a.paused,
+        })),
+      }))));
+      throw error;
+    }
     const currentDeck = page.locator('[data-role="current"]');
     if (libraryFitCheckOnly) {
       const picker = page.getByTestId("open-live-swap-vocals");
@@ -3938,7 +3954,9 @@ try {
     assert.ok(rows.at(-1).marks.every(x=>x.paused&&x.rms<.001),"all native output must be silent before retry");
     const trusted=native.at(-1).marks.map(x=>x.actual);
     await page.evaluate(()=>{const rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[]}));for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}window.__staircaseRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};});
+    manualRecovery.beginExplicitRetry();
     await play.click();const cue=await verifySharedRecovery(Math.min(...trusted)-.25,Math.max(...trusted)+.25);
+    manualRecovery.assertVerifiedRanges(types.map(role=>"a-"+role));
     const retry=await page.evaluate(()=>window.__staircaseRetry.finish());assert.ok(retry.length===4&&retry.every(x=>x.loads===0&&x.plays.length===0),"poisoned exact retry must not reopen native decoders");
     console.log("STAIRCASE_PROTECTION_PASS",JSON.stringify({stopMs:stopped.at-rows[0].at,acceptedCue:cue,retry}));
     await context.close();await browser.close();process.exit(0);
@@ -3976,7 +3994,9 @@ try {
     const trusted=recent.flatMap(r=>r.marks.slice(1).map(m=>m.reported));
     const maxTrusted=Math.max(...trusted)+.075,minTrusted=Math.min(...trusted)-.15;
     await page.evaluate(()=>{const rows=[...document.querySelectorAll('[data-role="current"] audio')].map(element=>({element,loads:0,plays:[]}));for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}window.__intermittentRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};});
+    manualRecovery.beginExplicitRetry();
     await play.click();const cue=await verifySharedRecovery(minTrusted,maxTrusted);
+    manualRecovery.assertVerifiedRanges(types.map(role=>"a-"+role));
     const retry=await page.evaluate(()=>window.__intermittentRetry.finish());assert.ok(retry.length===4&&retry.every(x=>x.loads===0&&x.plays.length===0));
     console.log("INTERMITTENT_SPREAD_PROTECTION_PASS",JSON.stringify({stopMs,acceptedSourceFrame:Math.round(cue*44100),acceptedCue:cue,minTrusted,maxTrusted,retry,validMeasuredWindows:actualBefore.length}));
     await context.close();await browser.close();process.exit(0);
@@ -4097,6 +4117,7 @@ try {
         window.__preflightBankReopen={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;r.element.removeEventListener("loadeddata",r.listener);r.element.removeEventListener("canplay",r.listener);return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays,readyAt:r.readyAt};});}};
       });
       preflightReopenDelayArmed=injectPreflightDrift||directSixBankFault;
+      if(directSixBankFault)manualRecovery.beginExplicitRetry();
       await play.click();
       await page.waitForFunction(()=>document.querySelector('[data-testid="native-pcm-status"][data-clock="shared"]')&&document.querySelector('[data-testid="session-play"]')?.getAttribute("aria-pressed")==="true",null,{timeout:10000});
       const rows=await page.evaluate(()=>window.__preflightBankReopen.finish());
@@ -4105,6 +4126,7 @@ try {
       assert.equal(preflightReopenDelayCount,1);
       assert.ok(rows.length===types.length&&rows.every(r=>r.loads===0&&r.plays.length===0),"poisoned bank must not start HTML decoders");
       const waveProof=await capture();console.log("TIME_CODE_POISONED_BANK_WAVEFORM",JSON.stringify(waveProof));
+      if(directSixBankFault)manualRecovery.assertVerifiedRanges(types.map(role=>"a-"+role));
       if(sixRange){const first=waveProof.nodes[0];const matches=[];for(let frame=Math.max(0,Math.floor(sixRange[0]*44100));frame<=Math.ceil(sixRange[1]*44100);frame++){if(first&&first.first.every((ch,i)=>[0,16,1024].every((offset,j)=>{const sample=markerSample(frame+offset,Math.floor(i/2));return Math.abs(ch[j]-(sample<0?sample/32768:sample/32767))<1e-6;})))matches.push(frame);}assert.equal(matches.length,1,"six-role exact recovery starts at one accepted pre-split source coordinate");cue=matches[0]/44100;console.log("SIX_DIRECT_EXACT_ACCEPTED_CUE",cue);}
       const valid=waveProof.rows.filter(r=>r.every(x=>x.full&&x.rms>=.003&&x.t!==null&&x.paused&&x.gate===0));
       assert.ok(valid.length>=6&&waveProof.nodes.length>=1&&waveProof.nodes.every(n=>n.rate===44100&&n.channels===types.length*2),"all roles share one atomic exact PCM source");
@@ -4196,8 +4218,10 @@ try {
           for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}
           window.__staleRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};
         });
+        manualRecovery.beginExplicitRetry();
         await play.click();
         const accepted=await verifySharedRecovery(Math.min(...proof.initial)-.25,Math.max(...proof.initial)+.25);
+        manualRecovery.assertVerifiedRanges(types.map(role=>"a-"+role));
         const reopened=await page.evaluate(()=>window.__staleRetry.finish());
         console.log("SESSION_STALE_BANK_RETRY "+engineName+" "+JSON.stringify({reopened,accepted}));
         assert.ok(Number.isFinite(accepted)&&accepted>=Math.min(...proof.initial)-.25&&accepted<=Math.max(...proof.initial)+.25,"retry must use the trusted cue from before the frozen majority, not the advanced isolated decoder");
@@ -4243,8 +4267,10 @@ try {
         for(const r of rows){const load=r.element.load,start=r.element.play;r.element.load=function(){r.loads++;return load.call(this);};r.element.play=function(){r.plays.push(this.currentTime);return start.call(this);};}
         window.__ambiguousRetry={finish(){return rows.map(r=>{delete r.element.load;delete r.element.play;return {asset:window.audioProbe.assetUrl(r.element),loads:r.loads,plays:r.plays};});}};
       });
+      manualRecovery.beginExplicitRetry();
       await play.click();
       const accepted=await verifySharedRecovery(Math.min(...fault.positions)-.25,Math.max(...fault.positions)+.25);
+      manualRecovery.assertVerifiedRanges(types.map(role=>"a-"+role));
       const reopened=await page.evaluate(()=>window.__ambiguousRetry.finish());
       console.log("SESSION_AMBIGUOUS_BANK_RETRY "+engineName+" "+JSON.stringify(reopened));
       assert.ok(Number.isFinite(accepted)&&accepted>=Math.min(...fault.positions)-.25&&accepted<=Math.max(...fault.positions)+.25,"retry must return near the last corroborated pre-split cue, not the advanced cluster");
