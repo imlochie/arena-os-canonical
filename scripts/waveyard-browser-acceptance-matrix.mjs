@@ -3,7 +3,7 @@
 export const SESSION_CONTROLS_CASES=Object.freeze([
   ["firefox",null],["firefox","--inject-recovery-peer-clock-jump"],
   ["firefox","--inject-startup-drift"],["firefox","--inject-preflight-drift"],["firefox","--poisoned-six-role"],["firefox","--inject-stale-bank-clock"],["firefox","--inject-persistent-stale-bank-clock"],["firefox","--inject-ambiguous-bank-clock"],["firefox","--inject-no-authority-staircase"],["firefox","--inject-intermittent-spread"],
-  ["firefox","--native-fault-recovery"],["firefox","--native-fault-six"],["firefox","--native-fault-refusal"],["firefox","--native-fault-cancel"],["firefox","--native-fault-unverified"],["firefox","--native-fault-donor"],
+  ["firefox","--native-fault-recovery"],["firefox","--native-fault-six"],["firefox","--native-fault-refusal"],["firefox","--native-fault-cancel"],["firefox","--native-fault-unverified"],["firefox","--native-fault-donor"],["firefox","--native-fault-picker"],
   ["webkit","--transition-clock-only"],
   ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],
   ["chromium","--discovery-bank-only"],

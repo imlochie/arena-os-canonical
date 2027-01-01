@@ -1,5 +1,6 @@
 "use client";
 import { sectionMeasurementGrid } from "@workspace/arena/lib/waveyard/types/section-clock-witness";
+import {capturePickerChoiceLease} from "./picker-choice-authority";
 import { ordinaryRecoveryBankFor } from "@workspace/arena/lib/waveyard/native-poisoned-bank-recovery";
 import { ordinarySessionClockPolicy } from "./ordinary-session-clock-policy";
 import { nativeCorrectionBankFor } from "@workspace/arena/lib/waveyard/native-bank-correction";
@@ -6059,6 +6060,18 @@ export default function SessionExperience({
 
   const swapExtra = (stemType: string) => {
     if (currentItem === null) return null;
+    const readChoiceAuthority=()=>{
+      const deck=decksRef.current[activeDeck];
+      if(activeDeckRef.current!==activeDeck||currentIdRef.current!==currentItem.id||deck?.itemId!==currentItem.id||deck.transport.starting||deck.transport.nativePcmStatus==="preparing")return null;
+      const epoch=deck.transport.readChoiceAuthority();
+      if(epoch.closed||epoch.recovering)return null;
+      return epoch;
+    };
+    const beginPickerChoice=()=>{
+      return capturePickerChoiceLease(readChoiceAuthority);
+    };
+    const rejectStalePickerChoice=()=>{setStatus("Original stem clock or cue changed. Choose the donor again.");return false;};
+
     const swap = session.swaps.filter((s) => s.sessionTrackId === currentItem.id && s.stemType === stemType).at(-1);
     const activeVocalSwap = session.swaps.filter((s) =>
       s.sessionTrackId === currentItem.id && s.stemType === "vocals" && !cancelledSwapIds.has(s.id),
@@ -6540,6 +6553,8 @@ export default function SessionExperience({
       donorId: string, alternative: boolean, searchLater = false, pitchOnly = false,
       goToCue?: NonNullable<typeof laterInstrumentFit>,
     ) => {
+      const authority=beginPickerChoice();
+      if(!authority)return rejectStalePickerChoice();
       setLaterInstrumentFit(null);
       const clickedAt = performance.now();
       const fitRequest = ++fitPassageRequestRef.current;
@@ -6552,6 +6567,7 @@ export default function SessionExperience({
         }
         return false;
       }
+      if(!authority())return rejectStalePickerChoice();
       if (fitRequest !== fitPassageRequestRef.current
         || activeDeckRef.current !== activeDeck
         || sessionRef.current?.id !== session.id
@@ -6618,6 +6634,7 @@ export default function SessionExperience({
         return undefined;
       };
       const saveFit = ({ entry, shift, anchor }: NonNullable<ReturnType<typeof fitAt>>) => {
+        if(!authority())return Promise.resolve(false);
         if (stemType === "bass" && shift !== 0) {
           void deck.preloadStem(source.id, liveStemAssetId(incoming.id), fittedBassPreparationRatio(ratio, shift), undefined, false, true)
             .catch(() => undefined);
@@ -6697,11 +6714,13 @@ export default function SessionExperience({
             }
             return false;
           }
+          if(!authority())return rejectStalePickerChoice();
           const current = decksRef.current[activeDeck];
           if (choice !== vocalChoiceRef.current || sequence !== pendingSwapRequestSequenceRef.current
             || activeDeckRef.current !== activeDeck || current?.itemId !== currentItem.id
             || current.transport.playing || Math.abs(current.transport.currentPosition() - cue) > 0.001) return false;
         }
+        if(!authority())return rejectStalePickerChoice();
         void saveFit(fit);
         return true;
       }
@@ -6709,6 +6728,7 @@ export default function SessionExperience({
       if (stemType === "vocals" && !alternative && ratio === 1 && backing.length === 0) {
         const choice = ++vocalChoiceRef.current;
         const entry = await upcomingVocalEntry(donorId);
+        if(!authority())return rejectStalePickerChoice();
         if (choice !== vocalChoiceRef.current) return false;
         if (entry != null) {
           void requestSwap(stemType, {
@@ -6734,6 +6754,7 @@ export default function SessionExperience({
         setStatus("Couldn't prepare this stem. The current layer is still playing.");
         return false;
       }
+      if(!authority())return rejectStalePickerChoice();
       const current = decksRef.current[activeDeck];
       if (choice !== vocalChoiceRef.current || sequence !== pendingSwapRequestSequenceRef.current
         || activeDeckRef.current !== activeDeck || current?.itemId !== currentItem.id
@@ -6759,6 +6780,7 @@ export default function SessionExperience({
           : "No four-bar fit here. Try a different source or choose the entry yourself.");
         return false;
       }
+      if(!authority())return rejectStalePickerChoice();
       void saveFit(fit);
       return true;
     };
@@ -6862,6 +6884,9 @@ export default function SessionExperience({
           : currentSwapSetup.hasInstrumentalSwap ? null : currentItem.analysis?.keyConfidence ?? null}
         currentPositionSeconds={positions[activeDeck]}
         currentPlaying={playingByDeck[activeDeck]}
+        selectionDeferred={startingByDeck[activeDeck]||decksRef.current[activeDeck]?.transport.nativePcmStatus==="preparing"}
+        canChooseNow={()=>readChoiceAuthority()!==null}
+        beginChoice={beginPickerChoice}
         sessionPlaybackRate={normalizeSessionPlaybackRate(playbackRate * currentSwapSetup.tempoMasterRate)}
         candidates={candidates}
         preparationCandidates={preparationCandidates}
@@ -6964,10 +6989,13 @@ export default function SessionExperience({
         onResolvePreviewAsset={resolveLiveSwapPreviewAsset}
         onPauseForEntryReview={() => decksRef.current[activeDeck]?.transport.pause()}
         onChoose={async (donorId, donorEntryOffsetMs = null, entryCandidate) => {
+          const authority=beginPickerChoice();
+          if(!authority)return rejectStalePickerChoice();
           const choice = ++vocalChoiceRef.current;
           let selectedEntryCandidate = entryCandidate;
           if (stemType === "vocals" && donorEntryOffsetMs === null && selectedEntryCandidate === undefined) {
             const review = await getEntryCandidates(donorId);
+            if(!authority())return rejectStalePickerChoice();
             if (choice !== vocalChoiceRef.current) return false;
             const topCandidate = review.candidates[0];
             selectedEntryCandidate = (topCandidate
@@ -6981,6 +7009,7 @@ export default function SessionExperience({
               : null) ?? undefined;
             if (!selectedEntryCandidate) {
               donorEntryOffsetMs = await upcomingVocalEntry(donorId);
+              if(!authority())return rejectStalePickerChoice();
               if (choice !== vocalChoiceRef.current) return false;
             }
             if (!selectedEntryCandidate && donorEntryOffsetMs === null) {
@@ -7018,6 +7047,7 @@ export default function SessionExperience({
             }
             donorEntryOffsetMs = exactEntryMs;
           }
+          if(!authority())return rejectStalePickerChoice();
           if (stemType === "vocals") {
             setRecipientVocalHealth({
               sessionTrackId: currentItem.id,
@@ -7060,6 +7090,8 @@ export default function SessionExperience({
         selectedDonorVoicedPhraseStartsMs={selectedDonorAnalysis?.voicedPhraseStartsMs ?? null}
         onApplyDonorEntryOffset={(offsetMs) => {
           if (stemType !== "vocals" || selectedDonorSwapChoice === null) return;
+          const authority=beginPickerChoice();
+          if(!authority||!authority()){rejectStalePickerChoice();return;}
           void requestSwap(stemType, selectedDonorSwapChoice, offsetMs);
         }}
         onPrepare={(trackId) => { void startSessionTrackSeparation(trackId); }}

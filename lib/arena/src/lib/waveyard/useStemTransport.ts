@@ -1908,6 +1908,9 @@ export function useStemTransport(
     playing,
     starting,
     nativePcmStatus,
+    // Picker-only observation: a live lease is invalidated by any start,
+    // explicit seek/pause or lane recovery even if readiness later returns.
+    readChoiceAuthority: () => ({instance:transportClosed.current,play:playRequest.current,lane:laneRecoveryGeneration.current,closed:transportClosed.current!.isClosed(),recovering:recoveryInFlight.current}),
     nativePcmNotice,
     nativePcmEndCount,
     /** A terminal HTML element is not an ended audio lane while verified

@@ -7,7 +7,7 @@ const expectedSession=[
  ["firefox","--inject-stale-bank-clock"],["firefox","--inject-persistent-stale-bank-clock"],["firefox","--inject-ambiguous-bank-clock"],
  ["firefox","--inject-no-authority-staircase"],["firefox","--inject-intermittent-spread"],
  ["firefox","--native-fault-recovery"],["firefox","--native-fault-six"],["firefox","--native-fault-refusal"],
- ["firefox","--native-fault-cancel"],["firefox","--native-fault-unverified"],["firefox","--native-fault-donor"],
+ ["firefox","--native-fault-cancel"],["firefox","--native-fault-unverified"],["firefox","--native-fault-donor"],["firefox","--native-fault-picker"],
  ["webkit","--transition-clock-only"],
   ["webkit","--exact-initial-bank"],["webkit","--exact-initial-six"],["chromium","--discovery-bank-only"],
   ["chromium","--library-fit-check-only"],
@@ -31,7 +31,7 @@ test("session controls use a healthy fault-injection baseline and retain explici
 });
 test("an early Firefox fault-control failure retains status and still runs later WebKit controls",()=>{
  const {summary,finished}=run(SESSION_CONTROLS_CASES,[ok,{status:17,stdout:"native guard",stderr:"phase failure"}]);
-  assert.equal(summary.outcome,"failed");assert.equal(summary.exitCode,17);assert.equal(summary.failed,1);assert.equal(summary.passed,22);
+  assert.equal(summary.outcome,"failed");assert.equal(summary.exitCode,17);assert.equal(summary.failed,1);assert.equal(summary.passed,23);
   assert.deepEqual(summary.cases.slice(-6).map(r=>[r.engine,r.control,r.outcome]),[
    ["webkit","--exact-initial-bank","passed"],["webkit","--exact-initial-six","passed"],["chromium","--discovery-bank-only","passed"],
    ["chromium","--library-fit-check-only","passed"],["webkit","--protected-vocal-timing-only","passed"],["webkit","--paused-next-cue-only","passed"]]);
@@ -44,13 +44,13 @@ test("WebKit timing failure never hides later Firefox timing",()=>{
 });
 test("optional missing engine preserves distinct session exit3 and live partial0 but never all-pass",()=>{
  const session=run(SESSION_CONTROLS_CASES,[{status:3}],{requireBrowserEngines:false}).summary;
-  assert.equal(session.exitCode,3);assert.equal(session.outcome,"partial");assert.equal(session.skipped,1);assert.equal(session.passed,22);
+  assert.equal(session.exitCode,3);assert.equal(session.outcome,"partial");assert.equal(session.skipped,1);assert.equal(session.passed,23);
  const timing=run(LIVE_STEM_TIMING_CASES,[ok,{status:3}],{requireBrowserEngines:false,optionalSkipExit:0}).summary;
  assert.equal(timing.exitCode,0);assert.equal(timing.outcome,"partial");assert.equal(timing.skipped,1);assert.equal(timing.passed,2);
 });
 test("required missing engine or a later fail amid optional skips retains nonzero",()=>{
  const requiredMissingOnly=run(SESSION_CONTROLS_CASES,[{status:3}]).summary;
-  assert.equal(requiredMissingOnly.exitCode,3);assert.equal(requiredMissingOnly.failed,1);assert.equal(requiredMissingOnly.passed,22);
+  assert.equal(requiredMissingOnly.exitCode,3);assert.equal(requiredMissingOnly.failed,1);assert.equal(requiredMissingOnly.passed,23);
  const required=run(SESSION_CONTROLS_CASES,[{status:3},ok,{status:6}]).summary;
  assert.equal(required.exitCode,3);assert.equal(required.skipped,0);assert.equal(required.failed,2);
  const mixed=run(LIVE_STEM_TIMING_CASES,[{status:3},{status:8},ok],{requireBrowserEngines:false,optionalSkipExit:0}).summary;
@@ -61,7 +61,7 @@ test("spawn error/signal/throw retain failure status and still run remaining cas
   {status:null,error:new Error("spawn ENOENT")},{status:null,signal:"SIGTERM"},new Error("spawn throws"),
   {status:0,error:new Error("")},{status:3,error:new Error("missing with error")},
   {status:0,signal:"SIGTERM"},{status:256},ok],{requireBrowserEngines:false});
-  assert.equal(summary.exitCode,1);assert.equal(summary.failed,7);assert.equal(summary.passed,16);assert.equal(summary.skipped,0);
+  assert.equal(summary.exitCode,1);assert.equal(summary.failed,7);assert.equal(summary.passed,17);assert.equal(summary.skipped,0);
  assert.equal(summary.cases[0].error,"spawn ENOENT");assert.equal(summary.cases[1].signal,"SIGTERM");
  assert.equal(summary.cases[2].error,"spawn throws");assert.equal(summary.cases[4].exitCode,3);
  assert.equal(summary.cases.at(-1).outcome,"passed");

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "@/routing/Link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   hasReliableLiveStemTempoEvidence,
   hasReliableLiveStemBeatEvidence,
@@ -62,6 +62,9 @@ interface LiveStemSwapPickerProps {
   currentKeyConfidence: number | null;
   currentPositionSeconds: number;
   currentPlaying: boolean;
+  selectionDeferred: boolean;
+  canChooseNow: () => boolean;
+  beginChoice: () => (() => boolean) | null;
   sessionPlaybackRate: number;
   candidates: LiveStemDonorOption[];
   preparationCandidates: LiveStemPreparationOption[];
@@ -215,6 +218,7 @@ function VocalEntryTimeControl({
   vocalActivityStartsMs,
   voicedPhraseStartsMs,
   disabled,
+  selectionDeferred,
   onApply,
 }: {
   donorId: string;
@@ -225,6 +229,7 @@ function VocalEntryTimeControl({
   vocalActivityStartsMs: { startMs: number; confidence: number }[] | null;
   voicedPhraseStartsMs: { startMs: number; confidence: number }[] | null;
   disabled: boolean;
+  selectionDeferred: boolean;
   onApply: (offsetMs: number | null) => void;
 }) {
   const durationMs = durationSeconds !== null && Number.isFinite(durationSeconds) && durationSeconds > 0
@@ -304,10 +309,10 @@ function VocalEntryTimeControl({
             </button>
           </div>
           <div className="wy-vocal-entry-actions">
-            <button type="button" disabled={!canApply} data-testid="button-apply-vocal-entry" onClick={() => onApply(boundedDraftMs)}>
+            <button type="button" disabled={!canApply} data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid="button-apply-vocal-entry" onClick={() => onApply(boundedDraftMs)}>
               Apply entry
             </button>
-            <button type="button" disabled={disabled || entryOffsetMs === null} data-testid="button-auto-vocal-entry" onClick={() => onApply(null)}>
+            <button type="button" disabled={disabled || entryOffsetMs === null} data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid="button-auto-vocal-entry" onClick={() => onApply(null)}>
               Automatic alignment
             </button>
           </div>
@@ -344,6 +349,9 @@ export default function LiveStemSwapPicker({
   currentKeyConfidence,
   currentPositionSeconds,
   currentPlaying,
+  selectionDeferred,
+  canChooseNow,
+  beginChoice,
   sessionPlaybackRate,
   candidates,
   preparationCandidates,
@@ -381,6 +389,21 @@ export default function LiveStemSwapPicker({
   onRestore,
 }: LiveStemSwapPickerProps) {
   const [query, setQuery] = useState("");
+  const gesture=useRef<{button:HTMLButtonElement;invalid:boolean;lease:(()=>boolean)|null}|null>(null);
+  const [chooseAgain,setChooseAgain]=useState(false);
+  const selectionAction=(target:EventTarget|null)=>{
+    const button=target instanceof Element?target.closest<HTMLButtonElement>("button[data-stem-choice]"):null;
+    return button;
+  };
+  // Recovery can change geometry or authority between a physical down/up.
+  // Never replay a click; invalidate only this picker gesture and require
+  // another explicit action once the current source clock is usable.
+  useLayoutEffect(()=>{
+    if(selectionDeferred&&gesture.current)gesture.current.invalid=true;
+  },[selectionDeferred]);
+  const canSelect=()=>!selectionDeferred&&canChooseNow();
+  const deferNotice=()=>{setChooseAgain(true);};
+
   const pickerRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -831,10 +854,12 @@ export default function LiveStemSwapPicker({
   };
   const checkAndFitPassage = async (donorId: string, alternative: boolean, searchLater = false) => {
     if (!onFitPassage || fittingPassageDonorId !== null) return;
+    const authority=beginChoice();if(!authority){deferNotice();return;}
     stopEntryPreview();
     setFittingPassageDonorId(donorId);
     try {
       if (await onFitPassage(donorId, alternative, searchLater)) closeAndReturnFocus();
+      else if(!authority())deferNotice();
     } finally {
       setFittingPassageDonorId(null);
     }
@@ -903,6 +928,8 @@ export default function LiveStemSwapPicker({
           className={`wy-swap-candidate${selected ? " selected" : ""}`}
           type="button"
           disabled={tempoMatchUnavailable}
+          aria-disabled={selectionDeferred||undefined}
+          data-stem-choice=""
           title={tempoMatchUnavailable ? "Live swap is disabled because matching would require an extreme tempo change." : undefined}
           aria-pressed={selected}
           aria-busy={isWarming}
@@ -913,11 +940,14 @@ export default function LiveStemSwapPicker({
           onPointerLeave={clearHoverWarm}
           onPointerDown={() => { clearHoverWarm(); onWarm(candidate.id); }}
           onClick={async () => {
+            const authority=beginChoice();
+            if(!canSelect()||!authority){deferNotice();return;}
             stopEntryPreview();
             let applied: boolean | void;
             try {
               applied = await onChoose(candidate.id);
             } catch {
+              if(!authority()){deferNotice();return;}
               if (stemType !== "vocals") {
                 setPreviewMessage("The swap could not be prepared. The current layer is unchanged.");
                 return;
@@ -926,6 +956,7 @@ export default function LiveStemSwapPicker({
               return;
             }
             if (applied === false && stemType === "vocals") {
+              if(!authority()){deferNotice();return;}
               stageDonorForEntry(candidate.id);
               return;
             }
@@ -964,14 +995,14 @@ export default function LiveStemSwapPicker({
           <button type="button" className="wy-vocal-entry-compare"
             disabled={tempoMatchUnavailable || busy || pending || fittingPassageDonorId !== null}
             aria-busy={fittingPassageDonorId === candidate.id}
-            data-testid={`fit-passage-${stemType}-${candidate.id}`}
+            data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid={`fit-passage-${stemType}-${candidate.id}`}
             onClick={() => void checkAndFitPassage(candidate.id, selected)}>
             {fittingPassageDonorId === candidate.id ? "Checking source fit…" : selected ? "Try another passage" : !currentPlaying ? "Fit at this cue" : stemType === "drums" ? "Fit drum groove" : "Fit passage + pitch"}
           </button>
         )}
         {suggestedFitCue?.donorId === candidate.id && !currentPlaying && (
           <button type="button" className="wy-vocal-entry-compare" disabled={busy || pending}
-            data-testid={'go-to-fit-cue-' + stemType + '-' + candidate.id}
+            data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid={'go-to-fit-cue-' + stemType + '-' + candidate.id}
             onClick={() => { stopEntryPreview(); suggestedFitCue.go(); }}>
             Go to {suggestedFitCue.label}
           </button>
@@ -979,7 +1010,7 @@ export default function LiveStemSwapPicker({
         {stemType === "vocals" && !currentPlaying && onFitPassage && passageDonors?.includes(candidate.id) && (
           <button type="button" className="wy-vocal-entry-compare"
             disabled={tempoMatchUnavailable || busy || pending || fittingPassageDonorId !== null}
-            data-testid={`fit-next-vocal-${candidate.id}`}
+            data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid={`fit-next-vocal-${candidate.id}`}
             onClick={() => void checkAndFitPassage(candidate.id, selected, true)}>
             Fit vocal within next minute
           </button>
@@ -987,7 +1018,7 @@ export default function LiveStemSwapPicker({
         {selected && !currentPlaying && onFitSameVocalPitch && passageDonors?.includes(candidate.id) && (
           <button type="button" className="wy-vocal-entry-compare"
             disabled={tempoMatchUnavailable || busy}
-            data-testid="fit-same-vocal-pitch"
+            data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid="fit-same-vocal-pitch"
             onClick={async () => {
               stopEntryPreview();
               if (await onFitSameVocalPitch(candidate.id)) closeAndReturnFocus();
@@ -1011,7 +1042,7 @@ export default function LiveStemSwapPicker({
               }
               stageDonorForEntry(candidate.id);
             }}
-            data-testid={`compare-vocal-entries-${candidate.id}`}
+            data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid={`compare-vocal-entries-${candidate.id}`}
           >
             Compare entry windows
           </button>
@@ -1077,6 +1108,21 @@ export default function LiveStemSwapPicker({
           tabIndex={-1}
           aria-labelledby={`${pickerId}-title`}
           data-testid={`live-swap-picker-${stemType}`}
+          onPointerDownCapture={event=>{
+            const button=selectionAction(event.target);
+            gesture.current=button&&event.isPrimary?{button,invalid:!canSelect(),lease:beginChoice()}:null;
+            if(gesture.current?.invalid)deferNotice();
+          }}
+          onPointerCancelCapture={()=>{gesture.current=null;}}
+          onClickCapture={event=>{
+            const button=selectionAction(event.target),held=gesture.current;
+            gesture.current=null;
+            const invalidGesture=event.detail>0&&held&&(held.invalid||!held.lease?.()||held.button!==button);
+            if(invalidGesture||button&&!canSelect()){
+              event.preventDefault();event.stopPropagation();deferNotice();return;
+            }
+            if(button)setChooseAgain(false);
+          }}
         >
           <header className="wy-swap-picker-head">
             <div>
@@ -1093,6 +1139,9 @@ export default function LiveStemSwapPicker({
             </div>
             <button type="button" className="wy-swap-close" aria-label="Close source picker" onClick={closeAndReturnFocus}>×</button>
           </header>
+          <small className="wy-swap-clock-choice-status" role="status" data-testid="live-swap-clock-choice-status">
+            {selectionDeferred?"Original stem clock is preparing. Wait to choose a donor.":chooseAgain?"Source clock or target changed. Choose the donor again.":"Choose a donor or review an entry."}
+          </small>
           <TempoCorrectionControl
             trackId={currentTrackId}
             trackTitle={`Current track · ${currentTrackTitle}`}
@@ -1358,6 +1407,7 @@ export default function LiveStemSwapPicker({
                   disabled={busy || pending || selectedAlignmentCandidate === null || selectedAlignmentIsStale}
                   onClick={async () => {
                     if (!selectedAlignmentCandidate || selectedAlignmentIsStale) return;
+                    const authority=beginChoice();if(!authority){deferNotice();return;}
                     stopEntryPreview();
                     let applied: boolean | void;
                     try {
@@ -1367,12 +1417,13 @@ export default function LiveStemSwapPicker({
                       return;
                     }
                     if (applied === false) {
+                      if(!authority()){deferNotice();return;}
                       setPreviewMessage("The live playhead or tempo changed. Refresh alternatives before applying.");
                       return;
                     }
                     closeAndReturnFocus();
                   }}
-                  data-testid="button-apply-entry-candidate"
+                  data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid="button-apply-entry-candidate"
                 >
                   Apply selected match
                 </button>
@@ -1380,17 +1431,18 @@ export default function LiveStemSwapPicker({
                   type="button"
                   disabled={busy || pending || manualEntryLimitMs === null}
                   onClick={async () => {
+                    const authority=beginChoice();if(!authority){deferNotice();return;}
                     stopEntryPreview();
                     try {
                       const applied = await onChoose(entryDonorId, boundedManualEntryMs);
-                      if (applied === false) return;
+                      if (applied === false) {if(!authority())deferNotice();return;}
                     } catch {
                       setPreviewMessage("The swap could not be prepared. The current layer is unchanged.");
                       return;
                     }
                     closeAndReturnFocus();
                   }}
-                  data-testid="button-apply-manual-entry"
+                  data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid="button-apply-manual-entry"
                 >
                   Apply manual start
                 </button>
@@ -1398,17 +1450,18 @@ export default function LiveStemSwapPicker({
                   type="button"
                   disabled={busy || pending || entryCandidates.length === 0}
                   onClick={async () => {
+                    const authority=beginChoice();if(!authority){deferNotice();return;}
                     stopEntryPreview();
                     try {
                       const applied = await onChoose(entryDonorId, null);
-                      if (applied === false) return;
+                      if (applied === false) {if(!authority())deferNotice();return;}
                     } catch {
                       setPreviewMessage("The swap could not be prepared. The current layer is unchanged.");
                       return;
                     }
                     closeAndReturnFocus();
                   }}
-                  data-testid="button-apply-automatic-entry"
+                  data-stem-choice="" aria-disabled={selectionDeferred||undefined} data-testid="button-apply-automatic-entry"
                 >
                   Use automatic safe alignment
                 </button>
@@ -1433,7 +1486,8 @@ export default function LiveStemSwapPicker({
                   vocalActivityStartsMs={selectedDonorVocalActivityStartsMs}
                   voicedPhraseStartsMs={selectedDonorVoicedPhraseStartsMs}
                   disabled={busy || pending}
-                  onApply={onApplyDonorEntryOffset}
+                  selectionDeferred={selectionDeferred}
+                  onApply={offset=>{if(!canSelect()){deferNotice();return;}onApplyDonorEntryOffset(offset);}}
                 />
               )}
             </>
