@@ -50,11 +50,9 @@ function run(command:string,args:string[],cwd:string,signal:AbortSignal,timeoutM
   if(signal.aborted)stop();
  });
 }
-export async function runSemanticTimingSource(input:{projectId:string;sourceAssetId:string;sourceAnalysisId:string;sourceChecksumSha256:string;inputPath:string;workdir:string;runtime:SemanticRuntime;signal:AbortSignal}){
- const {inputPath,workdir,runtime,signal}=input;
- if(await semanticFileSha(inputPath)!==input.sourceChecksumSha256)throw Error("Source bytes changed.");
+export async function decodeSemanticTimingPcm(inputPath:string,workdir:string,signal:AbortSignal){
  const ffmpeg=await resolveToolPath("ffmpeg");if(!ffmpeg)throw Error("Local FFmpeg is unavailable.");
- const stereo=join(workdir,"canonical-stereo.f32le"),mono=join(workdir,"model-mono.f32le"),output=join(workdir,"timing.json");
+ const stereo=join(workdir,"canonical-stereo.f32le"),mono=join(workdir,"model-mono.f32le");
  // Both use the same explicit first audio stream; one-second overrun sentinel
  // refuses long sources, rather than publishing a silently truncated analysis.
  for(const [file,channels,rate] of [[stereo,2,44100],[mono,1,22050]] as const)
@@ -62,6 +60,13 @@ export async function runSemanticTimingSource(input:{projectId:string;sourceAsse
  const stereoBytes=(await stat(stereo)).size,monoBytes=(await stat(mono)).size,frames=stereoBytes/8,monoSamples=monoBytes/4;
  if(!Number.isSafeInteger(frames)||!Number.isSafeInteger(monoSamples)||frames>44100*900||monoSamples>22050*900||
   monoSamples<22050||Math.abs(frames-2*monoSamples)>1)throw Error("Exact complete source geometry unavailable.");
+ return {stereo,mono,frames,monoSamples};
+}
+export async function runSemanticTimingSource(input:{projectId:string;sourceAssetId:string;sourceAnalysisId:string;sourceChecksumSha256:string;inputPath:string;workdir:string;runtime:SemanticRuntime;signal:AbortSignal}){
+ const {inputPath,workdir,runtime,signal}=input;
+ if(await semanticFileSha(inputPath)!==input.sourceChecksumSha256)throw Error("Source bytes changed.");
+ const {stereo,mono,frames,monoSamples}=await decodeSemanticTimingPcm(inputPath,workdir,signal);
+ const output=join(workdir,"timing.json");
  const source:SemanticTimingSourceBinding={projectId:input.projectId,sourceAssetId:input.sourceAssetId,sourceAnalysisId:input.sourceAnalysisId,
   sourceChecksumSha256:input.sourceChecksumSha256,canonicalFrames:frames,canonicalSampleRate:44100,canonicalChannels:2,canonicalPcmSha256:await semanticFileSha(stereo),
   monoSamples,monoPcmSha256:await semanticFileSha(mono),runtimeManifestSha256:runtime.manifestSha256,decoderVersion:SEMANTIC_DECODER_VERSION,

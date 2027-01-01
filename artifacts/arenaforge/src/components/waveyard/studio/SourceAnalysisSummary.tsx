@@ -1,7 +1,7 @@
 "use client";
 
 import {LocalSemanticTiming} from "./LocalSemanticTiming";
-import type { Source, SourceAnalysis } from "./types";
+import type { Source, SourceAnalysis, Stem } from "./types";
 import {
   isStaleDesktopAnalysis,
 } from "@workspace/arena/lib/waveyard/types/analysis-provenance";
@@ -31,10 +31,14 @@ export function SourceAnalysisSummary({
   source,
   onRetry,
   compact = false,
+  sourceStems = [],
+  corroborationOwner = false,
 }: {
   source: Source;
   onRetry?: (analysis: SourceAnalysis) => void;
   compact?: boolean;
+  sourceStems?: Stem[];
+  corroborationOwner?: boolean;
 }) {
   const analysis = source.analysis;
   const displayState = analysisDisplayState(analysis);
@@ -94,7 +98,7 @@ export function SourceAnalysisSummary({
               </small>
             </dd>
           </dl>
-          {!compact&&<LocalSemanticTiming key={source.id+":"+source.checksumSha256} sourceId={source.id}/>}
+          {!compact&&<LocalSemanticTiming key={source.id+":"+source.checksumSha256+":"+analysis.id} sourceId={source.id} sourceChecksumSha256={source.checksumSha256} sourceAnalysisId={analysis.id} sourceStems={sourceStems} corroborationOwner={corroborationOwner}/>}
           <p className="analysis-provenance">
             Analysis engine {analysis.analysisEngine} {analysis.analysisEngineVersion}
           </p>

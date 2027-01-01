@@ -791,6 +791,28 @@ function transientEventsFromEnvelope(
   return events;
 }
 
+/** Exact same broadband spectral flux, with independently interruptible
+ * per-block computation. One preceding frame carries the only FFT history
+ * needed by onsetEnvelope; detect all transients on the original full extent
+ * so strength, threshold and refractory period remain source-wide.
+ */
+export async function detectSpectralAttacksCooperative(
+  pcm: Float32Array, signal: AbortSignal,
+): Promise<Array<Pick<LocalDrumTransient, "timestampMs" | "strength" | "confidence">>> {
+  const frameMs = ONSET_HOP_SIZE / ANALYSIS_PCM_RATE * 1000;
+  const frames = Math.max(0, Math.floor((pcm.length - ONSET_WINDOW_SIZE) / ONSET_HOP_SIZE) + 1);
+  const envelope = new Float32Array(frames);
+  for (let start = 0; start < frames; start += 256) {
+    signal.throwIfAborted();
+    const from = Math.max(0, start - 1), end = Math.min(frames, start + 256);
+    const block = onsetEnvelope(pcm.subarray(from * ONSET_HOP_SIZE, (end - 1) * ONSET_HOP_SIZE + ONSET_WINDOW_SIZE));
+    envelope.set(block.envelope.subarray(start - from), start);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  signal.throwIfAborted();
+  return transientEventsFromEnvelope(envelope, frameMs);
+}
+
 /** Detect measurable transients in an isolated drum/percussion stem.
  * Spectral onsets alone do not reliably distinguish kick, snare and hats. */
 export function detectDrumTransients(pcm: Float32Array): LocalDrumTransient[] {

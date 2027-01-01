@@ -490,6 +490,8 @@ async function prepareEngine(model: string, jobId: string) {
               </div>
               <SourceAnalysisSummary
                 source={source}
+                sourceStems={sourceStems}
+                corroborationOwner={data.role==="owner"}
                 onRetry={editable ? (analysis) => void retryAnalysis(analysis) : undefined}
               />
               <SourceSectionSummary

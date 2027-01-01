@@ -80,25 +80,32 @@ export async function requestSemanticTiming(source:SourceRef){
  catch{await fail(result.job.id,"Local timing queue unavailable.");return {status:503 as const,error:"Local timing queue unavailable."};}}
  return {status:202 as const,jobId:result.job.id};
 }
-export async function readSemanticTiming(source:SourceRef){
+async function semanticTimingState(source:SourceRef){
  const currentRuntime=localWorkerActive()&&getLocalJobBroker().hasHandler(SEMANTIC_TIMING_QUEUE)?await semanticRuntime():null;
  const runtimeAvailable=!!currentRuntime;
  const [currentSource]=await db.select().from(sourceAssets).where(and(eq(sourceAssets.id,source.id),eq(sourceAssets.projectId,source.projectId))).limit(1);
- if(!currentSource||currentSource.checksumSha256!==source.checksumSha256)return {status:"stale",runtimeAvailable};
+ if(!currentSource||currentSource.checksumSha256!==source.checksumSha256)return {view:{status:"stale",runtimeAvailable}};
  const [job]=await db.select().from(processingJobs).where(and(eq(processingJobs.sourceAssetId,source.id),eq(processingJobs.projectId,source.projectId),
   eq(processingJobs.type,SEMANTIC_TIMING_TYPE),eq(processingJobs.model,MODEL))).orderBy(desc(processingJobs.createdAt)).limit(1);
- if(!job)return {status:"not-measured",runtimeAvailable};
+ if(!job)return {view:{status:"not-measured",runtimeAvailable}};
  const t=targetOf(job.metadata);
  const [a]=await db.select().from(sourceAnalyses).where(and(eq(sourceAnalyses.sourceAssetId,source.id),eq(sourceAnalyses.projectId,source.projectId))).limit(1);
- if(!t||currentRuntime&&currentRuntime.manifestSha256!==t.runtimeManifestSha256||t.sourceChecksumSha256!==source.checksumSha256||!a||a.id!==t.sourceAnalysisId||a.status!=="complete"||a.sourceChecksumSha256!==source.checksumSha256)return {status:"stale",runtimeAvailable};
- if(job.status!=="complete")return {status:job.status,runtimeAvailable,error:job.status==="failed"?"Local timing candidates unavailable. Retry explicitly.":undefined};
+ if(!t||currentRuntime&&currentRuntime.manifestSha256!==t.runtimeManifestSha256||t.sourceChecksumSha256!==source.checksumSha256||!a||a.id!==t.sourceAnalysisId||a.status!=="complete"||a.sourceChecksumSha256!==source.checksumSha256)return {view:{status:"stale",runtimeAvailable}};
+ if(job.status!=="complete")return {view:{status:job.status,runtimeAvailable,error:job.status==="failed"?"Local timing candidates unavailable. Retry explicitly.":undefined}};
  try{
   const meta=JSON.parse(job.metadata),r=meta.receipt as SemanticTimingCandidateReceipt;
   if(!r||r.version!=="source-semantic-timing-candidates-v1"||r.status!=="unverified-model-candidates"||sha(r)!==meta.receiptSha256||
    r.source.sourceAssetId!==source.id||r.source.projectId!==source.projectId||r.source.sourceChecksumSha256!==source.checksumSha256||
    r.source.sourceAnalysisId!==a.id||r.source.runtimeManifestSha256!==t.runtimeManifestSha256||r.source.decoderVersion!==SEMANTIC_DECODER_VERSION||
-   !supportedSemanticWrapperSha(r.source.wrapperSha256)||sha(r.model)!==sha(BEAT_THIS_SMALL0))return {status:"stale",runtimeAvailable};
-  return {status:"unverified-model-candidates",runtimeAvailable,summary:{beatCandidates:r.beatPeaks.length,downbeatCandidates:r.downbeatPeaks.length,
-   uniqueRawLinks:r.boundedUniqueRawLinks.length,model:"Beat This small0",resolutionMs:20,sourceFrames:r.source.canonicalFrames}};
- }catch{return {status:"stale",runtimeAvailable};}
+   !supportedSemanticWrapperSha(r.source.wrapperSha256)||sha(r.model)!==sha(BEAT_THIS_SMALL0))return {view:{status:"stale",runtimeAvailable}};
+  return {view:{status:"unverified-model-candidates",runtimeAvailable,summary:{beatCandidates:r.beatPeaks.length,downbeatCandidates:r.downbeatPeaks.length,
+   uniqueRawLinks:r.boundedUniqueRawLinks.length,model:"Beat This small0",resolutionMs:20,sourceFrames:r.source.canonicalFrames,
+   semanticJobId:job.id,semanticReceiptSha256:meta.receiptSha256,sourceAnalysisId:a.id}},
+   record:{jobId:job.id,receipt:r,receiptSha256:meta.receiptSha256 as string}};
+ }catch{return {view:{status:"stale",runtimeAvailable}};}
+}
+
+export async function readSemanticTiming(source:SourceRef){return (await semanticTimingState(source)).view;}
+export async function readCurrentSemanticTimingReceipt(source:SourceRef){
+ const s=await semanticTimingState(source);return s.record??null;
 }

@@ -147,6 +147,8 @@ jobs:
             "../lib/arena/src/lib/waveyard/worker-local/semantic-timing-sidecar.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/semantic-timing-runtime.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/semantic-timing-route.test.ts"
+            "../lib/arena/src/lib/waveyard/worker-local/semantic-rhythm-corroboration.test.ts"
+            "../lib/arena/src/lib/waveyard/worker-local/semantic-rhythm-corroboration-route.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/vocal-pitch-discovery-route.test.ts"
             "../lib/arena/src/lib/waveyard/studio/mashup-db-acceptance.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-bank-route.test.ts"
@@ -225,6 +227,12 @@ jobs:
               failed=1
             fi
           done
+
+          rhythm_route="$evidence/lib_arena_src_lib_waveyard_worker-local_semantic-rhythm-corroboration-route.test.ts.txt"
+          if ! grep -Eq '^ok [0-9]+ - actual owner rhythm route verifies generated exact source and selected Drums, rejects stale or malformed and is explicit only$' "$rhythm_route"; then
+            echo "::error::Explicit owner rhythm corroboration route did not execute."
+            failed=1
+          fi
 
           # Skips are reported, never silently counted as passes.
           for file in "$evidence"/*.txt; do
