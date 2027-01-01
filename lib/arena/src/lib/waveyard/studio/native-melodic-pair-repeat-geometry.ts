@@ -1,4 +1,4 @@
-import type {NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
+import type {NativeRoleClockPlan} from "./native-lead-role-clock";
 const SR=44100;
 export type MelodicRepeatHalf={events:number;beforeMean:number;beforeP90:number;afterMean:number;afterP90:number};
 export type NativeMelodicPairRepeatProof={

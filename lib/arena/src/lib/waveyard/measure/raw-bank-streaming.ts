@@ -7,7 +7,7 @@ import {spawn} from "node:child_process";
 import {freemem} from "node:os";
 import type {StorageProvider} from "../storage";
 import {resolveToolPath} from "../ffmpeg";
-import type {NativeRawBankReconstruction,NativeRawBankReconstructionWindow} from "../studio/native-rhythm-bank-comparison";
+import {createNativeRawBankPower,finishNativeRawBankWindow,type NativeRawBankReconstruction,type NativeRawBankReconstructionWindow} from "../studio/native-rhythm-bank-comparison";
 import type {NativeRolePcm} from "../studio/native-lead-role-render";
 
 const MAX_FRAMES=44100*900;
@@ -25,13 +25,6 @@ type Reader={frames:number;read(start:number,frames:number):Promise<Float32Array
 type BoundFile={storageKey:string;checksumSha256:string};
 type Role=NativeRolePcm["role"];
 export type RawBankStreamingResult={reconstruction:NativeRawBankReconstruction;rawBankPeak:number;overRangeSamples:number};
-type Power={source:number;bank:number;residual:number;cross:number};
-const power=():Power=>({source:0,bank:0,residual:0,cross:0});
-const db=(a:number,b:number)=>a>0&&b>0?10*Math.log10(a/b):null;
-const finish=(v:Power,startFrame:number,endFrame:number):NativeRawBankReconstructionWindow=>{
- const count=(endFrame-startFrame)*2;
- return {startFrame,endFrame,sourceMeanSquare:v.source/count,bankMeanSquare:v.bank/count,residualMeanSquare:v.residual/count,snrDb:db(v.source,v.residual),combinedDeltaDb:db(v.bank,v.source),signedCorrelation:v.source>0&&v.bank>0?Math.max(-1,Math.min(1,v.cross/Math.sqrt(v.source*v.bank))):null,exactSum:v.residual===0};
-};
 /** Match V1 sum order and per-sample accumulation, including quarter split.
  * No sum audio is written. Bounded chunks, no input-dependent alignment. */
 export async function measureNativeRawBankChunks(source:Reader,lanes:readonly {role:Role;stemChecksumSha256:string;reader:Reader}[],identity:{sourceId:string;sourceChecksumSha256:string;bankFingerprint:string;model:string},signal:AbortSignal):Promise<RawBankStreamingResult>{
@@ -39,10 +32,10 @@ export async function measureNativeRawBankChunks(source:Reader,lanes:readonly {r
  const expected=lanes.length===6?["vocals","drums","bass","other","guitar","piano"]:["vocals","drums","bass","other"];
  if(!identity.sourceId||!sha(identity.sourceChecksumSha256)||!sha(identity.bankFingerprint)||!identity.model||!Number.isSafeInteger(frames)||frames<4||frames>MAX_FRAMES||lanes.length!==expected.length||expected.some(role=>lanes.filter(l=>l.role===role).length!==1)||lanes.some(l=>!sha(l.stemChecksumSha256)||l.reader.frames!==frames))throw Error("Invalid complete-bank geometry.");
  const ordered=expected.map(role=>lanes.find(l=>l.role===role)!);
- const quarters:NativeRawBankReconstructionWindow[]=[],total=power();
+ const quarters:NativeRawBankReconstructionWindow[]=[],total=createNativeRawBankPower();
  let rawBankPeak=0,overRangeSamples=0;
  for(let q=0;q<4;q++){
-  const start=Math.floor(frames*q/4),end=Math.floor(frames*(q+1)/4),v=power();
+  const start=Math.floor(frames*q/4),end=Math.floor(frames*(q+1)/4),v=createNativeRawBankPower();
   for(let p=start;p<end;p+=BLOCK){
    signal.throwIfAborted();
    const n=Math.min(BLOCK,end-p),x=await source.read(p,n),ys=await Promise.all(ordered.map(l=>l.reader.read(p,n)));
@@ -55,10 +48,10 @@ export async function measureNativeRawBankChunks(source:Reader,lanes:readonly {r
    }
   }
   total.source+=v.source;total.bank+=v.bank;total.residual+=v.residual;total.cross+=v.cross;
-  quarters.push(finish(v,start,end));
+  quarters.push(finishNativeRawBankWindow(v,start,end));
  }
  signal.throwIfAborted();
- return {reconstruction:{version:"raw-primary-bank-reconstruction-v1",...identity, sampleRate:44100,frames,roles:ordered.map(l=>({role:l.role,stemChecksumSha256:l.stemChecksumSha256})),full:finish(total,0,frames),quarters,roleQuality:"not-established"},rawBankPeak,overRangeSamples};
+ return {reconstruction:{version:"raw-primary-bank-reconstruction-v1",...identity, sampleRate:44100,frames,roles:ordered.map(l=>({role:l.role,stemChecksumSha256:l.stemChecksumSha256})),full:finishNativeRawBankWindow(total,0,frames),quarters,roleQuality:"not-established"},rawBankPeak,overRangeSamples};
 }
 
 async function stage(storage:StorageProvider,input:BoundFile,path:string,max:number,signal:AbortSignal){

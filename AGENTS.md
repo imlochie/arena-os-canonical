@@ -5,6 +5,8 @@
 Read [docs/HANDOFF.md](docs/HANDOFF.md) before doing anything: it has the
 current status, ordered priorities, ground rules and the branch/PR ledger.
 Also see [README.md](README.md) for layout and commands.
+Use [CONTEXT.md](CONTEXT.md) for targeted repository navigation and
+[AGENT-GUIDE.md](AGENT-GUIDE.md) for the vendor-neutral coding and verification workflow.
 
 - `main` is canonical. Never delete branches or rewrite history.
 - Keep PR descriptions truthful; keep diffs focused.

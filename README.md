@@ -10,6 +10,8 @@ A private, local-first AI workspace: Core runtime, Spaces, Arcade, Waveyard
 **Working on Arena (human or AI agent)? Start with
 [docs/HANDOFF.md](docs/HANDOFF.md).** It holds the current status, priorities,
 rules and the ledger of every branch and PR. Keep it updated.
+For targeted code navigation, use [CONTEXT.md](CONTEXT.md); for repository-specific
+agent commands and safe cleanup, use [AGENT-GUIDE.md](AGENT-GUIDE.md).
 
 ## Layout
 

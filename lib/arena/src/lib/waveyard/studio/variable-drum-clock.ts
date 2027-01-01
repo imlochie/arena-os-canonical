@@ -1,7 +1,6 @@
 import {weightedPulseEnvelopeSet,measureCoherentPulse,pulseWrap} from "./native-coherent-pulse";
 import {measureAliasTimelinePulse} from "./native-meter-alias";
 import {unwrapVariablePulse,type VariablePulseAnchor,type VariablePulseWindow} from "./variable-pulse-evidence";
-import type {TimeStretchMapPoint} from "../elastic";
 const SR=44100,FR=44.1,span=(pcm:Float32Array)=>pcm.length/2/FR;
 const circular=(x:number)=>x-Math.round(x);
 type Bands=ReturnType<typeof weightedPulseEnvelopeSet>;

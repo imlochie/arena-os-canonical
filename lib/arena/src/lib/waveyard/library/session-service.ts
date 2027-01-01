@@ -98,8 +98,6 @@ import {
   type IsolatedDrumTempoEvidence,
 } from "../types/drum-analysis";
 import {
-  LOCAL_BASS_ANALYSIS_ENGINE,
-  LOCAL_BASS_ANALYSIS_ENGINE_VERSION,
   bassAnalysisProvenanceReason,
 } from "../types/bass-analysis";
 import {
@@ -118,7 +116,6 @@ import {
 import {
   beatAlignedTransitionStart,
   defaultTransitionConfig,
-  hasReliableLiveStemBeatEvidence,
   hasReliableLiveStemTempoEvidence,
   liveStemBeatOffsetSeconds,
   liveStemGrooveCorrection,

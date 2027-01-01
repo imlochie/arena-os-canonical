@@ -26,7 +26,7 @@ import { db } from "@workspace/db";
 import { exportAssets, exportJobs, remixSessions, remixVersions, sourceAnalyses, sourceAssets, stemAssets,
   drumAnalyses, drumEvents, harmonyAnalyses, harmonyEvents, vocalAnalyses, vocalPitchFrames } from "@workspace/db/waveyardSchema";
 import { checksumFile, exec, validateAudio } from "@workspace/arena/lib/waveyard/audio";
-import { decodeWav16, encodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
+import { decodeWav16 } from "@workspace/arena/lib/waveyard/mixer/synth";
 import {
   clipTempoMapMatches,
   makeLocalTempoMapWindow,

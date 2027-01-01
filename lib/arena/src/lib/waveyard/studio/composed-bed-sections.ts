@@ -218,16 +218,3 @@ function boundaryMs(beatGridMs: readonly number[], beatIndex: number, durationMs
   const end = Math.round((beatGridMs.at(-1) ?? 0) + median);
   return durationMs > 0 ? Math.min(end, durationMs) : end;
 }
-
-/** Average channels to mono; tolerant of interleaved stereo or mono input. */
-function downmix(stereo: Float32Array): Float32Array {
-  const frames = Math.floor(stereo.length / 2);
-  if (frames === 0) return new Float32Array(0);
-  const mono = new Float32Array(frames);
-  for (let frame = 0; frame < frames; frame += 1) {
-    const left = stereo[frame * 2] ?? 0;
-    const right = stereo[frame * 2 + 1] ?? 0;
-    mono[frame] = (left + right) / 2;
-  }
-  return mono;
-}

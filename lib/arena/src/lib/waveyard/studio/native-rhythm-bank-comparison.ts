@@ -20,9 +20,18 @@ export type NativeRawBankReconstruction={
  full:NativeRawBankReconstructionWindow;quarters:NativeRawBankReconstructionWindow[];
  roleQuality:"not-established";
 };
-type RawPower={source:number;bank:number;residual:number;cross:number};
-const power=():RawPower=>({source:0,bank:0,residual:0,cross:0});
+/** Shared raw accounting state for the in-memory and bounded streaming
+ * measurements. Keep sum order, arithmetic and null/zero semantics identical. */
+export type NativeRawBankPower={source:number;bank:number;residual:number;cross:number};
+export const createNativeRawBankPower=():NativeRawBankPower=>({source:0,bank:0,residual:0,cross:0});
 const ratioDb=(a:number,b:number)=>a>0&&b>0?10*Math.log10(a/b):null;
+export function finishNativeRawBankWindow(v:NativeRawBankPower,startFrame:number,endFrame:number):NativeRawBankReconstructionWindow{
+ const count=(endFrame-startFrame)*2;
+ return {startFrame,endFrame,sourceMeanSquare:v.source/count,bankMeanSquare:v.bank/count,residualMeanSquare:v.residual/count,
+  snrDb:ratioDb(v.source,v.residual),combinedDeltaDb:ratioDb(v.bank,v.source),
+  signedCorrelation:v.source>0&&v.bank>0?Math.max(-1,Math.min(1,v.cross/Math.sqrt(v.source*v.bank))):null,
+  exactSum:v.residual===0};
+}
 /** Exact decoded source coordinates, raw stereo sum at stored primary lane
  * levels. No residual/correction lane, gain alignment, filter, mask, clamp
  * or role-quality inference. All frames, including silent/tail frames, are
@@ -39,16 +48,9 @@ export function measureNativeRawBankReconstruction(
    bank.some(s=>s.sourceId!==original.sourceId||s.sourceChecksumSha256!==original.sourceChecksumSha256||
       !sha(s.stemChecksumSha256)||s.sampleRate!==44100||s.pcm.length!==original.pcm.length))return null;
  const ordered=expected.map(role=>bank.find(s=>s.role===role)!);
- const lanes=ordered.map(s=>s.pcm),total=power(),quarters:NativeRawBankReconstructionWindow[]=[];
- const finish=(v:RawPower,startFrame:number,endFrame:number):NativeRawBankReconstructionWindow=>{
-   const count=(endFrame-startFrame)*2;
-   return {startFrame,endFrame,sourceMeanSquare:v.source/count,bankMeanSquare:v.bank/count,residualMeanSquare:v.residual/count,
-    snrDb:ratioDb(v.source,v.residual),combinedDeltaDb:ratioDb(v.bank,v.source),
-    signedCorrelation:v.source>0&&v.bank>0?Math.max(-1,Math.min(1,v.cross/Math.sqrt(v.source*v.bank))):null,
-    exactSum:v.residual===0};
- };
+ const lanes=ordered.map(s=>s.pcm),total=createNativeRawBankPower(),quarters:NativeRawBankReconstructionWindow[]=[];
  for(let q=0;q<4;q++){
-  const start=Math.floor(frames*q/4),end=Math.floor(frames*(q+1)/4),v=power();
+  const start=Math.floor(frames*q/4),end=Math.floor(frames*(q+1)/4),v=createNativeRawBankPower();
   for(let i=start*2;i<end*2;i++){
    const x=original.pcm[i]!;
    let y=0;for(const lane of lanes)y+=lane[i]!;
@@ -56,12 +58,12 @@ export function measureNativeRawBankReconstruction(
    const d=x-y;v.source+=x*x;v.bank+=y*y;v.residual+=d*d;v.cross+=x*y;
   }
   total.source+=v.source;total.bank+=v.bank;total.residual+=v.residual;total.cross+=v.cross;
-  quarters.push(finish(v,start,end));
+  quarters.push(finishNativeRawBankWindow(v,start,end));
  }
  return {version:"raw-primary-bank-reconstruction-v1",sourceId:original.sourceId,sourceChecksumSha256:original.sourceChecksumSha256,
   bankFingerprint:identity.bankFingerprint,model:identity.model,sampleRate:44100,frames,
   roles:ordered.map(s=>({role:s.role,stemChecksumSha256:s.stemChecksumSha256})),
-  full:finish(total,0,frames),quarters,roleQuality:"not-established"};
+  full:finishNativeRawBankWindow(total,0,frames),quarters,roleQuality:"not-established"};
 }
 /** Reply geometry and source binding, not independent verification of its PCM. */
 export function validNativeRawBankReconstruction(r:NativeRawBankReconstruction,sourceId:string,sourceChecksumSha256:string,bank:{fingerprint:string|null;model:string|null;roles:readonly string[]},maxFrames=44100*300):boolean{
