@@ -1,3 +1,4 @@
+import { requireLocalPrivacyAccess } from "../local-access";
 import { db } from "@workspace/db";
 import {
   arcadeGames,
@@ -19,7 +20,9 @@ import { DATA_POLICY } from "@workspace/arena/lib/privacy";
 export const dynamic = "force-dynamic";
 
 // GET → data inventory: what is stored where (right-to-know).
-export async function GET() {
+export async function GET(req: Request) {
+  const denied = requireLocalPrivacyAccess(req);
+  if (denied) return denied;
   try {
     const count = async (table: any) => {
       const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(table);
@@ -69,7 +72,7 @@ export async function GET() {
       dbBytes,
       residency: "Arena server database",
       training: "not used by Arena to train models",
-    });
+    }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     console.error(e);
     return Response.json({ error: "summary failed" }, { status: 500 });

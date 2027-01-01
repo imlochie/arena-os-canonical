@@ -1,11 +1,14 @@
+import { requireLocalPrivacyAccess } from "../privacy/local-access";
 import { db } from "@workspace/db";
 import { battles } from "@workspace/db/schema";
 import { desc } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
-// Transparency export (LMArena publishes vote data; so do you — it's yours).
+// Single-owner desktop export includes raw battle prompts and responses.
 export async function GET(req: Request) {
+  const denied = requireLocalPrivacyAccess(req);
+  if (denied) return denied;
   const url = new URL(req.url);
   const format = (url.searchParams.get("format") ?? "json").toString();
   const votedOnly = url.searchParams.get("votedOnly") === "1";
@@ -33,6 +36,7 @@ export async function GET(req: Request) {
       return new Response([header, ...lines].join("\n"), {
         headers: {
           "Content-Type": "text/csv",
+          "Cache-Control": "no-store",
           "Content-Disposition": "attachment; filename=arenaforge-votes.csv",
         },
       });
@@ -48,7 +52,7 @@ export async function GET(req: Request) {
         blinding: "model identities hidden until vote; A/B sides position-randomized",
       },
       battles: rows,
-    });
+    }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     console.error(e);
     return Response.json({ error: "export failed" }, { status: 500 });

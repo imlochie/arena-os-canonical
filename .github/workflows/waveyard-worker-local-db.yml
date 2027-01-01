@@ -141,6 +141,7 @@ jobs:
             "../lib/arena/src/lib/waveyard/worker-local/separation-drum-texture.test.ts"
             "../artifacts/api-server/src/imported/library/tracks/drum-texture-route.test.ts"
             "../artifacts/api-server/src/imported/library/tracks/favourite-discovery-route.test.ts"
+            "../artifacts/api-server/src/imported/privacy/routes.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/stem-analysis.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/stem-event-duration.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/analysis-recovery.test.ts"
@@ -209,6 +210,17 @@ jobs:
           favourite_discovery="$evidence/artifacts_api-server_src_imported_library_tracks_favourite-discovery-route.test.ts.txt"
           if ! grep -Eq '^ok [0-9]+ - authenticated favourite discovery retrieves older rated tracks across the owner library only$' "$favourite_discovery"; then
             echo "::error::Favourite discovery did not pass the actual authenticated database route."
+            failed=1
+          fi
+
+          # Global database privacy/export must fail before touching the DB on
+          # a hosted request, and legitimate local desktop behavior must run.
+          privacy="$evidence/artifacts_api-server_src_imported_privacy_routes.test.ts.txt"
+          if ! grep -Eq '^ok [0-9]+ - global privacy and export routes fail closed before DB access; exact desktop retains explicit local scope$' "$privacy" ||
+             ! grep -Eq '^# pass 1$' "$privacy" ||
+             ! grep -Eq '^# fail 0$' "$privacy" ||
+             ! grep -Eq '^# skipped 0$' "$privacy"; then
+            echo "::error::Global privacy and export access regression did not execute successfully."
             failed=1
           fi
 

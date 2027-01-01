@@ -219,7 +219,7 @@ export default function DeviceSecurityPage() {
     ]);
 
     // ── Arena server reachability (same-origin) ────────────────────────────
-    fetch("/api/privacy/summary")
+    fetch("/api/healthz", { cache: "no-store" })
       .then((r) => setApiReachable(r.ok))
       .catch(() => setApiReachable(false));
     setRanAt(new Date().toISOString());
@@ -252,7 +252,7 @@ export default function DeviceSecurityPage() {
               : "border-red-400/25 bg-red-400/[0.07] text-red-100"
           }`}
         >
-          {apiReachable ? "✓ Arena server (same-origin) reachable — local services responding." : "✗ Arena server unreachable — local services are down or the app was rebuilt."}
+          {apiReachable ? "✓ Arena API (same-origin) reachable." : "✗ Arena API health check failed."}
         </div>
       )}
 

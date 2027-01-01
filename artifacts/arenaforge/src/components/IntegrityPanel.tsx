@@ -85,11 +85,8 @@ export default function IntegrityPanel() {
           </div>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <a href="/api/export?format=json" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
-            ⬇️ Export votes (JSON)
-          </a>
-          <a href="/api/export?format=csv" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
-            ⬇️ Export votes (CSV)
+          <a href="/privacy" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
+            Local desktop vote export (JSON / CSV)
           </a>
         </div>
       </div>

@@ -13,6 +13,7 @@ interface Summary {
 }
 
 export default function PrivacyPage() {
+  const [availability, setAvailability] = useState<"loading" | "local" | "unavailable" | "error">("loading");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [events, setEvents] = useState<any[]>([]);
   const [scope, setScope] = useState("all");
@@ -22,12 +23,32 @@ export default function PrivacyPage() {
   const [msg, setMsg] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    setAvailability("loading");
+    setSummary(null);
+    setEvents([]);
+    setConfirm("");
     try {
-      const s = await fetch("/api/privacy/summary").then((r) => r.json());
-      if (!s.error) setSummary(s);
-      const e = await fetch("/api/privacy/events?limit=30").then((r) => r.json());
-      setEvents(e.events ?? []);
-    } catch {}
+      const summaryResponse = await fetch("/api/privacy/summary", { cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (summaryResponse.status === 403) {
+        setAvailability("unavailable");
+        return;
+      }
+      if (!summaryResponse.ok) throw new Error("Inventory unavailable");
+      const s = await summaryResponse.json();
+      const eventsResponse = await fetch("/api/privacy/events?limit=30", { cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (eventsResponse.status === 403) {
+        setAvailability("unavailable");
+        return;
+      }
+      if (!eventsResponse.ok) throw new Error("Audit unavailable");
+      const e = await eventsResponse.json();
+      if (!s.stored || !Array.isArray(e.events)) throw new Error("Invalid privacy response");
+      setSummary(s);
+      setEvents(e.events);
+      setAvailability("local");
+    } catch {
+      setAvailability("error");
+    }
   }, []);
 
   useEffect(() => {
@@ -35,7 +56,7 @@ export default function PrivacyPage() {
   }, [refresh]);
 
   async function wipe() {
-    if (confirm !== "DELETE" || wiping) return;
+    if (availability !== "local" || confirm !== "DELETE" || wiping) return;
     setWiping(true);
     setMsg(null);
     try {
@@ -43,6 +64,12 @@ export default function PrivacyPage() {
         `/api/privacy/wipe?scope=${scope}&resetElo=${resetElo ? "1" : "0"}&confirm=yes`,
         { method: "DELETE" }
       );
+      if (r.status === 403) {
+        setAvailability("unavailable");
+        setSummary(null);
+        setEvents([]);
+        setConfirm("");
+      }
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? "wipe failed");
       setMsg(`✅ Erased: ${Object.entries(j.deleted).map(([k, v]) => `${k} ×${v}`).join(", ") || "nothing stored"}`);
@@ -70,7 +97,7 @@ export default function PrivacyPage() {
           </span>
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-300">
-          This browser preview sends requests to the hosted Arena server. Local Mode blocks supported remote
+          The browser preview sends requests to the hosted Arena server. Local Mode blocks supported remote
           provider calls; it does not make browser-to-server traffic or storage local. The packaged desktop app
           runs its API on this PC.
         </p>
@@ -82,7 +109,7 @@ export default function PrivacyPage() {
           { e: "🌐", t: "Hosted browser", d: "Requests and files sent to Arena reach the hosted API. Local Mode does not block that connection or prevent server-side storage." },
           { e: "🖥️", t: "Packaged desktop", d: "The Arena API runs on this PC. A model is local only when its model service also runs on this PC." },
           { e: "🤖", t: "Remote providers", d: "Selected prompts are sent for inference. Arena adds best-effort no-train/no-retain headers; provider policies still apply." },
-          { e: "🧹", t: "Storage controls", d: "Persistence and deletion coverage vary by tool. Check the data inventory and each tool's save controls." },
+          { e: "🧹", t: "Storage controls", d: "Persistence and deletion coverage vary by tool. Check the local data inventory when available and each tool's save controls." },
         ].map((c) => (
           <div key={c.t} className="glass rounded-2xl p-4">
             <p className="text-xl">{c.e}</p>
@@ -128,11 +155,34 @@ export default function PrivacyPage() {
         </p>
       </div>
 
+      {availability !== "local" && (
+        <div className="glass mt-4 rounded-2xl p-5" role="status">
+          <h2 className="text-base font-extrabold text-white">Database-wide privacy controls</h2>
+          {availability === "loading" ? (
+            <p className="mt-2 text-xs text-slate-300">Checking local privacy availability…</p>
+          ) : availability === "unavailable" ? (
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              The global inventory, audit log, battle export and erasure controls apply to the single-owner packaged desktop database only.
+              They are unavailable on the hosted service. This page does not currently provide account-specific access or deletion.
+            </p>
+          ) : (
+            <>
+              <p className="mt-2 text-xs text-slate-300">Privacy controls could not be loaded. Check the connection or retry.</p>
+              <button onClick={refresh} className="mt-3 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white">
+                Retry
+              </button>
+            </>
+          )}
+          {msg && <p className="mt-2 text-xs text-slate-300">{msg}</p>}
+        </div>
+      )}
+
+      {availability === "local" && summary && <>
       {/* Inventory */}
       <div className="glass mt-4 rounded-2xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-extrabold text-white">📦 Your data inventory (right to know)</h2>
-          <button onClick={refresh} className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
+          <h2 className="text-base font-extrabold text-white">📦 Local desktop data inventory</h2>
+          <button onClick={refresh} disabled={wiping} className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
             🔄 Refresh
           </button>
         </div>
@@ -169,10 +219,10 @@ export default function PrivacyPage() {
           </>
         )}
         <div className="mt-3 flex flex-wrap gap-2">
-          <Link href="/api/export?format=json" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
+          <Link href="/api/export?format=json" download="arenaforge-votes.json" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
             ⬇️ Export battles (JSON)
           </Link>
-          <Link href="/api/export?format=csv" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
+          <Link href="/api/export?format=csv" download="arenaforge-votes.csv" className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10">
             ⬇️ Export battles (CSV)
           </Link>
         </div>
@@ -180,12 +230,13 @@ export default function PrivacyPage() {
 
       {/* Wipe */}
       <div className="mt-4 rounded-2xl border border-red-400/25 bg-gradient-to-br from-red-500/10 to-transparent p-5">
-        <h2 className="text-base font-extrabold text-white">🧹 Right to erasure</h2>
+        <h2 className="text-base font-extrabold text-white">🧹 Local desktop erasure</h2>
         <p className="mt-1 text-xs text-slate-400">
-          Permanently delete your data. This cannot be undone — export first if you want a copy.
+          Permanently delete the selected data from the local desktop database. This cannot be undone. This does not erase remote provider data or every tool’s storage.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <select
+            aria-label="Local data to erase"
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             className="rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs font-bold text-white focus:border-red-400 focus:outline-none"
@@ -206,6 +257,7 @@ export default function PrivacyPage() {
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <input
+            aria-label="Type DELETE to confirm local erasure"
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
             placeholder='Type DELETE to confirm'
@@ -238,6 +290,8 @@ export default function PrivacyPage() {
           {events.length === 0 && <p className="text-xs text-slate-500">No audit events yet.</p>}
         </div>
       </div>
+
+      </>}
 
       {/* Provider honesty */}
       <div className="glass mt-4 rounded-2xl p-5">

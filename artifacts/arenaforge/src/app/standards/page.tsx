@@ -61,7 +61,7 @@ export default function StandardsPage() {
                 ["Category leaderboards (Coding, Math, Writing…)", "Per-category Elo tables: Overall, Coding, Writing, Reasoning, Roleplay + General", "yes|MATCHES"],
                 ["Tie + both-bad handling", "Tie = ½ win each in BT/Elo; both-bad excluded from BT with small Elo penalty + tracked rate", "yes|MATCHES"],
                 ["Style/length-bias disclosure", "Style diagnostic: longer-answer win rate + avg length gap, with 65% health threshold", "yes|MATCHES"],
-                ["Open data / reproducible votes", "One-click JSON + CSV export of every battle with methodology header", "yes|MATCHES"],
+                ["Reproducible votes", "Packaged desktop JSON + CSV export with methodology header; unavailable on hosted service", "yes|LOCAL"],
                 ["Expected win-rate scale (100 pts ≈ 64%)", "Same logistic scale; leaderboard shows expected-vs-top for every model", "yes|MATCHES"],
               ].map((r) => (
                 <tr key={r[0]}>
@@ -144,14 +144,14 @@ export default function StandardsPage() {
         <p className="mt-2 text-sm leading-relaxed text-slate-200">
           <strong className="text-white">Same rules, same math, same disclosures — smaller electorate.</strong> This
           arena implements the full LMArena evaluation protocol (blind pairs → vote → Bradley-Terry + Elo → CIs →
-          categories → open data). Its ratings are <em>as rigorous as your vote count allows</em>, and it tells you
+          categories → desktop data export). Its ratings are <em>as rigorous as your vote count allows</em>, and it tells you
           exactly how rigorous that is. For choosing <em>your</em> daily driver among free models, that meets — and
           in relevance beats — the public standard.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Link href="/" className="btn-arena rounded-xl px-5 py-2 text-sm font-extrabold text-white">⚔️ Start voting</Link>
           <Link href="/leaderboard" className="rounded-xl border border-white/10 bg-white/5 px-5 py-2 text-sm font-bold text-white hover:bg-white/10">🏆 See the board</Link>
-          <Link href="/api/export?format=json" className="rounded-xl border border-white/10 bg-white/5 px-5 py-2 text-sm font-bold text-white hover:bg-white/10">⬇️ Audit the data</Link>
+          <Link href="/privacy" className="rounded-xl border border-white/10 bg-white/5 px-5 py-2 text-sm font-bold text-white hover:bg-white/10">Local desktop data export</Link>
         </div>
       </div>
     </div>

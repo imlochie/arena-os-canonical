@@ -481,9 +481,14 @@ try {
   const privacyText = await page.locator("body").innerText();
   assert(privacyText.includes("hosted Arena server"), "privacy page must identify hosted request routing");
   assert(privacyText.includes("does not make browser-to-server traffic or storage local"), "Local Mode must not claim network isolation");
-  const privacySummary = await json("/api/privacy/summary");
-  assert.equal(privacySummary.residency, "Arena server database");
-  assert.equal(privacySummary.training, "not used by Arena to train models");
+  // This smoke runner exercises the hosted browser API, not the trusted
+  // single-owner desktop loopback runtime. Never request a destructive wipe.
+  const privacySummary = await context.request.get(base + "/api/privacy/summary");
+  assert.equal(privacySummary.status(), 403);
+  assert.equal((await privacySummary.json()).code, "LOCAL_PRIVACY_ONLY");
+  assert(privacyText.includes("unavailable on the hosted service"), "privacy page must disclose local-only global controls");
+  assert.equal(await page.getByRole("button", { name: "Erase now" }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Export battles (JSON)" }).count(), 0);
   await page.goto(`${base}/toolbox`, { waitUntil: "networkidle" });
   assert((await page.locator("body").innerText()).includes("Files are sent to the Arena API for processing"), "Toolbox must disclose hosted file processing");
   await page.goto(`${base}/rooms`, { waitUntil: "networkidle" });
