@@ -3363,6 +3363,22 @@ try {
         isolatedDrumTempo:measured("b-drums"),vocalRoleCoverage:vocalCoverage("b-vocals","substantial",.89263),keyConfidence:null,drumTextureProfile:contrastTexture};
       libraryRows.find(row=>row.id==="c").analysis={bpm:129.199,bpmConfidence:.464,beatConfidence:1,
         isolatedDrumTempo:measured("c-drums"),vocalRoleCoverage:vocalCoverage("c-vocals","sparse",.08756),musicalKey:null,keyConfidence:null,status:"complete",drumTextureProfile:nearTexture,drumTextureTargetStemId:"c-drums"};
+      const pitchTarget=id=>({trackId:id,sourceId:id+"-source",sourceChecksumSha256:createHash("sha256").update(assets.get(id+"-source")).digest("hex"),stemAssetId:id+"-vocals",stemChecksumSha256:createHash("sha256").update(assets.get(id+"-vocals")).digest("hex"),separationJobId:id+"-job",frames:45*44100});
+      session.tracks[1].track.vocalPitchTarget=pitchTarget("b");
+      libraryRows.find(row=>row.id==="c").vocalPitchTarget=pitchTarget("c");
+      let vocalPitchRequests=0;let staleVocalPitchReply=false;
+      await context.route("**/api/library/vocal-pitch-discovery",route=>{
+        assert.equal(route.request().method(),"POST");vocalPitchRequests++;
+        const targets=route.request().postDataJSON();
+        assert.ok(targets.every(t=>["b","c"].includes(t.trackId)));
+        const profiles=targets.map(target=>{
+          const id=target.trackId;
+          assert.equal(target.stemAssetId,id+"-vocals");
+          const frames=45*44100,frameCount=Math.floor((Math.ceil(frames/2)-1321)/660)+1;
+          return {target,evidence:{role:"vocals",sourceId:id+"-source",sourceChecksumSha256:staleVocalPitchReply&&id==="c"?"f".repeat(64):createHash("sha256").update(assets.get(id+"-source")).digest("hex"),stemAssetId:target.stemAssetId,stemChecksumSha256:createHash("sha256").update(assets.get(target.stemAssetId)).digest("hex"),separationJobId:id+"-job",analysisId:id+"-pitch-analysis",frames,frameCount,voicedFrames:id==="b"?900:100,analysisEngine:"arena-js-stem-analysis",analysisEngineVersion:"1.2.0"}};
+        });
+        return route.fulfill({json:{profiles}});
+      });
       // Explicit taste retrieval is independent of the normal recent-import
       // fixture. No preference query should occur before the person opens it.
       session.tracks[0].track.labels=["Night"];
@@ -3406,6 +3422,32 @@ try {
       assert.match(await queued.innerText(),/89% of active original/);
       assert.match(await library.innerText(),/9% of active original/);
       const focus=wheel.getByRole("combobox",{name:"Discovery audition focus"});
+      assert.equal(vocalPitchRequests,0,"default discovery does not query existing vocal frame rows");
+      await focus.selectOption("vocal");
+      assert.equal(vocalPitchRequests,0,"role focus by itself does not query pitch activity");
+      const pitchOrder=wheel.getByRole("combobox",{name:"Pitched vocal activity order"});
+      assert.equal(await pitchOrder.inputValue(),"off");
+      await pitchOrder.selectOption("more");
+      await queued.getByTestId("discovery-vocal-pitch-label").waitFor();
+      assert.match(await queued.getByTestId("discovery-vocal-pitch-label").innerText(),/60%/);
+      assert.match(await library.getByTestId("discovery-vocal-pitch-label").innerText(),/7%/);
+      assert.equal(vocalPitchRequests,1,"explicit operation batches only visible selected banks");
+      await pitchOrder.selectOption("less");
+      assert.equal(await queued.getByTestId("discovery-vocal-pitch-label").count(),1);
+      assert.equal(vocalPitchRequests,1,"changing order reuses same exact current analysis response");
+      await pitchOrder.selectOption("off");
+      assert.equal(await queued.getByTestId("discovery-vocal-pitch-label").count(),0);
+      assert.equal(vocalPitchRequests,1,"Off does not query or keep labels");
+      staleVocalPitchReply=true;
+      await pitchOrder.selectOption("more");
+      await queued.getByTestId("discovery-vocal-pitch-label").waitFor();
+      assert.equal(vocalPitchRequests,2);
+      assert.equal(await library.getByTestId("discovery-vocal-pitch-label").count(),0,"same selected ID with wrong source checksum cannot rank");
+      await pitchOrder.selectOption("off");
+      await focus.selectOption("any");
+      assert.deepEqual(session.tracks.map(t=>t.id),["a","b"]);
+      assert.equal(await page.evaluate(()=>window.audioProbe.playStarts.length),0);
+
       assert.equal(await queued.getAttribute("data-discovery-drum-texture"),null,"default contextual hint is not the explicit drum compatibility descriptor");
       assert.match(await wheel.getByTestId("discovery-context-texture").innerText(),/same key and tempo tier.*full track and four quarters.*not a musical fit or quality score/);
       const queuedDistance=Number(await queued.getAttribute("data-discovery-texture-distance"));

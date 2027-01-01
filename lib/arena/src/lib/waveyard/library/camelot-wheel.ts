@@ -1,3 +1,5 @@
+import {boundDiscoveryVocalPitch,type DiscoveryVocalPitchDirection,type DiscoveryVocalPitchEvidence,type DiscoveryVocalPitchTarget} from "./discovery-vocal-pitch";
+export {boundDiscoveryVocalPitch,type DiscoveryVocalPitchDirection,type DiscoveryVocalPitchEvidence,type DiscoveryVocalPitchTarget} from "./discovery-vocal-pitch";
 import {boundDiscoveryVocalRole,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
 import {boundDiscoveryDrumTexture,describeDiscoveryDrumTexture,discoveryDrumTextureDistance,type DiscoveryDrumTextureEvidence,type DrumTextureRelation} from "./discovery-drum-texture";
 export {boundDiscoveryDrumTexture,discoveryDrumTextureComparable} from "./discovery-drum-texture";
@@ -63,7 +65,7 @@ export type DiscoveryEvidence = {
 };
 export type DiscoveryTempoConflict = { mixedBpm:number; isolatedBpm:number; relation:"half-double"|"disagree" };
 export type DiscoveryDrumTextureTarget={trackId:string;stemId:string;identity:{sourceId?:string|null;stemChecksumSha256?:string;separationJobId?:string;frames?:number};requireCurrentBank?:boolean};
-export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string; drumTextureTarget?:DiscoveryDrumTextureTarget; contextualDrumTextureEligible?:boolean };
+export type DiscoveryTrack = DiscoveryEvidence & { id: string; title: string; artist: string; drumTextureTarget?:DiscoveryDrumTextureTarget; contextualDrumTextureEligible?:boolean; vocalPitchTarget?:DiscoveryVocalPitchTarget; vocalPitch?:DiscoveryVocalPitchEvidence|null };
 export type DiscoveryTempo = "close" | "half-double" | "adapt" | "wide" | "unknown";
 export type DiscoveryRoleFocus = "any" | "vocal" | "backing" | "drums";
 export type DiscoveryDrumTextureDirection="closer"|"contrast"|"none";
@@ -75,6 +77,7 @@ export type DiscoveryCandidate<T extends DiscoveryTrack> = T & {
   tempoLabel: string;
   keyLabel: string;
   vocalRoleLabel?: string;
+  vocalPitchLabel?: string;
   drumTextureLabel?: string;
   drumTextureRelation?: DrumTextureRelation;
   /** A descriptive source-role tie-break, separate from key/tempo fit. */
@@ -121,6 +124,7 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
   /** Caller has the complete identity of the currently selected audible drum role. */
   contextualDrumTexture?: boolean;
   drumTextureDirection?:DiscoveryDrumTextureDirection;
+  vocalPitchDirection?:DiscoveryVocalPitchDirection;
   /** Actual active player key resolver, supplied only when correction is enabled and available. */
   projectKey?: (sourceKey: string) => DiscoveryKeyProjection;
 }): DiscoveryCandidate<T>[] {
@@ -196,7 +200,21 @@ export function rankCamelotDiscovery<T extends DiscoveryTrack>(input: {
       ...(validProjection ? {projectedKey:projection!.targetKey!,projectedSemitones:projectedShift!}: {}) }, tier,
       keyOrder: focus !== null && (validProjection ? targetCode : code) === focus ? 0 : code !== null ? 1 : 2, roleOrder, contextOrder,index });
   }
-  return result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.roleOrder - b.roleOrder || a.contextOrder - b.contextOrder || a.index - b.index).map(x => x.row);
+  result.sort((a, b) => a.tier - b.tier || a.keyOrder - b.keyOrder || a.roleOrder - b.roleOrder || a.contextOrder - b.contextOrder || a.index - b.index);
+  const direction=input.vocalPitchDirection??"off";
+  if(direction!=="off"&&input.chosenCode===null&&(input.roleFocus==="vocal"||input.roleFocus==="backing")){
+   // Unknown slots do not move; only independently measured candidates in an
+   // identical existing tier/key/role/context group may exchange positions.
+   for(let i=0;i<result.length;){
+    let j=i+1;const a=result[i]!;
+    while(j<result.length&&result[j]!.tier===a.tier&&result[j]!.keyOrder===a.keyOrder&&result[j]!.roleOrder===a.roleOrder&&result[j]!.contextOrder===a.contextOrder)j++;
+    const measured:{slot:number;item:Ranked;fraction:number}[]=[];
+    for(let k=i;k<j;k++){const item=result[k]!,e=boundDiscoveryVocalPitch(item.row.vocalPitch,item.row.vocalPitchTarget);if(e){const fraction=e.voicedFrames/e.frameCount;item.row.vocalPitchLabel=`Measured pitched Vocal activity ${Math.round(fraction*100)}%`;measured.push({slot:k,item,fraction});}}
+    const sorted=[...measured].sort((x,y)=>(direction==="more"?y.fraction-x.fraction:x.fraction-y.fraction)||x.slot-y.slot);
+    measured.forEach((x,k)=>{result[x.slot]=sorted[k]!.item;});i=j;
+   }
+  }
+  return result.map(x=>x.row);
 }
 
 /** A strong independent isolated drum estimate can contradict an already

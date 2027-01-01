@@ -195,3 +195,32 @@ test("independent confident clock disagreement stays discoverable but is not adv
  assert.equal(describeDiscoveryTempo(lead,weakHalf).tempo,"close");
  assert.equal(weakHalf.tempoSource,"isolated-drums"); // previously verified resolver remains respected
 });
+
+
+import {completeDiscoveryVocalPitch,expectedDiscoveryVocalPitchFrames,type DiscoveryVocalPitchEvidence} from "./discovery-vocal-pitch";
+import {LOCAL_VOCAL_ANALYSIS_ENGINE,LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION} from "../types/vocal-analysis";
+test("explicit pitch activity reorders only measured positions with unchanged key/tempo and role tiers",()=>{
+ const fixture=(id:string,frames:number,frameCount:number,voicedFrames:number,bpm=120)=>{
+  const target={trackId:id,sourceId:id,sourceChecksumSha256:"a".repeat(64),stemAssetId:id+"-V",stemChecksumSha256:"b".repeat(64),separationJobId:id+"-job",frames};
+  const e:DiscoveryVocalPitchEvidence={role:"vocals",sourceId:id,sourceChecksumSha256:"a".repeat(64),stemAssetId:target.stemAssetId,stemChecksumSha256:"b".repeat(64),separationJobId:id+"-job",analysisId:id+"-analysis",frames,frameCount,voicedFrames,analysisEngine:LOCAL_VOCAL_ANALYSIS_ENGINE,analysisEngineVersion:LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION};
+  return {id,title:id,artist:"",key:"A minor",keyConfidence:.9,bpm,bpmConfidence:.9,vocalPitchTarget:target,vocalPitch:e};
+ };
+ // Exact full normalized frame counts/voiced counts measured from existing
+ // authorized source banks. Key/tempo held fixed deliberately for sort-only test;
+ // no claim of actual cross-track musical compatibility.
+ const fixtureA=fixture("A",7555072,5722,1946),fixtureB=fixture("B",7402496,5606,3580),fixtureC=fixture("C",10614575,8040,4949),fixtureD=fixture("D",12736512,9647,133);
+ const unknown={...fixtureA,id:"unknown",vocalPitch:null};
+ const later={...fixtureB,id:"later",bpm:145};
+ const rows=[fixtureD,unknown,fixtureA,fixtureB,fixtureC,later];
+ const lead={key:"A minor",keyConfidence:.9,bpm:120,bpmConfidence:.9};
+ const rank=(direction:"off"|"more"|"less")=>rankCamelotDiscovery({lead,tracks:rows,chosenCode:null,roleFocus:"vocal",vocalPitchDirection:direction});
+ assert.deepEqual(rank("off").map(x=>x.id),["D","unknown","A","B","C","later"]);
+ assert.deepEqual(rank("more").map(x=>x.id),["B","unknown","C","A","D","later"]);
+ assert.deepEqual(rank("less").map(x=>x.id),["D","unknown","A","C","B","later"]);
+ assert.match(rank("more")[0]!.vocalPitchLabel??"",/64%/);
+ for(const row of [fixtureA,fixtureB,fixtureC,fixtureD])assert.equal(expectedDiscoveryVocalPitchFrames(row.vocalPitch.frames),row.vocalPitch.frameCount);
+ const e=fixtureA.vocalPitch;const valid={...e,minIndex:0,maxIndex:e.frameCount-1,validRows:true};
+ assert.ok(completeDiscoveryVocalPitch(valid,fixtureA.vocalPitchTarget));
+ assert.equal(completeDiscoveryVocalPitch(valid,{...fixtureA.vocalPitchTarget,sourceChecksumSha256:"c".repeat(64)}),null);
+ for(const x of [{...valid,maxIndex:1},{...valid,validRows:false},{...valid,frameCount:1},{...valid,analysisEngineVersion:"old"},{...valid,role:"other" as any},{...valid,stemAssetId:"stale"},{...valid,voicedFrames:99999}])assert.equal(completeDiscoveryVocalPitch(x,fixtureA.vocalPitchTarget),null);
+});

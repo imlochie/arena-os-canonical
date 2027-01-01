@@ -155,6 +155,7 @@ export const importedRoutes = [
   { path: "/library/tracks/:id/drum-texture", methods: ["POST"], load: () => import("./imported/library/tracks/[id]/drum-texture/route.ts") },
   { path: "/library/audio-backup", methods: ["GET"], load: () => import("./imported/library/audio-backup/route.ts") },
   { path: "/library/audio-backup/restore", methods: ["POST"], load: () => import("./imported/library/audio-backup/restore/route.ts") },
+  { path: "/library/vocal-pitch-discovery", methods: ["POST"], load: () => import("./imported/library/vocal-pitch-discovery/route.ts") },
   { path: "/library/tracks/:id", methods: ["GET","PATCH","DELETE"], load: () => import("./imported/library/tracks/[id]/route.ts") },
   { path: "/library/tracks", methods: ["GET","POST"], load: () => import("./imported/library/tracks/route.ts") },
   { path: "/model-hub/pull", methods: ["POST"], load: () => import("./imported/model-hub/pull/route.ts") },

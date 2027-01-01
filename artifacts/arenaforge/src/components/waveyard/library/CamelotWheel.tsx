@@ -13,6 +13,7 @@ import {
   type DiscoveryRoleFocus,
   type DiscoveryDrumTextureDirection,
   type DiscoveryDrumTextureTarget,
+  type DiscoveryVocalPitchDirection,type DiscoveryVocalPitchEvidence,type DiscoveryVocalPitchTarget,boundDiscoveryVocalPitch,
 } from "@workspace/arena/lib/waveyard/library/camelot-wheel";
 
 import FavouriteAuditions from "./FavouriteAuditions";
@@ -66,6 +67,8 @@ export default function CamelotWheel({
   onAddNext: (trackId: string) => Promise<void>;
 }) {
   const [roleFocus,setRoleFocus]=useState<DiscoveryRoleFocus>("any");
+  const [vocalPitchDirection,setVocalPitchDirection]=useState<DiscoveryVocalPitchDirection>("off");
+  const [vocalPitchResults,setVocalPitchResults]=useState<{key:string;profiles:Record<string,DiscoveryVocalPitchEvidence>}|null>(null);
   const [drumTextureDirection,setDrumTextureDirection]=useState<DiscoveryDrumTextureDirection>("closer");
   const [chosenCode, setChosenCode] = useState<CamelotCellCode | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -82,10 +85,28 @@ export default function CamelotWheel({
   const projectKey = useMemo(() => keyCorrectionAvailable && (keyMode === "camelot" || keyMode === "match")
     ? (sourceKey:string) => resolveSessionKeyMatch(keyMode,currentEvidence.key,sourceKey) : undefined,
     [keyCorrectionAvailable,keyMode,currentEvidence.key]);
-  const matches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection}),
-    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection]);
-  const libraryMatches = useMemo(() => rankCamelotDiscovery({lead:currentEvidence,tracks:libraryTracks,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection}),
-    [currentEvidence,libraryTracks,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection]);
+  const pitchEnabled=vocalPitchDirection!=="off"&&chosenCode===null&&(roleFocus==="vocal"||roleFocus==="backing");
+  const targetKey=(t:DiscoveryVocalPitchTarget)=>JSON.stringify([t.trackId,t.sourceId,t.sourceChecksumSha256,t.stemAssetId,t.stemChecksumSha256,t.separationJobId,t.frames]);
+  const pitchKey=pitchEnabled?JSON.stringify([...new Map([...tracks.filter(t=>t.id!==currentTrackId),...libraryTracks].flatMap(t=>t.vocalPitchTarget?[[targetKey(t.vocalPitchTarget),t.vocalPitchTarget] as const]:[])).values()].sort((a,b)=>targetKey(a).localeCompare(targetKey(b)))):"";
+  useEffect(()=>{
+   if(!pitchKey){setVocalPitchResults(null);return;}
+   const abort=new AbortController();const targets=JSON.parse(pitchKey) as DiscoveryVocalPitchTarget[];
+   void (async()=>{try{
+    const profiles:Record<string,DiscoveryVocalPitchEvidence>={};
+    for(let i=0;i<targets.length;i+=64){const batch=targets.slice(i,i+64);
+     const response=await fetch("/api/library/vocal-pitch-discovery",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(batch),signal:abort.signal,cache:"no-store"});if(!response.ok)throw Error("Pitch activity unavailable");
+     const data=await response.json();if(!Array.isArray(data.profiles))throw Error("Invalid profile reply");
+     for(const x of data.profiles){const target=batch.find(t=>x?.target&&targetKey(t)===targetKey(x.target)),e=boundDiscoveryVocalPitch(x?.evidence,target);if(target&&e)profiles[targetKey(target)]=e;}
+    }
+    if(!abort.signal.aborted)setVocalPitchResults({key:pitchKey,profiles});
+   }catch{if(!abort.signal.aborted)setVocalPitchResults({key:pitchKey,profiles:{}});}})();
+   return()=>abort.abort();
+  },[pitchKey]);
+  const measuredPitchTracks=(rows:CamelotTrack[])=>pitchEnabled&&vocalPitchResults?.key===pitchKey?rows.map(t=>({...t,vocalPitch:t.vocalPitchTarget?vocalPitchResults.profiles[targetKey(t.vocalPitchTarget)]:null})):rows;
+  const matches = useMemo(()=>rankCamelotDiscovery({lead:currentEvidence,tracks:measuredPitchTracks(tracks),currentTrackId,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection,vocalPitchDirection}),
+    [currentEvidence,tracks,currentTrackId,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection,vocalPitchDirection,pitchEnabled,pitchKey,vocalPitchResults]);
+  const libraryMatches = useMemo(()=>rankCamelotDiscovery({lead:currentEvidence,tracks:measuredPitchTracks(libraryTracks),chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection,vocalPitchDirection}),
+    [currentEvidence,libraryTracks,chosenCode,projectKey,roleFocus,contextualDrumTexture,drumTextureDirection,vocalPitchDirection,pitchEnabled,pitchKey,vocalPitchResults]);
   useEffect(() => setChosenCode(null), [currentTrackId]);
   const chooseKey=(code:CamelotCellCode|null)=>{
     setChosenCode(code);setSessionLimit(24);setLibraryLimit(24);
@@ -126,7 +147,13 @@ export default function CamelotWheel({
       <label className="wy-camelot-hint">Audition focus <select aria-label="Discovery audition focus" value={roleFocus} onChange={e=>{setRoleFocus(e.target.value as DiscoveryRoleFocus);setSessionLimit(24);setLibraryLimit(24);}}>
         <option value="any">Any role</option><option value="vocal">Vocal donor</option><option value="backing">Backing source</option><option value="drums">Drums donor</option>
       </select></label>
-      {(roleFocus==="vocal"||roleFocus==="backing")&&<p className="wy-camelot-hint">Prioritizes measured vocal-role signal within the same key and tempo neighborhood. Sparse signal is not proof a song is instrumental.</p>}
+      {(roleFocus==="vocal"||roleFocus==="backing")&&<>
+        <p className="wy-camelot-hint">Prioritizes measured vocal-role signal within the same key and tempo neighborhood. Sparse signal is not proof a song is instrumental.</p>
+        <label className="wy-camelot-hint">Pitched Vocal activity <select aria-label="Pitched vocal activity order" value={vocalPitchDirection} onChange={e=>{setVocalPitchDirection(e.target.value as DiscoveryVocalPitchDirection);setSessionLimit(24);setLibraryLimit(24);}}>
+          <option value="off">Off</option><option value="more">More pitched vocal activity</option><option value="less">Less pitched vocal activity</option>
+        </select></label>
+        {pitchEnabled&&<p className="wy-camelot-hint">{vocalPitchResults?.key!==pitchKey?"Checking existing analyses…":"Only completed selected Vocal analyses can reorder within the same existing tier. Unknown rows keep their positions."} Pitch continuity is not singer identity, lyrics, or quality; rap and unpitched vocals can have less evidence.</p>}
+      </>}
       {roleFocus==="drums"&&<>
         <p className="wy-camelot-hint" data-testid="discovery-drum-reference">{currentContext.drumTextureTitle
           ?`Drum texture reference: ${currentContext.drumTextureTitle} selected source · ${discoveryDrumTextureComparable(currentEvidence.drumTexture)?"measured texture distance reorders only within the same key and tempo tier.":"incomplete band evidence; ranking is unchanged."}`
@@ -200,7 +227,7 @@ export default function CamelotWheel({
             const alreadyNext = track.id === nextTrackId;
             return (
               <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic} data-discovery-drum-texture={track.drumTextureRelation} data-discovery-texture-distance={track.contextualTextureDistance}>
-                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}{track.contextualTextureLabel&&<small data-testid="discovery-contextual-texture-label">{track.contextualTextureLabel}</small>}</span>
+                <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.vocalPitchLabel&&<small data-testid="discovery-vocal-pitch-label">{track.vocalPitchLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}{track.contextualTextureLabel&&<small data-testid="discovery-contextual-texture-label">{track.contextualTextureLabel}</small>}</span>
                 {measureCandidate(track)}
                 <button
                   type="button"
@@ -234,7 +261,7 @@ export default function CamelotWheel({
               const pendingKey = `library:${track.id}`;
               return (
                 <li key={track.id} data-discovery-tempo={track.tempo} data-discovery-key={track.harmonic} data-discovery-drum-texture={track.drumTextureRelation} data-discovery-texture-distance={track.contextualTextureDistance}>
-                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}{track.contextualTextureLabel&&<small data-testid="discovery-contextual-texture-label">{track.contextualTextureLabel}</small>}</span>
+                  <span><b>{track.title}</b><small>{code && track.key ? `${code} · ${track.key}` : "Key unknown"} · {track.keyLabel}{track.artist ? ` · ${track.artist}` : ""}</small><small>{track.tempoLabel}</small>{track.vocalRoleLabel&&<small>{track.vocalRoleLabel}</small>}{track.vocalPitchLabel&&<small data-testid="discovery-vocal-pitch-label">{track.vocalPitchLabel}</small>}{track.drumTextureLabel&&<small>{track.drumTextureLabel}</small>}{track.contextualTextureLabel&&<small data-testid="discovery-contextual-texture-label">{track.contextualTextureLabel}</small>}</span>
                   {measureCandidate(track)}
                   <button
                     type="button"

@@ -445,6 +445,7 @@ export interface LibraryTrackSummary {
   lastPlayedAt: string | null;
   addedAt: string;
   stemAvailability: StemAvailability;
+  vocalPitchTarget?: { trackId:string; sourceId:string; sourceChecksumSha256:string; stemAssetId:string; stemChecksumSha256:string; separationJobId:string; frames:number };
   analysis?: TrackAnalysis | null;
   studioProjectId: string;
 }

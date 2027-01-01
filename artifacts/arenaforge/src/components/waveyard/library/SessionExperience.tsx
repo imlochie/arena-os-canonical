@@ -183,7 +183,7 @@ interface SessionTrackItem {
   id: string;
   position: number;
   queueItemId: string | null;
-  track: { id: string; title: string; artist: string; durationSeconds: number; labels?: string[] };
+  track: { id: string; title: string; artist: string; durationSeconds: number; labels?: string[]; vocalPitchTarget?: LibraryTrackSummary["vocalPitchTarget"] };
   sourceAssetId: string | null;
   stems: Array<{ id: string; stemType: string; engine: string; durationSeconds: number; checksumSha256?:string;separationJobId?:string;localExactPcmRange?:true;pcmGeometry?:{frames:number;sampleRate:number;channels:number} }>;
   mixCorrectionAssetId: string | null;
@@ -451,7 +451,7 @@ interface TemporaryIsolation {
 
 type LibraryTrackOption = Pick<
   LibraryTrackSummary,
-  "id" | "title" | "artist" | "durationSeconds" | "analysis" | "stemAvailability"
+  "id" | "title" | "artist" | "durationSeconds" | "analysis" | "stemAvailability" | "vocalPitchTarget"
 >;
 
 export function getPersistedSwapSetup(
@@ -5518,12 +5518,13 @@ export default function SessionExperience({
         const next = {
           ...latest,
           tracks: latest.tracks.map((track) => track.id === itemId
-            ? { ...track, sourceAssetId: restored.sourceAssetId }
+            ? { ...track, sourceAssetId: restored.sourceAssetId, track:{...track.track,vocalPitchTarget:restored.track.vocalPitchTarget} }
             : track),
         };
         sessionRef.current = next;
         setSession(next);
       }
+      setLibrary(prev=>prev.map(t=>t.id===restored.track.id?{...t,vocalPitchTarget:restored.track.vocalPitchTarget}:t));
       setStatus(`Original audio attached for “${item.track.title}”. The stem mix and session position are unchanged; use Return to full track when ready.`);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "The original audio could not be attached.");
@@ -5801,7 +5802,10 @@ export default function SessionExperience({
       const measured=eligible&&drum?(boundDiscoveryDrumTexture(item.analysis?.drumTextureProfile,drum.id,identity)??boundDiscoveryDrumTexture(drumTextureOverrides[drum.id],drum.id,identity)):null;
       const target:DiscoveryDrumTextureTarget|undefined=eligible&&!measured&&drum&&["mdx","demucs"].includes(drum.engine)&&!!identity.sourceId&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined
         ?{trackId:item.track.id,stemId:drum.id,identity}:undefined;
-      return {id:item.id,title:item.track.title,artist:item.track.artist,drumTextureTarget:target,
+      const voice=item.playback?.kind==="stems"?item.stems.find(stem=>stem.stemType==="vocals"&&item.playback?.assetIds.includes(stem.id)):null;
+      const pitchIdentity=item.track.vocalPitchTarget;
+      const vocalPitchTarget=voice&&pitchIdentity&&voice.id===pitchIdentity.stemAssetId&&voice.checksumSha256===pitchIdentity.stemChecksumSha256&&voice.separationJobId===pitchIdentity.separationJobId&&voice.pcmGeometry?.frames===pitchIdentity.frames&&restoringOriginalTrackId!==item.id&&!vocalChanges.has(item.id)&&!item.transition.leadClock&&!pendingSwaps.some(p=>p.sessionTrackId===item.id&&p.stemType==="vocals")?pitchIdentity:undefined;
+      return {id:item.id,title:item.track.title,artist:item.track.artist,drumTextureTarget:target,vocalPitchTarget,
       contextualDrumTextureEligible:!!measured&&!!identity.sourceId&&!!identity.stemChecksumSha256&&!!identity.separationJobId&&identity.frames!==undefined,
       ...discoverySourceEvidence(item.analysis,{
         manualBpm:manualTempoCorrections[item.track.id],
@@ -5815,14 +5819,14 @@ export default function SessionExperience({
       }),
       drumTexture:measured};
     });
-  }, [session?.tracks,session?.swaps,cancelledSwapIds,manualTempoCorrections,pendingSwaps,drumTextureOverrides]);
+  }, [session?.tracks,session?.swaps,cancelledSwapIds,manualTempoCorrections,pendingSwaps,drumTextureOverrides,restoringOriginalTrackId]);
   const discoveryLibrary = useMemo(() => {
     const inSession = new Set((session?.tracks ?? []).map(item=>item.track.id));
     return library.filter(track=>!inSession.has(track.id)).map(track=>{
       const targetId=track.analysis?.drumTextureTargetStemId;
       const measured=boundDiscoveryDrumTexture(track.analysis?.drumTextureProfile,targetId);
       const target:DiscoveryDrumTextureTarget|undefined=targetId&&!measured?{trackId:track.id,stemId:targetId,identity:{},requireCurrentBank:true}:undefined;
-      return {id:track.id,title:track.title,artist:track.artist,drumTextureTarget:target,
+      return {id:track.id,title:track.title,artist:track.artist,drumTextureTarget:target,vocalPitchTarget:track.vocalPitchTarget,
       contextualDrumTextureEligible:!!measured&&!!targetId,
       // Library summaries carry only the current canonical bank's
       // checksum-bound drum analysis (the service enforces that identity).

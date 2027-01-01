@@ -1670,6 +1670,17 @@ components:
         addedAt:
           type: string
           format: date-time
+        vocalPitchTarget:
+          type: object
+          required: [trackId, sourceId, sourceChecksumSha256, stemAssetId, stemChecksumSha256, separationJobId, frames]
+          properties:
+            trackId: { type: string }
+            sourceId: { type: string }
+            sourceChecksumSha256: { type: string }
+            stemAssetId: { type: string }
+            stemChecksumSha256: { type: string }
+            separationJobId: { type: string }
+            frames: { type: integer }
         stemAvailability:
           $ref: "#/components/schemas/StemAvailability"
         analysis:

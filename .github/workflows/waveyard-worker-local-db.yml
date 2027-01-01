@@ -147,6 +147,7 @@ jobs:
             "../lib/arena/src/lib/waveyard/worker-local/semantic-timing-sidecar.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/semantic-timing-runtime.test.ts"
             "../lib/arena/src/lib/waveyard/worker-local/semantic-timing-route.test.ts"
+            "../lib/arena/src/lib/waveyard/worker-local/vocal-pitch-discovery-route.test.ts"
             "../lib/arena/src/lib/waveyard/studio/mashup-db-acceptance.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-bank-route.test.ts"
             "../lib/arena/src/lib/waveyard/studio/draft-edge-route-candidate.test.ts"

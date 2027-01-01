@@ -36,6 +36,7 @@ import {
   processingJobs,
   projects,
   drumAnalyses,
+  vocalAnalyses, vocalPitchFrames,
   queueItems,
   remixClips,
   remixSessions,
@@ -76,6 +77,8 @@ import {
   type StemMix,
 } from "./model";
 
+import {LOCAL_VOCAL_ANALYSIS_ENGINE,LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION} from "../types/vocal-analysis";
+import {completeDiscoveryVocalPitch,sameDiscoveryVocalPitchIdentity,type DiscoveryVocalPitchIdentity,type DiscoveryVocalPitchEvidence,type DiscoveryVocalPitchTarget} from "./discovery-vocal-pitch";
 import {discoveryVocalRoleFromMetadata,type DiscoveryVocalRoleEvidence} from "./discovery-vocal-role";
 import {completeDiscoveryDrumBank,discoveryDrumTextureFromMetadata,type DiscoveryDrumTextureEvidence} from "./discovery-drum-texture";
 import { hasCompleteNativeBank, selectPlaybackStemBank, selectPinnedPlaybackStemBank } from "./playback-stem-bank";
@@ -101,6 +104,8 @@ export interface TrackSummary {
   lastPlayedAt: string | null;
   addedAt: string;
   stemAvailability: StemAvailability;
+  /** Exact currently selected Vocal ID, for explicit measured pitch-activity discovery. */
+  vocalPitchTarget?: DiscoveryVocalPitchTarget;
   /** Tempo/key data used by the live mixer when available. */
   analysis?: TrackAnalysis | null;
   /** The existing container project — "Open in Studio" routes here. */
@@ -184,19 +189,21 @@ interface TrackRow {
 /** Compute honest stem availability for many tracks in two queries. */
 async function availabilityBySource(
   sourceAssetIds: string[],
-): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string>; vocalStemIds:Map<string,string>; drumTextureStemIds:Map<string,string> }> {
+): Promise<{ availability:Map<string,StemAvailability>; drumStemIds:Map<string,string>; vocalStemIds:Map<string,string>; vocalPitchStemIds:Map<string,DiscoveryVocalPitchIdentity>; drumTextureStemIds:Map<string,string> }> {
   const map = new Map<string, StemAvailability>();
   const drumStemIds = new Map<string,string>();
   const vocalStemIds = new Map<string,string>();
+  const vocalPitchStemIds = new Map<string,DiscoveryVocalPitchIdentity>();
   const drumTextureStemIds = new Map<string,string>();
-  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds,vocalStemIds,drumTextureStemIds};
+  if (sourceAssetIds.length === 0) return {availability:map,drumStemIds,vocalStemIds,vocalPitchStemIds,drumTextureStemIds};
   const [stemRows, jobRows] = await Promise.all([
     db
       .select({
         sourceAssetId: stemAssets.sourceAssetId, id:stemAssets.id, stemType: stemAssets.stemType, engine: stemAssets.engine,
         separationJobId: stemAssets.separationJobId, model: stemAssets.model, createdAt: stemAssets.createdAt,
+        sourceChecksumSha256:sourceAssets.checksumSha256,stemChecksumSha256:stemAssets.checksumSha256,fileSizeBytes:stemAssets.fileSizeBytes,sampleRate:stemAssets.sampleRate,channels:stemAssets.channels,format:stemAssets.format,codec:stemAssets.codec,durationSeconds:stemAssets.durationSeconds,
       })
-      .from(stemAssets)
+      .from(stemAssets).innerJoin(sourceAssets,and(eq(sourceAssets.id,stemAssets.sourceAssetId),eq(sourceAssets.projectId,stemAssets.projectId)))
       .where(inArray(stemAssets.sourceAssetId, sourceAssetIds)),
     db
       .select({
@@ -246,7 +253,16 @@ async function availabilityBySource(
         ((job.model==="stems_4"&&drum.engine==="mdx"&&drum.model==="kuielab_b_drums")||(job.model==="deep_4s"&&drum.engine==="demucs"&&drum.model==="deep_4s")))drumTextureStemIds.set(id,drum.id);
     }
     const vocal=stems.find(stem=>stem.stemType==="vocals"&&stem.engine!=="passthrough-unseparated");
-    if(vocal)vocalStemIds.set(id,vocal.id);
+    if(vocal){
+      vocalStemIds.set(id,vocal.id);
+      const job=jobsById.get(vocal.separationJobId);
+      if(completeDiscoveryDrumBank(stems)&&stems.filter(s=>s.stemType!=="mix-correction").every(s=>s.separationJobId===vocal.separationJobId)&&job?.status==="complete"&&
+        ((job.model==="stems_4"&&vocal.engine==="mdx"&&vocal.model==="kim_vocal_2")||(job.model==="deep_4s"&&vocal.engine==="demucs"&&vocal.model==="deep_4s"))){
+        const frames=(vocal.fileSizeBytes-44)/4;
+        if(vocal.sourceChecksumSha256&&/^[a-f0-9]{64}$/.test(vocal.sourceChecksumSha256)&&/^[a-f0-9]{64}$/.test(vocal.stemChecksumSha256)&&vocal.sampleRate===44100&&vocal.channels===2&&vocal.format==="wav"&&vocal.codec==="pcm_s16le"&&Number.isSafeInteger(frames)&&frames>0&&Math.round(frames/44100)===vocal.durationSeconds)
+          vocalPitchStemIds.set(id,{sourceId:id,sourceChecksumSha256:vocal.sourceChecksumSha256,stemAssetId:vocal.id,stemChecksumSha256:vocal.stemChecksumSha256,separationJobId:vocal.separationJobId,frames});
+      }
+    }
     map.set(
       id,
       resolveStemAvailability({
@@ -258,7 +274,7 @@ async function availabilityBySource(
       }),
     );
   }
-  return {availability:map,drumStemIds,vocalStemIds,drumTextureStemIds};
+  return {availability:map,drumStemIds,vocalStemIds,vocalPitchStemIds,drumTextureStemIds};
 }
 
 function toSummary(row: TrackRow, availability: StemAvailability): TrackSummary {
@@ -291,7 +307,7 @@ function parseStoredLabels(raw: string | null): string[] {
 
 async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
   const sourceAssetIds = rows.map((row) => row.sourceAssetId);
-  const [{availability,drumStemIds,vocalStemIds,drumTextureStemIds}, analyses] = await Promise.all([
+  const [{availability,drumStemIds,vocalStemIds,vocalPitchStemIds,drumTextureStemIds}, analyses] = await Promise.all([
     availabilityBySource(sourceAssetIds),
     analysisBySource(sourceAssetIds),
   ]);
@@ -301,6 +317,7 @@ async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
   const [drumTempo,vocalCoverage,drumTexture]=await Promise.all([isolatedDrumTempoBySource(sourceAssetIds,drumStemIds),discoveryVocalCoverageBySource(sourceAssetIds,vocalStemIds),discoveryDrumTextureBySource(sourceAssetIds,drumTextureStemIds)]);
   return rows.map((row) => ({
     ...toSummary(row, availability.get(row.sourceAssetId) ?? resolveStemAvailability({ stems: [] })),
+    ...(vocalPitchStemIds.has(row.sourceAssetId)?{vocalPitchTarget:{trackId:row.id,...vocalPitchStemIds.get(row.sourceAssetId)!}}:{}),
     analysis: analyses.has(row.sourceAssetId) || drumTempo.has(row.sourceAssetId) || vocalCoverage.has(row.sourceAssetId) || drumTexture.has(row.sourceAssetId) || drumTextureStemIds.has(row.sourceAssetId)
       ? {
         status: analyses.get(row.sourceAssetId)?.status ?? "complete",
@@ -316,6 +333,46 @@ async function summariesFor(rows: TrackRow[]): Promise<TrackSummary[]> {
       }
       : null,
   }));
+}
+
+/** Explicit bounded read only. No analysis is queued nor are pitch/note values returned.
+ * Exact currently selected stock Vocal and source-bound complete normalized frame rows only. */
+export async function discoveryVocalPitchProfiles(ownerId:string,targets:readonly DiscoveryVocalPitchTarget[]){
+ if(!targets.length||targets.length>64)return [];
+ const owned=await db.select({trackId:tracks.id,sourceId:tracks.sourceAssetId}).from(tracks).innerJoin(sourceAssets,and(eq(sourceAssets.id,tracks.sourceAssetId),eq(sourceAssets.projectId,tracks.projectId))).innerJoin(projects,and(eq(projects.id,tracks.projectId),eq(projects.ownerId,ownerId))).where(and(eq(tracks.ownerId,ownerId),inArray(tracks.id,[...new Set(targets.map(t=>t.trackId))])));
+ const ownedById=new Map(owned.map(r=>[r.trackId,r.sourceId]));
+ const ids=[...new Set(owned.map(r=>r.sourceId))];
+ if(!ids.length)return [];
+ const {vocalPitchStemIds}=await availabilityBySource(ids);
+ const accepted=targets.filter(t=>{const s=ownedById.get(t.trackId);return !!s&&sameDiscoveryVocalPitchIdentity(vocalPitchStemIds.get(s),t);});
+ if(!accepted.length)return [];
+ const v=vocalPitchFrames;
+ const rows=await db.select({
+  sourceId:sourceAssets.id,sourceChecksumSha256:vocalAnalyses.sourceChecksumSha256,stemAssetId:stemAssets.id,stemChecksumSha256:vocalAnalyses.stemChecksumSha256,
+  separationJobId:processingJobs.id,analysisId:vocalAnalyses.id,analysisEngine:vocalAnalyses.analysisEngine,analysisEngineVersion:vocalAnalyses.analysisEngineVersion,
+  fileSizeBytes:stemAssets.fileSizeBytes,durationSeconds:stemAssets.durationSeconds,sampleRate:stemAssets.sampleRate,channels:stemAssets.channels,format:stemAssets.format,codec:stemAssets.codec,
+  frameCount:sql<number>`count(*)`,voicedFrames:sql<number>`count(*) filter (where ${v.voiced} and ${v.confidence}>=0.75)`,minIndex:sql<number>`min(${v.frameIndex})`,maxIndex:sql<number>`max(${v.frameIndex})`,
+  validRows:sql<boolean>`bool_and(${v.timestampMs}=round((${v.frameIndex}::numeric*660+662)*1000/22050) and ${v.confidence} between 0 and 1 and case when ${v.voiced} then ${v.frequencyHz} is not null and ${v.frequencyHz} between 50 and 1200 and ${v.midiFloat} is not null and ${v.midiFloat} between 20 and 120 and ${v.nearestMidiNote} is not null and ${v.nearestMidiNote} between 20 and 120 else ${v.frequencyHz} is null and ${v.midiFloat} is null and ${v.nearestMidiNote} is null end)`
+ }).from(vocalAnalyses).innerJoin(v,eq(v.vocalAnalysisId,vocalAnalyses.id))
+ .innerJoin(stemAssets,eq(stemAssets.id,vocalAnalyses.stemAssetId)).innerJoin(sourceAssets,eq(sourceAssets.id,vocalAnalyses.sourceAssetId)).innerJoin(processingJobs,eq(processingJobs.id,stemAssets.separationJobId))
+ .where(and(inArray(stemAssets.id,[...new Set(accepted.map(t=>t.stemAssetId))]),inArray(sourceAssets.id,ids),
+  eq(vocalAnalyses.status,"complete"),eq(vocalAnalyses.stage,"complete"),sql`${vocalAnalyses.analyzedAt} is not null and ${vocalAnalyses.completedAt} is not null`,
+  eq(vocalAnalyses.analysisEngine,LOCAL_VOCAL_ANALYSIS_ENGINE),eq(vocalAnalyses.analysisEngineVersion,LOCAL_VOCAL_ANALYSIS_ENGINE_VERSION),
+  eq(vocalAnalyses.sourceChecksumSha256,sourceAssets.checksumSha256),eq(vocalAnalyses.stemChecksumSha256,stemAssets.checksumSha256),
+  eq(vocalAnalyses.projectId,stemAssets.projectId),eq(sourceAssets.projectId,stemAssets.projectId),eq(sourceAssets.id,stemAssets.sourceAssetId),
+  eq(processingJobs.projectId,stemAssets.projectId),eq(processingJobs.sourceAssetId,sourceAssets.id),eq(processingJobs.type,"separation"),eq(processingJobs.status,"complete"),eq(stemAssets.stemType,"vocals"),
+  or(and(eq(processingJobs.model,"stems_4"),eq(stemAssets.engine,"mdx"),eq(stemAssets.model,"kim_vocal_2")),and(eq(processingJobs.model,"deep_4s"),eq(stemAssets.engine,"demucs"),eq(stemAssets.model,"deep_4s")))))
+ .groupBy(vocalAnalyses.id,stemAssets.id,sourceAssets.id,processingJobs.id);
+ const current=(await availabilityBySource(ids)).vocalPitchStemIds;
+ const result:{target:DiscoveryVocalPitchTarget;evidence:DiscoveryVocalPitchEvidence}[]=[];
+ for(const target of accepted){
+  const sourceId=ownedById.get(target.trackId);if(!sourceId||!sameDiscoveryVocalPitchIdentity(current.get(sourceId),target))continue;
+  const r=rows.find(x=>x.sourceId===sourceId&&x.stemAssetId===target.stemAssetId);if(!r||r.sampleRate!==44100||r.channels!==2||r.format!=="wav"||r.codec!=="pcm_s16le"||r.fileSizeBytes<=44||(r.fileSizeBytes-44)%4!==0)continue;
+  const frames=(r.fileSizeBytes-44)/4;if(Math.round(frames/44100)!==r.durationSeconds)continue;
+  const evidence=completeDiscoveryVocalPitch({role:"vocals",sourceId:r.sourceId,sourceChecksumSha256:r.sourceChecksumSha256,stemAssetId:r.stemAssetId,stemChecksumSha256:r.stemChecksumSha256,separationJobId:r.separationJobId,analysisId:r.analysisId,frames,analysisEngine:r.analysisEngine,analysisEngineVersion:r.analysisEngineVersion,frameCount:Number(r.frameCount),voicedFrames:Number(r.voicedFrames),minIndex:Number(r.minIndex),maxIndex:Number(r.maxIndex),validRows:r.validRows},target);
+  if(evidence)result.push({target,evidence});
+ }
+ return result;
 }
 
 /** No audio decoding on a catalogue query. Evidence must come from the
@@ -846,8 +903,11 @@ export async function getTrack(ownerId: string, trackId: string, pin?: LeadClock
       ? { assetIds: realStems.map((stem) => stem.id), kind: "stems" as const }
       : { assetIds: [passthrough?.id ?? source.id], kind: "source" as const };
 
+  const pitchIdentity=(await availabilityBySource([row.sourceAssetId])).vocalPitchStemIds.get(row.sourceAssetId);
+  const vocalPitchTarget=pitchIdentity&&activeVocal?.id===pitchIdentity.stemAssetId?{trackId:row.id,...pitchIdentity}:undefined;
   return {
     ...toSummary(row, availability),
+    ...(vocalPitchTarget?{vocalPitchTarget}:{}),
     ...(playback.kind === "stems" && exactBankSeconds !== null ? { durationSeconds: exactBankSeconds } : {}),
     source: {
       id: source.id,
