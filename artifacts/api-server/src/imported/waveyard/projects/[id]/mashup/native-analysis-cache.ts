@@ -53,3 +53,12 @@ export function cachedNativeMasterGain(cache:NativeAnalysisCache<NativeMasterGai
  const value=cache.get(key);
  return value&&Number.isSafeInteger(frames)&&frames>0&&value.frames===frames&&Number.isFinite(value.masterGain)&&value.masterGain>0&&value.masterGain<=1?value.masterGain:null;
 }
+
+/** Exact current source and selected-bank drum identity. Call only after the
+ * request independently verified its bytes as in verifiedNativeAnalysisKey. */
+export function verifiedVocalConflictFamilyKey(scope:{userId:string;projectId:string},kind:"incoming-alias"|"native-ordinary",clock:{sourceId:string;sourceChecksumSha256:string;frames:number;bpm:number},drumChecksumSha256:string){
+ return verifiedNativeAnalysisKey(scope,"source-clock",["native-vocal-rate-conflict-family-v1",kind,clock.sourceId,clock.sourceChecksumSha256,drumChecksumSha256,clock.frames,clock.bpm]);
+}
+export function verifiedVocalConflictVoiceKey(scope:{userId:string;projectId:string},donorFamily:unknown,verifiedVoiceRole:unknown){
+ return verifiedNativeAnalysisKey(scope,"role-fit",["native-vocal-rate-conflict-voice-v1",donorFamily,verifiedVoiceRole]);
+}

@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {eligibleNativeVocalPulseConflict,describeNativeVocalPulseConflict,measureNativeVocalConflictFamily,measureNativeVocalConflictVoice} from "./native-vocal-pulse-conflict";
+import {donorClipTempoMap} from "./local-tempo-map";
+import type {NativeRoleClock,NativeRoleClockPlan,NativeRolePlacement} from "./native-lead-role-clock";
+import type {NativeRolePcm} from "./native-lead-role-render";
+const R=44100,h=(x:string)=>x.repeat(64),n=45*R,m=50*R;
+const lead:NativeRoleClock={sourceId:"lead",sourceChecksumSha256:h("a"),stemChecksums:{drums:h("b"),bass:h("c"),other:h("d")},frames:m,sampleRate:R,bpm:100,confidence:.9,beatGridMs:[]};
+const donor:NativeRoleClock={sourceId:"donor",sourceChecksumSha256:h("e"),stemChecksums:{vocals:h("f")},frames:n,sampleRate:R,bpm:80,confidence:.9,beatGridMs:[]};
+const ratio=.8,prepared=Math.round(n*ratio),repeat=m-prepared;
+const placement=(role:NativeRolePlacement["role"]):NativeRolePlacement=>role==="vocals"?{role,native:false,sourceId:donor.sourceId,sourceChecksumSha256:donor.sourceChecksumSha256,stemChecksumSha256:donor.stemChecksums.vocals!,preparedSourceFrames:n,preparedOutputFrames:prepared,entryFrame:0,durationRatio:ratio,pitchSemitones:0,passes:[{timelineStartFrame:0,durationFrames:prepared,sourceOffsetFrame:0,sourceDurationFrames:n,tempoMap:donorClipTempoMap(n/44.1,prepared/44.1,ratio)},{timelineStartFrame:prepared,durationFrames:repeat,sourceOffsetFrame:0,sourceDurationFrames:Math.ceil(repeat/ratio),tempoMap:donorClipTempoMap(Math.ceil(repeat/ratio)/44.1,repeat/44.1,ratio)}]}:{role,native:true,sourceId:lead.sourceId,sourceChecksumSha256:lead.sourceChecksumSha256,stemChecksumSha256:lead.stemChecksums[role]!,preparedSourceFrames:m,preparedOutputFrames:m,entryFrame:0,durationRatio:1,pitchSemitones:0,passes:[{timelineStartFrame:0,durationFrames:m,sourceOffsetFrame:0,sourceDurationFrames:m,tempoMap:null}]};
+const plan:NativeRoleClockPlan={leadSourceId:"lead",durationFrames:m,masterBpm:100,roles:["vocals","drums","bass","other"].map(r=>placement(r as NativeRolePlacement["role"]))};
+const family=(c:NativeRoleClock,factor:number,drum:string)=>({sourceId:c.sourceId,sourceChecksumSha256:c.sourceChecksumSha256,frames:c.frames,nominalBpm:c.bpm,drumChecksumSha256:drum,family:{factor,bpm:c.bpm*factor,originalBpm:c.bpm*factor*2,drumBpm:c.bpm*factor*2,lowerOriginalBpm:c.bpm*factor,lowerDrumBpm:c.bpm*factor,supportiveBands:[]}});
+const a=family(lead,1,h("b")),b=family(donor,1.5,h("1"));
+const band={bpm:120,alternateStrength:.2,runnerStrength:.1,oldStrength:.03,oldDoubleStrength:.04,quarterStrengths:[.2,.2,.2,.2],phaseSpreadDegrees:20};
+const voice={sourceId:donor.sourceId,sourceChecksumSha256:donor.sourceChecksumSha256,stemChecksumSha256:donor.stemChecksums.vocals!,frames:n,activity:{vocalStartMs:0,vocalEndMs:45000,retainedEnergyShare:1,activeSeconds:45,thresholdDb:-30},bpm:120,bands:{all:band,middle:band,upper:band}};
+const input={plan,leadClock:lead,donorClock:donor,lead:a,donor:b,voice};
+test("only the independently contradicted coarse repeat is refused; no alternate phase or plan is emitted",()=>{
+ const before=JSON.stringify(plan);assert(eligibleNativeVocalPulseConflict(plan,lead,donor));const result=describeNativeVocalPulseConflict(input);assert(result);assert.equal(result.physicalRatio,1.2);assert.equal(result.phase,"unverified");assert.equal(result.proposedRatio,.8);assert.equal(result.physicalCompleteFrames,n*1.2);assert.equal(JSON.stringify(plan),before);assert(!("plan" in result));
+});
+test("accepted timing, explicit role edits, stale bank or non-repeat geometry never gain a veto",()=>{
+ for(const patch of [{clockRefinement:{}},{crossPulse:{}},{nativeVocalIntensity:{}},{nativeLocalVocal:{}},{nativeVocalPitchProof:{}},{nativeVocalBackingTiming:{}},{nativeManualVocalCue:{}},{nativeVocalPlayOnce:true}])assert(!eligibleNativeVocalPulseConflict({...plan,...patch} as NativeRoleClockPlan,lead,donor));
+ const stale={...input,voice:{...voice,stemChecksumSha256:h("9")}};assert.equal(describeNativeVocalPulseConflict(stale),null);
+ assert.equal(describeNativeVocalPulseConflict({...input,lead:{...a,drumChecksumSha256:h("9")}}),null);
+ assert.equal(describeNativeVocalPulseConflict({...input,donor:{...b,family:{...b.family,bpm:81}}}),null);
+ assert.equal(describeNativeVocalPulseConflict({...input,plan:{...plan,roles:plan.roles.map(r=>r.role==="vocals"?{...r,passes:r.passes.slice(0,1)}:r)}}),null);
+ const bad:NativeRolePcm={sourceId:donor.sourceId,sourceChecksumSha256:donor.sourceChecksumSha256,stemChecksumSha256:h("2"),role:"drums",sampleRate:R,pcm:new Float32Array(2)};
+ assert.equal(measureNativeVocalConflictFamily(donor,new Float32Array(2),bad,"incoming-alias"),null);
+ assert.equal(measureNativeVocalConflictVoice(donor,{...bad,role:"vocals"},b),null);
+});

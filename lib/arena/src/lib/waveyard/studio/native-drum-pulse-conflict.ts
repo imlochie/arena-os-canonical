@@ -3,7 +3,7 @@ import type {NativeRoleClock,NativeRoleClockPlan} from "./native-lead-role-clock
 import type {NativeRolePcm} from "./native-lead-role-render";
 type Pulse=NonNullable<ReturnType<typeof measureCoherentPulse>>;
 type Env=ReturnType<typeof weightedPulseEnvelope>;
-type PulseFamily={factor:number;bpm:number;originalBpm:number;drumBpm:number;lowerOriginalBpm:number;lowerDrumBpm:number;supportiveBands:PulseSpectralGroup[]};
+export type PulseFamily={factor:number;bpm:number;originalBpm:number;drumBpm:number;lowerOriginalBpm:number;lowerDrumBpm:number;supportiveBands:PulseSpectralGroup[]};
 export type NativeDrumPulseConflict={
  version:"one-sided-physical-meter-conflict-v1";leadSourceChecksum:string;leadDrumChecksum:string;donorSourceChecksum:string;donorDrumChecksum:string;
  lead:PulseFamily;donor:PulseFamily;proposedRatio:number;physicalRatio:number;reason:string;
@@ -17,7 +17,7 @@ const related=(lower:Pulse|null,upper:Pulse|null)=>!!lower&&!!upper&&Math.abs(lo
  * doubled pulse remains strong throughout both recordings. We report a
  * contradiction, never pick an automatic phase or turn the estimate into
  * a new arrangement. The ordinary clock and ratio remain unchanged. */
-function verifiedAlias(originalPcm:Float32Array,drumPcm:Float32Array,nominal:number):PulseFamily|null{
+export function verifiedAlias(originalPcm:Float32Array,drumPcm:Float32Array,nominal:number):PulseFamily|null{
  const raw=weightedPulseEnvelope(originalPcm),drum=weightedPulseEnvelope(drumPcm),baseRaw=fit(raw,nominal),baseDrum=fit(drum,nominal);
  if(!baseRaw||!baseDrum||baseRaw.stable||baseDrum.stable)return null;
  const candidates:[number,Pulse,Pulse,Pulse,Pulse][]=[];
@@ -34,7 +34,7 @@ function verifiedAlias(originalPcm:Float32Array,drumPcm:Float32Array,nominal:num
  if(corroboration.status==="unverified"||!corroboration.supportiveBands.length)return null;
  return {factor,bpm:(upperRaw.bpm+upperDrum.bpm)/4,originalBpm:upperRaw.bpm,drumBpm:upperDrum.bpm,lowerOriginalBpm:lowerRaw.bpm,lowerDrumBpm:lowerDrum.bpm,supportiveBands:corroboration.supportiveBands as PulseSpectralGroup[]};
 }
-function verifiedOrdinary(originalPcm:Float32Array,drumPcm:Float32Array,nominal:number):PulseFamily|null{
+export function verifiedOrdinary(originalPcm:Float32Array,drumPcm:Float32Array,nominal:number):PulseFamily|null{
  const raw=weightedPulseEnvelope(originalPcm),drum=weightedPulseEnvelope(drumPcm),lowerRaw=fit(raw,nominal),lowerDrum=fit(drum,nominal),upperRaw=fit(raw,nominal*2),upperDrum=fit(drum,nominal*2);
  if(!lowerRaw?.stable||!lowerDrum||!upperRaw?.stable||!upperDrum?.stable||!agree(lowerRaw,lowerDrum)||!agree(upperRaw,upperDrum)||!related(lowerRaw,upperRaw)||!related(lowerDrum,upperDrum))return null;
  return {factor:1,bpm:(upperRaw.bpm+upperDrum.bpm)/4,originalBpm:upperRaw.bpm,drumBpm:upperDrum.bpm,lowerOriginalBpm:lowerRaw.bpm,lowerDrumBpm:lowerDrum.bpm,supportiveBands:[]};

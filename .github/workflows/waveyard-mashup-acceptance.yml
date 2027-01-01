@@ -162,6 +162,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-melodic-triplet-restart.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-triplet-drum-geometry.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-pulse-conflict.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-vocal-pulse-conflict.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-drum-physical-clock.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-retained-pocket.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-tonal-outro.test.ts \
@@ -186,18 +187,20 @@ jobs:
             2>&1 | tee "$evidence/studio-suites.txt"
           # Node treats [id] as a test glob; run inside its literal folder.
           (cd "../artifacts/api-server/src/imported/waveyard/projects/[id]/mashup" &&
-            "$GITHUB_WORKSPACE/scripts/node_modules/.bin/tsx" --test --test-reporter=tap native-source-clock.test.ts) \
+            "$GITHUB_WORKSPACE/scripts/node_modules/.bin/tsx" --test --test-reporter=tap native-source-clock.test.ts native-analysis-cache.test.ts) \
             2>&1 | tee "$evidence/native-source-clock.txt"
           grep -qE '^ok [0-9]+ - three-to-two source alias' "$evidence/native-source-clock.txt" &&
             grep -qE '^ok [0-9]+ - all independently stable alternate-family bands' "$evidence/native-source-clock.txt" &&
             grep -qE '^ok [0-9]+ - fixed-grid double-phase witness' "$evidence/native-source-clock.txt" &&
             grep -qE '^ok [0-9]+ - both untouched held-out quarters' "$evidence/native-source-clock.txt" &&
+            grep -qE '^ok [0-9]+ - vocal conflict cache cannot reuse changed source, drum, role, scope or physical-family evidence$' "$evidence/native-source-clock.txt" &&
             grep -qE '^# fail 0$' "$evidence/native-source-clock.txt" &&
             grep -qE '^# skipped 0$' "$evidence/native-source-clock.txt" || exit 1
           # Checked draft audition belongs here: this job installs the
           # web workspace importer, unlike the worker-local DB job.
           grep -qE '^ok [0-9]+ - checked offset builds an ephemeral preview and leaves the saved arrangement untouched$' "$evidence/studio-suites.txt" &&
-            grep -qE '^ok [0-9]+ - stale, tampered source and changed prepared geometry cannot preview$' "$evidence/studio-suites.txt" || exit 1
+            grep -qE '^ok [0-9]+ - stale, tampered source and changed prepared geometry cannot preview$' "$evidence/studio-suites.txt" &&
+          grep -qE '^ok [0-9]+ - only the independently contradicted coarse repeat is refused; no alternate phase or plan is emitted$' "$evidence/studio-suites.txt" || exit 1
           # tee masks the exit status, so read the summary back explicitly.
           grep -qE '^# fail 0$' "$evidence/studio-suites.txt" || {
             echo "::error::Studio mashup suites failed or did not report a clean summary."

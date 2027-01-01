@@ -77,6 +77,7 @@ import {fitNativeTripletMelodicRestart} from "@workspace/arena/lib/waveyard/stud
 import {measureNativeMelodicCrossMeter} from "@workspace/arena/lib/waveyard/studio/native-melodic-cross-meter";
 import {fitNativeDrumAttackPreparation,fitNativeSelectiveHighDrumAttack} from "@workspace/arena/lib/waveyard/studio/native-drum-attack-proof";
 import {describeNativeDrumPulseConflict,eligibleNativeDrumPulseConflict} from "@workspace/arena/lib/waveyard/studio/native-drum-pulse-conflict";
+import {describeNativeVocalPulseConflict,eligibleNativeVocalPulseConflict,measureNativeVocalConflictFamily,measureNativeVocalConflictVoice} from "@workspace/arena/lib/waveyard/studio/native-vocal-pulse-conflict";
 import {fitNativeTonalOutroFade} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro";
 import {nativeTonalOutroAutomation} from "@workspace/arena/lib/waveyard/studio/native-tonal-outro-geometry";
 import {measureDrumBandClock,drumBandClockPreserved} from "@workspace/arena/lib/waveyard/studio/drum-band-clock-evidence";
@@ -171,7 +172,7 @@ import {
 import { measureFullLengthDeliveryFit } from "@workspace/arena/lib/waveyard/studio/delivery-fit";
 import { makeInstantMixContract } from "@workspace/arena/lib/waveyard/studio/instant-mix-contract";
 import {InstantMixRecipeCache,instantMixRecipeKey,ordinaryPreviewFingerprint,type InstantMixRecipe} from "./instant-mix-cache";
-import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,type NativeMasterGainMetadata} from "./native-analysis-cache";
+import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,verifiedVocalConflictFamilyKey,verifiedVocalConflictVoiceKey,type NativeMasterGainMetadata} from "./native-analysis-cache";
 import {analyseNativeSourceClock,analyseSelectedInstrumentSourceClock,analyseSelectedInstrumentTargetClock,type SelectedInstrumentSourceClock,type SelectedInstrumentTargetClock,type NativeClockAssessment,type NativeClockMetadata} from "./native-source-clock";
 import {describeNativeAuditionBank, describeNativeAuditionBanks, explicitNativeRolesMatch, nativePhysicalBankRows} from "./native-bank-identity";
 import { deliverySpaceVolumePoints, applyDeliverySpacePoints, deliveryMelodicBank } from "@workspace/arena/lib/waveyard/studio/delivery-space";
@@ -1744,6 +1745,8 @@ const nativeDrumEntryCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDr
 const nativeDrumAttackCache=new NativeAnalysisCache<ReturnType<typeof fitNativeDrumAttackPreparation>>(4);
 const nativeTonalOutroCache=new NativeAnalysisCache<ReturnType<typeof fitNativeTonalOutroFade>>(4);
 const nativeDrumPulseConflictCache=new NativeAnalysisCache<ReturnType<typeof describeNativeDrumPulseConflict>>(4);
+const nativeVocalConflictFamilyCache=new NativeAnalysisCache<ReturnType<typeof measureNativeVocalConflictFamily>>(8);
+const nativeVocalConflictVoiceCache=new NativeAnalysisCache<ReturnType<typeof measureNativeVocalConflictVoice>>(4);
 const nativeVariableDrumCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVariableDrum>>(4);
 const nativeDeepRateCache=new NativeAnalysisCache<DeepRateWitness|null>(8);
 const nativeInstrumentRateCache=new NativeAnalysisCache<InstrumentPhysicalWitness|null>(8);
@@ -3016,6 +3019,39 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         }
         if(body.nativeDrumLeadIn===true&&(!plan.nativeDrumLeadIn||!validNativeDrumLeadIn(plan)))
           return Response.json({error:"The actual incoming Drums do not verify a long quiet opening with sustained native drum activity. Keep the original drum-only selection."},{status:422});
+        // A coarse-only incoming vocalist can pass the numerical warp range
+        // yet repeat unnecessarily because both old source estimators chose
+        // the same incorrect three-against-two family. Only refuse the exact
+        // unverified repeated arrangement after independently measuring the
+        // original sources, drums and selected vocalist. No alternate phase,
+        // rate adjustment, render or save is granted by frequency alone.
+        if(localVocalRequested&&nativeLeadId===bedId&&!protectedTimingSha&&body.nativeManualVocalEntryMs===undefined&&body.nativeBackingRepeatStartMs===undefined&&
+          body.nativeVocalPlayOnce!==true&&body.nativeVocalGrooveOpening!==true&&body.nativeVocalBreakdownOpening!==true&&body.nativeSelectedVocalFrequencyAudition!==true&&
+          (!wholeVocalPocket||wholeVocalPocket.status==="unverified")&&eligibleNativeVocalPulseConflict(plan,nativeClock,donorClock)){
+          try{
+            const voice=selected.find(r=>r.role==="vocals"&&r.sourceId===donorClock.sourceId),leadDrums=selected.find(r=>r.role==="drums"&&r.sourceId===nativeClock.sourceId);
+            const donorDrumAsset=resolvedVocalSource.allStems.find(s=>s.stemType==="drums");
+            if(voice&&leadDrums&&donorDrumAsset?.checksumSha256){
+              const measureFamily=async(clock:NativeRoleClock,assetSha:string,kind:"incoming-alias"|"native-ordinary",pcm:()=>Promise<NativeRolePcm|null>)=>{
+                const key=verifiedVocalConflictFamilyKey({userId:user.id,projectId},kind,clock,assetSha);
+                const cached=nativeVocalConflictFamilyCache.get(key);if(cached!==undefined)return cached;
+                const original=await sourcePcm(projectId,clock.sourceId,tempDir,true),drums=await pcm();
+                if(!original||original.checksumSha256!==clock.sourceChecksumSha256||!drums)return null;
+                return nativeVocalConflictFamilyCache.remember(key,()=>measureNativeVocalConflictFamily(clock,original.pcm,drums,kind),()=>true);
+              };
+              const donor=await measureFamily(donorClock,donorDrumAsset.checksumSha256,"incoming-alias",async()=>{
+                const pcm=await stemPcm(donorDrumAsset.storageKey,donorDrumAsset.checksumSha256);return pcm?{sourceId:donorClock.sourceId,sourceChecksumSha256:donorClock.sourceChecksumSha256,stemChecksumSha256:donorDrumAsset.checksumSha256!,role:"drums",sampleRate:44100,pcm}:null;
+              });
+              if(donor){
+                const key=verifiedVocalConflictVoiceKey({userId:user.id,projectId},donor,verifiedRoleMetadata(voice));
+                const frequency=nativeVocalConflictVoiceCache.remember(key,()=>measureNativeVocalConflictVoice(donorClock,voice,donor),()=>true);
+                if(frequency){const lead=await measureFamily(nativeClock,leadDrums.stemChecksumSha256,"native-ordinary",async()=>leadDrums);
+                  const conflict=lead?describeNativeVocalPulseConflict({plan,leadClock:nativeClock,donorClock,lead,donor,voice:frequency}):null;
+                  if(conflict)return Response.json({error:conflict.reason,nativeVocalPulseConflict:conflict},{status:422});}
+              }
+            }
+          }catch{/* No refusal or alternate clock from unavailable proof. */}
+        }
         const subdivisionWarnings:string[]=[];
         if(plan.nativeDrumLeadIn)subdivisionWarnings.push("Explicit drum lead-in: the original native Drums support the incoming drummer's measured quiet opening, fade out before its first sustained attack, and remain a separate editable lane. The complete incoming performance stays intact; later rhythmic and harmonic fit is not certified.");
         if(plan.nativeSelectedInstrumentClock)subdivisionWarnings.push("Selected Instruments: independently measured original and isolated selected Instruments support the physical role clock; actual prepared entry and quiet reprise agree with the retained drum pulse and preserve measured Bass/vocal harmonic support. The complete incoming first pass and native performance are unchanged. Audition musical feel.");

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,type NativeMasterGainMetadata} from "./native-analysis-cache";
+import {NativeAnalysisCache,verifiedNativeAnalysisKey,verifiedNativeMasterGainKey,cachedNativeMasterGain,verifiedVocalConflictFamilyKey,verifiedVocalConflictVoiceKey,type NativeMasterGainMetadata} from "./native-analysis-cache";
 
 test("scope, source, drum, lengths, role choices and full fit inputs bind valid cache keys",()=>{
  const scope={userId:"u",projectId:"p"};
@@ -64,4 +64,13 @@ test("invalid and missing verified scalar cannot skip a render",()=>{
   cache.remember(String(i),()=>({frames:1000,masterGain:gain}),()=>true);
   assert.equal(cachedNativeMasterGain(cache,String(i),1000),null);
  }
+});
+
+test("vocal conflict cache cannot reuse changed source, drum, role, scope or physical-family evidence",()=>{
+ const scope={userId:"u",projectId:"p"},clock={sourceId:"s",sourceChecksumSha256:"a".repeat(64),frames:1000,bpm:84.7},drums="b".repeat(64),c=new NativeAnalysisCache<object|null>(3);
+ const key=verifiedVocalConflictFamilyKey(scope,"incoming-alias",clock,drums);c.remember(key,()=>({proof:true}),()=>true);assert.deepEqual(c.get(key),{proof:true});
+ const different=[verifiedVocalConflictFamilyKey({...scope,userId:"x"},"incoming-alias",clock,drums),verifiedVocalConflictFamilyKey(scope,"native-ordinary",clock,drums),verifiedVocalConflictFamilyKey(scope,"incoming-alias",{...clock,sourceChecksumSha256:"c".repeat(64)},drums),verifiedVocalConflictFamilyKey(scope,"incoming-alias",{...clock,frames:1001},drums),verifiedVocalConflictFamilyKey(scope,"incoming-alias",{...clock,bpm:127},drums),verifiedVocalConflictFamilyKey(scope,"incoming-alias",clock,"c".repeat(64))];
+ for(const k of different)assert.equal(c.get(k),undefined);
+ const family={...clock,drums,physicalBpm:127},role={sourceId:"s",stemChecksumSha256:"d".repeat(64),role:"vocals",frames:1000};const voice=verifiedVocalConflictVoiceKey(scope,family,role);c.remember(voice,()=>null,()=>true);assert.equal(c.get(voice),null);
+ assert.equal(c.get(verifiedVocalConflictVoiceKey(scope,family,{...role,stemChecksumSha256:"e".repeat(64)})),undefined);assert.equal(c.get(verifiedVocalConflictVoiceKey(scope,{...family,physicalBpm:126},role)),undefined);
 });
