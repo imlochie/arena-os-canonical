@@ -133,6 +133,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/native-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/ordinary-deep-physical-rate.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-lead-role-clock.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-source-context-observer.test.ts \
             ../lib/arena/src/lib/waveyard/studio/local-band-phase.test.ts \
             ../lib/arena/src/lib/waveyard/native-poisoned-bank-recovery.test.ts \
             ../lib/arena/src/lib/waveyard/native-pcm-ordinary-recovery.test.ts \

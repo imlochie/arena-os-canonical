@@ -40,6 +40,7 @@ import {verifyTonalOutroSources,verifyTonalOutroPreparedDrum,verifyFittedTonalOu
 import {truePeakDb} from "../mixer/meters";
 import {finishMashupMix,type MashupMixResult} from "./mashup-mix-bus";
 import type {NativeRoleClockPlan,NativePhysicalRole,NativeRolePlacement} from "./native-lead-role-clock";
+import {nativeSourceContextGeometry,type NativePlacedRoleObserver} from "./native-source-context-observer";
 import {NATIVE_ROLES,NATIVE_DEEP_ROLES,fusedNativeBassPlan} from "./native-lead-role-clock";
 import {validateSharedClockDrumRestart} from "./native-shared-clock-drum";
 import {verifyNativeDeepRepeatPitch} from "./native-deep-vocal-harmony";
@@ -251,7 +252,8 @@ export function renderNativeRoleMix(plan:NativeRoleClockPlan,stems:readonly Nati
 /** A linear master is reproducible with editable Studio clips without baking
  * nonlinear limiter processing into each stem. Reserve true-peak headroom
  * and preserve the final source samples, including the end of the lead. */
-export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],onPrepared?:PreparedRoleObserver){
+export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:readonly NativeRolePcm[],onPrepared?:PreparedRoleObserver,onPlacedRole?:NativePlacedRoleObserver){
+ if(onPlacedRole&&(process.env.NODE_ENV!=="test"||!nativeSourceContextGeometry(plan)))throw Error("Placed-role diagnostics require a test-only simple complete source context.");
  if(!verifyShortVocalOutroBacking(plan,stems))throw Error("The measured short-prefix native closure no longer matches its backing.");
  if(!verifyCompleteVocalOutroBacking(plan,stems))throw Error("The measured complete-vocal outro no longer matches its backing.");
  if(!verifyStructuralVocalOutroBacking(plan,stems))throw Error("The structural vocal outro no longer matches its backing.");
@@ -313,6 +315,8 @@ export function renderNativeRoleStaticMaster(plan:NativeRoleClockPlan,stems:read
    }
    const volume=plan.groupBalance?.volume[role]??1;
    if(!Number.isFinite(volume)||volume<0.5||volume>1)throw Error("Invalid group balance gain.");
+   // Test-only disposable observer receives a detached copy, never the audible buffer.
+   onPlacedRole?.({role,sourceId:p.sourceId,stemChecksumSha256:p.stemChecksumSha256,volume,pcm:pcm.slice()});
    if(role==="vocals"&&evaluate){for(let i=0;i<sum.length;i+=2){const g=evaluate(i/2/44.1);sum[i]+=pcm[i]!*g;sum[i+1]+=pcm[i+1]!*g;}}
    else for(let i=0;i<sum.length;i++)sum[i]+=pcm[i]!*volume;
    if(fadeDelta&&fadeEvaluate&&(role==="bass"||role==="other"))for(let f=fadeAt;f<plan.durationFrames;f++){
