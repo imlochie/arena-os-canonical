@@ -5100,7 +5100,35 @@ try {
         };
         document.addEventListener("pointerdown",event,true);document.addEventListener("click",event,true);
         record();const timer=setInterval(record,100);
-        window.__donorReviewTrace={finish(){
+        let readyTarget=null;
+        window.__donorReviewTrace={
+          ready(key){
+            const row=sample(),button=get(key),root=document.querySelector('[data-role="current"]');
+            const rect=button?.getBoundingClientRect();
+            const hit=rect&&rect.width>0&&rect.height>0
+              ? document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2):null;
+            const sourceReady=row.source.length===4&&row.source.every(a=>a.ready===4&&!a.error);
+            const clockReady=row.clock==="shared"||(row.clock===null&&row.source.every(a=>!a.paused));
+            if(!button||!root?.contains(button)||button.disabled||button.getAttribute("aria-disabled")==="true"||
+                !button.contains(hit)||row.pressed!=="true"||row.busy==="true"||!sourceReady||!clockReady||
+                !row.contexts.some(c=>c.state==="running")||row.cue===null){
+              readyTarget=null;return false;
+            }
+            const bounds=[rect.left,rect.top,rect.width,rect.height].join(":");
+            if(!readyTarget||readyTarget.button!==button||readyTarget.bounds!==bounds||readyTarget.clock!==row.clock||
+                row.cue<readyTarget.cue){
+              readyTarget={button,bounds,clock:row.clock,cue:row.cue};return false;
+            }
+            // Require real recipient cue progression with the same visible,
+            // enabled, hit-testable target, not a fixed post-Play sleep.
+            return row.cue>readyTarget.cue;
+          },
+          trustedReview(key){
+            const actions=events.filter(e=>e.target===key);
+            return actions.length===2&&actions.every(e=>e.trusted)&&
+              actions[0].event==="pointerdown"&&actions[1].event==="click";
+          },
+          finish(){
           clearInterval(timer);document.removeEventListener("pointerdown",event,true);document.removeEventListener("click",event,true);record();
           const api=(window.audioProbe?.apiResponses??[]).slice(-16).map(r=>{
             let kind="other";try{const path=new URL(r.url,location.origin).pathname;
@@ -5120,11 +5148,18 @@ try {
         // These calibration tones deliberately have no musical phrase evidence.
         // Measure the real explicit Apply action, not a refused auto-fit click.
         // Session-controls separately proves the automatic refusal and review.
-        if (scenario.name === "nativeTempo" && scenario.sampleIndex === 1) {
-          await candidate.click(); // Unverified automatic entry must open review with no saved swap.
-        } else {
-          await deck.getByTestId(`compare-vocal-entries-${scenario.donorId}`).click();
-        }
+        // The dedicated injected recovery gesture control separately verifies
+        // blocked/stale choices and a fresh post-recovery physical donor.
+        // This ordinary timing case measures one intentional, ready review.
+        const autoReview=scenario.name==="nativeTempo"&&scenario.sampleIndex===1;
+        const reviewKey=autoReview?"candidate":"compare";
+        const reviewAction=autoReview?candidate:deck.getByTestId(`compare-vocal-entries-${scenario.donorId}`);
+        await reviewAction.scrollIntoViewIfNeeded({timeout:15_000});
+        await page.waitForFunction(key=>window.__donorReviewTrace?.ready(key),reviewKey,
+          {timeout:15_000,polling:"raf"});
+        await reviewAction.click();
+        assert.ok(await page.evaluate(key=>window.__donorReviewTrace?.trustedReview(key),reviewKey),
+          "ordinary review must receive one trusted pointerdown and click on the intended control");
         await manualEntry.waitFor({ timeout: 15_000 });
       } catch (error) {
         const trace=await page.evaluate(()=>window.__donorReviewTrace?.finish()).catch(()=>null);
