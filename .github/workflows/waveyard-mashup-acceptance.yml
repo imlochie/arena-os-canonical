@@ -151,6 +151,7 @@ jobs:
             ../lib/arena/src/lib/waveyard/studio/full-length-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-deep-vocal-harmony.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-automatic-vocal-outro.test.ts \
+            ../lib/arena/src/lib/waveyard/studio/native-short-vocal-closure.test.ts \
             ../lib/arena/src/lib/waveyard/studio/native-structural-vocal-outro.test.ts \
             ../lib/arena/src/lib/waveyard/studio/protected-vocal-timing.test.ts \
             ../lib/arena/src/lib/waveyard/studio/protected-vocal-timing-plan.test.ts \

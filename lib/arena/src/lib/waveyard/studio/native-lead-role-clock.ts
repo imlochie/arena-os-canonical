@@ -91,6 +91,7 @@ export type NativeRoleClockPlan={
  nativeSelectedVocalFrequency?:import("./native-selected-vocal-rate-geometry").SelectedVocalFrequencyWitness;
  nativeExtendedVocalEntry?:ExtendedVocalEntryEvidence;
  nativeVocalPlayOnce?:true;
+ nativeShortVocalOutro?:import("./native-automatic-vocal-outro-geometry").AutomaticVocalOutroProofV3;
  nativeCompleteVocalOutro?:import("./native-automatic-vocal-outro-geometry").AutomaticVocalOutroProofV2;
  nativeManualVocalCue?:{entryMs:number;entryFrame:number};
  nativeBackingRepeatCue?:import("./native-backing-repeat-cue-geometry").NativeBackingRepeatCue;

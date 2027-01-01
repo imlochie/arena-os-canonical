@@ -70,7 +70,7 @@ import {
 } from "@workspace/db/waveyardSchema";
 import { requireProjectRole, requireUser } from "@workspace/arena/lib/waveyard/local-context";
 import { checksumFile } from "@workspace/arena/lib/waveyard/audio";
-import { planNativeRoleClock, fusedNativeBassPlan, NATIVE_ROLES, NATIVE_DEEP_ROLES, type NativePhysicalRole, type NativeRoleClock, type NativeRole } from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
+import { planNativeRoleClock, fusedNativeBassPlan, NATIVE_ROLES, NATIVE_DEEP_ROLES, type NativePhysicalRole, type NativeRoleClock, type NativeRoleClockPlan, type NativeRole } from "@workspace/arena/lib/waveyard/studio/native-lead-role-clock";
 import {measureSelectedVocalFrequency,createSelectedVocalFrequencyPlan} from "@workspace/arena/lib/waveyard/studio/native-selected-vocal-rate";
 import { measurePulseEvidence,proposeNativeCrossPulse } from "@workspace/arena/lib/waveyard/studio/native-cross-pulse";
 import {fitNativeTripletMelodicRestart} from "@workspace/arena/lib/waveyard/studio/native-melodic-triplet-restart";
@@ -121,7 +121,7 @@ import {analyseDrumTexture} from "@workspace/arena/lib/waveyard/studio/drum-text
 import {measureRecurringSubdivisionFamilies,summarizeRecurringSubdivisionEvidence,compareMappedRecurringSubdivisions,type BoundRecurringSubdivisionEvidence} from "@workspace/arena/lib/waveyard/studio/groove-subdivision-context";
 import { measureNativeVocalEndingRisk,recommendNativeVocalOutro } from "@workspace/arena/lib/waveyard/studio/native-vocal-ending-risk";
 import {chooseStructuralVocalOutro} from "@workspace/arena/lib/waveyard/studio/native-structural-vocal-outro";
-import {chooseAutomaticVocalOutro,type AutomaticVocalOutroProof} from "@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro";
+import {chooseShortNativeVocalOutro,chooseAutomaticVocalOutro,type AutomaticVocalOutroProof} from "@workspace/arena/lib/waveyard/studio/native-automatic-vocal-outro";
 import {fitNativeDrumQuietTail} from "@workspace/arena/lib/waveyard/studio/native-drum-quiet-tail";
 import {bindProtectedVocalTiming,bindProtectedVocalCutPredicate,type ProtectedVocalIdentity} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing";
 import {makeInitialProtectedVocalTimingReceipt,protectedVocalPlanGeometry,protectedVocalInitialQuietProof} from "@workspace/arena/lib/waveyard/studio/protected-vocal-timing-plan";
@@ -1731,6 +1731,7 @@ const nativeExtendedVocalEntryCache=new NativeAnalysisCache<ReturnType<typeof fi
 const nativeVocalEndingCache=new NativeAnalysisCache<ReturnType<typeof fitNativeVocalEnding>>(4);
 const nativeVocalBreakdownOpeningCache=new NativeAnalysisCache<ReturnType<typeof chooseNativeVocalBreakdownOpening>>(4);
 const automaticVocalOutroCache=new NativeAnalysisCache<ReturnType<typeof chooseAutomaticVocalOutro>>(4);
+const shortNativeVocalOutroCache=new NativeAnalysisCache<ReturnType<typeof chooseShortNativeVocalOutro>>(4);
 const structuralVocalOutroCache=new NativeAnalysisCache<ReturnType<typeof chooseStructuralVocalOutro>>(4);
 const automaticVocalOutroHarmonyCache=new NativeAnalysisCache<ReturnType<typeof fitNativeRoleHarmony>>(4);
 const nativeVocalGrooveOpeningCache=new NativeAnalysisCache<ReturnType<typeof inspectVocalGrooveOpening>>(4);
@@ -2932,6 +2933,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         // in source AND actual preparation and the full native bed can carry
         // its remaining original outro. Preserve pitch, timing and faders.
         let automaticVocalOutro:AutomaticVocalOutroProof|null=null;
+        let shortOutroOriginalPlan:NativeRoleClockPlan|null=null;
         if(body.nativeAutoVocalEnding===true){
           const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["automatic-vocal-outro-v2",base,selected.map(verifiedRoleMetadata)]);
           try{const measured=automaticVocalOutroCache.remember(key,()=>chooseAutomaticVocalOutro(base,selected),()=>true);if(measured){plan=measured.plan;automaticVocalOutro=measured.proof;}}catch{ /* Keep the existing arrangement on unavailable evidence. */ }
@@ -2940,6 +2942,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             try{const measured=structuralVocalOutroCache.remember(key,()=>chooseStructuralVocalOutro(base,selected,protectsCut),()=>true);
               if(measured){plan=measured.plan;wholeVocalPocket=null;harmony={status:"unavailable",pitchSemitones:0,reason:"Harmony and pocket for the shortened repeated prefix remain unverified; no automatic pitch or phase change."};}
             }catch{/* Existing ordinary paths remain unchanged on missing structural proof. */}
+          }
+          // Existing complete and structural qualified endings retain priority.
+          // A distinct short voiced truncation may be dropped when the original
+          // native tonal outro deliberately becomes quiet, rather than forcing
+          // percussion to remain active through the source's natural ending.
+          if(!automaticVocalOutro&&!plan.nativeStructuralVocalOutro&&!plan.nativeVocalEnding&&!protectedTimingSha&&body.nativeVocalBreakdownOpening!==true&&harmony.status==="unavailable"&&(!wholeVocalPocket||wholeVocalPocket.status==="unverified")){
+            const base=plan,key=verifiedNativeAnalysisKey({userId:user.id,projectId},"role-fit",["short-native-vocal-closure-v3",base,selected.map(verifiedRoleMetadata)]);
+            try{const measured=shortNativeVocalOutroCache.remember(key,()=>chooseShortNativeVocalOutro(base,selected),()=>true);if(measured){shortOutroOriginalPlan=base;plan=measured.plan;automaticVocalOutro=measured.proof;}}catch{/* No removal without exact source and prepared voiced cutoff and native closure. */}
           }
           // Harmony for a discarded repeat is not evidence about the actual
           // once-only arrangement. Reinspect the selected, bound geometry for
@@ -2955,7 +2965,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
               const checked=automaticVocalOutroHarmonyCache.remember(harmonyKey,
                 ()=>fitNativeRoleHarmony({plan:retained,clocks,roleSourceIds:roles,selected,fixedPlacement:true}),()=>true);
               if(JSON.stringify(checked.plan)===JSON.stringify(retained)&&checked.harmony.pitchSemitones===actualPitch){
-                harmony={...checked.harmony,reason:(automaticVocalOutro.version==="automatic-vocal-outro-v1"?"Complete vocalist once: ":"Complete vocal performances: ")+checked.harmony.reason};
+                harmony={...checked.harmony,reason:(automaticVocalOutro.version!=="automatic-vocal-complete-passes-v2"?"Complete vocalist once: ":"Complete vocal performances: ")+checked.harmony.reason};
               }else{
                 harmony={status:"unavailable",pitchSemitones:actualPitch,reason:"The complete-vocal harmonic assessment would change the selected performance. The verified automatic outro retains its original pitch, source timing and faders; audition a separate pitch variation if desired."};
               }
@@ -3027,7 +3037,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         // rate adjustment, render or save is granted by frequency alone.
         if(localVocalRequested&&nativeLeadId===bedId&&!protectedTimingSha&&body.nativeManualVocalEntryMs===undefined&&body.nativeBackingRepeatStartMs===undefined&&
           body.nativeVocalPlayOnce!==true&&body.nativeVocalGrooveOpening!==true&&body.nativeVocalBreakdownOpening!==true&&body.nativeSelectedVocalFrequencyAudition!==true&&
-          (!wholeVocalPocket||wholeVocalPocket.status==="unverified")&&eligibleNativeVocalPulseConflict(plan,nativeClock,donorClock)){
+          (!wholeVocalPocket||wholeVocalPocket.status==="unverified")&&eligibleNativeVocalPulseConflict(shortOutroOriginalPlan??plan,nativeClock,donorClock)){
           try{
             const voice=selected.find(r=>r.role==="vocals"&&r.sourceId===donorClock.sourceId),leadDrums=selected.find(r=>r.role==="drums"&&r.sourceId===nativeClock.sourceId);
             const donorDrumAsset=resolvedVocalSource.allStems.find(s=>s.stemType==="drums");
@@ -3046,7 +3056,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                 const key=verifiedVocalConflictVoiceKey({userId:user.id,projectId},donor,verifiedRoleMetadata(voice));
                 const frequency=nativeVocalConflictVoiceCache.remember(key,()=>measureNativeVocalConflictVoice(donorClock,voice,donor),()=>true);
                 if(frequency){const lead=await measureFamily(nativeClock,leadDrums.stemChecksumSha256,"native-ordinary",async()=>leadDrums);
-                  const conflict=lead?describeNativeVocalPulseConflict({plan,leadClock:nativeClock,donorClock,lead,donor,voice:frequency}):null;
+                  const conflict=lead?describeNativeVocalPulseConflict({plan:shortOutroOriginalPlan??plan,leadClock:nativeClock,donorClock,lead,donor,voice:frequency}):null;
                   if(conflict)return Response.json({error:conflict.reason,nativeVocalPulseConflict:conflict},{status:422});}
               }
             }
@@ -3064,7 +3074,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if(plan.nativeMelodicPairRepeat)subdivisionWarnings.push("Coherent melodic reprise: both incoming Bass and Instruments keep their entire first performance. Their next repeat starts together after a "+Math.round(plan.nativeMelodicPairRepeat.gapFrames/44.1)+" ms verified quiet-boundary correction; held-out repeat phase improves in both roles. Original singer and drums remain untouched.");
         if(plan.nativeTonalOutroFade)subdivisionWarnings.push(plan.nativeTonalOutroFade.version==="quiet-short-tonal-reprise-v1"?"Quiet ending: the original vocal, Bass, Instruments and incoming drums are independently quiet before the end. Suppress only the otherwise audible fractional tonal restart using reversible volume automation; every source pass remains editable.":plan.nativeTonalOutroFade.version==="fitted-tonal-outro-fade-v1"?"Native tonal outro: the completed original singer and drums are independently quiet, while the repeated incoming Bass and Instruments would cut active notes. Fade both linked fitted tonal tracks over four physical beat periods without changing their pitch, timing, source or the native performance.":"Native tonal outro: the complete incoming drums are independently quiet at the end, while repeated Bass and Instruments would cut active notes. Fade only those two retained tonal tracks over four physical beat periods; all source timing, the complete singer and drum performance are unchanged.");
         if(plan.nativeVocalBreakdownOpening)subdivisionWarnings.push("The full prepared vocal enters after the measured backing breakdown. Full backing and rhythm support improve in all four quarters; the original singer, backing and comparison faders are retained. Local rhythm phase and harmonic fit remain unverified.");
-        if(automaticVocalOutro)subdivisionWarnings.push(automaticVocalOutro.version==="automatic-vocal-complete-passes-v2"?"Automatic ending retains "+automaticVocalOutro.completePasses+" complete vocal performances and removes only the final audible-cut partial repeat. The complete prepared vocal ends quietly and the original backing carries the outro. Repetition may still be excessive; compare the once-only option.":"Automatic ending keeps the complete vocalist once: the repeated prefix cut active vocal material, while the complete prepared vocal ends quietly and the original backing can carry the outro. Compare the repeated version if preferred.");
+        if(automaticVocalOutro)subdivisionWarnings.push(automaticVocalOutro.version==="automatic-vocal-short-prefix-closure-v3"?"Automatic ending removes the short repeated prefix that cuts a measured voiced phrase in both source and prepared audio. The complete first vocal and original native tonal outro (including its measured quiet end) are preserved. First-pass pocket and harmony remain unverified; compare the repeated version if preferred.":automaticVocalOutro.version==="automatic-vocal-complete-passes-v2"?"Automatic ending retains "+automaticVocalOutro.completePasses+" complete vocal performances and removes only the final audible-cut partial repeat. The complete prepared vocal ends quietly and the original backing carries the outro. Repetition may still be excessive; compare the once-only option.":"Automatic ending keeps the complete vocalist once: the repeated prefix cut active vocal material, while the complete prepared vocal ends quietly and the original backing can carry the outro. Compare the repeated version if preferred.");
         if(plan.nativeDeepPhysicalRate){const e=plan.nativeDeepPhysicalRate;subdivisionWarnings.push("The verified original and isolated drum pulse frequencies support a "+e.durationRatio.toFixed(3)+"x vocal duration instead of the uncorroborated "+e.previousRatio.toFixed(3)+"x bank estimate. Vocal entry phase, meter and phrase placement remain unverified; the five native backing lanes are unchanged.");
           if(plan.roles.some(r=>r.native&&r.passes.length>1))subdivisionWarnings.push("The complete original backing repeats to retain the whole vocal. The musical backing repeat seam remains unverified; audition the restart before keeping.");}
         // A mechanically exact intact Standard or verified Deep backing
@@ -3222,7 +3232,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         // source/stem checksums bind this derived scalar to the preview.
         const nativeMasterKey=verifiedNativeMasterGainKey({userId:user.id,projectId},nativePlanFingerprint,[...selected,...introSources].map(verifiedRoleMetadata));
         const previousMaster=cachedNativeMasterGain(nativeMasterGainCache,nativeMasterKey,plan.durationFrames);
-        const nativeMasterGainReused=action==="save"&&previousMaster!==null&&!plan.nativeStructuralVocalOutro;
+        const nativeMasterGainReused=action==="save"&&previousMaster!==null&&!plan.nativeStructuralVocalOutro&&!plan.nativeShortVocalOutro;
         let restReview:NativeVocalRestReview|null=null;
         const rendered=nativeMasterGainReused?null:renderNativeRoleStaticMaster(plan,[...selected,...introSources],(r,pcm)=>{
           if(action==="render"&&r.role==="vocals"){
