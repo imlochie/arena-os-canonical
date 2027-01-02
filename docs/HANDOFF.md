@@ -2,6 +2,27 @@
 
 > **2026-12-28 authoritative development:** Fetch `origin/waveyard/moses-native-vocal-intensity-20261228` at its exact current tip. Read [actual completion audit](WAVEYARD-ACTUAL-COMPLETION-AUDIT.md) and [the intelligence plan](WAVEYARD-INTELLIGENCE-NEXT.md). Only the coordinating agent advances this same remote development branch after verification; no new remote milestone branches and no changes to stable/main. Everything below that describes older refs, assignments, or results is historical evidence.
 
+## 2027-01-02 AEST: generated Full Length source-start regression
+
+From authoritative base `2b3f5ddeff7b8e7ebb8e2c0b26f36b13c32975cb`,
+repair a narrow generic Full Length entrance defect: when the measured
+retained groove opens at 8 s but the donor’s sustained vocal onset is at
+9.5 s, the old negative-pre-roll fallback delayed the entire donor by
+another 8 s. The new decision starts the complete source at 0 s only with
+matching measured alternating accents, complete-performance pulse
+correspondence, a retained-role groove opening and no earlier qualified
+vocal activity. No source trim, repeat-policy change or saved-plan
+reinterpretation. Stronger existing whole-phrase placement keeps priority.
+
+The generated control fails on the base and passes on the candidate;
+actual renderer markers place vocal onset at 9.5 s rather than 17.5 s,
+with all 40 s of donor and 60 s of backing retained. Eight missing or
+conflicting evidence controls retain their previous placement. Independent
+33 focused tests and touched-file strict TypeScript check passed. This
+is planner/PCM regression evidence only: the ordinary HTTP route, actual
+held-out audio and matched listener judgement have not been replayed here.
+See EXP-065 in the [musical intelligence fingerprint](WAVEYARD-MUSICAL-INTELLIGENCE-FINGERPRINT.md).
+
 ## 2027-01-01 AEST: measured timing, vocal repetition and native outro
 
 Read [the January 1 measured decision replay](WAVEYARD-JAN01-DECISION-REPLAY.md) for the latest cumulative verified local source timing, vocal-rate conflict, exact ordinary ending preservation, Windows runtime, and browser acceptance limits. Existing release and matched listening gates remain outstanding; preserve the same authoritative branch.

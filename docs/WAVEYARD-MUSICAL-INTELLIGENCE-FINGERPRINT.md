@@ -2813,3 +2813,33 @@ The test-only native observer added at `019a144` verifies exact static
 sample accounting, detached observation, bounded geometry and unchanged
 normal rendering. These generated checks establish mechanism, not listening
 parity, subjective superiority or a universal gain threshold.
+
+
+### EXP-065 — preserve full donor pre-roll when the measured opening is slightly earlier
+
+Generic Full Length previously abandoned negative pre-roll without cropping,
+but the subsequent fallback could stack the complete donor intro after the
+retained bed opening. On the frozen 60 s generated diagnostic backing, exact
+Bass/Instruments lift over existing Drums indicates an 8 s opening, while
+the complete 40 s donor has its sustained vocal onset at 9.5 s. Baseline
+source placement at 8 s makes that onset 17.5 s. The corrected ordinary
+planner placement at 0 s retains the full vocal and native backing; PCM
+markers confirm the avoided eight-second delay.
+
+Admission is narrow: current measured retained-role opening, matching
+independent alternating drum accents, compatible pulse grids throughout the
+complete source (45 ms correspondence), no earlier qualified pickup,
+and a whole donor that fits once without introducing a repeat or backing
+restart. Onset must lie within the measured opening context (four observed
+pulses and at most two seconds). Existing phrase-pocket placement stays
+authoritative. Eight negative controls include missing and conflicting
+accents, missing opening, early vocal activity, irregular pulse, late
+drift, distant onset and a changed repeat geometry. No benchmark-specific
+exception, forced crop, source change, pitch or gain change.
+
+Local baseline regression fails as expected; candidate passes 33 focused
+checks (Full Length, role entry, phrase pickup and pocket offset), plus strict
+touched-file TypeScript. The generated diagnostic is not a matched full
+song, listener preference or evidence for broad musical gain. Real ordinary
+HTTP route, held-out comparison and prior archived positive controls remain
+separate release evidence.

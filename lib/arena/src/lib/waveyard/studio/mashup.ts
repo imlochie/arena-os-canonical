@@ -1141,7 +1141,7 @@ export function fullLengthBackbeatAlignedEntry(vocals: MashupSourceProfile, bed:
 }
 
 function fullLengthPreRollEntry(vocals: MashupSourceProfile, bed: MashupSourceProfile,
-  intendedEntryMs: number, stretchRatio: number): { at: number; phraseMs: number } | null {
+  intendedEntryMs: number, stretchRatio: number): { at: number; phraseMs: number; limitedBySourceStart?: true } | null {
   const rawDonor = trustedProfileBeatGrid(vocals);
   const rawLead = trustedProfileBeatGrid(bed);
   if (!rawDonor || !rawLead || intendedEntryMs <= 0 || !(stretchRatio > 0)) return null;
@@ -1179,7 +1179,38 @@ function fullLengthPreRollEntry(vocals: MashupSourceProfile, bed: MashupSourcePr
   const donorAnchor = nearestGridIndex(donor, phrase.startMs);
   const leadAnchor = nearestGridIndex(lead, intendedEntryMs);
   const leadStart = leadAnchor - donorAnchor;
-  if (leadStart < 0) return null; // never trim content to satisfy an early cue
+  if (leadStart < 0) {
+    // An exact opening cannot be reached without cropping the donor head. Do
+    // not stack a second intro when the first compatible nonnegative entry
+    // still puts the real vocal onset in the independently measured opening.
+    // This narrow fallback needs a retained-role opening (not a section name),
+    // one unambiguous pulse clock, and no earlier qualified vocal activity.
+    const opening = bed.grooveOpening;
+    if (octave || !opening || Math.abs(intendedEntryMs-opening.atMs)>leadPeriod
+      || qualifiedVocalActivityIntervals(vocals).some(p=>p.startMs<phrase.startMs)
+      || !consistent(rawDonor) || !consistent(rawLead)) return null;
+    const first = lead.findIndex(ms=>ms>=donor[0]!*stretchRatio);
+    if (first < 0) return null;
+    const at = Math.round(lead[first]!-donor[0]!*stretchRatio);
+    const mappedOnset = at+phrase.startMs*stretchRatio;
+    // The opening detector measures three seconds of sustained bass and
+    // melodic material. Stay inside that evidence and within four observed pulses.
+    if (at < 0 || intendedEntryMs-at<donorPeriod || mappedOnset<opening.atMs
+      || mappedOnset-opening.atMs>Math.min(4*leadPeriod,2000)
+      // Do not change repeat policy or introduce a new backing restart.
+      || at+vocals.durationMs*stretchRatio>bed.durationMs
+      || at+2*vocals.durationMs*stretchRatio<=bed.durationMs) return null;
+    // Require the measured correspondence through the complete performance,
+    // not just the opening: a good pickup cannot excuse later phase drift.
+    if (donor.length<donorAnchor+7 || donor[0]!>donorPeriod
+      || donor.at(-1)!<vocals.durationMs-2*donorPeriod || donor.some((ms,i)=>
+      lead[first+i]===undefined || Math.abs(at+ms*stretchRatio-lead[first+i]!)>45)) return null;
+    // Without matching independent alternating accents, ordinary pulse
+    // correspondence is not enough to move the complete performance.
+    const a=vocals.backbeatParity,b=bed.backbeatParity;
+    if (!a || !b || (first+a.parity)%2!==b.parity) return null;
+    return { at, phraseMs:phrase.startMs, limitedBySourceStart:true };
+  }
   const donorIntervals = donor.slice(1, donorAnchor + 1).map((ms, i) => ms - donor[i]!);
   const leadIntervals = lead.slice(leadStart + 1, leadAnchor + 1).map((ms, i) => ms - lead[leadStart + i]!);
   if ([...donorIntervals.map(ms => ms / donorPeriod), ...leadIntervals.map(ms => ms / leadPeriod)]
@@ -3449,6 +3480,8 @@ export function planMashup(
   const initialEntry = preRoll?.at ?? alignedEntry.at;
   const backbeatEntry = preRoll && strategy === "full-length"
     ? fullLengthBackbeatAlignedEntry(vocals, bed, initialEntry, stretchRatio) : initialEntry;
+  // Existing independently validated whole-phrase placement remains stronger
+  // evidence than either pre-roll fallback; it keeps priority and its own map.
   let pocket = strategy === "full-length" ? phrasePlacement(vocals,bed,stretchRatio,entryRequestMs) : null;
   const proposed=options.fullLengthEntryCandidateMs;
   const candidateEntry=strategy==="full-length"&&trustedProfileBeatGrid(vocals)&&trustedProfileBeatGrid(bed)
@@ -3463,7 +3496,7 @@ export function planMashup(
       downbeatEntry?.why,
       alignedEntry.why,
       backbeatEntry !== initialEntry ? "measured alternating drum accents agree one beat later; original backing and full vocal source retained" : null,
-      preRoll ? `full source pre-roll starts at ${(backbeatEntry / 1000).toFixed(2)}s before local timing correction; sustained vocal entrance is at source ${(preRoll.phraseMs / 1000).toFixed(2)}s; no source is trimmed` : null,
+      preRoll?.limitedBySourceStart ? `the measured retained groove opens before the full donor pre-roll can reach it; start the complete source at ${(backbeatEntry/1000).toFixed(2)}s on the first compatible measured pulse, with vocal onset at source ${(preRoll.phraseMs/1000).toFixed(2)}s; the exact opening is not reached and no source is trimmed` : preRoll ? `full source pre-roll starts at ${(backbeatEntry / 1000).toFixed(2)}s before local timing correction; sustained vocal entrance is at source ${(preRoll.phraseMs / 1000).toFixed(2)}s; no source is trimmed` : null,
     ].filter(Boolean).join("; "),
   };
   rationale.push(pocket?.why ?? entry.why);

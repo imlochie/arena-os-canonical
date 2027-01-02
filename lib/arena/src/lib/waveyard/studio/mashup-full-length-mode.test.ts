@@ -468,3 +468,66 @@ test("full length pre-roll counts shared measured pulses across half/double temp
   assert.ok(bad.ok);
   assert.ok(!bad.plan.rationale.some(r=>r.includes("full source pre-roll")));
 });
+
+test("full length does not stack intros when a measured groove opens shortly before the donor's sustained onset", () => {
+  const duration=60_000, vocalDuration=40_000;
+  const n=RATE*duration/1000*2;
+  const diagnosticDrums=(ms:number,brightParity:number)=>{
+    const pcm=new Float32Array(ms*RATE/1000*2).fill(.06);
+    for(let beat=0;beat<ms/500;beat++)for(let j=0;j<RATE*.06;j++){
+      const signal=(beat%2===brightParity ? .3 : .05)*Math.sin(2*Math.PI*3000*j/RATE);
+      const ix=(beat*RATE/2+j)*2;
+      pcm[ix]=pcm[ix+1]=.06+signal;
+    }
+    return pcm;
+  };
+  const drums=diagnosticDrums(duration,1), bass=new Float32Array(n).fill(.0002), other=new Float32Array(n).fill(.0003);
+  bass.fill(.05,8*RATE*2); other.fill(.07,8*RATE*2);
+  const opening=measureGrooveOpening([{stemType:"drums",pcm:drums},{stemType:"bass",pcm:bass},{stemType:"other",pcm:other}],RATE);
+  assert.equal(opening?.atMs,8000);
+  const vocals={...vocalProfile(vocalDuration),vocalPhrases:[],vocalActivityIntervals:[{startMs:9500,endMs:13500,confidence:.9}]};
+  const bed={...bedProfile(duration),sections:[{label:"verse",startMs:20000,endMs:duration}],grooveOpening:opening};
+  const voiceProfile={...vocals,backbeatParity:measureBackbeatParity(vocals,diagnosticDrums(vocalDuration,1),RATE)};
+  const leadProfile={...bed,backbeatParity:measureBackbeatParity(bed,drums,RATE)};
+  assert.equal(voiceProfile.backbeatParity?.parity,1);
+  assert.equal(leadProfile.backbeatParity?.parity,1);
+  const result=planMashup(voiceProfile,leadProfile,{strategy:"full-length",jointTempo:false});
+  assert.ok(result.ok);
+  const first=result.plan.segments[0]!;
+  assert.equal(first.mashupStartMs,0,"the complete donor starts on the first compatible measured pulse, not after a second intro");
+  assert.equal(first.vocalsFromMs,0);
+  assert.equal(first.vocalsToMs,vocalDuration);
+  assert.equal(first.mashupEndMs,vocalDuration);
+  assert.equal(result.plan.durationMs,duration);
+  assert.equal(result.plan.backingLoopMs,undefined);
+  assert.ok(result.plan.rationale.some(r=>r.includes("the exact opening is not reached")));
+  const voice=new Float32Array(vocalDuration*RATE/1000*2), backing=new Float32Array(n);
+  for(let i=9500*RATE/1000;i<13500*RATE/1000;i++)voice[2*i+1]=.2;
+  for(let i=0;i<n/2;i++)backing[2*i]=.05;
+  const rendered=renderMashupWithBus(result.plan,{sampleRate:RATE,vocals:voice,bed:backing,mix:{matchVocalLoudness:false,limit:false}}).pcm;
+  assert.equal(rendered.length,n);
+  assert.ok(Math.abs(rendered[10*RATE*2+1]!)>.1,"actual first vocal marker occurs 1.5s after the measured opening");
+  assert.ok(Math.abs(rendered[17.6*RATE*2+1]!)<.001,"the stacked intro's former vocal location is no longer voiced");
+  assert.ok(Math.abs(rendered[17.6*RATE*2]!)>.03,"retained backing remains audible at the same source position");
+
+  // Refuse the new fallback if the evidence is absent, too late, conflicting,
+  // or an earlier vocal pickup could be obscured by the new opening geometry.
+  const controls:[MashupSourceProfile,MashupSourceProfile,number][]=[
+    [voiceProfile,{...leadProfile,grooveOpening:null},10500],
+    [{...voiceProfile,vocalActivityIntervals:[{startMs:11500,endMs:15500,confidence:.9}]},leadProfile,8000],
+    [{...voiceProfile,vocalActivityIntervals:[{startMs:1500,endMs:1700,confidence:.8},...vocals.vocalActivityIntervals]},leadProfile,8000],
+    [{...voiceProfile,beatGridMs:vocals.beatGridMs!.filter(x=>x!==500)},leadProfile,8000],
+    [voiceProfile,{...leadProfile,backbeatParity:measureBackbeatParity(leadProfile,diagnosticDrums(duration,0),RATE)},8000],
+    [voiceProfile,{...leadProfile,backbeatParity:null},8000],
+    [{...voiceProfile,beatGridMs:voiceProfile.beatGridMs!.map(t=>t>=25000&&t<40000?t+100:t)},leadProfile,8000],
+    [voiceProfile,{...leadProfile,durationMs:90000,beatGridMs:grid(90000,500)},8000],
+  ];
+  for (const [voice,backing,entry] of controls){
+    const control=planMashup(voice,backing,{strategy:"full-length",jointTempo:false});
+    assert.ok(control.ok);
+    assert.equal(control.plan.segments[0]!.mashupStartMs,entry);
+    assert.equal(control.plan.segments[0]!.vocalsFromMs,0);
+    assert.equal(control.plan.segments[0]!.vocalsToMs,vocalDuration);
+    assert.ok(!control.plan.rationale.some(r=>r.includes("the exact opening is not reached")));
+  }
+});
